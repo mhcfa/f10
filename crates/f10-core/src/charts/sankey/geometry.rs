@@ -92,7 +92,7 @@ impl PlacedRibbon {
     /// Tests exact analytic strict interior overlap between this horizontal-tangent cubic ribbon
     /// and `aabb` by inverting `s^3 + 0.75 * s = u - 0.5` on `[x_lo, x_hi]`.
     pub(super) fn overlaps_aabb(&self, aabb: Aabb) -> bool {
-        if self.fill.a == 0 || self.thickness <= 0.0 {
+        if self.fill.a == 0 || self.thickness <= 0.0 || aabb.bottom <= aabb.top {
             return false;
         }
         let dx = self.x1 - self.x0;
@@ -149,6 +149,7 @@ impl PlacedRibbon {
 
 /// Complete solved geometry for a rendered Sankey chart.
 pub(super) struct SankeyGeometry {
+    pub(super) col_gap: f64,
     pub(super) col_left: Vec<f64>,
     pub(super) col_right: Vec<f64>,
     pub(super) nodes: Vec<PlacedNode>,
@@ -320,6 +321,7 @@ pub(super) fn solve_sankey_geometry(env: &SankeyGeometryEnv<'_>) -> SankeyGeomet
     });
 
     SankeyGeometry {
+        col_gap,
         col_left,
         col_right,
         nodes: placed_nodes,
@@ -327,10 +329,11 @@ pub(super) fn solve_sankey_geometry(env: &SankeyGeometryEnv<'_>) -> SankeyGeomet
     }
 }
 
-/// Builds a crisp-cornered (`radius: 0pt`, `stroke: None`) node bar `Rect` primitive and its `Aabb`.
+/// Builds a crisp-cornered (`radius: 0pt`, `stroke: None`) node bar `Rect` primitive, its `Aabb`,
+/// and its quantized `Pt` height.
 pub(super) fn build_node_rect_primitive(
     node: PlacedNode,
-) -> Result<(ChartPrimitive, Aabb), ChartError> {
+) -> Result<(ChartPrimitive, Aabb, Pt), ChartError> {
     let rect = Rect::new(
         pt_from_f64("sankey.node.x", node.x)?,
         pt_from_f64("sankey.node.y", node.y)?,
@@ -338,13 +341,14 @@ pub(super) fn build_node_rect_primitive(
         pt_non_neg_from_f64("sankey.node.height", node.h.max(0.0))?,
     )?;
     let aabb = Aabb::from_rect(rect);
+    let height = rect.height();
     let prim = ChartPrimitive::Rect {
         rect,
         radius: Pt::ZERO,
         fill: Some(node.color),
         stroke: None,
     };
-    Ok((prim, aabb))
+    Ok((prim, aabb, height))
 }
 
 fn pack_stage_centered(
@@ -699,5 +703,9 @@ mod tests {
             ..flat
         };
         assert!(!invisible.overlaps_aabb(Aabb::from_ltrb(120.0, 45.0, 140.0, 55.0)));
+
+        // Zero-height (f32-underflowed) AABB inside the ribbon band never counts as an overlap.
+        assert!(!flat.overlaps_aabb(Aabb::from_ltrb(120.0, 50.0, 140.0, 50.0)));
+        assert!(!flat.overlaps_aabb(Aabb::from_ltrb(120.0, 52.0, 140.0, 48.0)));
     }
 }

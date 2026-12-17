@@ -199,41 +199,46 @@ pub(crate) enum LabelBackdrop {
 }
 
 /// Recorded primary chart label pairing its bounding `Rect` with explicit `unclipped_primitives`
-/// `text_prim_idx` and pre-emitted backdrop state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `text_prim_idx`, pre-emitted backdrop state, and owned rendered label text.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrimaryLabelEntry {
     pub(crate) rect: Rect,
     pub(crate) text_prim_idx: Option<usize>,
     pub(crate) backdrop: LabelBackdrop,
+    pub(crate) text: String,
 }
 
 impl PrimaryLabelEntry {
-    pub(crate) const fn new(rect: Rect, text_prim_idx: usize) -> Self {
+    pub(crate) fn new(rect: Rect, text_prim_idx: usize, text: String) -> Self {
         Self {
             rect,
             text_prim_idx: Some(text_prim_idx),
             backdrop: LabelBackdrop::None,
+            text,
         }
     }
 
-    pub(crate) const fn with_backdrop(
+    pub(crate) fn with_backdrop(
         rect: Rect,
         text_prim_idx: usize,
         backdrop: LabelBackdrop,
+        text: String,
     ) -> Self {
         Self {
             rect,
             text_prim_idx: Some(text_prim_idx),
             backdrop,
+            text,
         }
     }
 
     #[cfg(test)]
-    pub(crate) const fn obstacle_only(rect: Rect) -> Self {
+    pub(crate) fn obstacle_only(rect: Rect) -> Self {
         Self {
             rect,
             text_prim_idx: None,
             backdrop: LabelBackdrop::None,
+            text: String::new(),
         }
     }
 }
@@ -292,6 +297,10 @@ impl<'a> PrimaryLabelTable<'a> {
 
     pub(super) fn rect(&self, label_idx: usize) -> Option<Rect> {
         self.entries.get(label_idx).map(|entry| entry.rect)
+    }
+
+    pub(super) fn text(&self, label_idx: usize) -> Option<&str> {
+        self.entries.get(label_idx).map(|entry| entry.text.as_str())
     }
 
     pub(super) fn text_prim_idx(&self, label_idx: usize) -> Option<usize> {

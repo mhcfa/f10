@@ -90,12 +90,12 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 ## 4. Diagnostics, audit facade & CLI
 
-- **Pass 3 diagnostics (`DiagnosticCode`, closed 7-variant enum):** `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`. Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
+- **Pass 3 diagnostics (`DiagnosticCode`, closed 7-variant enum):** `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION` (aggregating deterministic capped culprit details across all chart families). Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
 - **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 35 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (35) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (39) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`). `F10Error::EmitBlocked` carries `EmitTarget::{Pdf, Pptx}`.
 - **`CompiledDocument` facade (6 methods):**
   - `diagnostics()` — sorted Pass 3 diagnostics.
   - `summary()` — `DocumentSummary` with 1-based `PageSummary` entries, `canEmitPdf`, and `diagnosticsByCode`.
-  - `to_markdown("layout", options)` / `toMarkdown(...)` — token-efficient exact-geometry tree supporting `PageSelector` (`Number` / `Id`) and `WrapperDisplay` (`collapsed` default vs. `expanded`).
+  - `to_markdown("layout", options)` / `toMarkdown(...)` — token-efficient exact-geometry tree with solved chart layout telemetry (`plotBox` margins, legends, `endLabels`, `stackedArea`, `polar`, `sankey`, `treemap`), supporting `PageSelector` (`Number` / `Id`) and `WrapperDisplay` (`collapsed` default vs. `expanded`).
   - `emit_pdf()` — strict PDF 1.7 bytes; rejects documents with `Error`-severity diagnostics (`EMIT_BLOCKED`).
   - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, and chart plot boxes.
   - `emit_pptx(options)` — strict editable OOXML `.pptx` bytes with case-insensitive `PptxOptions.fontMap`; validates options (`INVALID_PPTX_OPTIONS`), rejects `Error`-severity diagnostics (`EMIT_BLOCKED`), and requires uniform page sizes within `72..=4032pt` (`PPTX_EMIT_FAILED`).

@@ -299,6 +299,11 @@ fn push_endpoint_text(
 ) {
     hard_obstacles.push(cand.aabb);
     let text_prim_idx = ctx.unclipped_primitives.len();
+    label_boxes.push(PrimaryLabelEntry::new(
+        cand.rect,
+        text_prim_idx,
+        content.clone(),
+    ));
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content,
@@ -311,7 +316,6 @@ fn push_endpoint_text(
             tnum: true,
             color: cand.color,
         }));
-    label_boxes.push(PrimaryLabelEntry::new(cand.rect, text_prim_idx));
 }
 
 struct PreparedFootballFieldRanges {

@@ -4,9 +4,10 @@ use std::num::NonZeroUsize;
 
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
 use crate::charts::scene::{
-    ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb, marker_optical_half_extent,
-    marker_primitive, marker_primitive_opt_fill, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    ChartError, ChartExternalLegendLoc, ChartLegendStats, ChartMarkerShape, ChartPrimitive,
+    ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics,
+    chart_text_aabb, marker_optical_half_extent, marker_primitive, marker_primitive_opt_fill,
+    point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
@@ -201,10 +202,18 @@ pub(crate) fn measured_line_height(measured: &MeasuredText, font_size: Pt) -> f6
     ascent_descent.max(cap).max(f64::from(font_size.get()))
 }
 
+/// Placed external legend item bounding `Rect` paired with its owned label text for collision diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExternalLegendBox {
+    pub(crate) rect: Rect,
+    pub(crate) label: String,
+}
+
 /// Solved multi-column legend grid geometry.
 #[derive(Debug, Clone)]
 pub(crate) struct LegendGridLayout {
     pub(crate) cols: usize,
+    pub(crate) rows: NonZeroUsize,
     pub(crate) col_widths: Vec<f64>,
     pub(crate) row_height: f64,
     pub(crate) total_width: f64,
@@ -314,7 +323,8 @@ pub(crate) fn build_legend_grid(
     spacing: FrameSpacing,
 ) -> LegendGridLayout {
     let cols = cols.max(1).min(entry_widths.len().max(1));
-    let rows = entry_widths.len().div_ceil(cols);
+    let row_count = entry_widths.len().div_ceil(cols);
+    let rows = NonZeroUsize::new(row_count).unwrap_or(NonZeroUsize::MIN);
     let mut col_widths = vec![0.0_f64; cols];
     for (idx, &w) in entry_widths.iter().enumerate() {
         let col = idx % cols;
@@ -324,11 +334,12 @@ pub(crate) fn build_legend_grid(
     }
     let cols_sum: f64 = col_widths.iter().sum();
     let total_width = cols_sum + ((cols.saturating_sub(1)) as f64) * spacing.legend_col_gap;
-    let total_height =
-        (rows as f64) * row_height + ((rows.saturating_sub(1)) as f64) * spacing.legend_row_gap;
+    let total_height = (row_count as f64) * row_height
+        + ((row_count.saturating_sub(1)) as f64) * spacing.legend_row_gap;
 
     LegendGridLayout {
         cols,
+        rows,
         col_widths,
         row_height,
         total_width,
@@ -336,30 +347,30 @@ pub(crate) fn build_legend_grid(
     }
 }
 
-/// Visible external edge placement (`Top`, `Bottom`, or `Right`) shared by non-Cartesian charts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExternalEdgeLegendLoc {
-    Top,
-    Bottom,
-    Right,
-}
-
 /// Inputs for measuring a visible external edge legend.
 pub(crate) struct ExternalEdgeLegendSpec {
-    pub(crate) loc: ExternalEdgeLegendLoc,
+    pub(crate) loc: ChartExternalLegendLoc,
     pub(crate) entries: Vec<LegendEntry>,
     pub(crate) explicit_ncol: Option<NonZeroUsize>,
 }
 
 /// Measured external edge legend with solved grid geometry and shared margin/origin/emit helpers.
 pub(crate) struct ExternalEdgeLegend {
-    pub(crate) loc: ExternalEdgeLegendLoc,
+    pub(crate) loc: ChartExternalLegendLoc,
     pub(crate) entries: Vec<LegendEntry>,
     pub(crate) grid: LegendGridLayout,
     pub(crate) label_metrics: Vec<TextBoxMetrics>,
 }
 
 impl ExternalEdgeLegend {
+    /// Returns validated `ChartLegendStats::External` for this laid-out external edge legend.
+    pub(crate) const fn stats(&self) -> ChartLegendStats {
+        ChartLegendStats::External {
+            loc: self.loc,
+            rows: self.grid.rows,
+        }
+    }
+
     /// Measures `spec.entries` with `AutoWrap` on `Top`/`Bottom` and `FixedColumns { default_cols: 1 }`
     /// on `Right`, appending any `MissingGlyph`s before `CHART_TOO_SMALL` checks.
     pub(crate) fn measure(
@@ -372,12 +383,12 @@ impl ExternalEdgeLegend {
     ) -> Self {
         let vw = f64::from(viewport.width().get());
         let mode = match spec.loc {
-            ExternalEdgeLegendLoc::Top | ExternalEdgeLegendLoc::Bottom => {
+            ChartExternalLegendLoc::Top | ChartExternalLegendLoc::Bottom => {
                 LegendGridMode::AutoWrap {
                     avail_width: (vw - 2.0 * spacing.pad_outer).max(0.0),
                 }
             }
-            ExternalEdgeLegendLoc::Right => LegendGridMode::FixedColumns { default_cols: 1 },
+            ChartExternalLegendLoc::Right => LegendGridMode::FixedColumns { default_cols: 1 },
         };
         let (grid, label_metrics) = measure_legend_grid_with_mode(
             &spec.entries,
@@ -400,19 +411,19 @@ impl ExternalEdgeLegend {
     pub(crate) fn frame_margins(legend: Option<&Self>, spacing: FrameSpacing) -> FrameMargins {
         match legend {
             Some(legend) => match legend.loc {
-                ExternalEdgeLegendLoc::Top => FrameMargins {
+                ChartExternalLegendLoc::Top => FrameMargins {
                     left: spacing.pad_outer,
                     right: spacing.pad_outer,
                     top: spacing.pad_outer + legend.grid.total_height + spacing.legend_gap,
                     bottom: spacing.pad_outer,
                 },
-                ExternalEdgeLegendLoc::Bottom => FrameMargins {
+                ChartExternalLegendLoc::Bottom => FrameMargins {
                     left: spacing.pad_outer,
                     right: spacing.pad_outer,
                     top: spacing.pad_outer,
                     bottom: spacing.pad_outer + spacing.legend_gap + legend.grid.total_height,
                 },
-                ExternalEdgeLegendLoc::Right => FrameMargins {
+                ChartExternalLegendLoc::Right => FrameMargins {
                     left: spacing.pad_outer,
                     right: spacing.pad_outer + legend.grid.total_width + spacing.legend_gap,
                     top: spacing.pad_outer,
@@ -435,7 +446,7 @@ impl ExternalEdgeLegend {
         spacing: FrameSpacing,
     ) -> Option<String> {
         match self.loc {
-            ExternalEdgeLegendLoc::Right => {
+            ChartExternalLegendLoc::Right => {
                 let vh = f64::from(viewport.height().get());
                 let avail_h = (vh - 2.0 * spacing.pad_outer).max(0.0);
                 if self.grid.total_height > avail_h {
@@ -448,7 +459,7 @@ impl ExternalEdgeLegend {
                     None
                 }
             }
-            ExternalEdgeLegendLoc::Top | ExternalEdgeLegendLoc::Bottom => None,
+            ChartExternalLegendLoc::Top | ChartExternalLegendLoc::Bottom => None,
         }
     }
 
@@ -457,15 +468,15 @@ impl ExternalEdgeLegend {
         let vw = f64::from(viewport.width().get());
         let vh = f64::from(viewport.height().get());
         match self.loc {
-            ExternalEdgeLegendLoc::Top => (
+            ChartExternalLegendLoc::Top => (
                 (0.5 * (vw - self.grid.total_width)).max(spacing.pad_outer),
                 spacing.pad_outer,
             ),
-            ExternalEdgeLegendLoc::Bottom => (
+            ChartExternalLegendLoc::Bottom => (
                 (0.5 * (vw - self.grid.total_width)).max(spacing.pad_outer),
                 (vh - spacing.pad_outer - self.grid.total_height).max(0.0),
             ),
-            ExternalEdgeLegendLoc::Right => (
+            ChartExternalLegendLoc::Right => (
                 (vw - spacing.pad_outer - self.grid.total_width).max(0.0),
                 (0.5 * (vh - self.grid.total_height)).max(spacing.pad_outer),
             ),
@@ -476,7 +487,7 @@ impl ExternalEdgeLegend {
     pub(crate) fn emit(
         &self,
         primitives: &mut Vec<ChartPrimitive>,
-        collect_boxes: Option<&mut Vec<Rect>>,
+        collect_boxes: Option<&mut Vec<ExternalLegendBox>>,
         viewport: ChartViewport,
         legend_size: Pt,
         spacing: FrameSpacing,
@@ -513,10 +524,10 @@ pub(crate) struct LegendGridEmitEnv<'a> {
 }
 
 /// Emits legend swatches and labels at `(env.origin_x, env.origin_y)`, optionally recording
-/// per-entry bounding boxes into `collect_boxes`.
+/// per-entry bounding boxes with owned labels into `collect_boxes`.
 pub(crate) fn emit_legend_grid_at(
     primitives: &mut Vec<ChartPrimitive>,
-    mut collect_boxes: Option<&mut Vec<Rect>>,
+    mut collect_boxes: Option<&mut Vec<ExternalLegendBox>>,
     env: &LegendGridEmitEnv<'_>,
 ) -> Result<(), ChartError> {
     let mut col_offsets = Vec::with_capacity(env.grid.cols);
@@ -561,12 +572,16 @@ pub(crate) fn emit_legend_grid_at(
                 r = r.max(tr);
                 b = b.max(tb);
             }
-            boxes.push(Rect::new(
+            let rect = Rect::new(
                 pt_from_f64("external_legend.x", l)?,
                 pt_from_f64("external_legend.y", t)?,
                 pt_non_neg_from_f64("external_legend.width", (r - l).max(0.0))?,
                 pt_non_neg_from_f64("external_legend.height", (b - t).max(0.0))?,
-            )?);
+            )?;
+            boxes.push(ExternalLegendBox {
+                rect,
+                label: entry.label.clone(),
+            });
         }
 
         primitives.push(ChartPrimitive::Text(ChartText {

@@ -16,7 +16,7 @@ use crate::charts::scene::{
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
-use crate::geometry::{Rect, format_pt_f64};
+use crate::geometry::{Pt, Rect, format_pt_f64};
 use crate::spec::{Rgba, SankeyLinkColorMode, SankeyNodeLabelMode};
 use crate::text::{FontMeasurer, MissingGlyph, format_missing_glyphs_message};
 
@@ -24,8 +24,8 @@ use self::geometry::{
     SankeyDensity, SankeyGeometryEnv, build_node_rect_primitive, solve_sankey_geometry,
 };
 use self::labels::{
-    SankeyLabelEmitEnv, detect_sankey_label_collisions, emit_sankey_headers_and_labels,
-    format_and_measure_node_labels, measure_stage_headers,
+    SankeyLabelEmitEnv, SankeyNodeBarBox, detect_sankey_label_collisions,
+    emit_sankey_headers_and_labels, format_and_measure_node_labels, measure_stage_headers,
 };
 pub(crate) use self::topology::{
     SankeyTopoLink, SankeyTopoNode, SankeyTopologyError, validate_sankey_topology,
@@ -381,10 +381,44 @@ pub fn render_sankey(
     }
 
     let mut node_bar_boxes = Vec::with_capacity(geom.nodes.len());
-    for &node in &geom.nodes {
-        let (rect_prim, bar_aabb) = build_node_rect_primitive(node)?;
+    let mut min_node_height: Option<Pt> = None;
+    for (idx, &node) in geom.nodes.iter().enumerate() {
+        let (rect_prim, bar_aabb, bar_height) = build_node_rect_primitive(node)?;
         primitives.push(rect_prim);
-        node_bar_boxes.push(bar_aabb);
+        let stage_idx = topo.nodes.get(idx).map_or(0, |n| n.stage_idx);
+        node_bar_boxes.push(SankeyNodeBarBox {
+            stage_idx,
+            aabb: bar_aabb,
+        });
+        min_node_height = Some(match min_node_height {
+            Some(cur) => cur.min(bar_height),
+            None => bar_height,
+        });
+    }
+    let min_node_height = min_node_height.unwrap_or(Pt::ZERO);
+
+    let mut skip_occlusions = 0_usize;
+    for ribbon in &geom.visible_ribbons {
+        let Some(link) = topo.links.get(ribbon.link_idx) else {
+            continue;
+        };
+        let (Some(src), Some(dst)) = (
+            topo.nodes.get(link.source_node),
+            topo.nodes.get(link.target_node),
+        ) else {
+            continue;
+        };
+        if dst.stage_idx <= src.stage_idx + 1 {
+            continue;
+        }
+        for bar in &node_bar_boxes {
+            if bar.stage_idx > src.stage_idx
+                && bar.stage_idx < dst.stage_idx
+                && ribbon.overlaps_aabb(bar.aabb)
+            {
+                skip_occlusions += 1;
+            }
+        }
     }
 
     primitives.extend(emitted_labels.header_primitives);
@@ -409,7 +443,16 @@ pub fn render_sankey(
         });
     }
 
-    let sankey_stats = Some(ChartSankeyStats::new(stage_count, node_count, link_count)?);
+    let col_gap = pt_non_neg_from_f64("sankey.col_gap", geom.col_gap)?;
+    let sankey_stats = Some(ChartSankeyStats::new(
+        stage_count,
+        node_count,
+        link_count,
+        col_gap,
+        min_node_height,
+        emitted_labels.displaced_labels,
+        skip_occlusions,
+    )?);
 
     Ok(ChartOutput {
         scene: ChartScene {
@@ -420,7 +463,10 @@ pub fn render_sankey(
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            legend: None,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: sankey_stats,
             treemap: None,
@@ -458,7 +504,10 @@ fn too_small_output(
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            legend: None,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: None,
             treemap: None,

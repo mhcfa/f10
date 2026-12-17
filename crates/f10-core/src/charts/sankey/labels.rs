@@ -5,9 +5,9 @@ use crate::charts::marks::{Aabb, emit_label_backdrop, expand_label_backdrop, sca
 use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
-    ChartDiagnostic, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb, point_from_f64,
-    pt_non_neg_from_f64,
+    ChartDiagnostic, ChartError, ChartPrimitive, ChartSankeyDisplacedStats, ChartStroke, ChartText,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, CollisionDetailList, TextBoxMetrics,
+    chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -255,14 +255,30 @@ pub(super) fn format_and_measure_node_labels(
     Ok(labels)
 }
 
-/// Emitted header, connector, backdrop, and label primitives plus effective AABBs for collision checks.
+/// Named Sankey node-label or stage-header AABB paired with its 0-based stage index.
+pub(super) struct SankeyLabeledBox {
+    pub(super) text: String,
+    pub(super) stage_idx: usize,
+    pub(super) aabb: Aabb,
+}
+
+/// Quantized Sankey node bar AABB paired with its 0-based stage index.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SankeyNodeBarBox {
+    pub(super) stage_idx: usize,
+    pub(super) aabb: Aabb,
+}
+
+/// Emitted header, connector, backdrop, and label primitives plus effective AABBs and displacement
+/// telemetry for collision checks and layout audit.
 pub(super) struct EmittedSankeyLabels {
     pub(super) header_primitives: Vec<ChartPrimitive>,
     pub(super) connector_primitives: Vec<ChartPrimitive>,
     pub(super) backdrop_primitives: Vec<ChartPrimitive>,
     pub(super) text_primitives: Vec<ChartPrimitive>,
-    pub(super) header_boxes: Vec<Aabb>,
-    pub(super) node_label_boxes: Vec<Aabb>,
+    pub(super) header_boxes: Vec<SankeyLabeledBox>,
+    pub(super) node_label_boxes: Vec<SankeyLabeledBox>,
+    pub(super) displaced_labels: Option<ChartSankeyDisplacedStats>,
 }
 
 /// Inputs for emitting Sankey headers, PAV-separated node labels, connectors, and backdrops.
@@ -317,7 +333,11 @@ pub(super) fn emit_sankey_headers_and_labels(
 
             let pos = point_from_f64("sankey.stage_header", hx, header_y)?;
             let rect = chart_text_aabb(pos, anchor, ChartTextBaseline::CapCenter, hdr.metrics)?;
-            header_boxes.push(Aabb::from_rect(rect));
+            header_boxes.push(SankeyLabeledBox {
+                text: hdr.text.clone(),
+                stage_idx: c,
+                aabb: Aabb::from_rect(rect),
+            });
             header_primitives.push(ChartPrimitive::Text(ChartText {
                 content: hdr.text.clone(),
                 position: pos,
@@ -345,6 +365,7 @@ pub(super) fn emit_sankey_headers_and_labels(
             text_primitives,
             header_boxes,
             node_label_boxes,
+            displaced_labels: None,
         });
     }
 
@@ -360,6 +381,10 @@ pub(super) fn emit_sankey_headers_and_labels(
         style: StrokeStyle::Solid,
     };
     let backdrop_fill = scale_rgba_alpha(env.theme.marker_halo_color, BACKDROP_ALPHA_SCALE);
+
+    let mut displaced_count = 0_usize;
+    let mut max_shift_f64 = 0.0_f64;
+    let mut min_interior_gap_f64: Option<f64> = None;
 
     for (c, stage_node_ids) in env.topo.stage_nodes.iter().enumerate() {
         let mut pav_inputs = Vec::with_capacity(stage_node_ids.len());
@@ -390,6 +415,16 @@ pub(super) fn emit_sankey_headers_and_labels(
 
         let is_first = c == 0;
         let is_interior = c > 0 && c + 1 < stage_count;
+        let next_col_left_q = if is_interior {
+            match env.geom.col_left.get(c + 1) {
+                Some(&raw_next_left) => Some(f64::from(
+                    pt_from_f64("sankey.node.x", raw_next_left)?.get(),
+                )),
+                None => None,
+            }
+        } else {
+            None
+        };
         let col_l = env.geom.col_left.get(c).copied().unwrap_or(0.0);
         let col_r = env.geom.col_right.get(c).copied().unwrap_or(col_l);
         let (label_x, anchor) = if is_first {
@@ -404,6 +439,8 @@ pub(super) fn emit_sankey_headers_and_labels(
 
             // Displaced connector when PAV shifts the label center outside `[node.y, node.y + node.h]`.
             if label_cy < placed.y || label_cy > placed.y + placed.h {
+                displaced_count += 1;
+                max_shift_f64 = max_shift_f64.max((label_cy - placed.center_y).abs());
                 let (node_edge_x, label_edge_x) = if is_first {
                     (placed.x, label_x + env.density.connector_inset)
                 } else {
@@ -427,9 +464,41 @@ pub(super) fn emit_sankey_headers_and_labels(
                 raw_aabb
             };
 
-            node_label_boxes.push(effective_aabb);
+            if let Some(next_left) = next_col_left_q {
+                let gap = next_left - effective_aabb.right;
+                min_interior_gap_f64 = Some(match min_interior_gap_f64 {
+                    Some(cur) => cur.min(gap),
+                    None => gap,
+                });
+            }
+
+            node_label_boxes.push(SankeyLabeledBox {
+                text: lbl.line1.text.clone(),
+                stage_idx: c,
+                aabb: effective_aabb,
+            });
         }
     }
+
+    let max_shift_pt = if displaced_count == 0 {
+        Pt::ZERO
+    } else {
+        let raw = pt_non_neg_from_f64("sankey.max_shift", max_shift_f64)?;
+        if raw.is_positive() {
+            raw
+        } else {
+            Pt::positive("sankey.max_shift", f32::MIN_POSITIVE)?
+        }
+    };
+    let min_interior_gap = match min_interior_gap_f64 {
+        Some(gap) => Some(pt_from_f64("sankey.min_interior_gap", gap)?),
+        None => None,
+    };
+    let displaced_labels = Some(ChartSankeyDisplacedStats::new(
+        displaced_count,
+        max_shift_pt,
+        min_interior_gap,
+    )?);
 
     Ok(EmittedSankeyLabels {
         header_primitives,
@@ -438,6 +507,7 @@ pub(super) fn emit_sankey_headers_and_labels(
         text_primitives,
         header_boxes,
         node_label_boxes,
+        displaced_labels,
     })
 }
 
@@ -531,117 +601,186 @@ fn emit_node_label_lines(
 }
 
 /// Detects all Sankey label, header, node-bar, and viewport-exit collisions, emitting one
-/// deterministic `CHART_LABEL_COLLISION` (`Severity::Error`) diagnostic when any occur.
+/// deterministic `CHART_LABEL_COLLISION` (`Severity::Error`) diagnostic with capped culprit
+/// details when any occur.
 pub(super) fn detect_sankey_label_collisions(
     viewport: ChartViewport,
-    node_bar_boxes: &[Aabb],
-    node_label_boxes: &[Aabb],
-    header_boxes: &[Aabb],
+    node_bar_boxes: &[SankeyNodeBarBox],
+    node_label_boxes: &[SankeyLabeledBox],
+    header_boxes: &[SankeyLabeledBox],
 ) -> Option<ChartDiagnostic> {
     let viewport_aabb = Aabb::from_viewport(viewport);
 
-    let mut label_pairs = 0_usize;
-    for (idx, &a) in node_label_boxes.iter().enumerate() {
+    let mut label_pairs = CollisionDetailList::default();
+    for (idx, a) in node_label_boxes.iter().enumerate() {
         if let Some(rest) = node_label_boxes.get(idx + 1..) {
-            for &b in rest {
-                if a.overlaps(b) {
-                    label_pairs += 1;
+            for b in rest {
+                if a.aabb.overlaps(b.aabb) {
+                    label_pairs.record(|| {
+                        let qa = quote_collision_text(&a.text);
+                        let qb = quote_collision_text(&b.text);
+                        if a.stage_idx == b.stage_idx {
+                            format!("{qa} vs {qb} (stage {})", a.stage_idx)
+                        } else {
+                            format!(
+                                "{qa} (stage {}) vs {qb} (stage {})",
+                                a.stage_idx, b.stage_idx
+                            )
+                        }
+                    });
                 }
             }
         }
     }
 
-    let label_bar_overlaps = node_label_boxes
-        .iter()
-        .filter(|&&lb| node_bar_boxes.iter().any(|&bar| lb.overlaps(bar)))
-        .count();
+    let mut label_bar_overlaps = CollisionDetailList::default();
+    for lb in node_label_boxes {
+        if let Some(bar) = node_bar_boxes.iter().find(|bar| lb.aabb.overlaps(bar.aabb)) {
+            label_bar_overlaps.record(|| {
+                format!(
+                    "{} (stage {}) -> stage {}",
+                    quote_collision_text(&lb.text),
+                    lb.stage_idx,
+                    bar.stage_idx
+                )
+            });
+        }
+    }
 
-    let label_header_overlaps = node_label_boxes
-        .iter()
-        .filter(|&&lb| header_boxes.iter().any(|&hdr| lb.overlaps(hdr)))
-        .count();
+    let mut label_header_overlaps = CollisionDetailList::default();
+    for lb in node_label_boxes {
+        if header_boxes.iter().any(|hdr| lb.aabb.overlaps(hdr.aabb)) {
+            label_header_overlaps.record(|| {
+                format!(
+                    "{} (stage {})",
+                    quote_collision_text(&lb.text),
+                    lb.stage_idx
+                )
+            });
+        }
+    }
 
-    let mut header_pairs = 0_usize;
-    for (idx, &a) in header_boxes.iter().enumerate() {
+    let mut header_pairs = CollisionDetailList::default();
+    for (idx, a) in header_boxes.iter().enumerate() {
         if let Some(rest) = header_boxes.get(idx + 1..) {
-            for &b in rest {
-                if a.overlaps(b) {
-                    header_pairs += 1;
+            for b in rest {
+                if a.aabb.overlaps(b.aabb) {
+                    header_pairs.record(|| {
+                        format!(
+                            "{} (stage {}) vs {} (stage {})",
+                            quote_collision_text(&a.text),
+                            a.stage_idx,
+                            quote_collision_text(&b.text),
+                            b.stage_idx,
+                        )
+                    });
                 }
             }
         }
     }
 
-    let header_bar_overlaps = header_boxes
-        .iter()
-        .filter(|&&hdr| node_bar_boxes.iter().any(|&bar| hdr.overlaps(bar)))
-        .count();
+    let mut header_bar_overlaps = CollisionDetailList::default();
+    for hdr in header_boxes {
+        if node_bar_boxes.iter().any(|bar| hdr.aabb.overlaps(bar.aabb)) {
+            header_bar_overlaps.record(|| {
+                format!(
+                    "{} (stage {})",
+                    quote_collision_text(&hdr.text),
+                    hdr.stage_idx
+                )
+            });
+        }
+    }
 
-    let labels_out_of_bounds = node_label_boxes
-        .iter()
-        .filter(|&&lb| lb.exceeds(viewport_aabb))
-        .count();
+    let mut labels_out_of_bounds = CollisionDetailList::default();
+    for lb in node_label_boxes {
+        if lb.aabb.exceeds(viewport_aabb) {
+            labels_out_of_bounds.record(|| {
+                format!(
+                    "{} (stage {})",
+                    quote_collision_text(&lb.text),
+                    lb.stage_idx
+                )
+            });
+        }
+    }
 
-    let headers_out_of_bounds = header_boxes
-        .iter()
-        .filter(|&&hdr| hdr.exceeds(viewport_aabb))
-        .count();
+    let mut headers_out_of_bounds = CollisionDetailList::default();
+    for hdr in header_boxes {
+        if hdr.aabb.exceeds(viewport_aabb) {
+            headers_out_of_bounds.record(|| {
+                format!(
+                    "{} (stage {})",
+                    quote_collision_text(&hdr.text),
+                    hdr.stage_idx
+                )
+            });
+        }
+    }
 
     let mut reasons = Vec::new();
-    if label_pairs > 0 {
-        let unit = if label_pairs == 1 { "pair" } else { "pairs" };
-        reasons.push(format!("{label_pairs} overlapping node label {unit}"));
-    }
-    if label_bar_overlaps > 0 {
-        let unit = if label_bar_overlaps == 1 {
-            "node label"
-        } else {
-            "node labels"
-        };
-        reasons.push(format!("{label_bar_overlaps} {unit} overlapping node bars"));
-    }
-    if label_header_overlaps > 0 {
-        let unit = if label_header_overlaps == 1 {
-            "node label"
-        } else {
-            "node labels"
-        };
+    if label_pairs.count() > 0 {
+        let n = label_pairs.count();
+        let unit = if n == 1 { "pair" } else { "pairs" };
         reasons.push(format!(
-            "{label_header_overlaps} {unit} overlapping stage headers"
+            "{n} overlapping node label {unit}{}",
+            label_pairs.suffix()
         ));
     }
-    if header_pairs > 0 {
-        let unit = if header_pairs == 1 { "pair" } else { "pairs" };
-        reasons.push(format!("{header_pairs} overlapping stage header {unit}"));
+    if label_bar_overlaps.count() > 0 {
+        let n = label_bar_overlaps.count();
+        let unit = if n == 1 { "node label" } else { "node labels" };
+        reasons.push(format!(
+            "{n} {unit} overlapping node bars{}",
+            label_bar_overlaps.suffix()
+        ));
     }
-    if header_bar_overlaps > 0 {
-        let unit = if header_bar_overlaps == 1 {
+    if label_header_overlaps.count() > 0 {
+        let n = label_header_overlaps.count();
+        let unit = if n == 1 { "node label" } else { "node labels" };
+        reasons.push(format!(
+            "{n} {unit} overlapping stage headers{}",
+            label_header_overlaps.suffix()
+        ));
+    }
+    if header_pairs.count() > 0 {
+        let n = header_pairs.count();
+        let unit = if n == 1 { "pair" } else { "pairs" };
+        reasons.push(format!(
+            "{n} overlapping stage header {unit}{}",
+            header_pairs.suffix()
+        ));
+    }
+    if header_bar_overlaps.count() > 0 {
+        let n = header_bar_overlaps.count();
+        let unit = if n == 1 {
             "stage header"
         } else {
             "stage headers"
         };
         reasons.push(format!(
-            "{header_bar_overlaps} {unit} overlapping node bars"
+            "{n} {unit} overlapping node bars{}",
+            header_bar_overlaps.suffix()
         ));
     }
-    if labels_out_of_bounds > 0 {
-        let unit = if labels_out_of_bounds == 1 {
-            "node label"
-        } else {
-            "node labels"
-        };
+    if labels_out_of_bounds.count() > 0 {
+        let n = labels_out_of_bounds.count();
+        let unit = if n == 1 { "node label" } else { "node labels" };
         reasons.push(format!(
-            "{labels_out_of_bounds} {unit} outside chart bounds"
+            "{n} {unit} outside chart bounds{}",
+            labels_out_of_bounds.suffix()
         ));
     }
-    if headers_out_of_bounds > 0 {
-        let unit = if headers_out_of_bounds == 1 {
+    if headers_out_of_bounds.count() > 0 {
+        let n = headers_out_of_bounds.count();
+        let unit = if n == 1 {
             "stage header"
         } else {
             "stage headers"
         };
         reasons.push(format!(
-            "{headers_out_of_bounds} {unit} outside chart bounds"
+            "{n} {unit} outside chart bounds{}",
+            headers_out_of_bounds.suffix()
         ));
     }
 
@@ -654,4 +793,150 @@ pub(super) fn detect_sankey_label_collisions(
         severity: Severity::Error,
         message: format!("sankey chart labels collide ({})", reasons.join(", ")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SankeyLabeledBox, SankeyNodeBarBox, detect_sankey_label_collisions};
+    use crate::charts::marks::Aabb;
+    use crate::charts::scene::ChartViewport;
+    use crate::charts::tests::pt;
+    use crate::diagnostic::{DiagnosticCode, Severity};
+
+    #[test]
+    fn detect_sankey_label_collisions_formats_all_seven_clauses_and_caps_at_three() {
+        let vp = ChartViewport::new(pt(300.0), pt(200.0)).unwrap();
+
+        // 1. All 7 clauses simultaneously, including same-stage vs cross-stage label pairs and
+        // stage-major first-hit bar stage selection when a label overlaps bars from stages 1 & 2.
+        let bars = [
+            SankeyNodeBarBox {
+                stage_idx: 1,
+                aabb: Aabb::from_ltrb(80.0, 90.0, 90.0, 120.0),
+            },
+            SankeyNodeBarBox {
+                stage_idx: 2,
+                aabb: Aabb::from_ltrb(85.0, 90.0, 95.0, 120.0),
+            },
+            SankeyNodeBarBox {
+                stage_idx: 2,
+                aabb: Aabb::from_ltrb(200.0, 20.0, 212.0, 50.0),
+            },
+        ];
+        let labels = [
+            // Same-stage pair: Alpha (stage 1) vs Beta (stage 1)
+            SankeyLabeledBox {
+                text: "Alpha".to_owned(),
+                stage_idx: 1,
+                aabb: Aabb::from_ltrb(10.0, 50.0, 40.0, 62.0),
+            },
+            SankeyLabeledBox {
+                text: "Beta".to_owned(),
+                stage_idx: 1,
+                aabb: Aabb::from_ltrb(30.0, 54.0, 60.0, 66.0),
+            },
+            // Cross-stage pair: Beta (stage 1) vs Gamma (stage 2)
+            SankeyLabeledBox {
+                text: "Gamma".to_owned(),
+                stage_idx: 2,
+                aabb: Aabb::from_ltrb(50.0, 58.0, 75.0, 70.0),
+            },
+            // Overlaps BOTH stage 1 bar and stage 2 bar -> must report stage 1 (first hit).
+            SankeyLabeledBox {
+                text: "HitTwoBars".to_owned(),
+                stage_idx: 0,
+                aabb: Aabb::from_ltrb(78.0, 96.0, 98.0, 108.0),
+            },
+            // Overlaps header "Hdr Zero"
+            SankeyLabeledBox {
+                text: "LblHitHdr".to_owned(),
+                stage_idx: 2,
+                aabb: Aabb::from_ltrb(120.0, 12.0, 150.0, 22.0),
+            },
+            // Outside right viewport edge
+            SankeyLabeledBox {
+                text: "ClippedLbl".to_owned(),
+                stage_idx: 0,
+                aabb: Aabb::from_ltrb(285.0, 150.0, 315.0, 162.0),
+            },
+        ];
+        let headers = [
+            SankeyLabeledBox {
+                text: "Hdr Zero".to_owned(),
+                stage_idx: 0,
+                aabb: Aabb::from_ltrb(115.0, 8.0, 155.0, 18.0),
+            },
+            SankeyLabeledBox {
+                text: "Hdr One".to_owned(),
+                stage_idx: 1,
+                aabb: Aabb::from_ltrb(150.0, 8.0, 185.0, 18.0),
+            },
+            // Overlaps stage-2 bar at [200..212, 20..50]
+            SankeyLabeledBox {
+                text: "HdrHitBar".to_owned(),
+                stage_idx: 2,
+                aabb: Aabb::from_ltrb(195.0, 15.0, 225.0, 25.0),
+            },
+            // Outside right viewport edge
+            SankeyLabeledBox {
+                text: "ClippedHdr".to_owned(),
+                stage_idx: 3,
+                aabb: Aabb::from_ltrb(280.0, 8.0, 320.0, 18.0),
+            },
+        ];
+
+        let diag = detect_sankey_label_collisions(vp, &bars, &labels, &headers)
+            .expect("expected CHART_LABEL_COLLISION across all 7 Sankey clauses");
+        assert_eq!(diag.code, DiagnosticCode::ChartLabelCollision);
+        assert_eq!(diag.severity, Severity::Error);
+        assert_eq!(
+            diag.message,
+            concat!(
+                "sankey chart labels collide (",
+                "2 overlapping node label pairs [\"Alpha\" vs \"Beta\" (stage 1), \"Beta\" (stage 1) vs \"Gamma\" (stage 2)], ",
+                "1 node label overlapping node bars [\"HitTwoBars\" (stage 0) -> stage 1], ",
+                "1 node label overlapping stage headers [\"LblHitHdr\" (stage 2)], ",
+                "1 overlapping stage header pair [\"Hdr Zero\" (stage 0) vs \"Hdr One\" (stage 1)], ",
+                "1 stage header overlapping node bars [\"HdrHitBar\" (stage 2)], ",
+                "1 node label outside chart bounds [\"ClippedLbl\" (stage 0)], ",
+                "1 stage header outside chart bounds [\"ClippedHdr\" (stage 3)]",
+                ")",
+            )
+        );
+
+        // 2. Cap > 3 items with `, +<rest> more` on both pair and single-label clauses.
+        let five_oob: Vec<SankeyLabeledBox> = (0..5)
+            .map(|i| SankeyLabeledBox {
+                text: format!("L{i}"),
+                stage_idx: i % 2,
+                aabb: Aabb::from_ltrb(
+                    290.0,
+                    10.0 + f64::from(i as u16) * 20.0,
+                    320.0,
+                    20.0 + f64::from(i as u16) * 20.0,
+                ),
+            })
+            .collect();
+        let diag_oob = detect_sankey_label_collisions(vp, &[], &five_oob, &[])
+            .expect("expected capped OOB collision");
+        assert_eq!(
+            diag_oob.message,
+            "sankey chart labels collide (5 node labels outside chart bounds [\"L0\" (stage 0), \"L1\" (stage 1), \"L2\" (stage 0), +2 more])"
+        );
+
+        // 4 mutually overlapping labels -> C(4, 2) = 6 pairs, capped at 3 + 3 more.
+        let four_stacked: Vec<SankeyLabeledBox> = (0..4)
+            .map(|i| SankeyLabeledBox {
+                text: format!("N{i}"),
+                stage_idx: 1,
+                aabb: Aabb::from_ltrb(20.0, 20.0, 60.0, 32.0),
+            })
+            .collect();
+        let diag_pairs = detect_sankey_label_collisions(vp, &[], &four_stacked, &[])
+            .expect("expected capped pair collision");
+        assert_eq!(
+            diag_pairs.message,
+            "sankey chart labels collide (6 overlapping node label pairs [\"N0\" vs \"N1\" (stage 1), \"N0\" vs \"N2\" (stage 1), \"N0\" vs \"N3\" (stage 1), +3 more])"
+        );
+    }
 }

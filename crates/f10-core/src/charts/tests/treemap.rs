@@ -8,10 +8,11 @@ use crate::charts::tests::{
 };
 use crate::charts::theme::choose_contrasting_color;
 use crate::charts::{
-    ChartClipState, ChartError, ChartPrimitive, ChartRenderSpec, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartTheme, ChartTreemapStats, ChartViewport,
-    GroupedTreemapInput, TreemapGroupInput, TreemapInput, TreemapItemInput, TreemapLabelMode,
-    TreemapLegendLoc, TreemapSort, render_chart, render_grouped_treemap, render_treemap,
+    ChartClipState, ChartError, ChartExternalLegendLoc, ChartLegendStats, ChartPrimitive,
+    ChartRenderSpec, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartTheme,
+    ChartTreemapOmittedLabel, ChartTreemapStats, ChartViewport, GroupedTreemapInput,
+    TreemapGroupInput, TreemapInput, TreemapItemInput, TreemapLabelMode, TreemapLegendLoc,
+    TreemapSort, render_chart, render_grouped_treemap, render_treemap,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -176,13 +177,16 @@ fn scenario_1_nominal_treemap_squarified_packing_geometry_and_dispatch() {
 
     let stats = out.scene.treemap.expect("expected ChartTreemapStats");
     assert_eq!(stats.groups(), None);
+    assert_eq!(stats.groups_drawn(), None);
     assert_eq!(stats.tiles(), 8);
-    assert_eq!(stats.group_labels_fitted(), None);
-    let fitted = stats.tile_labels_fitted().expect("tile labels enabled");
+    assert_eq!(stats.tiles_drawn(), 8);
+    assert_eq!(stats.group_labels(), None);
+    let fitted = stats.tile_labels().expect("tile labels enabled").fitted();
     assert!(
         (6..=8).contains(&fitted),
         "expected most tiles fitted, got {fitted}"
     );
+    assert!(stats.min_tile_dim().is_some_and(Pt::is_positive));
 
     // Paint order: all 8 tile Rects strictly precede all Text primitives (no legend swatches).
     let first_text_idx = out
@@ -326,11 +330,16 @@ fn scenario_2_grouped_treemap_hierarchy_grand_total_shares_and_color_inheritance
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
     let stats = out.scene.treemap.expect("expected stats");
+    assert_eq!(stats.groups(), Some(3));
+    assert_eq!(stats.groups_drawn(), Some(3));
+    assert_eq!(stats.tiles(), 10);
+    assert_eq!(stats.tiles_drawn(), 10);
     assert_eq!(
-        stats,
-        ChartTreemapStats::new(Some(3), 10, stats.tile_labels_fitted(), Some(3),).unwrap()
+        stats.group_labels().expect("group labels enabled").fitted(),
+        3
     );
-    assert!(stats.tile_labels_fitted().unwrap() >= 8);
+    assert!(stats.tile_labels().expect("tile labels enabled").fitted() >= 8);
+    assert!(stats.min_tile_dim().is_some_and(Pt::is_positive));
 
     // 3 group cards (stroked with grid_color 0.5pt, filled with forecast_zone_fill) + 10 child tiles (unstroked).
     let rects = collect_rects(&out.scene.primitives);
@@ -564,7 +573,7 @@ fn scenario_4_progressive_fit_fallback_wcag_contrast_group_header_and_border_omi
         // "VanishTinyLabel" (0.5%) is silently omitted.
         assert!(!texts.iter().any(|t| t.content.contains("VanishTinyLabel")));
         let stats = out.scene.treemap.unwrap();
-        assert!(stats.tile_labels_fitted().unwrap() < 5);
+        assert!(stats.tile_labels().unwrap().fitted() < 5);
 
         // Verify every emitted tile text stays strictly inside its tile rect AND selects exact WCAG contrast ink.
         for txt in &texts {
@@ -646,8 +655,12 @@ fn scenario_4_progressive_fit_fallback_wcag_contrast_group_header_and_border_omi
     assert!(gtm_out.diagnostics.is_empty(), "{:?}", gtm_out.diagnostics);
     let gtm_stats = gtm_out.scene.treemap.unwrap();
     assert_eq!(gtm_stats.groups(), Some(4));
+    assert_eq!(gtm_stats.groups_drawn(), Some(4));
     assert_eq!(gtm_stats.tiles(), 4);
-    assert_eq!(gtm_stats.group_labels_fitted(), Some(2));
+    assert_eq!(gtm_stats.group_labels().unwrap().fitted(), 2);
+    assert_eq!(gtm_stats.group_labels().unwrap().full(), 1);
+    assert_eq!(gtm_stats.group_labels().unwrap().name_only(), 1);
+    assert_eq!(gtm_stats.group_labels().unwrap().omitted_total(), 2);
     let hdr_texts: Vec<(&str, bool)> = collect_texts(&gtm_out.scene.primitives)
         .into_iter()
         .filter(|t| t.weight == 600)
@@ -704,19 +717,57 @@ fn scenario_5_single_item_extreme_f64_scales_high_ratios_and_direct_validation()
     let single_texts = collect_texts(&single_out.scene.primitives);
     assert!(single_texts.iter().any(|t| t.content == "Solo"));
     assert!(single_texts.iter().any(|t| t.content == "100%"));
+    let single_stats = single_out
+        .scene
+        .treemap
+        .expect("expected single treemap stats");
+    assert_eq!(single_stats.groups(), None);
+    assert_eq!(single_stats.groups_drawn(), None);
+    assert_eq!(single_stats.tiles(), 1);
+    assert_eq!(single_stats.tiles_drawn(), 1);
+    assert_eq!(single_stats.group_labels(), None);
     assert_eq!(
-        single_out.scene.treemap,
-        Some(ChartTreemapStats::new(None, 1, Some(1), None).unwrap())
+        single_stats
+            .tile_labels()
+            .map(|b| (b.full(), b.name_only(), b.omitted_total())),
+        Some((1, 0, 0))
+    );
+    assert_eq!(
+        single_stats.min_tile_dim(),
+        Some(
+            single_out
+                .scene
+                .plot_box
+                .width()
+                .min(single_out.scene.plot_box.height())
+        )
     );
 
     // 2. Single-group 1-item groupedTreemap fills exact plotBox (inset 0.25pt for border) and "100%".
     let single_g = sample_grouped_treemap(vec![group("OnlyGroup", vec![item("OnlyItem", 99.0)])]);
     let single_g_out = render_grouped_treemap(&single_g, vp, &theme, &shaper).unwrap();
     assert!(single_g_out.diagnostics.is_empty());
+    let single_g_stats = single_g_out
+        .scene
+        .treemap
+        .expect("expected single grouped treemap stats");
+    assert_eq!(single_g_stats.groups(), Some(1));
+    assert_eq!(single_g_stats.groups_drawn(), Some(1));
+    assert_eq!(single_g_stats.tiles(), 1);
+    assert_eq!(single_g_stats.tiles_drawn(), 1);
     assert_eq!(
-        single_g_out.scene.treemap,
-        Some(ChartTreemapStats::new(Some(1), 1, Some(1), Some(1)).unwrap())
+        single_g_stats
+            .group_labels()
+            .map(|b| (b.full(), b.name_only(), b.omitted_total())),
+        Some((1, 0, 0))
     );
+    assert_eq!(
+        single_g_stats
+            .tile_labels()
+            .map(|b| (b.full(), b.name_only(), b.omitted_total())),
+        Some((1, 0, 0))
+    );
+    assert!(single_g_stats.min_tile_dim().is_some_and(Pt::is_positive));
     let sg_texts = collect_texts(&single_g_out.scene.primitives);
     assert!(
         sg_texts
@@ -786,8 +837,9 @@ fn scenario_5_single_item_extreme_f64_scales_high_ratios_and_direct_validation()
     ]);
     let gr10_out = render_grouped_treemap(&g_ratio_1e10, vp, &theme, &shaper).unwrap();
     assert!(gr10_out.diagnostics.is_empty());
-    assert_eq!(gr10_out.scene.treemap.unwrap().groups(), Some(2));
-    assert_eq!(gr10_out.scene.treemap.unwrap().tiles(), 2);
+    let gr10_stats = gr10_out.scene.treemap.as_ref().unwrap();
+    assert_eq!(gr10_stats.groups(), Some(2));
+    assert_eq!(gr10_stats.tiles(), 2);
     // Only 1 group card + 1 child tile emitted.
     assert_eq!(collect_rects(&gr10_out.scene.primitives).len(), 2);
 
@@ -1032,8 +1084,180 @@ fn scenario_7_missing_glyph_premeasurement_parity_and_none_mode_silence() {
         "disabled none modes must measure zero strings, got {:?}",
         recorder.queries.borrow()
     );
+    let silent_stats = silent_out
+        .scene
+        .treemap
+        .expect("expected silent treemap stats");
+    assert_eq!(silent_stats.groups(), Some(2));
+    assert_eq!(silent_stats.groups_drawn(), Some(2));
+    assert_eq!(silent_stats.tiles(), 2);
+    assert_eq!(silent_stats.tiles_drawn(), 2);
+    assert_eq!(silent_stats.group_labels(), None);
+    assert_eq!(silent_stats.tile_labels(), None);
+    assert!(silent_stats.min_tile_dim().is_some_and(Pt::is_positive));
+}
+
+#[test]
+fn telemetry_treemap_tiers_omitted_sorting_vanished_tiles_and_legend_culprits() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // 1. Progressive tiers + TreemapLabelMode::Name counts strictly as `full` (never `name_only`).
+    let mut name_mode_spec = sample_treemap(vec![
+        item("Alpha", 60.0),
+        item("Beta", 30.0),
+        item("Gamma", 10.0),
+    ]);
+    name_mode_spec.tile_labels = TreemapLabelMode::Name;
+    name_mode_spec.legend_loc = Some(TreemapLegendLoc::Bottom);
+    let name_out = render_treemap(
+        &name_mode_spec,
+        ChartViewport::new(pt(360.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(name_out.diagnostics.is_empty());
     assert_eq!(
-        silent_out.scene.treemap,
-        Some(ChartTreemapStats::new(Some(2), 2, None, None).unwrap())
+        name_out.scene.legend,
+        Some(ChartLegendStats::External {
+            loc: ChartExternalLegendLoc::Bottom,
+            rows: NonZeroUsize::new(1).unwrap(),
+        })
+    );
+    let name_stats: ChartTreemapStats = name_out.scene.treemap.unwrap();
+    let name_bd = name_stats.tile_labels().unwrap();
+    assert_eq!(name_bd.full(), 3);
+    assert_eq!(name_bd.name_only(), 0);
+    assert_eq!(name_bd.omitted_total(), 0);
+
+    // 2. Omitted sorting by descending share with ascending declaration tie-break and cap at 3.
+    let omitted_spec = TreemapInput {
+        items: vec![
+            item("Dominant", 980.0),
+            item("Omit Tie First Long Name", 3.0),
+            item("Omit Biggest Long Name", 6.0),
+            item("Omit Tie Second Long Name", 3.0),
+            item("Omit Smallest Long Name", 2.0),
+            item("Omit Medium Long Name", 4.0),
+        ],
+        sort: TreemapSort::Descending,
+        value_fmt: None,
+        percent_fmt: None,
+        tile_labels: TreemapLabelMode::NameAndPercent,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let omitted_out = render_treemap(
+        &omitted_spec,
+        ChartViewport::new(pt(300.0), pt(160.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let om_bd = omitted_out
+        .scene
+        .treemap
+        .unwrap()
+        .tile_labels()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        om_bd.omitted_total(),
+        5,
+        "expected all 5 small tiles omitted: {om_bd:?}"
+    );
+    let top: &[ChartTreemapOmittedLabel] = om_bd.top_omitted();
+    assert_eq!(top.len(), 3);
+    assert_eq!(top[0].label(), "Omit Biggest Long Name");
+    assert_eq!(top[1].label(), "Omit Medium Long Name");
+    assert_eq!(
+        top[2].label(),
+        "Omit Tie First Long Name",
+        "equal-share tie must break by ascending declaration order"
+    );
+
+    // 3. Extreme-skew vanished tile (`quantize_rect_inward == None`) -> `tiles_drawn < tiles` and counted omitted.
+    let vanished_spec = sample_treemap(vec![item("Giant", 1e12), item("Tiny", 1.0)]);
+    let vanished_out = render_treemap(
+        &vanished_spec,
+        ChartViewport::new(pt(360.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(vanished_out.diagnostics.is_empty());
+    let v_stats = vanished_out.scene.treemap.unwrap();
+    assert_eq!(v_stats.tiles(), 2);
+    assert_eq!(v_stats.tiles_drawn(), 1);
+    let v_bd = v_stats.tile_labels().unwrap();
+    assert_eq!(v_bd.fitted(), 1);
+    assert_eq!(v_bd.omitted_total(), 1);
+    assert_eq!(v_bd.top_omitted()[0].label(), "Tiny");
+    assert!(v_bd.top_omitted()[0].share() < 1e-4);
+
+    // 4. Extreme-skew vanished group on groupedTreemap counts both vanished group and its tiles as omitted.
+    let vanished_group_spec = GroupedTreemapInput {
+        groups: vec![
+            group("Huge Group", vec![item("Core A", 1e12)]),
+            group(
+                "Vanished Group",
+                vec![item("Lost X", 0.5), item("Lost Y", 0.5)],
+            ),
+        ],
+        sort: TreemapSort::Descending,
+        value_fmt: None,
+        percent_fmt: None,
+        tile_labels: TreemapLabelMode::NameAndPercent,
+        group_labels: TreemapLabelMode::NameAndPercent,
+        legend_loc: None,
+        legend_ncol: None,
+    };
+    let vg_out = render_grouped_treemap(
+        &vanished_group_spec,
+        ChartViewport::new(pt(360.0), pt(220.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let vg_stats = vg_out.scene.treemap.unwrap();
+    assert_eq!(vg_stats.groups(), Some(2));
+    assert_eq!(vg_stats.groups_drawn(), Some(1));
+    assert_eq!(vg_stats.tiles(), 3);
+    assert_eq!(vg_stats.tiles_drawn(), 1);
+    assert_eq!(vg_stats.group_labels().unwrap().omitted_total(), 1);
+    assert_eq!(
+        vg_stats.group_labels().unwrap().top_omitted()[0].label(),
+        "Vanished Group"
+    );
+    assert_eq!(vg_stats.tile_labels().unwrap().omitted_total(), 2);
+
+    // 5. Overflowing external legend entries report named culprit labels.
+    let mut oob_leg = sample_treemap(vec![
+        item("Extremely Long Overflowing Legend Entry Alpha", 50.0),
+        item("Extremely Long Overflowing Legend Entry Beta", 50.0),
+    ]);
+    oob_leg.legend_loc = Some(TreemapLegendLoc::Bottom);
+    oob_leg.legend_ncol = Some(NonZeroUsize::new(1).unwrap());
+    let oob_out = render_treemap(
+        &oob_leg,
+        ChartViewport::new(pt(140.0), pt(160.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let leg_diag = oob_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION for overflowing treemap legend");
+    assert!(
+        leg_diag
+            .message
+            .contains("2 legend entries outside chart bounds [")
+            && leg_diag.message.contains("\"Extremely Long Overflowi...\""),
+        "expected named legend culprits, got: {}",
+        leg_diag.message
     );
 }

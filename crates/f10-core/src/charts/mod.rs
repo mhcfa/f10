@@ -87,14 +87,16 @@ pub(crate) use scales::format_ticks;
 #[cfg(test)]
 pub(crate) use scales::{BandScale, LinearScale};
 pub(crate) use scene::{
-    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartError, ChartOutput, ChartPrimitive,
-    ChartResolvedDomains, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartViewport,
-    PathCommand, resolve_baseline_y,
+    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartCornerLegendLoc, ChartError,
+    ChartExternalLegendLoc, ChartLegendStats, ChartOutput, ChartPrimitive, ChartResolvedDomains,
+    ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTreemapLabelBreakdown, ChartViewport,
+    MAX_COLLISION_TEXT_CHARS, PathCommand, resolve_baseline_y, truncate_inline_text,
 };
 #[cfg(test)]
 pub(crate) use scene::{
-    ChartDiagnostic, ChartMarkerShape, ChartPolarStats, ChartSankeyStats, ChartSegmentLabelStats,
-    ChartSliceLabelStats, ChartTextBaseline, ChartTreemapStats,
+    ChartDiagnostic, ChartEndLabelStats, ChartMarkerShape, ChartPolarStats,
+    ChartSankeyDisplacedStats, ChartSankeyStats, ChartSegmentLabelStats, ChartSliceLabelStats,
+    ChartStackedAreaStats, ChartTextBaseline, ChartTreemapOmittedLabel, ChartTreemapStats,
 };
 #[cfg(test)]
 pub(crate) use stacked_area::DEFAULT_STACKED_AREA_FILL_OPACITY;

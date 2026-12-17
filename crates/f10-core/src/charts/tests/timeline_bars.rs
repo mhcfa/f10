@@ -871,11 +871,11 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
             "unexpected external_legend_boxes count for {loc:?}"
         );
         for b in &captured_boxes {
-            assert!(b.width().get() > 0.0 && b.height().get() > 0.0);
+            assert!(b.rect.width().get() > 0.0 && b.rect.height().get() > 0.0);
             if loc == ChartLegendLoc::Top {
-                assert!(b.y().get() + b.height().get() <= vp_reg.height().get());
+                assert!(b.rect.y().get() + b.rect.height().get() <= vp_reg.height().get());
             } else if loc == ChartLegendLoc::Bottom {
-                assert!(b.y().get() > 0.0);
+                assert!(b.rect.y().get() > 0.0);
             }
         }
     }

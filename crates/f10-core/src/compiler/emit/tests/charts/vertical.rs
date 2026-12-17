@@ -1651,7 +1651,11 @@ fn c11_scenario_8_stacked_area_light_dark_cjk_clipped_marks_pdf_debug_pptx_and_d
         .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
         .unwrap();
     assert_eq!(md.matches("| stackedArea | plotBox: ").count(), 3);
-    assert!(md.contains("| y: [0, 90] | y2: [0, 0.5] | clipped"));
+    assert!(
+        md.contains("| y: [0, 90] | y2: [0, 0.5] | legend: top (1r) | minBand: ")
+            && md.contains("pt | clipped"),
+        "unexpected stackedArea markdown:\n{md}"
+    );
 
     // PDF + Debug X-ray PDF determinism.
     let pdf_a = compiled_a.emit_pdf().unwrap();

@@ -21,10 +21,9 @@ use crate::charts::cartesian::{
     CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
+use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::Rect;
 pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
@@ -36,7 +35,7 @@ pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
 use self::common::PlotCanvas;
 pub(crate) use self::common::{
-    collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
+    LabeledRect, collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;
@@ -227,11 +226,11 @@ pub(crate) struct PrimaryOverlayContext<'a> {
 /// Overlay mark rendering summary consumed by unified collision diagnostics.
 #[derive(Debug, Clone, Default)]
 pub(super) struct OverlayMarksOutcome {
-    pub mark_label_boxes: Vec<Rect>,
-    pub primary_overlay_marker_overlap_count: usize,
-    pub callout_overlap_count: usize,
-    pub callout_out_of_bounds_count: usize,
-    pub callout_leader_or_anchor_overlap_count: usize,
+    pub mark_label_boxes: Vec<LabeledRect>,
+    pub primary_overlay_marker_overlaps: CollisionDetailList,
+    pub callout_overlaps: CollisionDetailList,
+    pub callout_out_of_bounds: CollisionDetailList,
+    pub callout_leader_or_anchor_overlaps: CollisionDetailList,
     pub clip_state: ChartClipState,
     pub secondary_clip_state: ChartClipState,
 }
@@ -993,6 +992,9 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
         ChartClipState::Unclipped => {}
     }
+    ctx.corner_legend_overlaps_series = ctx.legend_card_box.is_some_and(|card| {
+        compute_series_overlap_score(Aabb::from_rect(card), series_obstacles) > 0.0
+    });
     let canvas = PlotCanvas::from_cartesian(ctx);
     let bar_collision_ctx = overlay_ctx
         .bar_label_hosts
@@ -1003,7 +1005,9 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
     if let Some(collision_diag) = detect_chart_label_collisions(
         &canvas,
         collision_prefix,
-        primary_labels.iter().map(|entry| entry.rect),
+        primary_labels
+            .iter()
+            .map(|entry| (entry.rect, entry.text.as_str())),
         bar_collision_ctx,
         &marks_outcome,
     ) {
@@ -1272,7 +1276,11 @@ mod fixed_obstacle_and_pill_tests {
                 marker: SeriesMarker::None,
                 show_values: false,
             })];
-            let mut label_boxes = vec![PrimaryLabelEntry::new(label_rect, text_idx)];
+            let mut label_boxes = vec![PrimaryLabelEntry::new(
+                label_rect,
+                text_idx,
+                "50%".to_owned(),
+            )];
             let label_hosts = vec![PrimaryBarLabelHost::FixedInside {
                 own_rects: BarObstacleSpan::new(0, 1),
             }];

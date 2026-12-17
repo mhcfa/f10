@@ -2,8 +2,8 @@
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
-    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, LabeledRect, MARK_LABEL_EDGE_INSET_PT,
+    MarkRenderEnv, PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
     resolve_raw_label_candidates,
 };
 use crate::charts::marks::geom::{
@@ -133,7 +133,7 @@ pub(super) fn splice_band_edge_segments<'a>(
     band_own_labels: &[Option<usize>],
     plot_aabb: Aabb,
     primary_label_boxes: impl Iterator<Item = &'a Rect> + Clone,
-    mark_label_boxes: &'a [Rect],
+    mark_label_boxes: &'a [LabeledRect],
 ) -> Result<(), ChartError> {
     if pending_band_edges.is_empty() {
         return Ok(());
@@ -145,7 +145,7 @@ pub(super) fn splice_band_edge_segments<'a>(
         let other_mark_labels = mark_label_boxes
             .iter()
             .enumerate()
-            .filter_map(|(idx, rect)| (own_idx != Some(idx)).then_some(rect));
+            .filter_map(|(idx, entry)| (own_idx != Some(idx)).then_some(&entry.rect));
         emit_band_edge_segments(
             &mut edge_prims,
             edge,

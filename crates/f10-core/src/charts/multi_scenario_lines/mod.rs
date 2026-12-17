@@ -226,8 +226,9 @@ pub fn render_multi_scenario_lines(
 
     let marker_radius_f64 = line_marker_radius_pt(is_compact);
     let min_gap = end_label_min_gap_pt(is_compact);
+    let mut end_label_stats = None;
 
-    render_cartesian_frame_with_premeasured(
+    let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
         theme,
@@ -243,7 +244,7 @@ pub fn render_multi_scenario_lines(
             let mut partitioned =
                 partition_end_labels(ctx, &prepared.series, last_cat_idx, marker_radius_f64)?;
             let mut primary_labels = Vec::new();
-            emit_right_edge_end_labels(
+            end_label_stats = emit_right_edge_end_labels(
                 ctx,
                 &mut partitioned.right_edge,
                 RightEdgeLabelParams {
@@ -284,7 +285,9 @@ pub fn render_multi_scenario_lines(
                 },
             )
         },
-    )
+    )?;
+    output.scene.end_labels = end_label_stats;
+    Ok(output)
 }
 
 fn prepare_line_series(

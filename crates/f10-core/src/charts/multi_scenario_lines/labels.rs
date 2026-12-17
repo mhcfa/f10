@@ -12,8 +12,8 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
-    ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
+    ChartEndLabelStats, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
+    ChartTextBaseline, TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::resolve_legible_label_color;
 use crate::geometry::{Point, Pt, Rect};
@@ -142,9 +142,9 @@ pub(crate) fn emit_right_edge_end_labels(
     right_edge_items: &mut [RightEdgeEndLabelItem<'_>],
     params: RightEdgeLabelParams,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
-) -> Result<(), ChartError> {
+) -> Result<Option<ChartEndLabelStats>, ChartError> {
     if right_edge_items.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     let plot_left_f64 = f64::from(ctx.plot_box.x().get());
@@ -176,8 +176,8 @@ pub(crate) fn emit_right_edge_end_labels(
     let top_from_legend = ctx
         .external_legend_boxes
         .iter()
-        .filter(|b| f64::from(b.y().get()) + f64::from(b.height().get()) <= plot_top_f64)
-        .map(|b| f64::from(b.y().get()) + f64::from(b.height().get()) + params.min_gap)
+        .filter(|b| f64::from(b.rect.y().get()) + f64::from(b.rect.height().get()) <= plot_top_f64)
+        .map(|b| f64::from(b.rect.y().get()) + f64::from(b.rect.height().get()) + params.min_gap)
         .fold(pad_outer, f64::max);
     let allowed_top = top_from_plot.max(top_from_legend) + PAV_QUANT_MARGIN_PT;
 
@@ -187,8 +187,8 @@ pub(crate) fn emit_right_edge_end_labels(
     let max_bottom_from_legend = ctx
         .external_legend_boxes
         .iter()
-        .filter(|b| f64::from(b.y().get()) >= plot_bottom_f64)
-        .map(|b| f64::from(b.y().get()) - params.min_gap)
+        .filter(|b| f64::from(b.rect.y().get()) >= plot_bottom_f64)
+        .map(|b| f64::from(b.rect.y().get()) - params.min_gap)
         .fold(max_bottom_from_viewport, f64::min);
     let allowed_bottom = max_bottom_from_plot.min(max_bottom_from_legend) - PAV_QUANT_MARGIN_PT;
 
@@ -200,8 +200,13 @@ pub(crate) fn emit_right_edge_end_labels(
     let conn_width =
         pt_non_neg_from_f64("end_label.connector_width", END_LABEL_CONNECTOR_STROKE_PT)?;
 
+    let mut displaced = 0_usize;
+    let mut max_shift_f64 = 0.0_f64;
     for (item, relaxed_y) in right_edge_items.iter().zip(relaxed_ys) {
-        if (relaxed_y - item.target_y).abs() > END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT {
+        let shift = (relaxed_y - item.target_y).abs();
+        if shift > END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT {
+            displaced += 1;
+            max_shift_f64 = max_shift_f64.max(shift);
             let point_clearance = item.marker_clearance_pt + END_LABEL_CONNECTOR_INSET_PT;
             let conn_x0 = pt_from_f64(
                 "end_label.connector_x0",
@@ -252,10 +257,23 @@ pub(crate) fn emit_right_edge_end_labels(
                 tnum: params.end_label_tnum,
                 color: label_color,
             }));
-        primary_labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
+        primary_labels.push(PrimaryLabelEntry::new(
+            rect,
+            text_prim_idx,
+            item.text.to_owned(),
+        ));
     }
 
-    Ok(())
+    let max_shift = if displaced == 0 {
+        Pt::ZERO
+    } else {
+        pt_non_neg_from_f64("end_label.max_shift", max_shift_f64)?
+    };
+    Ok(Some(ChartEndLabelStats::new(
+        right_edge_items.len(),
+        displaced,
+        max_shift,
+    )?))
 }
 
 struct EarlyLabelEnv<'a> {
@@ -357,6 +375,7 @@ fn emit_early_label_with_backdrop(
         recorded_rect,
         text_prim_idx,
         backdrop,
+        emit.label.text.clone(),
     ));
     Ok(())
 }

@@ -2256,7 +2256,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
     assert!(
         diag_one
             .message
-            .contains("1 label overlapping lineOverlay markers"),
+            .contains("1 label overlapping lineOverlay markers [\"$88.00M\"]"),
         "unexpected message: {}",
         diag_one.message
     );
@@ -2305,7 +2305,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
     assert!(
         diag_two
             .message
-            .contains("2 labels overlapping lineOverlay markers"),
+            .contains("2 labels overlapping lineOverlay markers [\"$88.00M\", \"$88.00M\"]"),
         "unexpected message: {}",
         diag_two.message
     );
@@ -2933,8 +2933,8 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             }),
         ];
         let mut boxes = [
-            crate::charts::marks::PrimaryLabelEntry::new(rect0, base_idx),
-            crate::charts::marks::PrimaryLabelEntry::new(rect1, base_idx + 1),
+            crate::charts::marks::PrimaryLabelEntry::new(rect0, base_idx, "LBL0".to_owned()),
+            crate::charts::marks::PrimaryLabelEntry::new(rect1, base_idx + 1, "LBL1".to_owned()),
         ];
         finalize_overlay_marks_and_collisions(
             ctx,
@@ -3044,7 +3044,9 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             color: theme.label_color,
         })];
         let mut boxes = [crate::charts::marks::PrimaryLabelEntry::new(
-            rect0, lbl0_idx,
+            rect0,
+            lbl0_idx,
+            "LBL0".to_owned(),
         )];
         finalize_overlay_marks_and_collisions(
             ctx,
@@ -3132,9 +3134,10 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                     rect0,
                     lbl0_idx,
                     crate::charts::marks::LabelBackdrop::PreEmitted,
+                    "LBL0".to_owned(),
                 )
             } else {
-                crate::charts::marks::PrimaryLabelEntry::new(rect0, lbl0_idx)
+                crate::charts::marks::PrimaryLabelEntry::new(rect0, lbl0_idx, "LBL0".to_owned())
             };
             let mut boxes = [entry];
             finalize_overlay_marks_and_collisions(

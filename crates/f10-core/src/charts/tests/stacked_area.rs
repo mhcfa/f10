@@ -8,10 +8,10 @@ use crate::charts::marks::{
     scale_rgba_alpha,
 };
 use crate::charts::{
-    BandScale, BarSeriesInput, ChartAxisBounds, ChartClipState, ChartError, ChartLegendLoc,
-    ChartMarkerShape, ChartPrimitive, ChartRenderSpec, ChartResolvedDomains, ChartViewport,
-    DEFAULT_STACKED_AREA_FILL_OPACITY, EndLabelMode, PathCommand, StackedAreaInput, render_chart,
-    render_stacked_area,
+    BandScale, BarSeriesInput, ChartAxisBounds, ChartClipState, ChartEndLabelStats, ChartError,
+    ChartLegendLoc, ChartMarkerShape, ChartPrimitive, ChartRenderSpec, ChartResolvedDomains,
+    ChartStackedAreaStats, ChartViewport, DEFAULT_STACKED_AREA_FILL_OPACITY, EndLabelMode,
+    PathCommand, StackedAreaInput, render_chart, render_stacked_area,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -1821,4 +1821,116 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
         has_backdrop_behind_text(&out_sloped.scene.primitives, "InSlope"),
         "inline label inside clipped sloped visible band must receive a calloutFill backdrop"
     );
+}
+
+#[test]
+fn telemetry_stacked_area_end_labels_and_min_band_handles_ramp_in_all_zero_clipped_and_too_small() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(440.0), pt(220.0)).unwrap();
+
+    // 1. Thin top band (`Marketplace`) with ramp-in zero + displaced PAV end labels.
+    let thin = StackedAreaInput {
+        categories: ["FY22", "FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Core".to_owned(),
+                values: vec![100.0, 120.0, 140.0, 160.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Cloud".to_owned(),
+                values: vec![0.0, 10.0, 20.0, 30.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Add-ons".to_owned(),
+                values: vec![0.0, 0.0, 1.5, 2.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Marketplace".to_owned(),
+                values: vec![0.0, 0.0, 0.5, 1.0],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        y_lim: Some((0.0, 200.0)),
+        fill_opacity: None,
+        end_labels: EndLabelMode::NameAndValue,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_thin = render_stacked_area(&thin, vp, &theme, &shaper).unwrap();
+    let end_stats: ChartEndLabelStats = out_thin
+        .scene
+        .end_labels
+        .expect("expected end_labels on stackedArea");
+    assert_eq!(end_stats.total(), 4);
+    assert!(
+        end_stats.displaced() >= 1 && end_stats.max_shift().is_positive(),
+        "expected PAV displacement on thin stacked top band, got {end_stats:?}"
+    );
+    let area_stats: ChartStackedAreaStats = out_thin
+        .scene
+        .stacked_area
+        .expect("expected stacked_area min_series_peak_height");
+    assert!(
+        area_stats.min_series_peak_height().get() > 0.0
+            && area_stats.min_series_peak_height().get() < 3.0,
+        "Marketplace peak (1/200 of plot height) must be < 3pt, got {:?}",
+        area_stats.min_series_peak_height()
+    );
+
+    // 2. All-zero series and wholly clipped series both omit `stacked_area` (`None`).
+    let all_zero = StackedAreaInput {
+        series: vec![BarSeriesInput {
+            name: "Zero".to_owned(),
+            values: vec![0.0, 0.0, 0.0, 0.0],
+            color: None,
+        }],
+        y_lim: Some((0.0, 100.0)),
+        end_labels: EndLabelMode::None,
+        ..thin.clone()
+    };
+    let out_zero = render_stacked_area(&all_zero, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_zero.scene.stacked_area, None);
+    assert_eq!(out_zero.scene.end_labels, None);
+
+    let wholly_clipped = StackedAreaInput {
+        series: vec![BarSeriesInput {
+            name: "Low".to_owned(),
+            values: vec![5.0, 8.0, 9.0, 10.0],
+            color: None,
+        }],
+        y_lim: Some((50.0, 100.0)),
+        end_labels: EndLabelMode::None,
+        ..thin.clone()
+    };
+    let out_clipped = render_stacked_area(&wholly_clipped, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_clipped.scene.stacked_area, None);
+
+    // 3. CHART_TOO_SMALL omits both `end_labels` and `stacked_area`.
+    let out_tiny = render_stacked_area(
+        &thin,
+        ChartViewport::new(pt(60.0), pt(40.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        out_tiny
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(out_tiny.scene.end_labels, None);
+    assert_eq!(out_tiny.scene.stacked_area, None);
 }

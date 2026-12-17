@@ -1147,7 +1147,7 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
     assert!((f64::from(diamond.0[3].x.get()) - (cx - diamond_ext)).abs() < 1e-3);
     assert!((f64::from(diamond.0[0].y.get()) - (cy - diamond_ext)).abs() < 1e-3);
     assert!((f64::from(diamond.0[2].y.get()) - (cy + diamond_ext)).abs() < 1e-3);
-    let entry_x = f64::from(ext_boxes[0].x().get());
+    let entry_x = f64::from(ext_boxes[0].rect.x().get());
     assert!((cx - (entry_x + 4.0)).abs() < 1e-3);
 
     let mid_label = out
@@ -1160,9 +1160,9 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
         })
         .expect("expected Midpoint legend label");
     assert!((f64::from(mid_label.position.x.get()) - (entry_x + 8.0 + 5.0)).abs() < 1e-3);
-    assert!(f64::from(ext_boxes[0].y().get()) <= cy - 3.375 + 1e-3);
+    assert!(f64::from(ext_boxes[0].rect.y().get()) <= cy - 3.375 + 1e-3);
     assert!(
-        f64::from(ext_boxes[0].y().get()) + f64::from(ext_boxes[0].height().get())
+        f64::from(ext_boxes[0].rect.y().get()) + f64::from(ext_boxes[0].rect.height().get())
             >= cy + 3.375 - 1e-3
     );
 
@@ -1183,7 +1183,9 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
     assert_eq!(circle.1, pt(3.0));
     assert_eq!(circle.2, Some(circle_fill));
     assert_eq!(circle.3, None);
-    assert!((f64::from(circle.0.x.get()) - (f64::from(ext_boxes[1].x().get()) + 4.0)).abs() < 1e-3);
+    assert!(
+        (f64::from(circle.0.x.get()) - (f64::from(ext_boxes[1].rect.x().get()) + 4.0)).abs() < 1e-3
+    );
 }
 
 #[test]
@@ -1504,12 +1506,13 @@ fn polish_scenario_8_band_legend_swatch_rendering() {
     assert_eq!(band_rects[1].3, pt(1.0));
     assert_eq!(ext_boxes.len(), 3);
     assert!(
-        (f64::from(ext_boxes[0].x().get()) - (f64::from(band_rects[0].0.x().get()) - 0.35)).abs()
+        (f64::from(ext_boxes[0].rect.x().get()) - (f64::from(band_rects[0].0.x().get()) - 0.35))
+            .abs()
             < 1e-3,
         "stroked Band external legend box left must include 0.35pt half-stroke"
     );
     assert!(
-        (f64::from(ext_boxes[2].x().get()) - f64::from(unstroked_rect.x().get())).abs() < 1e-3,
+        (f64::from(ext_boxes[2].rect.x().get()) - f64::from(unstroked_rect.x().get())).abs() < 1e-3,
         "unstroked Band external legend box left must match swatch x"
     );
 }
@@ -1925,10 +1928,15 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
         .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
         .expect("expected CHART_LABEL_COLLISION for overlapping primary/secondary axis labels");
     assert_eq!(coll.severity, Severity::Error);
+    assert_eq!(
+        coll.message,
+        "chart labels overlap (primary and secondary axis labels overlap)"
+    );
     assert!(
-        coll.message
-            .contains("primary and secondary axis labels overlap"),
-        "unexpected message: {}",
+        !coll
+            .message
+            .contains("primary and secondary axis labels overlap ["),
+        "boolean axis-label clause must not append culprit bracket suffix: {}",
         coll.message
     );
 }

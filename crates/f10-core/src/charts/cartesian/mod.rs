@@ -16,7 +16,9 @@ pub(crate) use self::xy::{
     render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
 };
 
-use crate::charts::legend::{FrameSpacing, ViewportDensity, format_chart_too_small_message};
+use crate::charts::legend::{
+    ExternalLegendBox, FrameSpacing, ViewportDensity, format_chart_too_small_message,
+};
 pub use crate::charts::legend::{LegendEntry, LegendSwatch};
 use crate::charts::scales::{
     BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
@@ -38,7 +40,7 @@ use self::axis::{
     AxisRenderEnv, emit_axis_labels_and_ticks, emit_gridlines_and_axes, forecast_zone_rect,
 };
 use self::layout::solve_plot_box_internal;
-use self::legend::{LegendRenderEnv, emit_legend};
+use self::legend::{LegendRenderEnv, build_cartesian_legend_stats, emit_legend};
 
 pub(super) const REGULAR_MAX_TICKS: usize = 6;
 pub(super) const COMPACT_MAX_TICKS: usize = 5;
@@ -131,8 +133,9 @@ pub(crate) struct CartesianPlotContext<'a> {
     pub primary_axis_label_box: Option<Rect>,
     pub secondary_axis_label_box: Option<Rect>,
     pub legend_card_box: Option<Rect>,
-    pub external_legend_boxes: &'a [Rect],
+    pub external_legend_boxes: &'a [ExternalLegendBox],
     pub frame_label_boxes: &'a [Rect],
+    pub corner_legend_overlaps_series: bool,
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
@@ -349,7 +352,10 @@ where
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
+                legend: None,
                 segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
                 polar: None,
                 sankey: None,
                 treemap: None,
@@ -457,6 +463,7 @@ where
         legend_card_box: solved.legend_card_box,
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,
+        corner_legend_overlaps_series: false,
         theme,
         fonts,
         clipped_primitives: Vec::new(),
@@ -555,6 +562,12 @@ where
     // 9. Legend primitives (external or corner card).
     primitives.extend(legend_primitives);
 
+    let legend = build_cartesian_legend_stats(
+        solved.legend_loc,
+        internal.legend_grid.as_ref(),
+        ctx.corner_legend_overlaps_series,
+    );
+
     Ok(ChartOutput {
         scene: ChartScene {
             viewport,
@@ -564,7 +577,10 @@ where
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
             domains: Some(domains),
+            legend,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: None,
             treemap: None,

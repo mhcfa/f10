@@ -3,13 +3,13 @@
 
 use std::f64::consts::PI;
 
-use crate::charts::legend::ViewportDensity;
+use crate::charts::legend::{ExternalLegendBox, ViewportDensity};
 use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 use crate::charts::scene::{
     ChartDiagnostic, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, PathCommand, TextBoxMetrics, chart_text_aabb, point_from_f64,
-    pt_from_f64, pt_non_neg_from_f64,
+    ChartTextBaseline, ChartViewport, CollisionDetailList, PathCommand, TextBoxMetrics,
+    chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -683,15 +683,35 @@ fn default_inside_position(
     point_from_f64("slice_label.inside_fallback", lx, ly)
 }
 
-/// Emitted label boxes, leader geometry, and overflow counters collected for collision checking.
+/// Emitted polar slice label box paired with its slice index and rendered text.
+pub(super) struct PolarSliceLabelBox {
+    pub(super) slice_idx: usize,
+    pub(super) text: String,
+    pub(super) aabb: Aabb,
+}
+
+/// Emitted donut center text line box paired with its rendered text.
+pub(super) struct PolarCenterLabelBox {
+    pub(super) text: String,
+    pub(super) aabb: Aabb,
+}
+
+/// Emitted outside callout leader polyline paired with its host slice index and rendered text.
+pub(super) struct PolarOutsideLeader {
+    pub(super) slice_idx: usize,
+    pub(super) text: String,
+    pub(super) segments: Vec<Segment2D>,
+}
+
+/// Emitted label boxes, leader geometry, and overflow details collected for collision checking.
 pub(super) struct EmittedPolarLabels {
     pub(super) leader_primitives: Vec<ChartPrimitive>,
     pub(super) text_primitives: Vec<ChartPrimitive>,
-    pub(super) slice_label_boxes: Vec<(usize, Aabb)>,
-    pub(super) center_label_boxes: Vec<Aabb>,
-    pub(super) outside_leaders: Vec<(usize, Vec<Segment2D>)>,
-    pub(super) inside_overflow_count: usize,
-    pub(super) center_overflow_count: usize,
+    pub(super) slice_label_boxes: Vec<PolarSliceLabelBox>,
+    pub(super) center_label_boxes: Vec<PolarCenterLabelBox>,
+    pub(super) outside_leaders: Vec<PolarOutsideLeader>,
+    pub(super) inside_overflows: CollisionDetailList,
+    pub(super) center_overflows: CollisionDetailList,
 }
 
 /// Environment for emitting polar slice labels, outside callouts, and donut center text.
@@ -719,8 +739,8 @@ pub(super) fn emit_polar_labels(
     let mut slice_label_boxes = Vec::new();
     let mut center_label_boxes = Vec::new();
     let mut outside_leaders = Vec::new();
-    let mut inside_overflow_count = 0_usize;
-    let mut center_overflow_count = 0_usize;
+    let mut inside_overflows = CollisionDetailList::default();
+    let mut center_overflows = CollisionDetailList::default();
 
     let mut right_outside: Vec<(&PreparedSlice, &PreparedSliceLabel)> = Vec::new();
     let mut left_outside: Vec<(&PreparedSlice, &PreparedSliceLabel)> = Vec::new();
@@ -742,7 +762,9 @@ pub(super) fn emit_polar_labels(
                 Some(placed) => placed,
                 None => {
                     match env.placement {
-                        SliceLabelPlacement::Inside => inside_overflow_count += 1,
+                        SliceLabelPlacement::Inside => {
+                            inside_overflows.record(|| quote_collision_text(&lbl.text));
+                        }
                         SliceLabelPlacement::Auto | SliceLabelPlacement::Outside => {}
                     }
                     let fallback_pos = default_inside_position(slice, env.circle, cardinality)?;
@@ -762,7 +784,11 @@ pub(super) fn emit_polar_labels(
             env.theme.label_color,
             env.theme.marker_halo_color,
         );
-        slice_label_boxes.push((slice.idx, Aabb::from_rect(raw_rect)));
+        slice_label_boxes.push(PolarSliceLabelBox {
+            slice_idx: slice.idx,
+            text: lbl.text.clone(),
+            aabb: Aabb::from_rect(raw_rect),
+        });
         text_primitives.push(ChartPrimitive::Text(ChartText {
             content: lbl.text.clone(),
             position: pos,
@@ -796,8 +822,13 @@ pub(super) fn emit_polar_labels(
     )?;
 
     if let Some(r_inner) = env.circle.r_inner {
-        center_overflow_count =
-            emit_donut_center_readout(env, r_inner, &mut text_primitives, &mut center_label_boxes)?;
+        emit_donut_center_readout(
+            env,
+            r_inner,
+            &mut text_primitives,
+            &mut center_label_boxes,
+            &mut center_overflows,
+        )?;
     }
 
     Ok(EmittedPolarLabels {
@@ -806,8 +837,8 @@ pub(super) fn emit_polar_labels(
         slice_label_boxes,
         center_label_boxes,
         outside_leaders,
-        inside_overflow_count,
-        center_overflow_count,
+        inside_overflows,
+        center_overflows,
     })
 }
 
@@ -817,8 +848,8 @@ fn emit_hemisphere_callouts(
     env: &PolarLabelEmitEnv<'_>,
     leader_primitives: &mut Vec<ChartPrimitive>,
     text_primitives: &mut Vec<ChartPrimitive>,
-    slice_label_boxes: &mut Vec<(usize, Aabb)>,
-    outside_leaders: &mut Vec<(usize, Vec<Segment2D>)>,
+    slice_label_boxes: &mut Vec<PolarSliceLabelBox>,
+    outside_leaders: &mut Vec<PolarOutsideLeader>,
 ) -> Result<(), ChartError> {
     if items.is_empty() {
         return Ok(());
@@ -910,7 +941,11 @@ fn emit_hemisphere_callouts(
                 fill: None,
                 stroke: Some(leader_stroke),
             });
-            outside_leaders.push((slice.idx, segs));
+            outside_leaders.push(PolarOutsideLeader {
+                slice_idx: slice.idx,
+                text: lbl.text.clone(),
+                segments: segs,
+            });
         }
 
         let pos = Point {
@@ -918,7 +953,11 @@ fn emit_hemisphere_callouts(
             y: pt_from_f64("callout.label_y", relaxed_y)?,
         };
         let raw_rect = chart_text_aabb(pos, anchor, ChartTextBaseline::CapCenter, lbl.metrics)?;
-        slice_label_boxes.push((slice.idx, Aabb::from_rect(raw_rect)));
+        slice_label_boxes.push(PolarSliceLabelBox {
+            slice_idx: slice.idx,
+            text: lbl.text.clone(),
+            aabb: Aabb::from_rect(raw_rect),
+        });
         text_primitives.push(ChartPrimitive::Text(ChartText {
             content: lbl.text.clone(),
             position: pos,
@@ -1000,15 +1039,15 @@ fn emit_donut_center_readout(
     env: &PolarLabelEmitEnv<'_>,
     r_inner: f64,
     text_primitives: &mut Vec<ChartPrimitive>,
-    center_label_boxes: &mut Vec<Aabb>,
-) -> Result<usize, ChartError> {
+    center_label_boxes: &mut Vec<PolarCenterLabelBox>,
+    center_overflows: &mut CollisionDetailList,
+) -> Result<(), ChartError> {
     let cx = env.circle.cx;
     let cy = env.circle.cy;
     let density = env.density;
     let theme = env.theme;
     let center = env.center_text;
     let safe_r = (r_inner - density.center_pad).max(0.0);
-    let mut overflow_count = 0_usize;
 
     let mut emit_line = |text: &str,
                          y: f64,
@@ -1027,9 +1066,12 @@ fn emit_donut_center_readout(
         )?;
         let aabb = Aabb::from_rect(rect);
         if !aabb_corners_within_circle(aabb, cx, cy, safe_r) {
-            overflow_count += 1;
+            center_overflows.record(|| quote_collision_text(text));
         }
-        center_label_boxes.push(aabb);
+        center_label_boxes.push(PolarCenterLabelBox {
+            text: text.to_owned(),
+            aabb,
+        });
         text_primitives.push(ChartPrimitive::Text(ChartText {
             content: text.to_owned(),
             position: pos,
@@ -1096,127 +1138,152 @@ fn emit_donut_center_readout(
         (None, None) => {}
     }
 
-    Ok(overflow_count)
+    Ok(())
 }
 
 /// Detects all polar label, leader, legend, inside-overflow, center-overflow, and viewport-exit
-/// collisions, emitting a single deterministic `CHART_LABEL_COLLISION` diagnostic when any occur.
+/// collisions, emitting a single deterministic `CHART_LABEL_COLLISION` diagnostic with capped
+/// culprit details when any occur.
 pub(super) fn detect_polar_label_collisions(
     viewport: ChartViewport,
     emitted: &EmittedPolarLabels,
-    external_legend_boxes: &[Rect],
+    external_legend_boxes: &[ExternalLegendBox],
 ) -> Option<ChartDiagnostic> {
     let viewport_aabb = Aabb::from_viewport(viewport);
-    let legend_aabbs: Vec<Aabb> = external_legend_boxes
+    let legend_entries: Vec<(Aabb, &str)> = external_legend_boxes
         .iter()
-        .copied()
-        .map(Aabb::from_rect)
+        .map(|entry| (Aabb::from_rect(entry.rect), entry.label.as_str()))
         .collect();
 
-    let all_labels: Vec<Aabb> = emitted
+    let all_labels: Vec<(Aabb, &str)> = emitted
         .slice_label_boxes
         .iter()
-        .map(|(_, b)| *b)
-        .chain(emitted.center_label_boxes.iter().copied())
+        .map(|b| (b.aabb, b.text.as_str()))
+        .chain(
+            emitted
+                .center_label_boxes
+                .iter()
+                .map(|b| (b.aabb, b.text.as_str())),
+        )
         .collect();
 
-    let mut label_pairs = 0_usize;
-    for (idx, &left_box) in all_labels.iter().enumerate() {
+    let mut label_pairs = CollisionDetailList::default();
+    for (idx, &(left_box, left_text)) in all_labels.iter().enumerate() {
         if let Some(rest) = all_labels.get(idx + 1..) {
-            for &right_box in rest {
+            for &(right_box, right_text) in rest {
                 if left_box.overlaps(right_box) {
-                    label_pairs += 1;
+                    label_pairs.record(|| {
+                        format!(
+                            "{} vs {}",
+                            quote_collision_text(left_text),
+                            quote_collision_text(right_text)
+                        )
+                    });
                 }
             }
         }
     }
 
-    let legend_overlaps = all_labels
-        .iter()
-        .filter(|&&lb| legend_aabbs.iter().any(|&leg| lb.overlaps(leg)))
-        .count();
+    let mut legend_overlaps = CollisionDetailList::default();
+    for &(lb, text) in &all_labels {
+        if legend_entries.iter().any(|&(leg, _)| lb.overlaps(leg)) {
+            legend_overlaps.record(|| quote_collision_text(text));
+        }
+    }
 
-    let labels_out_of_bounds = all_labels
-        .iter()
-        .filter(|&&lb| lb.exceeds(viewport_aabb))
-        .count();
+    let mut labels_out_of_bounds = CollisionDetailList::default();
+    for &(lb, text) in &all_labels {
+        if lb.exceeds(viewport_aabb) {
+            labels_out_of_bounds.record(|| quote_collision_text(text));
+        }
+    }
 
-    let legend_out_of_bounds = legend_aabbs
-        .iter()
-        .filter(|&&leg| leg.exceeds(viewport_aabb))
-        .count();
+    let mut legend_out_of_bounds = CollisionDetailList::default();
+    for &(leg, label) in &legend_entries {
+        if leg.exceeds(viewport_aabb) {
+            legend_out_of_bounds.record(|| quote_collision_text(label));
+        }
+    }
 
-    let mut leader_intersections = 0_usize;
-    for (host_idx, segs) in &emitted.outside_leaders {
+    let mut leader_intersections = CollisionDetailList::default();
+    for leader in &emitted.outside_leaders {
         let hits_non_host =
-            segs.iter().any(|&seg| {
-                emitted.slice_label_boxes.iter().any(|&(lbl_idx, aabb)| {
-                    lbl_idx != *host_idx && segment_intersects_aabb(seg, aabb)
+            leader.segments.iter().any(|&seg| {
+                emitted.slice_label_boxes.iter().any(|b| {
+                    b.slice_idx != leader.slice_idx && segment_intersects_aabb(seg, b.aabb)
                 }) || emitted
                     .center_label_boxes
                     .iter()
-                    .any(|&aabb| segment_intersects_aabb(seg, aabb))
-                    || legend_aabbs
+                    .any(|b| segment_intersects_aabb(seg, b.aabb))
+                    || legend_entries
                         .iter()
-                        .any(|&aabb| segment_intersects_aabb(seg, aabb))
+                        .any(|&(aabb, _)| segment_intersects_aabb(seg, aabb))
             });
         if hits_non_host {
-            leader_intersections += 1;
+            leader_intersections.record(|| quote_collision_text(&leader.text));
         }
     }
 
     let mut reasons = Vec::new();
-    if label_pairs > 0 {
-        let unit = if label_pairs == 1 { "pair" } else { "pairs" };
-        reasons.push(format!("{label_pairs} overlapping label {unit}"));
-    }
-    if legend_overlaps > 0 {
-        let unit = if legend_overlaps == 1 {
-            "label"
-        } else {
-            "labels"
-        };
-        reasons.push(format!("{legend_overlaps} {unit} overlapping legend"));
-    }
-    if labels_out_of_bounds > 0 {
-        let unit = if labels_out_of_bounds == 1 {
-            "label"
-        } else {
-            "labels"
-        };
+    if label_pairs.count() > 0 {
+        let n = label_pairs.count();
+        let unit = if n == 1 { "pair" } else { "pairs" };
         reasons.push(format!(
-            "{labels_out_of_bounds} {unit} outside chart bounds"
+            "{n} overlapping label {unit}{}",
+            label_pairs.suffix()
         ));
     }
-    if legend_out_of_bounds > 0 {
-        let unit = if legend_out_of_bounds == 1 {
+    if legend_overlaps.count() > 0 {
+        let n = legend_overlaps.count();
+        let unit = if n == 1 { "label" } else { "labels" };
+        reasons.push(format!(
+            "{n} {unit} overlapping legend{}",
+            legend_overlaps.suffix()
+        ));
+    }
+    if labels_out_of_bounds.count() > 0 {
+        let n = labels_out_of_bounds.count();
+        let unit = if n == 1 { "label" } else { "labels" };
+        reasons.push(format!(
+            "{n} {unit} outside chart bounds{}",
+            labels_out_of_bounds.suffix()
+        ));
+    }
+    if legend_out_of_bounds.count() > 0 {
+        let n = legend_out_of_bounds.count();
+        let unit = if n == 1 {
             "legend entry"
         } else {
             "legend entries"
         };
         reasons.push(format!(
-            "{legend_out_of_bounds} {unit} outside chart bounds"
+            "{n} {unit} outside chart bounds{}",
+            legend_out_of_bounds.suffix()
         ));
     }
-    if leader_intersections > 0 {
-        let unit = if leader_intersections == 1 {
-            "leader"
-        } else {
-            "leaders"
-        };
+    if leader_intersections.count() > 0 {
+        let n = leader_intersections.count();
+        let unit = if n == 1 { "leader" } else { "leaders" };
         reasons.push(format!(
-            "{leader_intersections} outside {unit} intersecting labels"
+            "{n} outside {unit} intersecting labels{}",
+            leader_intersections.suffix()
         ));
     }
-    if emitted.inside_overflow_count > 0 {
-        let n = emitted.inside_overflow_count;
+    if emitted.inside_overflows.count() > 0 {
+        let n = emitted.inside_overflows.count();
         let unit = if n == 1 { "label" } else { "labels" };
-        reasons.push(format!("{n} inside slice {unit} overflowing wedge"));
+        reasons.push(format!(
+            "{n} inside slice {unit} overflowing wedge{}",
+            emitted.inside_overflows.suffix()
+        ));
     }
-    if emitted.center_overflow_count > 0 {
-        let n = emitted.center_overflow_count;
+    if emitted.center_overflows.count() > 0 {
+        let n = emitted.center_overflows.count();
         let unit = if n == 1 { "line" } else { "lines" };
-        reasons.push(format!("{n} donut center {unit} overflowing inner radius"));
+        reasons.push(format!(
+            "{n} donut center {unit} overflowing inner radius{}",
+            emitted.center_overflows.suffix()
+        ));
     }
 
     if reasons.is_empty() {
@@ -1564,5 +1631,150 @@ mod tests {
             compute_circle_for_mask(box_b, &fallback_slices, &[true; 5], None, card, density);
         assert_eq!(solved_b.circle, expected_all_b);
         assert!(solved_b.circle.r_outer < c2_b.r_outer);
+    }
+
+    #[test]
+    fn detect_polar_label_collisions_formats_all_seven_clauses_and_caps_at_three() {
+        use super::{
+            EmittedPolarLabels, PolarCenterLabelBox, PolarOutsideLeader, PolarSliceLabelBox,
+            detect_polar_label_collisions,
+        };
+        use crate::charts::legend::ExternalLegendBox;
+        use crate::charts::marks::{Aabb, Segment2D};
+        use crate::charts::scene::{ChartViewport, CollisionDetailList, quote_collision_text};
+        use crate::diagnostic::{DiagnosticCode, Severity};
+
+        let vp = ChartViewport::new(pt(300.0), pt(200.0)).unwrap();
+
+        // 1. Exercise all 7 clauses simultaneously and verify host slice leader is NOT self-flagged.
+        let mut inside_overflows = CollisionDetailList::default();
+        inside_overflows.record(|| quote_collision_text("Tiny 1%"));
+        let mut center_overflows = CollisionDetailList::default();
+        center_overflows.record(|| quote_collision_text("$1,234M"));
+        center_overflows.record(|| quote_collision_text("Total ARR"));
+
+        let emitted = EmittedPolarLabels {
+            leader_primitives: Vec::new(),
+            text_primitives: Vec::new(),
+            slice_label_boxes: vec![
+                // Pair: "Core 55%" vs "Cloud 30%"
+                PolarSliceLabelBox {
+                    slice_idx: 0,
+                    text: "Core 55%".to_owned(),
+                    aabb: Aabb::from_ltrb(20.0, 20.0, 70.0, 32.0),
+                },
+                PolarSliceLabelBox {
+                    slice_idx: 1,
+                    text: "Cloud 30%".to_owned(),
+                    aabb: Aabb::from_ltrb(60.0, 24.0, 110.0, 36.0),
+                },
+                // Overlaps external legend entry at [140..190, 150..162]
+                PolarSliceLabelBox {
+                    slice_idx: 2,
+                    text: "NearLegend 15%".to_owned(),
+                    aabb: Aabb::from_ltrb(145.0, 152.0, 185.0, 164.0),
+                },
+                // Outside viewport right edge
+                PolarSliceLabelBox {
+                    slice_idx: 3,
+                    text: "Clipped 5%".to_owned(),
+                    aabb: Aabb::from_ltrb(285.0, 80.0, 320.0, 92.0),
+                },
+            ],
+            center_label_boxes: vec![PolarCenterLabelBox {
+                text: "$1,234M".to_owned(),
+                aabb: Aabb::from_ltrb(130.0, 92.0, 170.0, 104.0),
+            }],
+            outside_leaders: vec![
+                // Intersects ONLY its own host slice_idx 0 box -> must NOT be flagged.
+                PolarOutsideLeader {
+                    slice_idx: 0,
+                    text: "Core 55%".to_owned(),
+                    segments: vec![Segment2D {
+                        x1: 25.0,
+                        y1: 25.0,
+                        x2: 45.0,
+                        y2: 25.0,
+                    }],
+                },
+                // Intersects center label box -> must be flagged with `leader.text`.
+                PolarOutsideLeader {
+                    slice_idx: 4,
+                    text: "Spoke 8%".to_owned(),
+                    segments: vec![Segment2D {
+                        x1: 120.0,
+                        y1: 98.0,
+                        x2: 180.0,
+                        y2: 98.0,
+                    }],
+                },
+            ],
+            inside_overflows,
+            center_overflows,
+        };
+        let ext_legends = vec![
+            ExternalLegendBox {
+                rect: Rect::new(pt(140.0), pt(150.0), pt(50.0), pt(12.0)).unwrap(),
+                label: "InBounds".to_owned(),
+            },
+            ExternalLegendBox {
+                rect: Rect::new(pt(275.0), pt(170.0), pt(45.0), pt(12.0)).unwrap(),
+                label: "Wide Legend Entry".to_owned(),
+            },
+        ];
+
+        let diag = detect_polar_label_collisions(vp, &emitted, &ext_legends)
+            .expect("expected CHART_LABEL_COLLISION across all 7 polar clauses");
+        assert_eq!(diag.code, DiagnosticCode::ChartLabelCollision);
+        assert_eq!(diag.severity, Severity::Error);
+        assert_eq!(
+            diag.message,
+            concat!(
+                "polar chart labels collide (",
+                "1 overlapping label pair [\"Core 55%\" vs \"Cloud 30%\"], ",
+                "1 label overlapping legend [\"NearLegend 15%\"], ",
+                "1 label outside chart bounds [\"Clipped 5%\"], ",
+                "1 legend entry outside chart bounds [\"Wide Legend Entry\"], ",
+                "1 outside leader intersecting labels [\"Spoke 8%\"], ",
+                "1 inside slice label overflowing wedge [\"Tiny 1%\"], ",
+                "2 donut center lines overflowing inner radius [\"$1,234M\", \"Total ARR\"]",
+                ")",
+            )
+        );
+
+        // 2. Cap > 3 items with `, +<rest> more` on legend OOB and label pairs.
+        let empty_emitted = EmittedPolarLabels {
+            leader_primitives: Vec::new(),
+            text_primitives: Vec::new(),
+            slice_label_boxes: (0..4)
+                .map(|i| PolarSliceLabelBox {
+                    slice_idx: i,
+                    text: format!("S{i}"),
+                    aabb: Aabb::from_ltrb(20.0, 20.0, 50.0, 30.0),
+                })
+                .collect(),
+            center_label_boxes: Vec::new(),
+            outside_leaders: Vec::new(),
+            inside_overflows: CollisionDetailList::default(),
+            center_overflows: CollisionDetailList::default(),
+        };
+        let four_oob_legends: Vec<ExternalLegendBox> = (0..4)
+            .map(|i| ExternalLegendBox {
+                rect: Rect::new(pt(290.0), pt(10.0 + (i as f32) * 16.0), pt(30.0), pt(10.0))
+                    .unwrap(),
+                label: format!("E{i}"),
+            })
+            .collect();
+        let capped = detect_polar_label_collisions(vp, &empty_emitted, &four_oob_legends)
+            .expect("expected capped polar collision");
+        assert_eq!(
+            capped.message,
+            concat!(
+                "polar chart labels collide (",
+                "6 overlapping label pairs [\"S0\" vs \"S1\", \"S0\" vs \"S2\", \"S0\" vs \"S3\", +3 more], ",
+                "4 legend entries outside chart bounds [\"E0\", \"E1\", \"E2\", +1 more]",
+                ")",
+            )
+        );
     }
 }

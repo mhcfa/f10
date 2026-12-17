@@ -7,10 +7,11 @@ use crate::charts::cartesian::{
     ValueDomainMode, XyCartesianFrameSpec, render_xy_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, SeriesObstacles,
-    XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt, collect_xy_hard_obstacles,
-    collect_xy_mark_domain_values, finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt,
-    resolve_xy_chart_legend, scale_rgba_alpha, validate_xy_marks,
+    Aabb, AxisLimitKind, LabeledRect, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault,
+    SeriesObstacles, XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt,
+    collect_xy_hard_obstacles, collect_xy_mark_domain_values,
+    finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
+    scale_rgba_alpha, validate_xy_marks,
 };
 use crate::charts::scales::{
     compute_explicit_linear_ticks, normalize_f64_zero, validate_optional_chart_text,
@@ -575,7 +576,10 @@ pub fn render_bubble(
                         ctx.theme.label_color,
                         ctx.theme.marker_halo_color,
                     );
-                    primary_label_boxes.push(centered_rect);
+                    primary_label_boxes.push(LabeledRect {
+                        rect: centered_rect,
+                        text: label.text.clone(),
+                    });
                     hard_obstacles.push(centered_aabb);
                     ctx.unclipped_primitives
                         .push(ChartPrimitive::Text(ChartText {

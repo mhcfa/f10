@@ -3,9 +3,9 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::legend::{
-    FrameMargins, FrameSpacing, LEGEND_WEIGHT, LegendEntry, LegendGridLayout, SWATCH_LABEL_GAP_PT,
-    ViewportDensity, clamp_plot_box, format_chart_too_small_message, measured_line_height,
-    validate_legend_entries,
+    ExternalLegendBox, FrameMargins, FrameSpacing, LEGEND_WEIGHT, LegendEntry, LegendGridLayout,
+    SWATCH_LABEL_GAP_PT, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
+    measured_line_height, validate_legend_entries,
 };
 use crate::charts::scales::{
     LinearScale, NiceLinearDomain, format_ticks, validate_chart_text, validate_optional_chart_text,
@@ -29,7 +29,8 @@ use super::axis::{
 };
 use super::layout::{measure_legend_grid, measure_value_ticks, validate_frame_pads};
 use super::legend::{
-    LegendRenderEnv, compute_corner_legend_card, emit_legend, external_legend_origin_x_for_width,
+    LegendRenderEnv, build_cartesian_legend_stats, compute_corner_legend_card, emit_legend,
+    external_legend_origin_x_for_width,
 };
 use super::{
     AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, COMPACT_MAX_TICKS, ChartLegendLoc, REGULAR_MAX_TICKS,
@@ -103,8 +104,9 @@ pub(crate) struct XyPlotContext<'a> {
     pub x_scale: &'a LinearScale,
     pub y_scale: &'a LinearScale,
     pub legend_card_box: Option<Rect>,
-    pub external_legend_boxes: &'a [Rect],
+    pub external_legend_boxes: &'a [ExternalLegendBox],
     pub frame_label_boxes: &'a [Rect],
+    pub corner_legend_overlaps_series: bool,
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
@@ -265,7 +267,10 @@ where
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
+                legend: None,
                 segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
                 polar: None,
                 sankey: None,
                 treemap: None,
@@ -367,6 +372,7 @@ where
         legend_card_box: solved.legend_card_box,
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,
+        corner_legend_overlaps_series: false,
         theme,
         fonts,
         clipped_primitives: Vec::new(),
@@ -448,6 +454,12 @@ where
     // 5. Series legend (external or corner card) and inline bubble size legend.
     primitives.extend(legend_primitives);
 
+    let legend = build_cartesian_legend_stats(
+        solved.legend_loc,
+        internal.legend_grid.as_ref(),
+        ctx.corner_legend_overlaps_series,
+    );
+
     Ok(ChartOutput {
         scene: ChartScene {
             viewport,
@@ -457,7 +469,10 @@ where
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
             domains: Some(domains),
+            legend,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: None,
             treemap: None,
@@ -854,7 +869,7 @@ struct SizeLegendEmitEnv<'a> {
 
 fn emit_bubble_size_legend(
     primitives: &mut Vec<ChartPrimitive>,
-    external_boxes: &mut Vec<Rect>,
+    external_boxes: &mut Vec<ExternalLegendBox>,
     layout: &MeasuredSizeLegendLayout,
     loc: BubbleSizeLegendLoc,
     env: &SizeLegendEmitEnv<'_>,
@@ -898,7 +913,10 @@ fn emit_bubble_size_legend(
                         ChartTextBaseline::CapCenter,
                         *metrics,
                     )?;
-                    external_boxes.push(aabb);
+                    external_boxes.push(ExternalLegendBox {
+                        rect: aabb,
+                        label: text.clone(),
+                    });
                     primitives.push(ChartPrimitive::Text(ChartText {
                         content: text.clone(),
                         position: pos,
@@ -944,12 +962,15 @@ fn emit_bubble_size_legend(
                     let t = (center_y - outer_r).min(tt);
                     let rr = (cursor_x + 2.0 * outer_r).max(tr);
                     let b = (center_y + outer_r).max(tb);
-                    external_boxes.push(Rect::new(
-                        pt_from_f64("size_legend.box.x", l)?,
-                        pt_from_f64("size_legend.box.y", t)?,
-                        pt_non_neg_from_f64("size_legend.box.width", (rr - l).max(0.0))?,
-                        pt_non_neg_from_f64("size_legend.box.height", (b - t).max(0.0))?,
-                    )?);
+                    external_boxes.push(ExternalLegendBox {
+                        rect: Rect::new(
+                            pt_from_f64("size_legend.box.x", l)?,
+                            pt_from_f64("size_legend.box.y", t)?,
+                            pt_non_neg_from_f64("size_legend.box.width", (rr - l).max(0.0))?,
+                            pt_non_neg_from_f64("size_legend.box.height", (b - t).max(0.0))?,
+                        )?,
+                        label: label.clone(),
+                    });
                     primitives.push(ChartPrimitive::Text(ChartText {
                         content: label.clone(),
                         position: label_pos,

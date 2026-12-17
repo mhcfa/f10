@@ -4,10 +4,10 @@
 use crate::charts::marks::{Aabb, scale_rgba_alpha};
 use crate::charts::tests::{RecordingMeasurer, bundled_latin_fonts, pt, rgb, sample_theme};
 use crate::charts::{
-    ChartClipState, ChartError, ChartPrimitive, ChartSankeyStats, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, DEFAULT_SANKEY_FILL_OPACITY, PathCommand, SankeyInput,
-    SankeyLinkColorMode, SankeyLinkInput, SankeyNodeInput, SankeyNodeLabelMode, SankeyStageInput,
-    render_sankey,
+    ChartClipState, ChartError, ChartPrimitive, ChartSankeyDisplacedStats, ChartSankeyStats,
+    ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, DEFAULT_SANKEY_FILL_OPACITY,
+    PathCommand, SankeyInput, SankeyLinkColorMode, SankeyLinkInput, SankeyNodeInput,
+    SankeyNodeLabelMode, SankeyStageInput, render_sankey,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -204,10 +204,17 @@ fn scenario_1_pnl_flow_margins_alignment_backdrops_shares_tnum_and_z_order() {
     assert!(out.scene.domains.is_none());
     assert!(out.scene.segment_labels.is_none());
     assert!(out.scene.polar.is_none());
-    assert_eq!(
-        out.scene.sankey,
-        Some(ChartSankeyStats::new(5, 12, 11).unwrap())
-    );
+    let stats = out.scene.sankey.expect("expected sankey stats");
+    assert_eq!(stats.stages(), 5);
+    assert_eq!(stats.nodes(), 12);
+    assert_eq!(stats.links(), 11);
+    assert!(stats.col_gap().is_positive());
+    assert!(stats.min_node_height().is_positive());
+    let disp = stats
+        .displaced_labels()
+        .expect("node_labels enabled on 5-stage Sankey");
+    assert!(disp.min_interior_gap().is_some());
+    assert_eq!(stats.skip_occlusions(), 0);
 
     // `plotBox` reserves stage-0 and stage-4 outer label margins plus header band above.
     assert!(
@@ -797,14 +804,23 @@ fn scenario_5_thin_node_pav_connectors_and_collision_diagnostics() {
         fill_opacity: None,
     };
     let out_hdr_hit = render_sankey(&hdr_hit, viewport(220.0, 160.0), &theme, &shaper).unwrap();
+    let hdr_diag = out_hdr_hit
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected stage-header collision diagnostic, got {:?}",
+                out_hdr_hit.diagnostics
+            )
+        });
+    assert_eq!(hdr_diag.severity, Severity::Error);
     assert!(
-        out_hdr_hit.diagnostics.iter().any(|d| {
-            d.code == DiagnosticCode::ChartLabelCollision
-                && d.severity == Severity::Error
-                && d.message.contains("overlapping stage header")
-        }),
-        "expected stage-header collision diagnostic, got {:?}",
-        out_hdr_hit.diagnostics
+        hdr_diag.message.contains(
+            "overlapping stage header pairs [\"Very Wide First Stage He...\" (stage 0) vs \"Very Wide Second Stage H...\" (stage 1), \"Very Wide Second Stage H...\" (stage 1) vs \"Very Wide Third Stage He...\" (stage 2)]"
+        ),
+        "expected exact stage-header pair culprit suffix, got {:?}",
+        hdr_diag.message
     );
 }
 
@@ -1193,10 +1209,30 @@ fn regression_extreme_magnitude_scales_tiny_subnormal_and_huge_render_cleanly() 
             "{label}: expected zero diagnostics, got {:?}",
             out.diagnostics
         );
+        let stats = out
+            .scene
+            .sankey
+            .unwrap_or_else(|| panic!("{label}: missing sankey telemetry"));
+        assert_eq!(stats.stages(), 2, "{label}: stages");
+        assert_eq!(stats.nodes(), 3, "{label}: nodes");
+        assert_eq!(stats.links(), 2, "{label}: links");
+        assert!(stats.col_gap().is_positive(), "{label}: col_gap");
+        assert!(
+            stats.min_node_height().is_positive(),
+            "{label}: min_node_height"
+        );
+        let disp = stats
+            .displaced_labels()
+            .unwrap_or_else(|| panic!("{label}: expected displaced_labels"));
         assert_eq!(
-            out.scene.sankey,
-            Some(ChartSankeyStats::new(2, 3, 2).unwrap()),
-            "{label}: missing sankey telemetry"
+            disp.min_interior_gap(),
+            None,
+            "{label}: 2-stage has no interior gap"
+        );
+        assert_eq!(
+            stats.skip_occlusions(),
+            0,
+            "{label}: 2-stage skip_occlusions"
         );
 
         let bars = node_bar_rects(&out.scene.primitives);
@@ -1319,5 +1355,156 @@ fn regression_chart_too_small_floors_sub_threshold_width_and_height() {
     assert_eq!(
         diag_h.message,
         "sankey plot height 58.4pt insufficient for 40 nodes with minimum gap 1.5pt"
+    );
+}
+
+#[test]
+fn telemetry_sankey_solved_stats_skip_occlusions_and_named_collisions() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // 1. 3-stage Sankey with skip-stage ribbon crossing an intermediate node bar + PAV-displaced labels.
+    let skip_and_disp = SankeyInput {
+        stages: vec![
+            stage(
+                Some("Sources"),
+                vec![
+                    node("a", "Source A"),
+                    node("b", "Source B"),
+                    node("c", "Source C"),
+                ],
+            ),
+            stage(
+                Some("Middle"),
+                vec![
+                    node("m_top", "Mid Top"),
+                    node("m_mid", "Mid Blocker"),
+                    node("m_tiny1", "Tiny 1"),
+                    node("m_tiny2", "Tiny 2"),
+                    node("m_tiny3", "Tiny 3"),
+                ],
+            ),
+            stage(
+                Some("End"),
+                vec![node("d_top", "Dest Top"), node("d_bot", "Dest Bot")],
+            ),
+        ],
+        links: vec![
+            // Skip ribbon from top source `a` down to bottom dest `d_bot`, crossing `m_mid`.
+            link("a", "d_bot", 20.0),
+            link("a", "m_top", 25.0),
+            link("b", "m_mid", 40.0),
+            link("c", "m_tiny1", 1.0),
+            link("c", "m_tiny2", 1.0),
+            link("c", "m_tiny3", 1.0),
+            link("m_top", "d_top", 25.0),
+            link("m_mid", "d_top", 40.0),
+            link("m_tiny1", "d_bot", 1.0),
+            link("m_tiny2", "d_bot", 1.0),
+            link("m_tiny3", "d_bot", 1.0),
+        ],
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+        percent_fmt: None,
+        node_labels: SankeyNodeLabelMode::NameAndValue,
+        link_color_mode: SankeyLinkColorMode::Source,
+        fill_opacity: None,
+    };
+    let out = render_sankey(&skip_and_disp, viewport(440.0, 175.0), &theme, &shaper).unwrap();
+    let stats: ChartSankeyStats = out.scene.sankey.expect("expected sankey stats");
+    assert_eq!(stats.stages(), 3);
+    assert_eq!(stats.nodes(), 10);
+    assert_eq!(stats.links(), 11);
+    assert!(stats.col_gap().is_positive());
+    assert!(stats.min_node_height().is_positive());
+    let disp: ChartSankeyDisplacedStats = stats
+        .displaced_labels()
+        .expect("expected displaced_labels with NameAndValue");
+    assert!(
+        disp.displaced() > 0 && disp.max_shift().is_positive(),
+        "expected PAV-displaced labels on crowded 5-node middle stage: {disp:?}"
+    );
+    assert!(
+        disp.min_interior_gap().is_some(),
+        "3-stage Sankey must populate min_interior_gap"
+    );
+    assert!(
+        stats.skip_occlusions() >= 1,
+        "expected skip ribbon from stage 0->2 to cross stage 1 bar, got {stats:?}"
+    );
+
+    // Invisible ribbons (`fill_opacity: Some(0.0)`) must emit zero skip occlusions.
+    let mut invisible_skip = skip_and_disp.clone();
+    invisible_skip.fill_opacity = Some(0.0);
+    let out_invis =
+        render_sankey(&invisible_skip, viewport(440.0, 175.0), &theme, &shaper).unwrap();
+    assert_eq!(out_invis.scene.sankey.unwrap().skip_occlusions(), 0);
+
+    // `nodeLabels: None` omits `displaced_labels` while preserving `col_gap`, `min_node_height`, `skip_occlusions`.
+    let mut no_labels = skip_and_disp;
+    no_labels.node_labels = SankeyNodeLabelMode::None;
+    let out_none = render_sankey(&no_labels, viewport(440.0, 175.0), &theme, &shaper).unwrap();
+    let none_stats = out_none.scene.sankey.unwrap();
+    assert_eq!(none_stats.displaced_labels(), None);
+    assert!(none_stats.skip_occlusions() >= 1);
+
+    // 2. Interior label overlapping next-stage bar emits named `"..." (stage 1) -> stage 2` culprit
+    //    and strictly negative `min_interior_gap`, capped at 3 + `, +<rest> more` for >3 culprits.
+    let bar_collide = SankeyInput {
+        stages: vec![
+            stage(Some("S0"), vec![node("s0", "Start")]),
+            stage(
+                Some("S1"),
+                vec![
+                    node("m0", "Very Wide Interior Alpha Label"),
+                    node("m1", "Very Wide Interior Beta Label"),
+                    node("m2", "Very Wide Interior Gamma Label"),
+                    node("m3", "Very Wide Interior Delta Label"),
+                ],
+            ),
+            stage(Some("S2"), vec![node("e0", "End")]),
+        ],
+        links: vec![
+            link("s0", "m0", 25.0),
+            link("s0", "m1", 25.0),
+            link("s0", "m2", 25.0),
+            link("s0", "m3", 25.0),
+            link("m0", "e0", 25.0),
+            link("m1", "e0", 25.0),
+            link("m2", "e0", 25.0),
+            link("m3", "e0", 25.0),
+        ],
+        value_fmt: None,
+        percent_fmt: None,
+        node_labels: SankeyNodeLabelMode::Name,
+        link_color_mode: SankeyLinkColorMode::Source,
+        fill_opacity: None,
+    };
+    let out_col = render_sankey(&bar_collide, viewport(240.0, 180.0), &theme, &shaper).unwrap();
+    let col_stats = out_col.scene.sankey.unwrap();
+    let min_gap = col_stats
+        .displaced_labels()
+        .unwrap()
+        .min_interior_gap()
+        .unwrap();
+    assert!(
+        min_gap.get() < 0.0,
+        "colliding interior labels must yield negative min_interior_gap, got {min_gap:?}"
+    );
+    let col_diag = out_col
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION on narrow Sankey interior bar overlap");
+    assert!(
+        col_diag
+            .message
+            .contains("4 node labels overlapping node bars [")
+            && col_diag
+                .message
+                .contains("\"Very Wide Interior Alpha...\" (stage 1) -> stage 2")
+            && col_diag.message.contains(", +1 more]"),
+        "expected capped named stage-1->stage-2 bar culprits, got: {}",
+        col_diag.message
     );
 }

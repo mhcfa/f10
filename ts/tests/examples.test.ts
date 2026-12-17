@@ -31,6 +31,8 @@ const EXAMPLE_ZH_FONTS_DIR = resolve(EXAMPLE_ZH_DIR, "fonts");
 const EXAMPLE_RPG_DIR = resolve(REPO_ROOT, "examples/rpg-character-sheet");
 const EXAMPLE_BOARDING_DIR = resolve(REPO_ROOT, "examples/boarding-pass");
 const EXAMPLE_BOARDING_FONTS_DIR = resolve(EXAMPLE_BOARDING_DIR, "fonts");
+const PT_RE = String.raw`\d+(?:\.\d+)?`;
+const PLOT_BOX_RE = String.raw`plotBox: ${PT_RE}x${PT_RE}pt \(L${PT_RE} T${PT_RE} R${PT_RE} B${PT_RE}\)`;
 
 const tempDirs: string[] = [];
 
@@ -316,9 +318,7 @@ describe("examples/meridian-grid E2E showcase", () => {
       "varianceBridge",
       "multiScenarioLines",
     ]) {
-      expect(layout.stdout).toMatch(
-        new RegExp(`\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| y: \\[`),
-      );
+      expect(layout.stdout).toMatch(new RegExp(`\\| ${preset} \\| ${PLOT_BOX_RE} \\| y: \\[`));
     }
     for (const preset of [
       "horizontalBars",
@@ -326,38 +326,54 @@ describe("examples/meridian-grid E2E showcase", () => {
       "stackedHorizontalBars",
       "footballField",
     ]) {
-      expect(layout.stdout).toMatch(
-        new RegExp(`\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| x: \\[`),
-      );
+      expect(layout.stdout).toMatch(new RegExp(`\\| ${preset} \\| ${PLOT_BOX_RE} \\| x: \\[`));
     }
     for (const preset of ["scatter", "bubble"]) {
       expect(layout.stdout).toMatch(
-        new RegExp(
-          `\\| ${preset} \\| plotBox: \\d+(?:\\.\\d+)?x\\d+(?:\\.\\d+)?pt \\| x: \\[[^\\]]+\\] \\| y: \\[`,
-        ),
+        new RegExp(`\\| ${preset} \\| ${PLOT_BOX_RE} \\| x: \\[[^\\]]+\\] \\| y: \\[`),
       );
     }
     expect(layout.stdout).toMatch(
-      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 4in\/0out$/m,
+      new RegExp(
+        `\\| pie \\| ${PLOT_BOX_RE} \\| legend: right \\(4r\\) \\| r: ${PT_RE}pt \\| sliceLabels: 4in\\/0out$`,
+        "m",
+      ),
     );
     expect(layout.stdout).toMatch(
-      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/4out$/m,
+      new RegExp(
+        `\\| donut \\| ${PLOT_BOX_RE} \\| r: ${PT_RE}pt \\| sliceLabels: 0in\\/4out$`,
+        "m",
+      ),
     );
     expect(layout.stdout).toMatch(
-      /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 12 \| links: 14$/m,
+      new RegExp(
+        `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 1\\/12 \\(max ${PT_RE}pt\\)$`,
+        "m",
+      ),
     );
     expect(layout.stdout).toMatch(
-      /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
+      new RegExp(
+        `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 1\\/13 \\(max ${PT_RE}pt\\)$`,
+        "m",
+      ),
     );
     expect(layout.stdout).toMatch(
-      /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+      new RegExp(
+        `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
+        "m",
+      ),
     );
     expect(layout.stdout).toMatch(
-      /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 7 \| tileLabels: 7\/7$/m,
+      new RegExp(
+        `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 7 \\| tileLabels: 7\\/7 \\(6 full, 1 name-only\\) \\| minTile: ${PT_RE}pt$`,
+        "m",
+      ),
     );
     expect(layout.stdout).toMatch(/\| y: \[[^\]]+\] \| y2: \[[^\]]+\]/);
     expect(layout.stdout).toMatch(
-      /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
+      new RegExp(
+        `\\| stackedHorizontalBars \\| ${PLOT_BOX_RE} \\| x: \\[[^\\]]+\\] \\| legend: top \\(\\dr\\) \\| segLabels: \\d+\\/\\d+`,
+      ),
     );
 
     const outDir = makeTempDir();
@@ -503,38 +519,65 @@ describe("examples/meridian-grid E2E showcase", () => {
         const layout = runCli(["check", input, "-f", "layout"]);
         expect(layout.status, layout.stderr).toBe(0);
         expect(layout.stdout).toMatch(
-          /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[[^\]]+\] \| segLabels: \d+\/\d+/,
+          new RegExp(
+            `\\| stackedHorizontalBars \\| ${PLOT_BOX_RE} \\| x: \\[[^\\]]+\\] \\| legend: top \\(1r\\) \\| segLabels: \\d+\\/\\d+`,
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| stackedArea \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[/,
+          new RegExp(
+            `\\| stackedArea \\| ${PLOT_BOX_RE} \\| y: \\[[^\\]]+\\] \\| legend: top \\(1r\\) \\| endLabels: 4 \\(1 displaced, max ${PT_RE}pt\\) \\| minBand: ${PT_RE}pt`,
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 12 \| links: 14$/m,
+          new RegExp(
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 5\\/12 \\(max ${PT_RE}pt\\)$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7$/m,
+          new RegExp(
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\(2 full, 1 name-only\\) \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6$/m,
+          new RegExp(
+            `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 6 \\| tileLabels: 6\\/6 \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
       }
       if (entry.file === "tearsheet-letter.ts") {
         const layout = runCli(["check", input, "-f", "layout"]);
         expect(layout.status, layout.stderr).toBe(0);
         expect(layout.stdout).toMatch(
-          /\| stackedArea \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[/,
+          new RegExp(
+            `\\| stackedArea \\| ${PLOT_BOX_RE} \\| y: \\[[^\\]]+\\] \\| legend: top \\(1r\\) \\| endLabels: 4 \\| minBand: ${PT_RE}pt`,
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
+          new RegExp(
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 1\\/13 \\(max ${PT_RE}pt\\)$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+          new RegExp(
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "Tax\\/WC" 2\\.2%\\) \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7 \| compact\(narrow\)$/m,
+          new RegExp(
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt \\| compact\\(narrow\\)$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6 \| compact\(narrow\)$/m,
+          new RegExp(
+            `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 6 \\| tileLabels: 6\\/6 \\| minTile: ${PT_RE}pt \\| compact\\(narrow\\)$`,
+            "m",
+          ),
         );
       }
 
@@ -753,22 +796,40 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
           expect(layout.stdout).toContain(`| ${preset} | plotBox:`);
         }
         expect(layout.stdout).toMatch(
-          /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 4in\/0out$/m,
+          new RegExp(
+            `\\| pie \\| ${PLOT_BOX_RE} \\| legend: right \\(4r\\) \\| r: ${PT_RE}pt \\| sliceLabels: 4in\\/0out$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/4out$/m,
+          new RegExp(
+            `\\| donut \\| ${PLOT_BOX_RE} \\| r: ${PT_RE}pt \\| sliceLabels: 0in\\/4out$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 12 \| links: 14$/m,
+          new RegExp(
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 1\\/12 \\(max ${PT_RE}pt\\)$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
+          new RegExp(
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+          new RegExp(
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 7 \| tileLabels: 7\/7$/m,
+          new RegExp(
+            `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 7 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
       }
       if (entry.file === "brief-4x5.ts") {
@@ -777,13 +838,22 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(layout.stdout).toContain("| stackedHorizontalBars | plotBox:");
         expect(layout.stdout).toContain("| stackedArea | plotBox:");
         expect(layout.stdout).toMatch(
-          /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 12 \| links: 14$/m,
+          new RegExp(
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 4\\/12 \\(max ${PT_RE}pt\\)$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7$/m,
+          new RegExp(
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6$/m,
+          new RegExp(
+            `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 6 \\| tileLabels: 6\\/6 \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
       }
       if (entry.file === "tearsheet-letter.ts") {
@@ -791,16 +861,28 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(layout.status, `zh/tearsheet-letter layout: ${layout.stderr}`).toBe(0);
         expect(layout.stdout).toContain("| stackedArea | plotBox:");
         expect(layout.stdout).toMatch(
-          /\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 13 \| links: 12$/m,
+          new RegExp(
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 9 \| groupLabels: 3\/3 \| tileLabels: 8\/9$/m,
+          new RegExp(
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(7 full, 1 name-only; omitted: "税费\\/WC" 2\\.2%\\) \\| minTile: ${PT_RE}pt$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 3 \| tiles: 7 \| groupLabels: 3\/3 \| tileLabels: 7\/7 \| compact\(narrow\)$/m,
+          new RegExp(
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt \\| compact\\(narrow\\)$`,
+            "m",
+          ),
         );
         expect(layout.stdout).toMatch(
-          /\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 6 \| tileLabels: 6\/6 \| compact\(narrow\)$/m,
+          new RegExp(
+            `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 6 \\| tileLabels: 6\\/6 \\| minTile: ${PT_RE}pt \\| compact\\(narrow\\)$`,
+            "m",
+          ),
         );
       }
 

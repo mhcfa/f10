@@ -6,14 +6,16 @@ mod squarify;
 use std::num::NonZeroUsize;
 
 use crate::charts::legend::{
-    ExternalEdgeLegend, ExternalEdgeLegendLoc, ExternalEdgeLegendSpec, FrameSpacing, LEGEND_WEIGHT,
+    ExternalEdgeLegend, ExternalEdgeLegendSpec, ExternalLegendBox, FrameSpacing, LEGEND_WEIGHT,
     LegendEntry, LegendSwatch, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
 };
 use crate::charts::marks::Aabb;
 use crate::charts::scales::validate_chart_text;
 use crate::charts::scene::{
-    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartScene,
-    ChartStroke, ChartTreemapStats, ChartViewport, pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
+    ChartPrimitive, ChartScene, ChartStroke, ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel,
+    ChartTreemapStats, ChartViewport, CollisionDetailList, MAX_TREEMAP_OMITTED_PREVIEW,
+    pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -23,8 +25,8 @@ use crate::spec::{Rgba, StrokeStyle, TreemapLabelMode, TreemapLegendLoc, Treemap
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message};
 
 use self::labels::{
-    LabelMeasureEnv, TreemapDensity, premeasure_group_headers, premeasure_tile_labels,
-    try_emit_group_header, try_emit_tile_label,
+    LabelMeasureEnv, TreemapDensity, TreemapLabelOutcome, premeasure_group_headers,
+    premeasure_tile_labels, try_emit_group_header, try_emit_tile_label,
 };
 use self::squarify::{
     RectF64, SquarifyItem, inset_interior_gutters, quantize_rect_inward, squarify,
@@ -344,13 +346,21 @@ pub fn render_treemap(
     let laid_out_tiles = squarify(RectF64::from_rect(plot_box), &sq_items);
     let mut tile_rect_primitives = Vec::with_capacity(laid_out_tiles.len());
     let mut tile_text_primitives = Vec::new();
-    let mut tile_fitted = 0_usize;
+    let mut tiles_drawn = 0_usize;
+    let mut min_tile_dim: Option<Pt> = None;
+    let mut tile_outcomes = vec![TreemapLabelOutcome::Omitted; spec.items.len()];
 
     for sq_tile in laid_out_tiles {
         let inset = inset_interior_gutters(sq_tile, density.tile_gap);
         let Some(tile_rect) = quantize_rect_inward(inset)? else {
             continue;
         };
+        tiles_drawn += 1;
+        let dim = tile_rect.width().min(tile_rect.height());
+        min_tile_dim = Some(match min_tile_dim {
+            Some(cur) => cur.min(dim),
+            None => dim,
+        });
         let decl_idx = sq_tile.index;
         let tile_color = item_colors[decl_idx];
         tile_rect_primitives.push(ChartPrimitive::Rect {
@@ -359,8 +369,8 @@ pub fn render_treemap(
             fill: Some(tile_color),
             stroke: None,
         });
-        if let Some(prepared) = measured_tile_labels[decl_idx].as_ref()
-            && try_emit_tile_label(
+        if let Some(prepared) = measured_tile_labels[decl_idx].as_ref() {
+            let outcome = try_emit_tile_label(
                 tile_rect,
                 tile_color,
                 prepared,
@@ -368,9 +378,10 @@ pub fn render_treemap(
                 density,
                 theme,
                 &mut tile_text_primitives,
-            )?
-        {
-            tile_fitted += 1;
+            )?;
+            if let Some(slot) = tile_outcomes.get_mut(decl_idx) {
+                *slot = outcome;
+            }
         }
     }
 
@@ -390,13 +401,26 @@ pub fn render_treemap(
     let diagnostics =
         collect_treemap_diagnostics(viewport, &external_legend_boxes, &missing_glyphs);
 
-    let tile_labels_fitted = (!spec.tile_labels.is_none()).then_some(tile_fitted);
+    let tile_labels = if spec.tile_labels.is_none() {
+        None
+    } else {
+        Some(build_label_breakdown(
+            tile_outcomes
+                .into_iter()
+                .zip(spec.items.iter().zip(&accumulated.shares))
+                .map(|(outcome, (item, &share))| (outcome, item.label.as_str(), share)),
+        )?)
+    };
     let treemap_stats = Some(ChartTreemapStats::new(
         None,
-        spec.items.len(),
-        tile_labels_fitted,
         None,
+        spec.items.len(),
+        tiles_drawn,
+        None,
+        tile_labels,
+        min_tile_dim,
     )?);
+    let legend_stats = measured_legend.as_ref().map(ExternalEdgeLegend::stats);
 
     // Paint order: tile Rects -> tile Texts -> external legend.
     let mut primitives = Vec::with_capacity(
@@ -415,7 +439,10 @@ pub fn render_treemap(
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            legend: legend_stats,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: None,
             treemap: treemap_stats,
@@ -626,14 +653,22 @@ pub fn render_grouped_treemap(
     let mut rect_primitives = Vec::with_capacity(spec.groups.len() + total_tiles);
     let mut header_text_primitives = Vec::new();
     let mut tile_text_primitives = Vec::new();
-    let mut group_fitted = 0_usize;
-    let mut tile_fitted = 0_usize;
+    let mut groups_drawn = 0_usize;
+    let mut tiles_drawn = 0_usize;
+    let mut min_tile_dim: Option<Pt> = None;
+    let mut group_outcomes = vec![TreemapLabelOutcome::Omitted; spec.groups.len()];
+    let mut tile_outcomes: Vec<Vec<TreemapLabelOutcome>> = spec
+        .groups
+        .iter()
+        .map(|g| vec![TreemapLabelOutcome::Omitted; g.items.len()])
+        .collect();
 
     for sq_group in laid_out_groups {
         let group_inset = inset_interior_gutters(sq_group, density.group_gap);
         let Some(group_rect) = quantize_rect_inward(group_inset)? else {
             continue;
         };
+        groups_drawn += 1;
 
         let g_idx = sq_group.index;
         let gx = f64::from(group_rect.x().get());
@@ -668,7 +703,7 @@ pub fn render_grouped_treemap(
             });
         }
 
-        let header_reserved = match measured_headers.headers[g_idx].as_ref() {
+        let header_outcome = match measured_headers.headers[g_idx].as_ref() {
             Some(prepared_hdr) => try_emit_group_header(
                 group_rect,
                 prepared_hdr,
@@ -678,11 +713,15 @@ pub fn render_grouped_treemap(
                 theme,
                 &mut header_text_primitives,
             )?,
-            None => false,
+            None => TreemapLabelOutcome::Omitted,
         };
-        if header_reserved {
-            group_fitted += 1;
+        if let Some(slot) = group_outcomes.get_mut(g_idx) {
+            *slot = header_outcome;
         }
+        let header_reserved = match header_outcome {
+            TreemapLabelOutcome::Full | TreemapLabelOutcome::NameOnly => true,
+            TreemapLabelOutcome::Omitted => false,
+        };
 
         let body_bounds = if header_reserved {
             RectF64 {
@@ -719,6 +758,12 @@ pub fn render_grouped_treemap(
             let Some(tile_rect) = quantize_rect_inward(item_inset)? else {
                 continue;
             };
+            tiles_drawn += 1;
+            let dim = tile_rect.width().min(tile_rect.height());
+            min_tile_dim = Some(match min_tile_dim {
+                Some(cur) => cur.min(dim),
+                None => dim,
+            });
             let i_idx = sq_item.index;
             let tile_color = group.items[i_idx].color.unwrap_or(group_color);
             rect_primitives.push(ChartPrimitive::Rect {
@@ -727,8 +772,8 @@ pub fn render_grouped_treemap(
                 fill: Some(tile_color),
                 stroke: None,
             });
-            if let Some(prepared) = measured_tile_labels_by_group[g_idx][i_idx].as_ref()
-                && try_emit_tile_label(
+            if let Some(prepared) = measured_tile_labels_by_group[g_idx][i_idx].as_ref() {
+                let outcome = try_emit_tile_label(
                     tile_rect,
                     tile_color,
                     prepared,
@@ -736,9 +781,13 @@ pub fn render_grouped_treemap(
                     density,
                     theme,
                     &mut tile_text_primitives,
-                )?
-            {
-                tile_fitted += 1;
+                )?;
+                if let Some(slot) = tile_outcomes
+                    .get_mut(g_idx)
+                    .and_then(|row| row.get_mut(i_idx))
+                {
+                    *slot = outcome;
+                }
             }
         }
     }
@@ -759,14 +808,41 @@ pub fn render_grouped_treemap(
     let diagnostics =
         collect_treemap_diagnostics(viewport, &external_legend_boxes, &missing_glyphs);
 
-    let tile_labels_fitted = (!spec.tile_labels.is_none()).then_some(tile_fitted);
-    let group_labels_fitted = (!spec.group_labels.is_none()).then_some(group_fitted);
+    let group_labels = if spec.group_labels.is_none() {
+        None
+    } else {
+        Some(build_label_breakdown(
+            group_outcomes
+                .into_iter()
+                .zip(spec.groups.iter().zip(&accumulated.group_shares))
+                .map(|(outcome, (group, &share))| (outcome, group.label.as_str(), share)),
+        )?)
+    };
+    let tile_labels = if spec.tile_labels.is_none() {
+        None
+    } else {
+        Some(build_label_breakdown(
+            tile_outcomes
+                .into_iter()
+                .zip(spec.groups.iter().zip(&accumulated.grand_total_item_shares))
+                .flat_map(|(outcomes, (group, shares))| {
+                    outcomes
+                        .into_iter()
+                        .zip(group.items.iter().zip(shares))
+                        .map(|(outcome, (item, &share))| (outcome, item.label.as_str(), share))
+                }),
+        )?)
+    };
     let treemap_stats = Some(ChartTreemapStats::new(
         Some(spec.groups.len()),
+        Some(groups_drawn),
         total_tiles,
-        tile_labels_fitted,
-        group_labels_fitted,
+        tiles_drawn,
+        group_labels,
+        tile_labels,
+        min_tile_dim,
     )?);
+    let legend_stats = measured_legend.as_ref().map(ExternalEdgeLegend::stats);
 
     // Paint order: group & child tile Rects -> group header Texts -> tile Texts -> external legend.
     let mut primitives = Vec::with_capacity(
@@ -789,13 +865,38 @@ pub fn render_grouped_treemap(
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            legend: legend_stats,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: None,
             treemap: treemap_stats,
         },
         diagnostics,
     })
+}
+
+fn build_label_breakdown<'a>(
+    outcomes: impl Iterator<Item = (TreemapLabelOutcome, &'a str, f64)>,
+) -> Result<ChartTreemapLabelBreakdown, ChartError> {
+    let mut full = 0_usize;
+    let mut name_only = 0_usize;
+    let mut omitted: Vec<(usize, &'a str, f64)> = Vec::new();
+    for (decl_order, (outcome, label, share)) in outcomes.enumerate() {
+        match outcome {
+            TreemapLabelOutcome::Full => full += 1,
+            TreemapLabelOutcome::NameOnly => name_only += 1,
+            TreemapLabelOutcome::Omitted => omitted.push((decl_order, label, share)),
+        }
+    }
+    let omitted_total = omitted.len();
+    omitted.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let mut top_omitted = Vec::with_capacity(omitted_total.min(MAX_TREEMAP_OMITTED_PREVIEW));
+    for &(_, label, share) in omitted.iter().take(MAX_TREEMAP_OMITTED_PREVIEW) {
+        top_omitted.push(ChartTreemapOmittedLabel::new(label.to_owned(), share)?);
+    }
+    ChartTreemapLabelBreakdown::new(full, name_only, omitted_total, top_omitted)
 }
 
 fn palette_color(theme: &ChartTheme, decl_idx: usize) -> Rgba {
@@ -833,9 +934,9 @@ fn measure_treemap_legend<'a>(
 ) -> Option<ExternalEdgeLegend> {
     let visible_loc = match cfg.loc.unwrap_or(TreemapLegendLoc::None) {
         TreemapLegendLoc::None => return None,
-        TreemapLegendLoc::Top => ExternalEdgeLegendLoc::Top,
-        TreemapLegendLoc::Bottom => ExternalEdgeLegendLoc::Bottom,
-        TreemapLegendLoc::Right => ExternalEdgeLegendLoc::Right,
+        TreemapLegendLoc::Top => ChartExternalLegendLoc::Top,
+        TreemapLegendLoc::Bottom => ChartExternalLegendLoc::Bottom,
+        TreemapLegendLoc::Right => ChartExternalLegendLoc::Right,
     };
     let entries: Vec<LegendEntry> = items
         .into_iter()
@@ -898,19 +999,20 @@ fn solve_treemap_plot_box(
 
 fn collect_treemap_diagnostics(
     viewport: ChartViewport,
-    external_legend_boxes: &[Rect],
+    external_legend_boxes: &[ExternalLegendBox],
     missing_glyphs: &[MissingGlyph],
 ) -> Vec<ChartDiagnostic> {
     let mut diagnostics = Vec::new();
     let viewport_aabb = Aabb::from_viewport(viewport);
-    let legend_out_of_bounds = external_legend_boxes
-        .iter()
-        .copied()
-        .map(Aabb::from_rect)
-        .filter(|aabb| aabb.exceeds(viewport_aabb))
-        .count();
-    if legend_out_of_bounds > 0 {
-        let unit = if legend_out_of_bounds == 1 {
+    let mut legend_oob = CollisionDetailList::default();
+    for entry in external_legend_boxes {
+        if Aabb::from_rect(entry.rect).exceeds(viewport_aabb) {
+            legend_oob.record(|| quote_collision_text(&entry.label));
+        }
+    }
+    if legend_oob.count() > 0 {
+        let n = legend_oob.count();
+        let unit = if n == 1 {
             "legend entry"
         } else {
             "legend entries"
@@ -919,7 +1021,8 @@ fn collect_treemap_diagnostics(
             code: DiagnosticCode::ChartLabelCollision,
             severity: Severity::Error,
             message: format!(
-                "treemap chart labels collide ({legend_out_of_bounds} {unit} outside chart bounds)"
+                "treemap chart labels collide ({n} {unit} outside chart bounds{})",
+                legend_oob.suffix()
             ),
         });
     }
@@ -962,7 +1065,10 @@ fn too_small_output(
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            legend: None,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: None,
             treemap: None,

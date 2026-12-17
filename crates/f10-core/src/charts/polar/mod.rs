@@ -7,14 +7,15 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::num::NonZeroUsize;
 
 use crate::charts::legend::{
-    ExternalEdgeLegend, ExternalEdgeLegendLoc, ExternalEdgeLegendSpec, FrameSpacing, LEGEND_WEIGHT,
-    LegendEntry, LegendSwatch, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
+    ExternalEdgeLegend, ExternalEdgeLegendSpec, FrameSpacing, LEGEND_WEIGHT, LegendEntry,
+    LegendSwatch, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
     format_too_small_axis,
 };
 use crate::charts::scales::{validate_chart_text, validate_optional_chart_text};
 use crate::charts::scene::{
-    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPolarStats, ChartScene,
-    ChartSliceLabelStats, ChartStroke, ChartViewport, pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
+    ChartPolarStats, ChartScene, ChartSliceLabelStats, ChartStroke, ChartViewport,
+    pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -304,9 +305,9 @@ fn render_polar(
     let mut missing_glyphs = Vec::new();
     let visible_legend_loc = match effective_legend_loc {
         PieLegendLoc::None => None,
-        PieLegendLoc::Top => Some(ExternalEdgeLegendLoc::Top),
-        PieLegendLoc::Bottom => Some(ExternalEdgeLegendLoc::Bottom),
-        PieLegendLoc::Right => Some(ExternalEdgeLegendLoc::Right),
+        PieLegendLoc::Top => Some(ChartExternalLegendLoc::Top),
+        PieLegendLoc::Bottom => Some(ChartExternalLegendLoc::Bottom),
+        PieLegendLoc::Right => Some(ChartExternalLegendLoc::Right),
     };
     let measured_legend = visible_legend_loc.map(|loc| {
         let entries: Vec<LegendEntry> = common
@@ -536,6 +537,7 @@ fn render_polar(
         pt_non_neg_from_f64("polar.radius", solved_circle.circle.r_outer)?,
         slice_labels,
     )?);
+    let legend_stats = measured_legend.as_ref().map(ExternalEdgeLegend::stats);
 
     primitives.extend(emitted_labels.leader_primitives);
     primitives.extend(emitted_labels.text_primitives);
@@ -550,7 +552,10 @@ fn render_polar(
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            legend: legend_stats,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar,
             sankey: None,
             treemap: None,
@@ -588,7 +593,10 @@ fn too_small_output(
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            legend: None,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
             sankey: None,
             treemap: None,

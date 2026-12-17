@@ -635,7 +635,7 @@ pub fn render_variance_bridge(
                             && !ctx
                                 .external_legend_boxes
                                 .iter()
-                                .any(|&r| cand.overlaps(Aabb::from_rect(r)))
+                                .any(|entry| cand.overlaps(Aabb::from_rect(entry.rect)))
                             && !ctx
                                 .frame_label_boxes
                                 .iter()

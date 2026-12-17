@@ -1448,7 +1448,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         .expect("expected CHART_LABEL_COLLISION when value labels overlap adjacent taller bars");
     assert_eq!(
         diag.message,
-        "chart value labels overlap (4 labels overlapping bars)"
+        "chart value labels overlap (4 labels overlapping bars [\"1,094\", \"1,181\", \"1,320\", +1 more])"
     );
 
     // Same data in a wide slot clears adjacent bars with zero diagnostics.
@@ -1506,7 +1506,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         .expect("expected CHART_LABEL_COLLISION on 3-series sandwich");
     assert_eq!(
         sandwich_diag.message,
-        "chart value labels overlap (4 labels overlapping bars)"
+        "chart value labels overlap (4 labels overlapping bars [\"1,094\", \"1,181\", \"1,220\", +1 more])"
     );
 
     // Negative shorter bar (`Below` label) next to deeper negative bar also triggers collision.

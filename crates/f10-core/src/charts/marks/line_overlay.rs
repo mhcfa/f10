@@ -30,7 +30,7 @@ use crate::charts::multi_scenario_lines::series::{
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
-    ChartTextBaseline, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
+    ChartTextBaseline, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::format_number;
@@ -508,7 +508,10 @@ fn protect_primary_labels_over_overlays(
                 hard_obstacles,
             );
         } else {
-            outcome.primary_overlay_marker_overlap_count += 1;
+            let label_text = primary_labels.text(i).unwrap_or("");
+            outcome
+                .primary_overlay_marker_overlaps
+                .record(|| quote_collision_text(label_text));
         }
     }
 

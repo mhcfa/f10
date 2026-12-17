@@ -45,6 +45,7 @@ import {
   pieSlice,
   pointMarker,
   referenceLine,
+  row,
   sankey,
   sankeyLink,
   sankeyNode,
@@ -81,6 +82,8 @@ import { parseZip } from "./helpers/zip.js";
 const PDF_HEADER = "%PDF-1.7";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
+const PT_RE = String.raw`\d+(?:\.\d+)?`;
+const PLOT_BOX_RE = String.raw`plotBox: ${PT_RE}x${PT_RE}pt \(L${PT_RE} T${PT_RE} R${PT_RE} B${PT_RE}\)`;
 
 let tempDir = "";
 let cjkFontPath = "";
@@ -3221,11 +3224,17 @@ describe("Scenario 9: stackedHorizontalBars and inside-segment labels WASM E2E",
     // 7 nonzero segments drawn (2 zero Reserve entries excluded): Engineering 0.02 sliver
     // and Engineering Core 0.29 callout-dot occlusion omit 2 labels -> 5/7.
     expect(md).toMatch(
-      /\(`budget-split`\).*\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 1\] \| segLabels: 5\/7$/m,
+      new RegExp(
+        `\\(\`budget-split\`\\).*\\| stackedHorizontalBars \\| ${PLOT_BOX_RE} \\| x: \\[0, 1\\] \\| legend: top \\(1r\\) \\| segLabels: 5\\/7$`,
+        "m",
+      ),
     );
     expect(md).toContain("(`vertical-mix`)");
     expect(md).toMatch(
-      /\(`vertical-mix`\).*\| stackedTimelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 150\] \| segLabels: 6\/6$/m,
+      new RegExp(
+        `\\(\`vertical-mix\`\\).*\\| stackedTimelineBars \\| ${PLOT_BOX_RE} \\| y: \\[0, 150\\] \\| legend: top \\(1r\\) \\| segLabels: 6\\/6$`,
+        "m",
+      ),
     );
 
     const pdfA = compiledA.emitPdf();
@@ -3422,19 +3431,25 @@ describe("Scenario 6: Chart layout audit domain & segLabels WASM/CLI parity", ()
     };
 
     expect(lineFor("parity-stb-sec")).toMatch(
-      /\| stackedTimelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 100\] \| y2: \[0, 0\.5\] \| segLabels: 4\/5$/,
+      new RegExp(
+        `\\| stackedTimelineBars \\| ${PLOT_BOX_RE} \\| y: \\[0, 100\\] \\| y2: \\[0, 0\\.5\\] \\| segLabels: 4\\/5$`,
+      ),
     );
     expect(lineFor("parity-shb-clip")).toMatch(
-      /\| stackedHorizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 50\] \| segLabels: 2\/2 \| clipped$/,
+      new RegExp(
+        `\\| stackedHorizontalBars \\| ${PLOT_BOX_RE} \\| x: \\[0, 50\\] \\| segLabels: 2\\/2 \\| clipped$`,
+      ),
     );
     expect(lineFor("parity-hb")).toMatch(
-      /\| horizontalBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 100\]$/,
+      new RegExp(`\\| horizontalBars \\| ${PLOT_BOX_RE} \\| x: \\[0, 100\\]$`),
     );
     expect(lineFor("parity-bubble")).toMatch(
-      /\| bubble \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| x: \[0, 100\] \| y: \[0, 80\] \| compact\(narrow, short\) \| clipped$/,
+      new RegExp(
+        `\\| bubble \\| ${PLOT_BOX_RE} \\| x: \\[0, 100\\] \\| y: \\[0, 80\\] \\| legend: top \\(1r\\) \\| compact\\(narrow, short\\) \\| clipped$`,
+      ),
     );
     expect(lineFor("parity-extreme")).toMatch(
-      /\| timelineBars \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 1e16\]$/,
+      new RegExp(`\\| timelineBars \\| ${PLOT_BOX_RE} \\| y: \\[0, 1e16\\]$`),
     );
   });
 });
@@ -3549,16 +3564,20 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
       return line;
     };
     expect(lineFor("alloc-pie")).toMatch(
-      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 4in\/0out$/,
+      new RegExp(
+        `\\| pie \\| ${PLOT_BOX_RE} \\| legend: right \\(4r\\) \\| r: ${PT_RE}pt \\| sliceLabels: 4in\\/0out$`,
+      ),
     );
     expect(lineFor("arr-donut")).toMatch(
-      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/6out$/,
+      new RegExp(`\\| donut \\| ${PLOT_BOX_RE} \\| r: ${PT_RE}pt \\| sliceLabels: 0in\\/6out$`),
     );
     expect(lineFor("single-pie")).toMatch(
-      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 1in\/0out$/,
+      new RegExp(
+        `\\| pie \\| ${PLOT_BOX_RE} \\| legend: bottom \\(1r\\) \\| r: ${PT_RE}pt \\| sliceLabels: 1in\\/0out$`,
+      ),
     );
     expect(lineFor("single-donut")).toMatch(
-      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt$/,
+      new RegExp(`\\| donut \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| r: ${PT_RE}pt$`),
     );
     expect(lineFor("single-donut")).not.toContain("| sliceLabels:");
 
@@ -3697,7 +3716,10 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
     expect(insideCollision.summary().canEmitPdf).toBe(false);
     expectF10Error(() => insideCollision.emitPdf(), "EMIT_BLOCKED");
     expect(insideCollision.toMarkdown("layout")).toMatch(
-      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 2in\/0out \| !CHART_LABEL_COLLISION$/m,
+      new RegExp(
+        `\\| pie \\| ${PLOT_BOX_RE} \\| r: ${PT_RE}pt \\| sliceLabels: 2in\\/0out \\| !CHART_LABEL_COLLISION$`,
+        "m",
+      ),
     );
 
     // Pass 3: tiny viewport preserves CHART_TOO_SMALL + MISSING_GLYPH parity and omits polar cues.
@@ -3817,7 +3839,7 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
 
     const donutLine = lineFor("monotonic-donut");
     expect(donutLine).toMatch(
-      /\| donut \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: 0in\/4out$/,
+      new RegExp(`\\| donut \\| ${PLOT_BOX_RE} \\| r: ${PT_RE}pt \\| sliceLabels: 0in\\/4out$`),
     );
     expect(donutLine).not.toContain("| x:");
     expect(donutLine).not.toContain("| y:");
@@ -3825,7 +3847,9 @@ describe("C10 Scenario 10: pie & donut WASM E2E, audit, PDF, PPTX, errors, and d
 
     const mixedLine = lineFor("mixed-auto-pie");
     const mixedMatch = mixedLine.match(
-      /\| pie \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| r: \d+(?:\.\d+)?pt \| sliceLabels: (\d+)in\/(\d+)out$/,
+      new RegExp(
+        `\\| pie \\| ${PLOT_BOX_RE} \\| legend: right \\(6r\\) \\| r: ${PT_RE}pt \\| sliceLabels: (\\d+)in\\/(\\d+)out$`,
+      ),
     );
     expect(mixedMatch).not.toBeNull();
     const insideCount = Number(mixedMatch?.[1]);
@@ -4302,10 +4326,16 @@ describe("C11 Scenario 9: stackedArea TypeScript SDK, WASM E2E, PDF & PPTX emiss
 
     const md = compiledA.toMarkdown("layout");
     expect(md).toMatch(
-      /`chart` \(`arr-light`\).*\| stackedArea \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 170\]$/m,
+      new RegExp(
+        `\`chart\` \\(\`arr-light\`\\).*\\| stackedArea \\| ${PLOT_BOX_RE} \\| y: \\[0, 170\\] \\| legend: top \\(1r\\) \\| endLabels: 3 \\| minBand: ${PT_RE}pt$`,
+        "m",
+      ),
     );
     expect(md).toMatch(
-      /`chart` \(`arr-dark-clipped`\).*\| stackedArea \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| y: \[0, 90\] \| y2: \[0, 0\.5\] \| clipped$/m,
+      new RegExp(
+        `\`chart\` \\(\`arr-dark-clipped\`\\).*\\| stackedArea \\| ${PLOT_BOX_RE} \\| y: \\[0, 90\\] \\| y2: \\[0, 0\\.5\\] \\| legend: top \\(1r\\) \\| minBand: ${PT_RE}pt \\| clipped$`,
+        "m",
+      ),
     );
 
     const pdfA = compiledA.emitPdf();
@@ -4503,10 +4533,16 @@ describe("Sankey Scenario 8: WASM/TS E2E, light & dark PDF/debug/PPTX determinis
 
     const md = compiledA.toMarkdown("layout");
     expect(md).toMatch(
-      /`chart` \(`pnl-sankey`\).*\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 5 \| nodes: 12 \| links: 11$/m,
+      new RegExp(
+        `\`chart\` \\(\`pnl-sankey\`\\).*\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 12 \\| links: 11 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt$`,
+        "m",
+      ),
     );
     expect(md).toMatch(
-      /`chart` \(`funnel-sankey`\).*\| sankey \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| stages: 4 \| nodes: 4 \| links: 4$/m,
+      new RegExp(
+        `\`chart\` \\(\`funnel-sankey\`\\).*\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 4 \\| links: 4 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| skipOcclusions: 1$`,
+        "m",
+      ),
     );
 
     const pdfA = compiledA.emitPdf();
@@ -4777,13 +4813,22 @@ describe("Treemap Scenario 10: TS SDK, Node root parity, WASM E2E Markdown/PDF/d
 
     const md = compiledA.toMarkdown("layout");
     expect(md).toMatch(
-      /`chart` \(`flat-treemap`\).*\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 4 \| tileLabels: 4\/4$/m,
+      new RegExp(
+        `\`chart\` \\(\`flat-treemap\`\\).*\\| treemap \\| ${PLOT_BOX_RE} \\| legend: bottom \\(2r\\) \\| tiles: 4 \\| tileLabels: 4\\/4 \\| minTile: ${PT_RE}pt$`,
+        "m",
+      ),
     );
     expect(md).toMatch(
-      /`chart` \(`grouped-treemap`\).*\| groupedTreemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| groups: 2 \| tiles: 4 \| groupLabels: 2\/2 \| tileLabels: 4\/4$/m,
+      new RegExp(
+        `\`chart\` \\(\`grouped-treemap\`\\).*\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 2 \\| tiles: 4 \\| groupLabels: 2\\/2 \\| tileLabels: 4\\/4 \\| minTile: ${PT_RE}pt$`,
+        "m",
+      ),
     );
     expect(md).toMatch(
-      /`chart` \(`f64-treemap`\).*\| treemap \| plotBox: \d+(?:\.\d+)?x\d+(?:\.\d+)?pt \| tiles: 2 \| tileLabels: 2\/2$/m,
+      new RegExp(
+        `\`chart\` \\(\`f64-treemap\`\\).*\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 2 \\| tileLabels: 2\\/2 \\| minTile: ${PT_RE}pt$`,
+        "m",
+      ),
     );
 
     const pdfA = compiledA.emitPdf();
@@ -4930,5 +4975,779 @@ describe("Treemap Scenario 10: TS SDK, Node root parity, WASM E2E Markdown/PDF/d
     expect(legendColCompiled.diagnostics().map((d) => d.code)).toContain("CHART_LABEL_COLLISION");
     expectF10Error(() => legendColCompiled.emitPdf(), "EMIT_BLOCKED");
     expectF10Error(() => legendColCompiled.emitPptx(), "EMIT_BLOCKED");
+  });
+});
+
+function lineForLabel(md: string, label: string): string {
+  const line = md.split("\n").find((entry) => entry.includes(`\`chart\` (\`${label}\`)`));
+  if (line === undefined) {
+    throw new Error(`missing chart line for ${label} in:\n${md}`);
+  }
+  return line;
+}
+
+describe("Chart layout telemetry & collision details (Scenarios 1-6)", () => {
+  it("Scenario 1: emits plotBox (L T R B) margins and legend cues across families, CHART_TOO_SMALL, and UNBOUNDED_SIZE", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "Telemetry Scenario 1" },
+      defaultPageSize: { width: 520, height: 320 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-ext-2r", fill: "canvas" },
+          box(
+            { width: 320, height: 220 },
+            chart(
+              groupedBars({
+                categories: ["Q1", "Q2"],
+                series: [
+                  barSeries("North America Core", [40, 45]),
+                  barSeries("Europe & UK Grid", [30, 35]),
+                  barSeries("Asia Pacific Storage", [25, 28]),
+                  barSeries("Latin America Power", [18, 22]),
+                ],
+                legendLoc: "top",
+                showValues: false,
+              }),
+              { label: "ext-2r" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-corner-overlap", fill: "canvas" },
+          box(
+            { width: 360, height: 210 },
+            chart(
+              multiScenarioLines({
+                categories: ["2024", "2025", "2026", "2027"],
+                series: [
+                  lineSeries("High-Growth Infrastructure Expansion Case", [96, 94, 92, 90]),
+                  lineSeries("Central Utility Deployment Trajectory", [84, 82, 80, 78]),
+                ],
+                yLim: [0, 100],
+                legendLoc: "upperLeft",
+                endLabels: "none",
+              }),
+              { label: "corner-overlap" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-corner-clean", fill: "canvas" },
+          box(
+            { width: 420, height: 220 },
+            chart(
+              multiScenarioLines({
+                categories: ["2024", "2025", "2026", "2027"],
+                series: [
+                  lineSeries("Bull", [92, 94, 96, 98]),
+                  lineSeries("Base", [78, 80, 82, 84]),
+                ],
+                yLim: [0, 100],
+                legendLoc: "lowerRight",
+                endLabels: "none",
+              }),
+              { label: "corner-clean" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-xy-polar-tree", fill: "canvas" },
+          stack({ gap: 8 }, [
+            box(
+              { width: 460, height: 95 },
+              chart(
+                scatter({
+                  series: [
+                    scatterSeries("Peers", [
+                      { x: 10, y: 20 },
+                      { x: 25, y: 40 },
+                    ]),
+                    scatterSeries("Focus", [{ x: 18, y: 32 }]),
+                  ],
+                  legendLoc: "top",
+                }),
+                { label: "xy-top" },
+              ),
+            ),
+            row({ gap: 8 }, [
+              box(
+                { width: 226, height: 150 },
+                chart(
+                  pie({
+                    slices: [pieSlice("Core", 60), pieSlice("Cloud", 25), pieSlice("Services", 15)],
+                    sliceLabels: "percent",
+                    legendLoc: "right",
+                  }),
+                  { label: "polar-right" },
+                ),
+              ),
+              box(
+                { width: 226, height: 150 },
+                chart(
+                  treemap({
+                    items: [treemapItem("Alpha", 60), treemapItem("Beta", 40)],
+                    legendLoc: "bottom",
+                  }),
+                  { label: "tree-bottom" },
+                ),
+              ),
+            ]),
+          ]),
+        ),
+        page(
+          { id: "p-too-small", fill: "canvas" },
+          box(
+            { width: 55, height: 40 },
+            chart(
+              groupedBars({
+                categories: ["A", "B"],
+                series: [barSeries("Core", [10, 20]), barSeries("Cloud", [12, 18])],
+                legendLoc: "top",
+              }),
+              { label: "too-small" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-unbounded-1d", fill: "canvas" },
+          stack({}, [
+            chart(
+              timelineBars({
+                categories: ["A", "B"],
+                values: [10, 20],
+              }),
+              { label: "unbounded-1d" },
+            ),
+          ]),
+        ),
+        page(
+          { id: "p-unbounded-2d", fill: "canvas" },
+          stack({}, [
+            row({}, [
+              chart(
+                timelineBars({
+                  categories: ["A", "B"],
+                  values: [10, 20],
+                }),
+                { label: "unbounded-2d" },
+              ),
+            ]),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    const md = compiled.toMarkdown("layout");
+
+    // External multi-row legend + exact viewport-minus-plotBox margin accounting.
+    const extLine = lineForLabel(md, "ext-2r");
+    const extMatch = extLine.match(
+      /\[0,0 (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)pt\] \| groupedBars \| plotBox: (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)pt \(L(\d+(?:\.\d+)?) T(\d+(?:\.\d+)?) R(\d+(?:\.\d+)?) B(\d+(?:\.\d+)?)\) \| y: \[[^\]]+\] \| legend: top \((\d+)r\)$/,
+    );
+    expect(extMatch, extLine).not.toBeNull();
+    const nodeW = Number(extMatch?.[1]);
+    const nodeH = Number(extMatch?.[2]);
+    const plotW = Number(extMatch?.[3]);
+    const plotH = Number(extMatch?.[4]);
+    const left = Number(extMatch?.[5]);
+    const top = Number(extMatch?.[6]);
+    const right = Number(extMatch?.[7]);
+    const bottom = Number(extMatch?.[8]);
+    expect(Math.abs(plotW + left + right - nodeW)).toBeLessThanOrEqual(0.2);
+    expect(Math.abs(plotH + top + bottom - nodeH)).toBeLessThanOrEqual(0.2);
+    expect(Number(extMatch?.[9])).toBeGreaterThanOrEqual(2);
+
+    // Overlapping vs clean corner legends.
+    expect(lineForLabel(md, "corner-overlap")).toMatch(
+      new RegExp(
+        `\\| multiScenarioLines \\| ${PLOT_BOX_RE} \\| y: \\[0, 100\\] \\| legend: upperLeft \\(overlaps series\\)$`,
+      ),
+    );
+    const cleanCornerLine = lineForLabel(md, "corner-clean");
+    expect(cleanCornerLine).toMatch(
+      new RegExp(
+        `\\| multiScenarioLines \\| ${PLOT_BOX_RE} \\| y: \\[0, 100\\] \\| legend: lowerRight$`,
+      ),
+    );
+    expect(cleanCornerLine).not.toContain("overlaps series");
+
+    // XY, polar, and treemap legends.
+    expect(lineForLabel(md, "xy-top")).toMatch(
+      new RegExp(
+        `\\| scatter \\| ${PLOT_BOX_RE} \\| x: \\[[^\\]]+\\] \\| y: \\[[^\\]]+\\] \\| legend: top \\(1r\\)`,
+      ),
+    );
+    expect(lineForLabel(md, "polar-right")).toMatch(
+      new RegExp(`\\| pie \\| ${PLOT_BOX_RE} \\| legend: right \\(3r\\) \\| r: ${PT_RE}pt`),
+    );
+    expect(lineForLabel(md, "tree-bottom")).toMatch(
+      new RegExp(`\\| treemap \\| ${PLOT_BOX_RE} \\| legend: bottom \\(1r\\) \\| tiles: 2`),
+    );
+
+    // CHART_TOO_SMALL preserves (L T R B) margins and omits legend.
+    const smallLine = lineForLabel(md, "too-small");
+    expect(smallLine).toMatch(
+      new RegExp(`\\| groupedBars \\| ${PLOT_BOX_RE}.*\\| !CHART_TOO_SMALL$`),
+    );
+    expect(smallLine).not.toContain("| legend:");
+
+    // 1-axis and 2-axis UNBOUNDED_SIZE emit plotBox: 0x0pt with no margins or legend.
+    for (const label of ["unbounded-1d", "unbounded-2d"]) {
+      const line = lineForLabel(md, label);
+      expect(line).toMatch(/\| timelineBars \| plotBox: 0x0pt \| !UNBOUNDED_SIZE$/);
+      expect(line).not.toContain("(L");
+      expect(line).not.toContain("| legend:");
+    }
+  });
+
+  it("Scenario 2: emits stackedArea minBand and stackedArea/multiScenarioLines endLabels displacement cues", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "Telemetry Scenario 2" },
+      defaultPageSize: { width: 520, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-stacked-thin", fill: "canvas" },
+          box(
+            { width: 440, height: 220 },
+            chart(
+              stackedArea({
+                categories: ["2023", "2024", "2025", "2026"],
+                series: [
+                  areaSeries("Core", [90, 95, 100, 105]),
+                  areaSeries("Cloud", [90, 95, 100, 105]),
+                  areaSeries("Marketplace", [1, 1.5, 2, 2]),
+                  areaSeries("Services", [1, 1.5, 2, 2]),
+                ],
+                legendLoc: "top",
+                endLabels: "nameAndValue",
+              }),
+              { label: "area-thin" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-msl-clean", fill: "canvas" },
+          box(
+            { width: 440, height: 220 },
+            chart(
+              multiScenarioLines({
+                categories: ["2023", "2024", "2025", "2026"],
+                series: [
+                  lineSeries("Bull", [120, 140, 165, 190]),
+                  lineSeries("Base", [100, 110, 120, 130]),
+                  lineSeries("Bear", [80, 75, 70, 65]),
+                ],
+                yLim: [40, 210],
+                legendLoc: "none",
+                endLabels: "nameAndValue",
+              }),
+              { label: "msl-clean" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-msl-shifted", fill: "canvas" },
+          box(
+            { width: 440, height: 220 },
+            chart(
+              multiScenarioLines({
+                categories: ["2023", "2024", "2025", "2026"],
+                series: [
+                  lineSeries("Bull", [100, 115, 130, 152]),
+                  lineSeries("Base", [100, 112, 128, 150]),
+                  lineSeries("Bear", [100, 110, 126, 148]),
+                ],
+                yLim: [80, 180],
+                legendLoc: "none",
+                endLabels: "nameAndValue",
+              }),
+              { label: "msl-shifted" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-msl-none", fill: "canvas" },
+          box(
+            { width: 440, height: 220 },
+            chart(
+              multiScenarioLines({
+                categories: ["2023", "2024", "2025", "2026"],
+                series: [
+                  lineSeries("Bull", [100, 115, 130, 152]),
+                  lineSeries("Base", [100, 110, 120, 130]),
+                ],
+                legendLoc: "top",
+                endLabels: "none",
+              }),
+              { label: "msl-none" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const md = compiled.toMarkdown("layout");
+
+    const areaLine = lineForLabel(md, "area-thin");
+    const areaMatch = areaLine.match(
+      new RegExp(
+        `\\| stackedArea \\| ${PLOT_BOX_RE} \\| y: \\[[^\\]]+\\] \\| legend: top \\(1r\\) \\| endLabels: 4 \\((\\d+) displaced, max (${PT_RE})pt\\) \\| minBand: (${PT_RE})pt$`,
+      ),
+    );
+    expect(areaMatch, areaLine).not.toBeNull();
+    expect(Number(areaMatch?.[1])).toBeGreaterThanOrEqual(1);
+    expect(Number(areaMatch?.[2])).toBeGreaterThan(1);
+    expect(Number(areaMatch?.[3])).toBeLessThan(3);
+
+    const cleanLine = lineForLabel(md, "msl-clean");
+    expect(cleanLine).toMatch(
+      new RegExp(
+        `\\| multiScenarioLines \\| ${PLOT_BOX_RE} \\| y: \\[40, 210\\] \\| endLabels: 3$`,
+      ),
+    );
+    expect(cleanLine).not.toContain("displaced");
+
+    const shiftedLine = lineForLabel(md, "msl-shifted");
+    expect(shiftedLine).toMatch(
+      new RegExp(
+        `\\| multiScenarioLines \\| ${PLOT_BOX_RE} \\| y: \\[80, 180\\] \\| endLabels: 3 \\(\\d+ displaced, max ${PT_RE}pt\\)$`,
+      ),
+    );
+
+    const noneLine = lineForLabel(md, "msl-none");
+    expect(noneLine).not.toContain("| endLabels:");
+    expect(noneLine).toContain("| legend: top (1r)");
+  });
+
+  it("Scenario 3: emits sankey colGap, minNode, minLabelGap, displaced, and skipOcclusions with exact omission rules", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "Telemetry Scenario 3" },
+      defaultPageSize: { width: 560, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-sankey-full", fill: "canvas" },
+          box(
+            { width: 520, height: 220 },
+            chart(
+              sankey({
+                stages: [
+                  sankeyStage([sankeyNode("rev", "Revenue")], { label: "Input" }),
+                  sankeyStage(
+                    [
+                      sankeyNode("cogs", "COGS"),
+                      sankeyNode("sga", "SG&A"),
+                      sankeyNode("rnd", "R&D"),
+                      sankeyNode("other", "Other Opex"),
+                    ],
+                    { label: "Mid" },
+                  ),
+                  sankeyStage([sankeyNode("cost", "Total Cost"), sankeyNode("net", "Net Profit")], {
+                    label: "Output",
+                  }),
+                ],
+                links: [
+                  sankeyLink("rev", "cogs", 40),
+                  sankeyLink("rev", "sga", 4),
+                  sankeyLink("rev", "rnd", 3),
+                  sankeyLink("rev", "other", 3),
+                  sankeyLink("rev", "net", 50),
+                  sankeyLink("cogs", "cost", 40),
+                  sankeyLink("sga", "cost", 4),
+                  sankeyLink("rnd", "cost", 3),
+                  sankeyLink("other", "cost", 3),
+                ],
+              }),
+              { label: "sankey-full" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-sankey-2stage", fill: "canvas" },
+          box(
+            { width: 480, height: 200 },
+            chart(
+              sankey({
+                stages: [
+                  sankeyStage([sankeyNode("a", "Source A")], { label: "Source" }),
+                  sankeyStage([sankeyNode("b", "Dest B"), sankeyNode("c", "Dest C")], {
+                    label: "Dest",
+                  }),
+                ],
+                links: [sankeyLink("a", "b", 60), sankeyLink("a", "c", 40)],
+              }),
+              { label: "sankey-2stage" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-sankey-nolabels", fill: "canvas" },
+          box(
+            { width: 480, height: 200 },
+            chart(
+              sankey({
+                stages: [
+                  sankeyStage([sankeyNode("a", "A")], { label: "S0" }),
+                  sankeyStage([sankeyNode("b", "B")], { label: "S1" }),
+                  sankeyStage([sankeyNode("c", "C")], { label: "S2" }),
+                ],
+                links: [sankeyLink("a", "b", 100), sankeyLink("b", "c", 100)],
+                nodeLabels: "none",
+              }),
+              { label: "sankey-nolabels" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const md = compiled.toMarkdown("layout");
+
+    const fullLine = lineForLabel(md, "sankey-full");
+    expect(fullLine).toMatch(
+      new RegExp(
+        `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 3 \\| nodes: 7 \\| links: 9 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: \\d+\\/7 \\(max ${PT_RE}pt\\) \\| skipOcclusions: \\d+$`,
+      ),
+    );
+
+    const twoStageLine = lineForLabel(md, "sankey-2stage");
+    expect(twoStageLine).toMatch(
+      new RegExp(
+        `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 2 \\| nodes: 3 \\| links: 2 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt$`,
+      ),
+    );
+    expect(twoStageLine).not.toContain("minLabelGap:");
+    expect(twoStageLine).not.toContain("displaced:");
+    expect(twoStageLine).not.toContain("skipOcclusions:");
+
+    const noLabelsLine = lineForLabel(md, "sankey-nolabels");
+    expect(noLabelsLine).toMatch(
+      new RegExp(
+        `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 3 \\| nodes: 3 \\| links: 2 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt$`,
+      ),
+    );
+    expect(noLabelsLine).not.toContain("minLabelGap:");
+    expect(noLabelsLine).not.toContain("displaced:");
+  });
+
+  it("Scenario 4: emits treemap degradation, share-sorted capped omitted labels, and vanished tile counts", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "Telemetry Scenario 4" },
+      defaultPageSize: { width: 540, height: 300 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-tree-degrade", fill: "canvas" },
+          box(
+            { width: 290, height: 155 },
+            chart(
+              treemap({
+                items: [
+                  treemapItem("Core Grid", 45),
+                  treemapItem("Storage", 25),
+                  treemapItem("Software", 12),
+                  treemapItem("O&M", 8),
+                  treemapItem("Parts", 5.5),
+                  treemapItem("Edge", 4.5),
+                ],
+                tileLabels: "nameValueAndPercent",
+              }),
+              { label: "tree-degrade" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-tree-omitted", fill: "canvas" },
+          box(
+            { width: 280, height: 170 },
+            chart(
+              groupedTreemap({
+                groups: [
+                  treemapGroup("Core Infrastructure", [
+                    treemapItem("Utility Storage", 500),
+                    treemapItem("Power Electronics", 300),
+                    treemapItem("Freight Rail", 22),
+                    treemapItem("Battery Metals", 12),
+                    treemapItem("Spare Modules", 8),
+                    treemapItem("Site Permits", 5),
+                    treemapItem("Insurance", 3),
+                  ]),
+                  treemapGroup("Software", [treemapItem("GridOS", 150)]),
+                ],
+                tileLabels: "nameAndPercent",
+              }),
+              { label: "tree-omitted" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-tree-vanished", fill: "canvas" },
+          box(
+            { width: 300, height: 180 },
+            chart(
+              treemap({
+                items: [treemapItem("Dominant", 1e8), treemapItem("Tiny", 1)],
+                tileLabels: "nameAndPercent",
+              }),
+              { label: "tree-vanished" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const md = compiled.toMarkdown("layout");
+
+    const degradeLine = lineForLabel(md, "tree-degrade");
+    const degradeMatch = degradeLine.match(
+      new RegExp(
+        `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 6 \\| tileLabels: 6\\/6 \\((\\d+) full, (\\d+) name-only\\) \\| minTile: ${PT_RE}pt$`,
+      ),
+    );
+    expect(degradeMatch, degradeLine).not.toBeNull();
+    expect(Number(degradeMatch?.[1])).toBeGreaterThan(0);
+    expect(Number(degradeMatch?.[2])).toBeGreaterThan(0);
+    expect(Number(degradeMatch?.[1]) + Number(degradeMatch?.[2])).toBe(6);
+
+    const omittedLine = lineForLabel(md, "tree-omitted");
+    const omittedMatch = omittedLine.match(
+      /omitted: "([^"]+)" (\d+\.\d%|<0\.1%), "([^"]+)" (\d+\.\d%|<0\.1%), "([^"]+)" (\d+\.\d%|<0\.1%), \+(\d+) more\)/,
+    );
+    expect(omittedMatch, omittedLine).not.toBeNull();
+    // Larger narrow tile ("GridOS", 15.0%) sorts ahead of smaller tiles regardless of input order.
+    expect(omittedMatch?.[1]).toBe("GridOS");
+    expect(omittedMatch?.[2]).toBe("15.0%");
+    expect(omittedMatch?.[3]).toBe("Freight Rail");
+    expect(omittedMatch?.[4]).toBe("2.2%");
+    expect(omittedMatch?.[5]).toBe("Battery Metals");
+    expect(omittedMatch?.[6]).toBe("1.2%");
+    expect(Number(omittedMatch?.[7])).toBeGreaterThanOrEqual(1);
+    expect(omittedLine).toMatch(new RegExp(`\\| minTile: ${PT_RE}pt`));
+
+    const vanishedLine = lineForLabel(md, "tree-vanished");
+    expect(vanishedLine).toMatch(
+      new RegExp(
+        `\\| treemap \\| ${PLOT_BOX_RE} \\| tiles: 1\\/2 drawn \\| tileLabels: 1\\/2 \\(omitted: "Tiny" <0\\.1%\\) \\| minTile: ${PT_RE}pt$`,
+      ),
+    );
+  });
+
+  it("Scenarios 5 & 6: emits deterministic capped collision culprits across chart families and matches CLI layout/JSON verbatim", () => {
+    const light = makeLightTheme();
+    const longLegend = 'Alpha"Beta\\GammaDeltaEpsilonZetaEtaTheta';
+    const doc = document({
+      metadata: { title: "Telemetry Scenarios 5 & 6" },
+      defaultPageSize: { width: 520, height: 280 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-sankey-col", fill: "canvas" },
+          box(
+            { width: 250, height: 150 },
+            chart(
+              sankey({
+                stages: [
+                  sankeyStage(
+                    [sankeyNode("a1", "Alpha Revenue"), sankeyNode("a2", "Beta Revenue")],
+                    { label: "Stage One" },
+                  ),
+                  sankeyStage(
+                    [
+                      sankeyNode("b1", "Node One"),
+                      sankeyNode("b2", "Node Two"),
+                      sankeyNode("b3", "Node Three"),
+                      sankeyNode("b4", "Node Four"),
+                      sankeyNode("b5", "Node Five"),
+                      sankeyNode("b6", "Node Six"),
+                      sankeyNode("b7", "Node Seven"),
+                      sankeyNode("b8", "Node Eight"),
+                    ],
+                    { label: "Stage Two" },
+                  ),
+                  sankeyStage([sankeyNode("c1", "Total Out")], { label: "Stage Three" }),
+                ],
+                links: [
+                  sankeyLink("a1", "b1", 10),
+                  sankeyLink("a1", "b2", 10),
+                  sankeyLink("a1", "b3", 10),
+                  sankeyLink("a1", "b4", 10),
+                  sankeyLink("a2", "b5", 10),
+                  sankeyLink("a2", "b6", 10),
+                  sankeyLink("a2", "b7", 10),
+                  sankeyLink("a2", "b8", 10),
+                  sankeyLink("b1", "c1", 10),
+                  sankeyLink("b2", "c1", 10),
+                  sankeyLink("b3", "c1", 10),
+                  sankeyLink("b4", "c1", 10),
+                  sankeyLink("b5", "c1", 10),
+                  sankeyLink("b6", "c1", 10),
+                  sankeyLink("b7", "c1", 10),
+                  sankeyLink("b8", "c1", 10),
+                ],
+              }),
+              { label: "sankey-col" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-callout-col", fill: "canvas" },
+          box(
+            { width: 170, height: 110 },
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2", "Q3", "Q4"],
+                values: [95, 96, 97, 98],
+                yLim: [0, 100],
+                marks: [
+                  callout({
+                    categoryIndex: 1,
+                    value: 96,
+                    text: "Peak Quarter Note",
+                  }),
+                ],
+              }),
+              { label: "callout-col" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-endlabels-col", fill: "canvas" },
+          box(
+            { width: 320, height: 105 },
+            chart(
+              multiScenarioLines({
+                categories: ["2024", "2025", "2026"],
+                series: Array.from({ length: 14 }, (_, idx) =>
+                  lineSeries(`Scenario ${idx + 1}`, [10 + idx, 15 + idx, 20 + idx]),
+                ),
+                legendLoc: "none",
+                endLabels: "name",
+              }),
+              { label: "endlabels-col" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-legend-col", fill: "canvas" },
+          box(
+            { width: 140, height: 140 },
+            chart(
+              treemap({
+                items: [treemapItem(longLegend, 65), treemapItem("Rest", 35)],
+                legendLoc: "top",
+              }),
+              { label: "legend-col" },
+            ),
+          ),
+        ),
+        page(
+          { id: "p-polar-col", fill: "canvas" },
+          box(
+            { width: 360, height: 220 },
+            chart(
+              pie({
+                slices: [pieSlice("Dominant", 99), pieSlice("Tiny", 1)],
+                sliceLabels: "nameAndPercent",
+                labelPlacement: "inside",
+                legendLoc: "none",
+              }),
+              { label: "polar-col" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(doc);
+    using compiledB = compile(doc);
+    const mdA = compiledA.toMarkdown("layout");
+    const mdB = compiledB.toMarkdown("layout");
+    expect(mdA).toBe(mdB);
+
+    const diagsA = compiledA.diagnostics();
+    const diagsB = compiledB.diagnostics();
+    expect(diagsA).toEqual(diagsB);
+
+    const diagForPage = (pageId: string): string => {
+      const hit = diagsA.find((d) => d.pageId === pageId && d.code === "CHART_LABEL_COLLISION");
+      if (hit === undefined) {
+        throw new Error(
+          `expected CHART_LABEL_COLLISION on ${pageId}, got ${JSON.stringify(diagsA)}`,
+        );
+      }
+      return hit.message;
+    };
+
+    const sankeyMsg = diagForPage("p-sankey-col");
+    expect(sankeyMsg).toMatch(/^sankey chart labels collide \(/);
+    expect(sankeyMsg).toContain("(stage 1)");
+    expect(sankeyMsg).toMatch(/, \+\d+ more\]/);
+
+    const calloutMsg = diagForPage("p-callout-col");
+    expect(calloutMsg).toMatch(/^chart value labels overlap \(/);
+    expect(calloutMsg).toContain('1 callout with residual overlap ["Peak Quarter Note" -> series]');
+    expect(calloutMsg).toContain(
+      '1 callout with leader or anchor overlapping labels ["Peak Quarter Note"]',
+    );
+
+    const endMsg = diagForPage("p-endlabels-col");
+    expect(endMsg).toMatch(/^chart labels overlap \(/);
+    expect(endMsg).toMatch(/overlapping label pairs \["Scenario \d+" vs "Scenario \d+"/);
+    expect(endMsg).toMatch(/, \+\d+ more\]/);
+
+    const legendMsg = diagForPage("p-legend-col");
+    expect(legendMsg).toMatch(/^treemap chart labels collide \(/);
+    expect(legendMsg).toContain(
+      'legend entry outside chart bounds ["Alpha\\"Beta\\\\GammaDeltaEps..."]',
+    );
+
+    const polarMsg = diagForPage("p-polar-col");
+    expect(polarMsg).toBe(
+      'polar chart labels collide (1 inside slice label overflowing wedge ["Tiny 1%"])',
+    );
+
+    // Scenario 6: WASM <-> CLI parity for layout Markdown and diagnostic messages.
+    const jsonPath = join(tempDir, "telemetry-collision-parity.json");
+    writeFileSync(jsonPath, JSON.stringify(doc), "utf8");
+
+    const cliLayout = spawnSync(
+      process.execPath,
+      [DIST_BIN_PATH, "check", jsonPath, "-f", "layout"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    expect(cliLayout.status).toBe(1);
+    expect(cliLayout.stdout).toBe(mdA);
+
+    const cliJson = spawnSync(process.execPath, [DIST_BIN_PATH, "check", jsonPath, "-f", "json"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(cliJson.status).toBe(1);
+    const parsed: unknown = JSON.parse(cliJson.stdout);
+    expect(parsed).toMatchObject({
+      diagnostics: diagsA.map((d) => ({
+        code: d.code,
+        pageId: d.pageId,
+        message: d.message,
+      })),
+    });
   });
 });

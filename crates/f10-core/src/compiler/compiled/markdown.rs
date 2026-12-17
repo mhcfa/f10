@@ -4,7 +4,11 @@ use std::fmt::Write as _;
 
 use indexmap::IndexSet;
 
-use crate::charts::{ChartAxisBounds, ChartClipState, ChartCompactMode, ChartResolvedDomains};
+use crate::charts::{
+    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartCornerLegendLoc,
+    ChartExternalLegendLoc, ChartLegendStats, ChartResolvedDomains, ChartTreemapLabelBreakdown,
+    MAX_COLLISION_TEXT_CHARS, truncate_inline_text,
+};
 use crate::compiler::bind::table::BoundTableRowKind;
 use crate::compiler::bind::{BoundDocument, BoundFill, BoundListMarker, BoundNode};
 use crate::compiler::compiled::{CompiledDocument, MarkdownOptions};
@@ -491,6 +495,27 @@ impl<'a> RenderContext<'a> {
                         format_pt(scene.plot_box.width()),
                         format_pt(scene.plot_box.height()),
                     );
+                    let is_unbounded = self
+                        .diag_codes(node.id)
+                        .is_some_and(|codes| codes.contains(&DiagnosticCode::UnboundedSize));
+                    let has_nonzero_viewport =
+                        scene.viewport.width() != Pt::ZERO || scene.viewport.height() != Pt::ZERO;
+                    if !is_unbounded && has_nonzero_viewport {
+                        let vw = f64::from(scene.viewport.width().get());
+                        let vh = f64::from(scene.viewport.height().get());
+                        let left = f64::from(scene.plot_box.x().get());
+                        let top = f64::from(scene.plot_box.y().get());
+                        let right = (vw - left - f64::from(scene.plot_box.width().get())).max(0.0);
+                        let bottom = (vh - top - f64::from(scene.plot_box.height().get())).max(0.0);
+                        let _ = write!(
+                            out,
+                            " (L{} T{} R{} B{})",
+                            format_pt_f64(left),
+                            format_pt_f64(top),
+                            format_pt_f64(right),
+                            format_pt_f64(bottom),
+                        );
+                    }
                     if let Some(domains) = scene.domains {
                         match domains {
                             ChartResolvedDomains::Vertical { y, y2 } => {
@@ -508,8 +533,29 @@ impl<'a> RenderContext<'a> {
                             }
                         }
                     }
+                    if let Some(legend) = scene.legend {
+                        write_chart_legend_segment(out, legend);
+                    }
                     if let Some(stats) = scene.segment_labels {
                         let _ = write!(out, " | segLabels: {}/{}", stats.fitted(), stats.drawn());
+                    }
+                    if let Some(end_labels) = scene.end_labels {
+                        let _ = write!(out, " | endLabels: {}", end_labels.total());
+                        if end_labels.displaced() > 0 {
+                            let _ = write!(
+                                out,
+                                " ({} displaced, max {}pt)",
+                                end_labels.displaced(),
+                                format_pt(end_labels.max_shift()),
+                            );
+                        }
+                    }
+                    if let Some(stacked_area) = scene.stacked_area {
+                        let _ = write!(
+                            out,
+                            " | minBand: {}pt",
+                            format_pt(stacked_area.min_series_peak_height()),
+                        );
                     }
                     if let Some(polar) = scene.polar {
                         let _ = write!(out, " | r: {}pt", format_pt(polar.radius()));
@@ -525,24 +571,66 @@ impl<'a> RenderContext<'a> {
                     if let Some(sankey) = scene.sankey {
                         let _ = write!(
                             out,
-                            " | stages: {} | nodes: {} | links: {}",
+                            " | stages: {} | nodes: {} | links: {} | colGap: {}pt | minNode: {}pt",
                             sankey.stages(),
                             sankey.nodes(),
                             sankey.links(),
+                            format_pt(sankey.col_gap()),
+                            format_pt(sankey.min_node_height()),
                         );
+                        if let Some(disp) = sankey.displaced_labels() {
+                            if let Some(min_gap) = disp.min_interior_gap() {
+                                let _ = write!(out, " | minLabelGap: {}pt", format_pt(min_gap));
+                            }
+                            if disp.displaced() > 0 {
+                                let _ = write!(
+                                    out,
+                                    " | displaced: {}/{} (max {}pt)",
+                                    disp.displaced(),
+                                    sankey.nodes(),
+                                    format_pt(disp.max_shift()),
+                                );
+                            }
+                        }
+                        if sankey.skip_occlusions() > 0 {
+                            let _ = write!(out, " | skipOcclusions: {}", sankey.skip_occlusions());
+                        }
                     }
-                    if let Some(treemap) = scene.treemap {
-                        if let Some(groups) = treemap.groups() {
-                            let _ = write!(out, " | groups: {groups}");
-                        }
-                        let _ = write!(out, " | tiles: {}", treemap.tiles());
-                        if let (Some(groups), Some(group_fitted)) =
-                            (treemap.groups(), treemap.group_labels_fitted())
+                    if let Some(treemap) = &scene.treemap {
+                        if let (Some(groups), Some(groups_drawn)) =
+                            (treemap.groups(), treemap.groups_drawn())
                         {
-                            let _ = write!(out, " | groupLabels: {group_fitted}/{groups}");
+                            if groups_drawn < groups {
+                                let _ = write!(out, " | groups: {groups_drawn}/{groups} drawn");
+                            } else {
+                                let _ = write!(out, " | groups: {groups}");
+                            }
                         }
-                        if let Some(tile_fitted) = treemap.tile_labels_fitted() {
-                            let _ = write!(out, " | tileLabels: {tile_fitted}/{}", treemap.tiles());
+                        if treemap.tiles_drawn() < treemap.tiles() {
+                            let _ = write!(
+                                out,
+                                " | tiles: {}/{} drawn",
+                                treemap.tiles_drawn(),
+                                treemap.tiles(),
+                            );
+                        } else {
+                            let _ = write!(out, " | tiles: {}", treemap.tiles());
+                        }
+                        if let (Some(groups), Some(group_labels)) =
+                            (treemap.groups(), treemap.group_labels())
+                        {
+                            write_treemap_label_breakdown(out, "groupLabels", groups, group_labels);
+                        }
+                        if let Some(tile_labels) = treemap.tile_labels() {
+                            write_treemap_label_breakdown(
+                                out,
+                                "tileLabels",
+                                treemap.tiles(),
+                                tile_labels,
+                            );
+                        }
+                        if let Some(min_tile_dim) = treemap.min_tile_dim() {
+                            let _ = write!(out, " | minTile: {}pt", format_pt(min_tile_dim));
                         }
                     }
                     match scene.compact_mode {
@@ -757,6 +845,86 @@ fn write_domain_bounds_segment(out: &mut String, label: &str, bounds: ChartAxisB
     out.push(']');
 }
 
+fn write_chart_legend_segment(out: &mut String, legend: ChartLegendStats) {
+    match legend {
+        ChartLegendStats::External { loc, rows } => {
+            let loc_str = match loc {
+                ChartExternalLegendLoc::Top => "top",
+                ChartExternalLegendLoc::Bottom => "bottom",
+                ChartExternalLegendLoc::Right => "right",
+            };
+            let _ = write!(out, " | legend: {loc_str} ({}r)", rows.get());
+        }
+        ChartLegendStats::Corner {
+            loc,
+            overlaps_series,
+        } => {
+            let loc_str = match loc {
+                ChartCornerLegendLoc::UpperLeft => "upperLeft",
+                ChartCornerLegendLoc::UpperRight => "upperRight",
+                ChartCornerLegendLoc::LowerLeft => "lowerLeft",
+                ChartCornerLegendLoc::LowerRight => "lowerRight",
+            };
+            let _ = write!(out, " | legend: {loc_str}");
+            if overlaps_series {
+                out.push_str(" (overlaps series)");
+            }
+        }
+    }
+}
+
+fn write_treemap_label_breakdown(
+    out: &mut String,
+    cue: &str,
+    total: usize,
+    breakdown: &ChartTreemapLabelBreakdown,
+) {
+    let _ = write!(out, " | {cue}: {}/{total}", breakdown.fitted());
+    if breakdown.name_only() == 0 && breakdown.omitted_total() == 0 {
+        return;
+    }
+    out.push_str(" (");
+    let has_tier_split = breakdown.name_only() > 0;
+    if has_tier_split {
+        let _ = write!(
+            out,
+            "{} full, {} name-only",
+            breakdown.full(),
+            breakdown.name_only(),
+        );
+    }
+    if breakdown.omitted_total() > 0 {
+        if has_tier_split {
+            out.push_str("; ");
+        }
+        out.push_str("omitted: ");
+        for (idx, item) in breakdown.top_omitted().iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            let label = truncate_inline_text(item.label(), MAX_COLLISION_TEXT_CHARS);
+            let _ = write!(out, "\"{label}\" ");
+            write_treemap_share_pct(out, item.share());
+        }
+        let rest = breakdown
+            .omitted_total()
+            .saturating_sub(breakdown.top_omitted().len());
+        if rest > 0 {
+            let _ = write!(out, ", +{rest} more");
+        }
+    }
+    out.push(')');
+}
+
+fn write_treemap_share_pct(out: &mut String, share: f64) {
+    let tenths = (share * 1000.0).round() as u64;
+    if tenths == 0 {
+        out.push_str("<0.1%");
+    } else {
+        let _ = write!(out, "{}.{}%", tenths / 10, tenths % 10);
+    }
+}
+
 fn write_domain_bound(out: &mut String, value: f64) {
     let v = if value == 0.0 { 0.0 } else { value };
     let abs = v.abs();
@@ -914,24 +1082,7 @@ fn format_grid_rows(rows: &LaidOutGridRows) -> String {
 }
 
 pub(super) fn format_text_preview(raw: &str) -> String {
-    let normalized = normalize_inline(raw);
-    let mut out = String::new();
-    let mut truncated = false;
-    for (count, ch) in normalized.chars().enumerate() {
-        if count == MAX_PREVIEW_CHARS {
-            truncated = true;
-            break;
-        }
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            other => out.push(other),
-        }
-    }
-    if truncated {
-        out.push_str("...");
-    }
-    out
+    truncate_inline_text(raw, MAX_PREVIEW_CHARS)
 }
 
 const fn fill_kind_str(fill: &BoundFill) -> &'static str {

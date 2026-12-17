@@ -305,13 +305,19 @@ pub(super) fn premeasure_group_headers(
     Ok(PreparedGroupHeaders { headers, header_h })
 }
 
+/// Progressive placement tier achieved for one treemap tile label or group header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TreemapLabelOutcome {
+    Full,
+    NameOnly,
+    Omitted,
+}
+
 /// Attempts progressive top-left inset placement for one tile's label inside `tile_rect`:
-/// 1. Stacked 2-line (`name` + `metric`) for multi-part modes
-/// 2. Single-line inline (`"{label} {metric}"`) for multi-part modes
-/// 3. Single-line name (`label`)
-/// 4. Silent omit (`Ok(false)`)
-///
-/// Returns `Ok(true)` iff a label was emitted for this tile.
+/// 1. Stacked 2-line (`name` + `metric`) for multi-part modes -> `Full`
+/// 2. Single-line inline (`"{label} {metric}"`) for multi-part modes -> `Full`
+/// 3. Single-line name (`label`) -> `Full` for `TreemapLabelMode::Name`, else `NameOnly`
+/// 4. Silent omit -> `Omitted`
 pub(super) fn try_emit_tile_label(
     tile_rect: Rect,
     tile_color: Rgba,
@@ -320,7 +326,7 @@ pub(super) fn try_emit_tile_label(
     density: TreemapDensity,
     theme: &ChartTheme,
     text_primitives: &mut Vec<ChartPrimitive>,
-) -> Result<bool, ChartError> {
+) -> Result<TreemapLabelOutcome, ChartError> {
     let tile_left = f64::from(tile_rect.x().get());
     let tile_top = f64::from(tile_rect.y().get());
     let tile_right = tile_left + f64::from(tile_rect.width().get());
@@ -331,7 +337,7 @@ pub(super) fn try_emit_tile_label(
     let inner_right = tile_right - density.tile_pad_x;
     let inner_bottom = tile_bottom - density.tile_pad_y;
     if inner_right <= inner_left || inner_bottom <= inner_top {
-        return Ok(false);
+        return Ok(TreemapLabelOutcome::Omitted);
     }
     let inner_box = Aabb::from_ltrb(inner_left, inner_top, inner_right, inner_bottom);
     let ink = choose_contrasting_color(
@@ -387,7 +393,7 @@ pub(super) fn try_emit_tile_label(
                     tnum: true,
                     color: ink,
                 }));
-                return Ok(true);
+                return Ok(TreemapLabelOutcome::Full);
             }
         }
     }
@@ -415,7 +421,7 @@ pub(super) fn try_emit_tile_label(
                 tnum: true,
                 color: ink,
             }));
-            return Ok(true);
+            return Ok(TreemapLabelOutcome::Full);
         }
     }
 
@@ -441,11 +447,15 @@ pub(super) fn try_emit_tile_label(
             tnum: false,
             color: ink,
         }));
-        return Ok(true);
+        return Ok(if prepared.metric.is_none() {
+            TreemapLabelOutcome::Full
+        } else {
+            TreemapLabelOutcome::NameOnly
+        });
     }
 
     // 4. Silent omit.
-    Ok(false)
+    Ok(TreemapLabelOutcome::Omitted)
 }
 
 /// Attempts to reserve and emit a group header strip inside quantized `group_rect`.
@@ -453,8 +463,6 @@ pub(super) fn try_emit_tile_label(
 /// Reserves the header strip iff `gh - header_h - group_pad >= min_group_body_h`,
 /// `gw > 2 * group_pad`, and a candidate (`"{label} {metric}"` falling back to `"{label}"`) fits
 /// strictly within `[gx + header_pad_x, gy + header_pad_y, gx + gw - header_pad_x, gy + header_h - header_pad_y]`.
-///
-/// Returns `Ok(true)` iff the header strip was reserved and emitted.
 pub(super) fn try_emit_group_header(
     group_rect: Rect,
     prepared: &PreparedGroupHeader,
@@ -463,7 +471,7 @@ pub(super) fn try_emit_group_header(
     density: TreemapDensity,
     theme: &ChartTheme,
     header_primitives: &mut Vec<ChartPrimitive>,
-) -> Result<bool, ChartError> {
+) -> Result<TreemapLabelOutcome, ChartError> {
     let gx = f64::from(group_rect.x().get());
     let gy = f64::from(group_rect.y().get());
     let gw = f64::from(group_rect.width().get());
@@ -471,7 +479,7 @@ pub(super) fn try_emit_group_header(
 
     if gh - header_h - density.group_pad < density.min_group_body_h || gw <= 2.0 * density.group_pad
     {
-        return Ok(false);
+        return Ok(TreemapLabelOutcome::Omitted);
     }
 
     let hdr_left = gx + density.header_pad_x;
@@ -479,15 +487,27 @@ pub(super) fn try_emit_group_header(
     let hdr_right = gx + gw - density.header_pad_x;
     let hdr_bottom = gy + header_h - density.header_pad_y;
     if hdr_right <= hdr_left || hdr_bottom <= hdr_top {
-        return Ok(false);
+        return Ok(TreemapLabelOutcome::Omitted);
     }
     let hdr_box = Aabb::from_ltrb(hdr_left, hdr_top, hdr_right, hdr_bottom);
     let strip_inner_h = hdr_bottom - hdr_top;
     let x = hdr_left + LABEL_QUANT_MARGIN_PT;
 
-    let candidates: [Option<&MeasuredCandidate>; 2] =
-        [prepared.full.as_ref(), Some(&prepared.name)];
-    for cand in candidates.into_iter().flatten() {
+    let candidates: [(Option<&MeasuredCandidate>, TreemapLabelOutcome); 2] = [
+        (prepared.full.as_ref(), TreemapLabelOutcome::Full),
+        (
+            Some(&prepared.name),
+            if prepared.full.is_none() {
+                TreemapLabelOutcome::Full
+            } else {
+                TreemapLabelOutcome::NameOnly
+            },
+        ),
+    ];
+    for (opt_cand, outcome) in candidates {
+        let Some(cand) = opt_cand else {
+            continue;
+        };
         let line_h = cand.line_height();
         let y = hdr_top + 0.5 * (strip_inner_h - line_h) + cand.top_offset;
         let pos = point_from_f64("treemap.group_header", x, y)?;
@@ -516,9 +536,9 @@ pub(super) fn try_emit_group_header(
                 tnum: cand.tnum,
                 color: ink,
             }));
-            return Ok(true);
+            return Ok(outcome);
         }
     }
 
-    Ok(false)
+    Ok(TreemapLabelOutcome::Omitted)
 }

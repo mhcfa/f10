@@ -773,6 +773,11 @@ pub(crate) fn emit_vertical_bar_label(
         label.y_field,
     )?;
     let text_prim_idx = ctx.unclipped_primitives.len();
+    labels.push(PrimaryLabelEntry::new(
+        rect,
+        text_prim_idx,
+        label.text.clone(),
+    ));
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: label.text,
@@ -785,7 +790,6 @@ pub(crate) fn emit_vertical_bar_label(
             tnum: true,
             color: label.color,
         }));
-    labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
     Ok(())
 }
 
@@ -1035,6 +1039,11 @@ pub(crate) fn emit_horizontal_bar_label(
         label.metrics,
     )?;
     let text_prim_idx = ctx.unclipped_primitives.len();
+    labels.push(PrimaryLabelEntry::new(
+        rect,
+        text_prim_idx,
+        label.text.clone(),
+    ));
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: label.text,
@@ -1047,7 +1056,6 @@ pub(crate) fn emit_horizontal_bar_label(
             tnum: true,
             color: ctx.theme.label_color,
         }));
-    labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
     Ok(())
 }
 
@@ -1302,6 +1310,11 @@ pub(crate) fn try_emit_inside_segment_label(
         own_rects: BarObstacleSpan::new(label.seg_obs_idx, label.seg_obs_idx + 1),
     });
     let text_prim_idx = ctx.unclipped_primitives.len();
+    labels.push(PrimaryLabelEntry::new(
+        rect,
+        text_prim_idx,
+        label.text.clone(),
+    ));
     ctx.unclipped_primitives
         .push(ChartPrimitive::Text(ChartText {
             content: label.text,
@@ -1314,7 +1327,6 @@ pub(crate) fn try_emit_inside_segment_label(
             tnum: true,
             color,
         }));
-    labels.push(PrimaryLabelEntry::new(rect, text_prim_idx));
     Ok(true)
 }
 

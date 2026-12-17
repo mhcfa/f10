@@ -27,8 +27,8 @@ use crate::charts::multi_scenario_lines::{
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
-    TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStackedAreaStats, ChartStroke,
+    ChartViewport, TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{ValueFormatSpec, format_number};
@@ -419,8 +419,10 @@ pub fn render_stacked_area(
         EndLabelMode::Name | EndLabelMode::None => false,
     };
     let min_gap = end_label_min_gap_pt(is_compact);
+    let mut end_label_stats = None;
+    let mut stacked_area_stats = None;
 
-    render_cartesian_frame_with_premeasured(
+    let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
         theme,
@@ -436,6 +438,30 @@ pub fn render_stacked_area(
             {
                 ctx.clip_state = ChartClipState::Clipped;
             }
+
+            let mut min_peak_height: Option<Pt> = None;
+            for s_idx in 0..prepared_series.len() {
+                let mut series_peak_f64 = 0.0_f64;
+                for c_idx in 0..spec.categories.len() {
+                    let vis_lo = layers.lower_boundary(s_idx, c_idx).clamp(d_min, d_max);
+                    let vis_hi = layers.upper_boundary(s_idx, c_idx).clamp(d_min, d_max);
+                    let y_lo = f64::from(ctx.value_scale.map(vis_lo)?.get());
+                    let y_hi = f64::from(ctx.value_scale.map(vis_hi)?.get());
+                    series_peak_f64 = series_peak_f64.max((y_lo - y_hi).abs());
+                }
+                let series_peak =
+                    pt_non_neg_from_f64("stacked_area.min_series_peak_height", series_peak_f64)?;
+                if series_peak.is_positive() {
+                    min_peak_height = Some(match min_peak_height {
+                        None => series_peak,
+                        Some(cur) => cur.min(series_peak),
+                    });
+                }
+            }
+            stacked_area_stats = match min_peak_height {
+                Some(min_peak) => Some(ChartStackedAreaStats::new(min_peak)?),
+                None => None,
+            };
 
             let mut xs = Vec::with_capacity(spec.categories.len());
             for c_idx in 0..spec.categories.len() {
@@ -533,7 +559,7 @@ pub fn render_stacked_area(
                         marker_clearance_pt: 0.0,
                     });
                 }
-                emit_right_edge_end_labels(
+                end_label_stats = emit_right_edge_end_labels(
                     ctx,
                     &mut right_edge_items,
                     RightEdgeLabelParams {
@@ -560,7 +586,10 @@ pub fn render_stacked_area(
                 PrimaryOverlayContext::default(),
             )
         },
-    )
+    )?;
+    output.scene.end_labels = end_label_stats;
+    output.scene.stacked_area = stacked_area_stats;
+    Ok(output)
 }
 
 fn emit_series_band_fills(

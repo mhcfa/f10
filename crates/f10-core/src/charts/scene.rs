@@ -1,6 +1,8 @@
 //! Backend-neutral chart scene primitives, viewport, markers, and error/diagnostic types.
 
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroUsize;
 
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
@@ -390,17 +392,218 @@ impl ChartPolarStats {
     }
 }
 
-/// Solved stage, node, and link counts for rendered Sankey charts.
+/// Maximum omitted treemap labels listed inline in `to_markdown("layout")`.
+pub const MAX_TREEMAP_OMITTED_PREVIEW: usize = 3;
+/// Maximum culprit details listed inline per `CHART_LABEL_COLLISION` clause.
+pub const MAX_INLINE_COLLISION_DETAILS: usize = 3;
+/// Maximum normalized Unicode scalar characters shown per inline culprit or omitted label.
+pub const MAX_COLLISION_TEXT_CHARS: usize = 24;
+
+/// External edge placement shared by Cartesian, XY, polar, and treemap legends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChartExternalLegendLoc {
+    Top,
+    Bottom,
+    Right,
+}
+
+/// In-plot corner card placement for Cartesian and XY legends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChartCornerLegendLoc {
+    UpperLeft,
+    UpperRight,
+    LowerLeft,
+    LowerRight,
+}
+
+/// Solved legend placement telemetry for rendered charts (external edge vs. corner card).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChartLegendStats {
+    External {
+        loc: ChartExternalLegendLoc,
+        rows: NonZeroUsize,
+    },
+    Corner {
+        loc: ChartCornerLegendLoc,
+        overlaps_series: bool,
+    },
+}
+
+/// Solved right-edge PAV endpoint label displacement counts for `multiScenarioLines` and `stackedArea`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartEndLabelStats {
+    total: usize,
+    displaced: usize,
+    max_shift: Pt,
+}
+
+impl ChartEndLabelStats {
+    /// Constructs validated right-edge `endLabels` telemetry (`total >= 1`, `displaced <= total`,
+    /// `max_shift >= 0`, and `max_shift == 0` iff `displaced == 0`).
+    pub fn new(total: usize, displaced: usize, max_shift: Pt) -> Result<Self, ChartError> {
+        if total == 0 {
+            return Err(ChartError::InvalidInput {
+                field: "end_labels.total",
+                message: "total must be at least 1".to_owned(),
+            });
+        }
+        if displaced > total {
+            return Err(ChartError::InvalidInput {
+                field: "end_labels.displaced",
+                message: format!("displaced ({displaced}) must not exceed total ({total})"),
+            });
+        }
+        if !max_shift.is_non_negative() {
+            return Err(ChartError::Geometry(GeometryError {
+                field: "end_labels.max_shift",
+                value: max_shift.get(),
+                kind: GeometryErrorKind::Negative,
+            }));
+        }
+        if displaced == 0 && max_shift.is_positive() {
+            return Err(ChartError::InvalidInput {
+                field: "end_labels.max_shift",
+                message: format!(
+                    "max_shift ({}) must be 0 when displaced is 0",
+                    max_shift.get()
+                ),
+            });
+        }
+        if displaced > 0 && !max_shift.is_positive() {
+            return Err(ChartError::InvalidInput {
+                field: "end_labels.max_shift",
+                message: format!("max_shift must be positive when displaced ({displaced}) > 0"),
+            });
+        }
+        Ok(Self {
+            total,
+            displaced,
+            max_shift,
+        })
+    }
+
+    pub const fn total(self) -> usize {
+        self.total
+    }
+
+    pub const fn displaced(self) -> usize {
+        self.displaced
+    }
+
+    pub const fn max_shift(self) -> Pt {
+        self.max_shift
+    }
+}
+
+/// Minimum visible series peak band height telemetry for rendered `stackedArea` charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartStackedAreaStats {
+    min_series_peak_height: Pt,
+}
+
+impl ChartStackedAreaStats {
+    /// Constructs validated `stackedArea` telemetry, rejecting non-positive peak band height.
+    pub fn new(min_series_peak_height: Pt) -> Result<Self, ChartError> {
+        if !min_series_peak_height.is_positive() {
+            return Err(ChartError::Geometry(GeometryError {
+                field: "stacked_area.min_series_peak_height",
+                value: min_series_peak_height.get(),
+                kind: GeometryErrorKind::NonPositive,
+            }));
+        }
+        Ok(Self {
+            min_series_peak_height,
+        })
+    }
+
+    pub const fn min_series_peak_height(self) -> Pt {
+        self.min_series_peak_height
+    }
+}
+
+/// Solved Sankey node-label displacement and interior-stage clearance telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartSankeyDisplacedStats {
+    displaced: usize,
+    max_shift: Pt,
+    min_interior_gap: Option<Pt>,
+}
+
+impl ChartSankeyDisplacedStats {
+    /// Constructs validated Sankey label displacement telemetry (`max_shift >= 0`, `max_shift == 0`
+    /// iff `displaced == 0`). `min_interior_gap` may be negative when interior labels collide.
+    pub fn new(
+        displaced: usize,
+        max_shift: Pt,
+        min_interior_gap: Option<Pt>,
+    ) -> Result<Self, ChartError> {
+        if !max_shift.is_non_negative() {
+            return Err(ChartError::Geometry(GeometryError {
+                field: "sankey.displaced_labels.max_shift",
+                value: max_shift.get(),
+                kind: GeometryErrorKind::Negative,
+            }));
+        }
+        if displaced == 0 && max_shift.is_positive() {
+            return Err(ChartError::InvalidInput {
+                field: "sankey.displaced_labels.max_shift",
+                message: format!(
+                    "max_shift ({}) must be 0 when displaced is 0",
+                    max_shift.get()
+                ),
+            });
+        }
+        if displaced > 0 && !max_shift.is_positive() {
+            return Err(ChartError::InvalidInput {
+                field: "sankey.displaced_labels.max_shift",
+                message: format!("max_shift must be positive when displaced ({displaced}) > 0"),
+            });
+        }
+        Ok(Self {
+            displaced,
+            max_shift,
+            min_interior_gap,
+        })
+    }
+
+    pub const fn displaced(self) -> usize {
+        self.displaced
+    }
+
+    pub const fn max_shift(self) -> Pt {
+        self.max_shift
+    }
+
+    pub const fn min_interior_gap(self) -> Option<Pt> {
+        self.min_interior_gap
+    }
+}
+
+/// Solved layout counts, spacing, label displacement, and skip-occlusion telemetry for `sankey`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChartSankeyStats {
     stages: usize,
     nodes: usize,
     links: usize,
+    col_gap: Pt,
+    min_node_height: Pt,
+    displaced_labels: Option<ChartSankeyDisplacedStats>,
+    skip_occlusions: usize,
 }
 
 impl ChartSankeyStats {
-    /// Constructs validated Sankey telemetry, rejecting `stages < 2`, `nodes < stages`, or `links == 0`.
-    pub fn new(stages: usize, nodes: usize, links: usize) -> Result<Self, ChartError> {
+    /// Constructs validated Sankey layout telemetry enforcing stage/node/link cardinality,
+    /// positive `col_gap`, non-negative `min_node_height`, consistent `displaced_labels` bounds,
+    /// and zero `skip_occlusions` on 2-stage charts.
+    pub fn new(
+        stages: usize,
+        nodes: usize,
+        links: usize,
+        col_gap: Pt,
+        min_node_height: Pt,
+        displaced_labels: Option<ChartSankeyDisplacedStats>,
+        skip_occlusions: usize,
+    ) -> Result<Self, ChartError> {
         if stages < 2 {
             return Err(ChartError::InvalidInput {
                 field: "sankey.stages",
@@ -419,10 +622,56 @@ impl ChartSankeyStats {
                 message: "links must be at least 1".to_owned(),
             });
         }
+        if !col_gap.is_positive() {
+            return Err(ChartError::Geometry(GeometryError {
+                field: "sankey.col_gap",
+                value: col_gap.get(),
+                kind: GeometryErrorKind::NonPositive,
+            }));
+        }
+        if !min_node_height.is_non_negative() {
+            return Err(ChartError::Geometry(GeometryError {
+                field: "sankey.min_node_height",
+                value: min_node_height.get(),
+                kind: GeometryErrorKind::Negative,
+            }));
+        }
+        if let Some(dl) = displaced_labels {
+            if dl.displaced() > nodes {
+                return Err(ChartError::InvalidInput {
+                    field: "sankey.displaced_labels",
+                    message: format!(
+                        "displaced count ({}) must not exceed nodes ({nodes})",
+                        dl.displaced()
+                    ),
+                });
+            }
+            if dl.min_interior_gap().is_some() != (stages >= 3) {
+                return Err(ChartError::InvalidInput {
+                    field: "sankey.displaced_labels",
+                    message: format!(
+                        "min_interior_gap presence ({}) must match stages >= 3 (stages = {stages})",
+                        dl.min_interior_gap().is_some()
+                    ),
+                });
+            }
+        }
+        if stages == 2 && skip_occlusions > 0 {
+            return Err(ChartError::InvalidInput {
+                field: "sankey.skip_occlusions",
+                message: format!(
+                    "skip_occlusions ({skip_occlusions}) must be 0 for 2-stage sankey charts"
+                ),
+            });
+        }
         Ok(Self {
             stages,
             nodes,
             links,
+            col_gap,
+            min_node_height,
+            displaced_labels,
+            skip_occlusions,
         })
     }
 
@@ -437,25 +686,172 @@ impl ChartSankeyStats {
     pub const fn links(self) -> usize {
         self.links
     }
+
+    pub const fn col_gap(self) -> Pt {
+        self.col_gap
+    }
+
+    pub const fn min_node_height(self) -> Pt {
+        self.min_node_height
+    }
+
+    pub const fn displaced_labels(self) -> Option<ChartSankeyDisplacedStats> {
+        self.displaced_labels
+    }
+
+    pub const fn skip_occlusions(self) -> usize {
+        self.skip_occlusions
+    }
 }
 
-/// Solved group, tile, and fitted-label counts for rendered `treemap` and `groupedTreemap` charts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Omitted treemap tile or group label paired with its validated positive share in `(0.0, 1.0]`.
+#[derive(Debug, Clone)]
+pub struct ChartTreemapOmittedLabel {
+    label: String,
+    share: f64,
+}
+
+impl ChartTreemapOmittedLabel {
+    /// Constructs a validated omitted treemap label (`!label.trim().is_empty()`, `share` finite in `(0.0, 1.0]`).
+    pub fn new(label: String, share: f64) -> Result<Self, ChartError> {
+        if label.trim().is_empty() {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.omitted_label.label",
+                message: "label must not be blank".to_owned(),
+            });
+        }
+        if !share.is_finite() || share <= 0.0 || share > 1.0 {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.omitted_label.share",
+                message: format!("share must be finite and in (0.0, 1.0] (got {share})"),
+            });
+        }
+        Ok(Self { label, share })
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub const fn share(&self) -> f64 {
+        self.share
+    }
+}
+
+impl PartialEq for ChartTreemapOmittedLabel {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label && self.share.to_bits() == other.share.to_bits()
+    }
+}
+
+impl Eq for ChartTreemapOmittedLabel {}
+
+impl Hash for ChartTreemapOmittedLabel {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.label.hash(state);
+        self.share.to_bits().hash(state);
+    }
+}
+
+/// Progressive label tier counts (`full` vs `name_only` vs `omitted`) and capped top omitted preview.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChartTreemapLabelBreakdown {
+    full: usize,
+    name_only: usize,
+    omitted_total: usize,
+    top_omitted: Vec<ChartTreemapOmittedLabel>,
+}
+
+impl ChartTreemapLabelBreakdown {
+    /// Constructs validated treemap label tier counts enforcing exact preview cap
+    /// (`top_omitted.len() == omitted_total.min(MAX_TREEMAP_OMITTED_PREVIEW)`) and overflow safety.
+    pub fn new(
+        full: usize,
+        name_only: usize,
+        omitted_total: usize,
+        top_omitted: Vec<ChartTreemapOmittedLabel>,
+    ) -> Result<Self, ChartError> {
+        let Some(fitted) = full.checked_add(name_only) else {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.label_breakdown",
+                message: format!("full ({full}) + name_only ({name_only}) overflows usize"),
+            });
+        };
+        if fitted.checked_add(omitted_total).is_none() {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.label_breakdown",
+                message: format!(
+                    "fitted ({fitted}) + omitted_total ({omitted_total}) overflows usize"
+                ),
+            });
+        }
+        let expected_preview = omitted_total.min(MAX_TREEMAP_OMITTED_PREVIEW);
+        if top_omitted.len() != expected_preview {
+            return Err(ChartError::InvalidInput {
+                field: "treemap.label_breakdown.top_omitted",
+                message: format!(
+                    "top_omitted length ({}) must equal omitted_total.min({MAX_TREEMAP_OMITTED_PREVIEW}) ({expected_preview})",
+                    top_omitted.len()
+                ),
+            });
+        }
+        Ok(Self {
+            full,
+            name_only,
+            omitted_total,
+            top_omitted,
+        })
+    }
+
+    pub const fn full(&self) -> usize {
+        self.full
+    }
+
+    pub const fn name_only(&self) -> usize {
+        self.name_only
+    }
+
+    pub const fn fitted(&self) -> usize {
+        self.full + self.name_only
+    }
+
+    pub const fn omitted_total(&self) -> usize {
+        self.omitted_total
+    }
+
+    pub const fn total(&self) -> usize {
+        self.full + self.name_only + self.omitted_total
+    }
+
+    pub fn top_omitted(&self) -> &[ChartTreemapOmittedLabel] {
+        &self.top_omitted
+    }
+}
+
+/// Solved group/tile drawn counts, progressive label breakdowns, and minimum tile dimension for
+/// rendered `treemap` and `groupedTreemap` charts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChartTreemapStats {
     groups: Option<usize>,
+    groups_drawn: Option<usize>,
     tiles: usize,
-    tile_labels_fitted: Option<usize>,
-    group_labels_fitted: Option<usize>,
+    tiles_drawn: usize,
+    group_labels: Option<ChartTreemapLabelBreakdown>,
+    tile_labels: Option<ChartTreemapLabelBreakdown>,
+    min_tile_dim: Option<Pt>,
 }
 
 impl ChartTreemapStats {
-    /// Constructs validated treemap telemetry, enforcing non-empty tile count and consistent
-    /// group/label bounds so mismatched denominators are unrepresentable.
+    /// Constructs validated treemap telemetry enforcing non-empty tile count, drawn bounds,
+    /// label tier totals matching group/tile counts, and `min_tile_dim` presence iff `tiles_drawn > 0`.
     pub fn new(
         groups: Option<usize>,
+        groups_drawn: Option<usize>,
         tiles: usize,
-        tile_labels_fitted: Option<usize>,
-        group_labels_fitted: Option<usize>,
+        tiles_drawn: usize,
+        group_labels: Option<ChartTreemapLabelBreakdown>,
+        tile_labels: Option<ChartTreemapLabelBreakdown>,
+        min_tile_dim: Option<Pt>,
     ) -> Result<Self, ChartError> {
         if tiles == 0 {
             return Err(ChartError::InvalidInput {
@@ -463,58 +859,153 @@ impl ChartTreemapStats {
                 message: "tiles must be at least 1".to_owned(),
             });
         }
-        if let Some(g) = groups
-            && (g == 0 || g > tiles)
-        {
+        if tiles_drawn > tiles {
             return Err(ChartError::InvalidInput {
-                field: "treemap.groups",
-                message: format!("groups ({g}) must be within 1..={tiles}"),
+                field: "treemap.tiles_drawn",
+                message: format!("tiles_drawn ({tiles_drawn}) must not exceed tiles ({tiles})"),
             });
         }
-        if let Some(fitted) = tile_labels_fitted
-            && fitted > tiles
-        {
-            return Err(ChartError::InvalidInput {
-                field: "treemap.tile_labels_fitted",
-                message: format!("tile_labels_fitted ({fitted}) must not exceed tiles ({tiles})"),
-            });
-        }
-        if let Some(fitted) = group_labels_fitted {
-            let Some(g) = groups else {
+        match (groups, groups_drawn) {
+            (Some(g), Some(gd)) => {
+                if g == 0 || g > tiles {
+                    return Err(ChartError::InvalidInput {
+                        field: "treemap.groups",
+                        message: format!("groups ({g}) must be within 1..={tiles}"),
+                    });
+                }
+                if gd > g {
+                    return Err(ChartError::InvalidInput {
+                        field: "treemap.groups_drawn",
+                        message: format!("groups_drawn ({gd}) must not exceed groups ({g})"),
+                    });
+                }
+                if gd == 0 && tiles_drawn > 0 {
+                    return Err(ChartError::InvalidInput {
+                        field: "treemap.tiles_drawn",
+                        message: format!(
+                            "tiles_drawn ({tiles_drawn}) must be 0 when groups_drawn is 0"
+                        ),
+                    });
+                }
+            }
+            (None, None) => {}
+            (Some(_), None) | (None, Some(_)) => {
                 return Err(ChartError::InvalidInput {
-                    field: "treemap.group_labels_fitted",
-                    message: "group_labels_fitted requires groups to be Some".to_owned(),
+                    field: "treemap.groups_drawn",
+                    message: "groups_drawn must be Some iff groups is Some".to_owned(),
+                });
+            }
+        }
+        if let Some(ref gl) = group_labels {
+            let (Some(g), Some(gd)) = (groups, groups_drawn) else {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_labels",
+                    message: "group_labels requires groups and groups_drawn to be Some".to_owned(),
                 });
             };
-            if fitted > g {
+            if gl.total() != g {
                 return Err(ChartError::InvalidInput {
-                    field: "treemap.group_labels_fitted",
-                    message: format!("group_labels_fitted ({fitted}) must not exceed groups ({g})"),
+                    field: "treemap.group_labels",
+                    message: format!(
+                        "group_labels total ({}) must equal groups ({g})",
+                        gl.total()
+                    ),
                 });
+            }
+            if gl.fitted() > gd {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_labels",
+                    message: format!(
+                        "group_labels fitted ({}) must not exceed groups_drawn ({gd})",
+                        gl.fitted()
+                    ),
+                });
+            }
+        }
+        if let Some(ref tl) = tile_labels {
+            if tl.total() != tiles {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.tile_labels",
+                    message: format!(
+                        "tile_labels total ({}) must equal tiles ({tiles})",
+                        tl.total()
+                    ),
+                });
+            }
+            if tl.fitted() > tiles_drawn {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.tile_labels",
+                    message: format!(
+                        "tile_labels fitted ({}) must not exceed tiles_drawn ({tiles_drawn})",
+                        tl.fitted()
+                    ),
+                });
+            }
+        }
+        match min_tile_dim {
+            Some(dim) => {
+                if tiles_drawn == 0 {
+                    return Err(ChartError::InvalidInput {
+                        field: "treemap.min_tile_dim",
+                        message: "min_tile_dim must be None when tiles_drawn is 0".to_owned(),
+                    });
+                }
+                if !dim.is_positive() {
+                    return Err(ChartError::Geometry(GeometryError {
+                        field: "treemap.min_tile_dim",
+                        value: dim.get(),
+                        kind: GeometryErrorKind::NonPositive,
+                    }));
+                }
+            }
+            None => {
+                if tiles_drawn > 0 {
+                    return Err(ChartError::InvalidInput {
+                        field: "treemap.min_tile_dim",
+                        message: format!(
+                            "min_tile_dim must be Some when tiles_drawn ({tiles_drawn}) > 0"
+                        ),
+                    });
+                }
             }
         }
         Ok(Self {
             groups,
+            groups_drawn,
             tiles,
-            tile_labels_fitted,
-            group_labels_fitted,
+            tiles_drawn,
+            group_labels,
+            tile_labels,
+            min_tile_dim,
         })
     }
 
-    pub const fn groups(self) -> Option<usize> {
+    pub const fn groups(&self) -> Option<usize> {
         self.groups
     }
 
-    pub const fn tiles(self) -> usize {
+    pub const fn groups_drawn(&self) -> Option<usize> {
+        self.groups_drawn
+    }
+
+    pub const fn tiles(&self) -> usize {
         self.tiles
     }
 
-    pub const fn tile_labels_fitted(self) -> Option<usize> {
-        self.tile_labels_fitted
+    pub const fn tiles_drawn(&self) -> usize {
+        self.tiles_drawn
     }
 
-    pub const fn group_labels_fitted(self) -> Option<usize> {
-        self.group_labels_fitted
+    pub fn group_labels(&self) -> Option<&ChartTreemapLabelBreakdown> {
+        self.group_labels.as_ref()
+    }
+
+    pub fn tile_labels(&self) -> Option<&ChartTreemapLabelBreakdown> {
+        self.tile_labels.as_ref()
+    }
+
+    pub const fn min_tile_dim(&self) -> Option<Pt> {
+        self.min_tile_dim
     }
 }
 
@@ -528,10 +1019,102 @@ pub struct ChartScene {
     pub compact_mode: ChartCompactMode,
     pub clip_state: ChartClipState,
     pub domains: Option<ChartResolvedDomains>,
+    pub legend: Option<ChartLegendStats>,
     pub segment_labels: Option<ChartSegmentLabelStats>,
+    pub end_labels: Option<ChartEndLabelStats>,
+    pub stacked_area: Option<ChartStackedAreaStats>,
     pub polar: Option<ChartPolarStats>,
     pub sankey: Option<ChartSankeyStats>,
     pub treemap: Option<ChartTreemapStats>,
+}
+
+/// Normalizes `\r\n`/`\r`/`\n`/`\t` to `' '`, escapes `\` and `"`, and truncates after
+/// `max_chars` Unicode scalar values with `"..."` iff strictly longer.
+pub(crate) fn truncate_inline_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars.saturating_mul(2)));
+    let mut chars = raw.chars().peekable();
+    let mut count = 0_usize;
+    let mut truncated = false;
+    while let Some(ch) = chars.next() {
+        let normalized = match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                ' '
+            }
+            '\n' | '\t' => ' ',
+            other => other,
+        };
+        if count == max_chars {
+            truncated = true;
+            break;
+        }
+        count += 1;
+        match normalized {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            other => out.push(other),
+        }
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
+/// Formats `raw` as a double-quoted, inline-normalized, `MAX_COLLISION_TEXT_CHARS`-capped culprit token.
+pub(crate) fn quote_collision_text(raw: &str) -> String {
+    format!(
+        "\"{}\"",
+        truncate_inline_text(raw, MAX_COLLISION_TEXT_CHARS)
+    )
+}
+
+/// Formats capped inline culprit details (` [<item1>, <item2>, <item3>, +<rest> more]`) for a
+/// counted `CHART_LABEL_COLLISION` reason clause.
+pub(crate) fn format_collision_details(total: usize, items: &[String]) -> String {
+    let shown = items.len().min(MAX_INLINE_COLLISION_DETAILS);
+    if shown == 0 {
+        return String::new();
+    }
+    let mut out = String::from(" [");
+    for (idx, item) in items.iter().take(shown).enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(item);
+    }
+    let rest = total.saturating_sub(shown);
+    if rest > 0 {
+        let _ = write!(out, ", +{rest} more");
+    }
+    out.push(']');
+    out
+}
+
+/// Bounded culprit accumulator pairing total count with at most `MAX_INLINE_COLLISION_DETAILS` entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CollisionDetailList {
+    total: usize,
+    preview: Vec<String>,
+}
+
+impl CollisionDetailList {
+    pub(crate) fn record(&mut self, detail: impl FnOnce() -> String) {
+        self.total += 1;
+        if self.preview.len() < MAX_INLINE_COLLISION_DETAILS {
+            self.preview.push(detail());
+        }
+    }
+
+    pub(crate) const fn count(&self) -> usize {
+        self.total
+    }
+
+    pub(crate) fn suffix(&self) -> String {
+        format_collision_details(self.total, &self.preview)
+    }
 }
 
 /// Chart-local diagnostic lifted 1:1 into `Diagnostic` by Pass 3 layout.
@@ -777,12 +1360,17 @@ fn pt_from_f64_saturated(value: f64) -> Pt {
 mod tests {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
+    use std::num::NonZeroUsize;
 
     use crate::charts::scene::{
-        ChartAxisBounds, ChartError, ChartMarkerShape, ChartPolarStats, ChartPrimitive,
-        ChartResolvedDomains, ChartSankeyStats, ChartScene, ChartSegmentLabelStats,
-        ChartSliceLabelStats, ChartStroke, ChartTextBaseline, ChartTreemapStats, ChartViewport,
-        marker_primitive, resolve_baseline_y,
+        ChartAxisBounds, ChartCornerLegendLoc, ChartEndLabelStats, ChartError,
+        ChartExternalLegendLoc, ChartLegendStats, ChartMarkerShape, ChartPolarStats,
+        ChartPrimitive, ChartResolvedDomains, ChartSankeyDisplacedStats, ChartSankeyStats,
+        ChartScene, ChartSegmentLabelStats, ChartSliceLabelStats, ChartStackedAreaStats,
+        ChartStroke, ChartTextBaseline, ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel,
+        ChartTreemapStats, ChartViewport, CollisionDetailList, MAX_COLLISION_TEXT_CHARS,
+        format_collision_details, marker_primitive, quote_collision_text, resolve_baseline_y,
+        truncate_inline_text,
     };
     use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Size};
     use crate::spec::{Rgba, StrokeStyle};
@@ -1077,14 +1665,22 @@ mod tests {
             );
         }
 
-        // Compile-time check that ChartResolvedDomains and ChartScene implement Eq.
+        // Compile-time check that all telemetry types and ChartScene implement Eq.
         fn assert_eq_trait<T: Eq>() {}
         assert_eq_trait::<ChartAxisBounds>();
         assert_eq_trait::<ChartResolvedDomains>();
+        assert_eq_trait::<ChartExternalLegendLoc>();
+        assert_eq_trait::<ChartCornerLegendLoc>();
+        assert_eq_trait::<ChartLegendStats>();
         assert_eq_trait::<ChartSegmentLabelStats>();
+        assert_eq_trait::<ChartEndLabelStats>();
+        assert_eq_trait::<ChartStackedAreaStats>();
         assert_eq_trait::<ChartSliceLabelStats>();
         assert_eq_trait::<ChartPolarStats>();
+        assert_eq_trait::<ChartSankeyDisplacedStats>();
         assert_eq_trait::<ChartSankeyStats>();
+        assert_eq_trait::<ChartTreemapOmittedLabel>();
+        assert_eq_trait::<ChartTreemapLabelBreakdown>();
         assert_eq_trait::<ChartTreemapStats>();
         assert_eq_trait::<ChartScene>();
     }
@@ -1201,77 +1797,503 @@ mod tests {
     }
 
     #[test]
+    fn chart_legend_end_label_and_stacked_area_stats_validate_and_hash_eq() {
+        let ext = ChartLegendStats::External {
+            loc: ChartExternalLegendLoc::Top,
+            rows: NonZeroUsize::new(2).unwrap(),
+        };
+        let ext_copy = ChartLegendStats::External {
+            loc: ChartExternalLegendLoc::Top,
+            rows: NonZeroUsize::new(2).unwrap(),
+        };
+        let corner_clean = ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::UpperLeft,
+            overlaps_series: false,
+        };
+        let corner_overlap = ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::UpperLeft,
+            overlaps_series: true,
+        };
+        assert_eq!(ext, ext_copy);
+        assert_eq!(hash_of(&ext), hash_of(&ext_copy));
+        assert_ne!(corner_clean, corner_overlap);
+        assert_ne!(ext, corner_clean);
+
+        // ChartEndLabelStats invariants.
+        assert!(matches!(
+            ChartEndLabelStats::new(0, 0, Pt::ZERO),
+            Err(ChartError::InvalidInput {
+                field: "end_labels.total",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartEndLabelStats::new(2, 3, pt(4.0)),
+            Err(ChartError::InvalidInput {
+                field: "end_labels.displaced",
+                ..
+            })
+        ));
+        assert_eq!(
+            ChartEndLabelStats::new(2, 1, pt(-1.0)),
+            Err(ChartError::Geometry(GeometryError {
+                field: "end_labels.max_shift",
+                value: -1.0,
+                kind: GeometryErrorKind::Negative,
+            }))
+        );
+        assert!(matches!(
+            ChartEndLabelStats::new(2, 0, pt(0.5)),
+            Err(ChartError::InvalidInput {
+                field: "end_labels.max_shift",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartEndLabelStats::new(2, 1, Pt::ZERO),
+            Err(ChartError::InvalidInput {
+                field: "end_labels.max_shift",
+                ..
+            })
+        ));
+        let clean_end = ChartEndLabelStats::new(3, 0, Pt::ZERO).unwrap();
+        assert_eq!(clean_end.total(), 3);
+        assert_eq!(clean_end.displaced(), 0);
+        assert_eq!(clean_end.max_shift(), Pt::ZERO);
+        let shifted_end = ChartEndLabelStats::new(3, 2, pt(8.5)).unwrap();
+        let shifted_copy = ChartEndLabelStats::new(3, 2, pt(8.5)).unwrap();
+        assert_eq!(shifted_end, shifted_copy);
+        assert_eq!(hash_of(&shifted_end), hash_of(&shifted_copy));
+        assert_ne!(clean_end, shifted_end);
+
+        // ChartStackedAreaStats invariants.
+        for bad_h in [Pt::ZERO, pt(-0.0), pt(-2.0)] {
+            assert_eq!(
+                ChartStackedAreaStats::new(bad_h),
+                Err(ChartError::Geometry(GeometryError {
+                    field: "stacked_area.min_series_peak_height",
+                    value: bad_h.get(),
+                    kind: GeometryErrorKind::NonPositive,
+                }))
+            );
+        }
+        let area = ChartStackedAreaStats::new(pt(2.4)).unwrap();
+        let area_copy = ChartStackedAreaStats::new(pt(2.4)).unwrap();
+        assert_eq!(area.min_series_peak_height(), pt(2.4));
+        assert_eq!(area, area_copy);
+        assert_eq!(hash_of(&area), hash_of(&area_copy));
+    }
+
+    #[test]
     fn chart_sankey_stats_validates_invariants_and_hash_eq() {
-        for (stages, nodes, links, expected_field) in [
-            (0, 0, 1, "sankey.stages"),
-            (1, 2, 1, "sankey.stages"),
-            (2, 1, 1, "sankey.nodes"),
-            (3, 2, 2, "sankey.nodes"),
-            (2, 2, 0, "sankey.links"),
+        // ChartSankeyDisplacedStats validation.
+        assert_eq!(
+            ChartSankeyDisplacedStats::new(1, pt(-0.5), None),
+            Err(ChartError::Geometry(GeometryError {
+                field: "sankey.displaced_labels.max_shift",
+                value: -0.5,
+                kind: GeometryErrorKind::Negative,
+            }))
+        );
+        assert!(matches!(
+            ChartSankeyDisplacedStats::new(0, pt(1.0), None),
+            Err(ChartError::InvalidInput {
+                field: "sankey.displaced_labels.max_shift",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartSankeyDisplacedStats::new(1, Pt::ZERO, None),
+            Err(ChartError::InvalidInput {
+                field: "sankey.displaced_labels.max_shift",
+                ..
+            })
+        ));
+
+        let dl_no_gap = ChartSankeyDisplacedStats::new(0, Pt::ZERO, None).unwrap();
+        let dl_with_gap = ChartSankeyDisplacedStats::new(2, pt(6.5), Some(pt(-3.2))).unwrap();
+        let dl_too_many = ChartSankeyDisplacedStats::new(5, pt(4.0), Some(pt(2.0))).unwrap();
+
+        for (stages, nodes, links, dl, skip, expected_field) in [
+            (0, 0, 1, None, 0, "sankey.stages"),
+            (1, 2, 1, None, 0, "sankey.stages"),
+            (2, 1, 1, None, 0, "sankey.nodes"),
+            (3, 2, 2, None, 0, "sankey.nodes"),
+            (2, 2, 0, None, 0, "sankey.links"),
+            (3, 4, 3, Some(dl_too_many), 0, "sankey.displaced_labels"),
+            (2, 4, 3, Some(dl_with_gap), 0, "sankey.displaced_labels"),
+            (3, 4, 3, Some(dl_no_gap), 0, "sankey.displaced_labels"),
+            (2, 4, 3, Some(dl_no_gap), 1, "sankey.skip_occlusions"),
         ] {
             assert!(
                 matches!(
-                    ChartSankeyStats::new(stages, nodes, links),
+                    ChartSankeyStats::new(stages, nodes, links, pt(40.0), pt(8.0), dl, skip),
                     Err(ChartError::InvalidInput { field, .. }) if field == expected_field
                 ),
-                "expected InvalidInput({expected_field}) for ({stages}, {nodes}, {links})"
+                "expected InvalidInput({expected_field}) for ({stages}, {nodes}, {links}, {dl:?}, {skip})"
             );
         }
 
-        let stats = ChartSankeyStats::new(5, 12, 11).unwrap();
-        let copy = ChartSankeyStats::new(5, 12, 11).unwrap();
-        let other = ChartSankeyStats::new(2, 2, 1).unwrap();
+        // Non-positive col_gap and negative min_node_height return Geometry errors.
+        assert_eq!(
+            ChartSankeyStats::new(2, 2, 1, Pt::ZERO, pt(8.0), None, 0),
+            Err(ChartError::Geometry(GeometryError {
+                field: "sankey.col_gap",
+                value: 0.0,
+                kind: GeometryErrorKind::NonPositive,
+            }))
+        );
+        assert_eq!(
+            ChartSankeyStats::new(2, 2, 1, pt(20.0), pt(-0.5), None, 0),
+            Err(ChartError::Geometry(GeometryError {
+                field: "sankey.min_node_height",
+                value: -0.5,
+                kind: GeometryErrorKind::Negative,
+            }))
+        );
+
+        let stats =
+            ChartSankeyStats::new(5, 12, 11, pt(64.5), pt(3.2), Some(dl_with_gap), 2).unwrap();
+        let copy =
+            ChartSankeyStats::new(5, 12, 11, pt(64.5), pt(3.2), Some(dl_with_gap), 2).unwrap();
+        let two_stage =
+            ChartSankeyStats::new(2, 2, 1, pt(80.0), Pt::ZERO, Some(dl_no_gap), 0).unwrap();
         assert_eq!(stats.stages(), 5);
         assert_eq!(stats.nodes(), 12);
         assert_eq!(stats.links(), 11);
+        assert_eq!(stats.col_gap(), pt(64.5));
+        assert_eq!(stats.min_node_height(), pt(3.2));
+        assert_eq!(stats.displaced_labels(), Some(dl_with_gap));
+        assert_eq!(stats.skip_occlusions(), 2);
         assert_eq!(stats, copy);
         assert_eq!(hash_of(&stats), hash_of(&copy));
-        assert_ne!(stats, other);
+        assert_ne!(stats, two_stage);
+        assert_eq!(two_stage.min_node_height(), Pt::ZERO);
     }
 
     #[test]
     fn chart_treemap_stats_validates_invariants_and_hash_eq() {
-        for (groups, tiles, tile_fitted, group_fitted, expected_field) in [
-            (None, 0, None, None, "treemap.tiles"),
-            (Some(1), 0, Some(0), Some(0), "treemap.tiles"),
-            (Some(0), 4, None, None, "treemap.groups"),
-            (Some(5), 4, None, None, "treemap.groups"),
-            (None, 4, Some(5), None, "treemap.tile_labels_fitted"),
-            (Some(2), 4, Some(5), Some(1), "treemap.tile_labels_fitted"),
-            (None, 4, Some(2), Some(0), "treemap.group_labels_fitted"),
-            (Some(2), 4, Some(2), Some(3), "treemap.group_labels_fitted"),
-        ] {
-            assert!(
-                matches!(
-                    ChartTreemapStats::new(groups, tiles, tile_fitted, group_fitted),
-                    Err(ChartError::InvalidInput { field, .. }) if field == expected_field
-                ),
-                "expected InvalidInput({expected_field}) for ({groups:?}, {tiles}, {tile_fitted:?}, {group_fitted:?})"
-            );
+        // ChartTreemapOmittedLabel validation and to_bits Eq/Hash.
+        for bad_label in ["", "   \t\n "] {
+            assert!(matches!(
+                ChartTreemapOmittedLabel::new(bad_label.to_owned(), 0.1),
+                Err(ChartError::InvalidInput {
+                    field: "treemap.omitted_label.label",
+                    ..
+                })
+            ));
         }
+        for bad_share in [0.0, -0.0, -0.1, 1.01, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                ChartTreemapOmittedLabel::new("Tiny".to_owned(), bad_share),
+                Err(ChartError::InvalidInput {
+                    field: "treemap.omitted_label.share",
+                    ..
+                })
+            ));
+        }
+        let omit1 = ChartTreemapOmittedLabel::new("Rail".to_owned(), 0.022).unwrap();
+        let omit1_copy = ChartTreemapOmittedLabel::new("Rail".to_owned(), 0.022).unwrap();
+        let omit2 = ChartTreemapOmittedLabel::new("Metals".to_owned(), 0.008).unwrap();
+        let omit3 = ChartTreemapOmittedLabel::new("Other".to_owned(), 0.003).unwrap();
+        assert_eq!(omit1, omit1_copy);
+        assert_eq!(hash_of(&omit1), hash_of(&omit1_copy));
+        assert_ne!(omit1, omit2);
 
-        let flat = ChartTreemapStats::new(None, 8, Some(6), None).unwrap();
-        let flat_copy = ChartTreemapStats::new(None, 8, Some(6), None).unwrap();
-        assert_eq!(flat.groups(), None);
-        assert_eq!(flat.tiles(), 8);
-        assert_eq!(flat.tile_labels_fitted(), Some(6));
-        assert_eq!(flat.group_labels_fitted(), None);
+        // ChartTreemapLabelBreakdown validation.
+        assert!(matches!(
+            ChartTreemapLabelBreakdown::new(usize::MAX, 1, 0, Vec::new()),
+            Err(ChartError::InvalidInput {
+                field: "treemap.label_breakdown",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapLabelBreakdown::new(
+                1,
+                0,
+                usize::MAX,
+                vec![omit1.clone(), omit2.clone(), omit3.clone()]
+            ),
+            Err(ChartError::InvalidInput {
+                field: "treemap.label_breakdown",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapLabelBreakdown::new(5, 0, 2, vec![omit1.clone()]),
+            Err(ChartError::InvalidInput {
+                field: "treemap.label_breakdown.top_omitted",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapLabelBreakdown::new(5, 0, 5, vec![omit1.clone(), omit2.clone()]),
+            Err(ChartError::InvalidInput {
+                field: "treemap.label_breakdown.top_omitted",
+                ..
+            })
+        ));
+        let bd_capped = ChartTreemapLabelBreakdown::new(
+            2,
+            1,
+            5,
+            vec![omit1.clone(), omit2.clone(), omit3.clone()],
+        )
+        .unwrap();
+        assert_eq!(bd_capped.full(), 2);
+        assert_eq!(bd_capped.name_only(), 1);
+        assert_eq!(bd_capped.fitted(), 3);
+        assert_eq!(bd_capped.omitted_total(), 5);
+        assert_eq!(bd_capped.total(), 8);
+        assert_eq!(bd_capped.top_omitted().len(), 3);
+
+        let bd_clean_2 = ChartTreemapLabelBreakdown::new(2, 0, 0, Vec::new()).unwrap();
+        let bd_clean_4 = ChartTreemapLabelBreakdown::new(4, 0, 0, Vec::new()).unwrap();
+        let bd_one_omit_2 = ChartTreemapLabelBreakdown::new(1, 0, 1, vec![omit1.clone()]).unwrap();
+        let bd_all_omit_4 = ChartTreemapLabelBreakdown::new(
+            0,
+            0,
+            4,
+            vec![omit1.clone(), omit2.clone(), omit3.clone()],
+        )
+        .unwrap();
+
+        // ChartTreemapStats invalid combinations.
+        assert!(matches!(
+            ChartTreemapStats::new(None, None, 0, 0, None, None, None),
+            Err(ChartError::InvalidInput {
+                field: "treemap.tiles",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(None, None, 4, 5, None, None, Some(pt(4.0))),
+            Err(ChartError::InvalidInput {
+                field: "treemap.tiles_drawn",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(Some(2), None, 4, 4, None, None, Some(pt(4.0))),
+            Err(ChartError::InvalidInput {
+                field: "treemap.groups_drawn",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(None, Some(2), 4, 4, None, None, Some(pt(4.0))),
+            Err(ChartError::InvalidInput {
+                field: "treemap.groups_drawn",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(Some(0), Some(0), 4, 0, None, None, None),
+            Err(ChartError::InvalidInput {
+                field: "treemap.groups",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(Some(5), Some(5), 4, 4, None, None, Some(pt(4.0))),
+            Err(ChartError::InvalidInput {
+                field: "treemap.groups",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(Some(2), Some(3), 4, 4, None, None, Some(pt(4.0))),
+            Err(ChartError::InvalidInput {
+                field: "treemap.groups_drawn",
+                ..
+            })
+        ));
+        // groups_drawn == Some(0) && tiles_drawn > 0 is rejected.
+        assert!(matches!(
+            ChartTreemapStats::new(Some(2), Some(0), 4, 1, None, None, Some(pt(4.0))),
+            Err(ChartError::InvalidInput {
+                field: "treemap.tiles_drawn",
+                ..
+            })
+        ));
+        // group_labels without groups or mismatched total/drawn.
+        assert!(matches!(
+            ChartTreemapStats::new(
+                None,
+                None,
+                4,
+                4,
+                Some(bd_clean_2.clone()),
+                None,
+                Some(pt(4.0))
+            ),
+            Err(ChartError::InvalidInput {
+                field: "treemap.group_labels",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(
+                Some(3),
+                Some(3),
+                4,
+                4,
+                Some(bd_clean_2.clone()),
+                None,
+                Some(pt(4.0))
+            ),
+            Err(ChartError::InvalidInput {
+                field: "treemap.group_labels",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(
+                Some(2),
+                Some(1),
+                4,
+                4,
+                Some(bd_clean_2.clone()),
+                None,
+                Some(pt(4.0))
+            ),
+            Err(ChartError::InvalidInput {
+                field: "treemap.group_labels",
+                ..
+            })
+        ));
+        // tile_labels mismatched total or fitted > tiles_drawn.
+        assert!(matches!(
+            ChartTreemapStats::new(
+                None,
+                None,
+                4,
+                4,
+                None,
+                Some(bd_clean_2.clone()),
+                Some(pt(4.0))
+            ),
+            Err(ChartError::InvalidInput {
+                field: "treemap.tile_labels",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(
+                None,
+                None,
+                4,
+                3,
+                None,
+                Some(bd_clean_4.clone()),
+                Some(pt(4.0))
+            ),
+            Err(ChartError::InvalidInput {
+                field: "treemap.tile_labels",
+                ..
+            })
+        ));
+        // min_tile_dim presence and positivity.
+        assert!(matches!(
+            ChartTreemapStats::new(None, None, 4, 4, None, None, None),
+            Err(ChartError::InvalidInput {
+                field: "treemap.min_tile_dim",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(None, None, 4, 0, None, None, Some(pt(1.0))),
+            Err(ChartError::InvalidInput {
+                field: "treemap.min_tile_dim",
+                ..
+            })
+        ));
+        assert_eq!(
+            ChartTreemapStats::new(None, None, 4, 4, None, None, Some(Pt::ZERO)),
+            Err(ChartError::Geometry(GeometryError {
+                field: "treemap.min_tile_dim",
+                value: 0.0,
+                kind: GeometryErrorKind::NonPositive,
+            }))
+        );
+
+        // Valid: 1-ULP sliver groups where groups_drawn > tiles_drawn (tiles_drawn == 0, min_tile_dim == None).
+        let sliver = ChartTreemapStats::new(
+            Some(2),
+            Some(1),
+            4,
+            0,
+            Some(bd_one_omit_2.clone()),
+            Some(bd_all_omit_4),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sliver.groups(), Some(2));
+        assert_eq!(sliver.groups_drawn(), Some(1));
+        assert_eq!(sliver.tiles(), 4);
+        assert_eq!(sliver.tiles_drawn(), 0);
+        assert_eq!(sliver.min_tile_dim(), None);
+
+        // Valid flat treemap with capped omitted preview.
+        let flat = ChartTreemapStats::new(
+            None,
+            None,
+            8,
+            6,
+            None,
+            Some(bd_capped.clone()),
+            Some(pt(12.5)),
+        )
+        .unwrap();
+        let flat_copy =
+            ChartTreemapStats::new(None, None, 8, 6, None, Some(bd_capped), Some(pt(12.5)))
+                .unwrap();
         assert_eq!(flat, flat_copy);
         assert_eq!(hash_of(&flat), hash_of(&flat_copy));
+        assert_eq!(flat.min_tile_dim(), Some(pt(12.5)));
+        assert_ne!(flat, sliver);
+    }
 
-        let flat_no_labels = ChartTreemapStats::new(None, 1, None, None).unwrap();
-        assert_eq!(flat_no_labels.tile_labels_fitted(), None);
-        assert_ne!(flat, flat_no_labels);
+    #[test]
+    fn collision_text_truncation_and_detail_list_cap_deterministically() {
+        // Whitespace normalization (\r\n collapses to one space), escaping, exact 24-char boundary.
+        assert_eq!(
+            truncate_inline_text("A\r\nB\rC\nD\tE", MAX_COLLISION_TEXT_CHARS),
+            "A B C D E"
+        );
+        assert_eq!(
+            truncate_inline_text(r#"Quote "and" \slash"#, MAX_COLLISION_TEXT_CHARS),
+            r#"Quote \"and\" \\slash"#
+        );
+        let exact_24 = "123456789012345678901234";
+        assert_eq!(truncate_inline_text(exact_24, 24), exact_24);
+        let over_24 = "1234567890123456789012345";
+        assert_eq!(
+            truncate_inline_text(over_24, 24),
+            "123456789012345678901234..."
+        );
+        // Multibyte Unicode scalars never split UTF-8 boundaries.
+        let cjk_25 = "一二三四五六七八九十一二三四五六七八九十一二三四五";
+        assert_eq!(
+            truncate_inline_text(cjk_25, 24),
+            "一二三四五六七八九十一二三四五六七八九十一二三四..."
+        );
+        assert_eq!(quote_collision_text("Hi \"Q1\""), r#""Hi \"Q1\"""#);
 
-        let grouped = ChartTreemapStats::new(Some(3), 10, Some(8), Some(3)).unwrap();
-        assert_eq!(grouped.groups(), Some(3));
-        assert_eq!(grouped.tiles(), 10);
-        assert_eq!(grouped.tile_labels_fitted(), Some(8));
-        assert_eq!(grouped.group_labels_fitted(), Some(3));
-
-        // Boundary: 0 fitted labels when enabled, and groups == tiles (1 tile per group).
-        let boundary = ChartTreemapStats::new(Some(3), 3, Some(0), Some(0)).unwrap();
-        assert_eq!(boundary.tile_labels_fitted(), Some(0));
-        assert_eq!(boundary.group_labels_fitted(), Some(0));
+        // Collision detail capping (0, 1, 3, and 5 entries).
+        assert_eq!(format_collision_details(0, &[]), "");
+        let mut list = CollisionDetailList::default();
+        assert_eq!(list.count(), 0);
+        assert_eq!(list.suffix(), "");
+        list.record(|| quote_collision_text("Alpha"));
+        assert_eq!(list.suffix(), r#" ["Alpha"]"#);
+        list.record(|| quote_collision_text("Beta"));
+        list.record(|| quote_collision_text("Gamma"));
+        assert_eq!(list.suffix(), r#" ["Alpha", "Beta", "Gamma"]"#);
+        list.record(|| quote_collision_text("Delta"));
+        list.record(|| quote_collision_text("Epsilon"));
+        assert_eq!(list.count(), 5);
+        assert_eq!(list.suffix(), r#" ["Alpha", "Beta", "Gamma", +2 more]"#);
     }
 }
