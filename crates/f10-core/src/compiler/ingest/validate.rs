@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::chart::{validate_chart, validate_chart_theme};
@@ -10,27 +10,28 @@ use crate::compiler::ingest::table::{validate_table, validate_table_style};
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
     IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
-    ValidatedColumnTrack, ValidatedConnector, ValidatedConnectorLabel, ValidatedDiagram,
-    ValidatedDocument, ValidatedEdgeConnector, ValidatedEdgeRoute, ValidatedEdges,
-    ValidatedElbowBend, ValidatedFill, ValidatedFlexItem, ValidatedGradientPoint,
-    ValidatedGradientStop, ValidatedGrid, ValidatedGridItems, ValidatedImage, ValidatedInline,
-    ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget, ValidatedList, ValidatedListItem,
-    ValidatedListMarker, ValidatedMetadata, ValidatedNode, ValidatedPage, ValidatedPinnedGridItem,
-    ValidatedPort, ValidatedRow, ValidatedRowTrack, ValidatedRule, ValidatedSlotSize,
-    ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle,
-    ValidatedTheme,
+    ValidatedBusBranch, ValidatedBusConnector, ValidatedColumnTrack, ValidatedConnector,
+    ValidatedConnectorLabel, ValidatedDiagram, ValidatedDocument, ValidatedEdgeConnector,
+    ValidatedEdgeRoute, ValidatedEdges, ValidatedElbowBend, ValidatedFill, ValidatedFlexItem,
+    ValidatedGradientPoint, ValidatedGradientStop, ValidatedGrid, ValidatedGridItems,
+    ValidatedImage, ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget,
+    ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedMetadata, ValidatedNode,
+    ValidatedPage, ValidatedPinnedGridItem, ValidatedPort, ValidatedRow, ValidatedRowTrack,
+    ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide,
+    ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    AnchorId, AssetKey, BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, ConnectorSpec, DiagramSpec,
-    DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec,
-    FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec, GridColumnTrackSpec,
-    GridItemSpec, GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec,
-    ListMarkerSpec, ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide,
-    PortSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec,
-    TableStyleId, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    AnchorId, AssetKey, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec, ColorId,
+    ColorSpec, ConnectorLabelSpec, ConnectorSpec, DiagramSpec, DocumentMetadata, DocumentSpec,
+    EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, FillSpec, FlexItemSpec, FontRoleId,
+    GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
+    GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
+    PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, Rgba, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TableStyleId, TextSpec, TextStyleId,
+    TextStyleSpec, ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -876,6 +877,13 @@ impl<'a> IngestBuilder<'a> {
                     &conn_path,
                     active_theme,
                 )?),
+                ConnectorSpec::Bus(bus) => ValidatedConnector::Bus(self.validate_bus(
+                    bus,
+                    &local_anchors,
+                    page_index,
+                    &conn_path,
+                    active_theme,
+                )?),
             };
             connectors.push(validated_connector);
         }
@@ -914,9 +922,87 @@ impl<'a> IngestBuilder<'a> {
             validate_stroke_side(&spec.stroke, active_theme, &format!("{conn_path}.stroke"))?;
 
         let logical_segments = route.logical_segment_count();
-        let mut labels = Vec::with_capacity(spec.labels.len());
-        for (label_idx, label_spec) in spec.labels.iter().enumerate() {
-            let label_path = format!("{conn_path}.labels[{label_idx}]");
+        let labels = self.validate_connector_labels(
+            &spec.labels,
+            &format!("{conn_path}.labels"),
+            logical_segments,
+            page_index,
+            active_theme,
+        )?;
+
+        Ok(ValidatedEdgeConnector {
+            from,
+            to,
+            route,
+            stroke,
+            start_arrow: spec.start_arrow,
+            end_arrow: spec.end_arrow,
+            labels,
+        })
+    }
+
+    fn validate_bus(
+        &mut self,
+        spec: &BusConnectorSpec,
+        local_anchors: &IndexMap<AnchorId, NodeId>,
+        page_index: usize,
+        conn_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<ValidatedBusConnector, F10Error> {
+        let from = validate_port(&spec.from, local_anchors, &format!("{conn_path}.from"))?;
+        let branch_ports =
+            validate_bus_branch_ports(&spec.branches, from.side, local_anchors, conn_path)?;
+        let bend = validate_elbow_bend(spec.bend, &format!("{conn_path}.bend"))?;
+        let stroke =
+            validate_stroke_side(&spec.stroke, active_theme, &format!("{conn_path}.stroke"))?;
+
+        // Allocate NodeIds in strict order: trunk labels first, then branch[0..N-1] labels.
+        let labels = self.validate_connector_labels(
+            &spec.labels,
+            &format!("{conn_path}.labels"),
+            1,
+            page_index,
+            active_theme,
+        )?;
+        let mut branches = Vec::with_capacity(branch_ports.len());
+        for (branch_idx, (to, branch_spec)) in
+            branch_ports.into_iter().zip(&spec.branches).enumerate()
+        {
+            let branch_labels = self.validate_connector_labels(
+                &branch_spec.labels,
+                &format!("{conn_path}.branches[{branch_idx}].labels"),
+                1,
+                page_index,
+                active_theme,
+            )?;
+            branches.push(ValidatedBusBranch {
+                to,
+                labels: branch_labels,
+            });
+        }
+
+        Ok(ValidatedBusConnector {
+            from,
+            branches,
+            bend,
+            stroke,
+            start_arrow: spec.start_arrow,
+            end_arrow: spec.end_arrow,
+            labels,
+        })
+    }
+
+    fn validate_connector_labels(
+        &mut self,
+        specs: &[ConnectorLabelSpec],
+        labels_path: &str,
+        logical_segments: u32,
+        page_index: usize,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<Vec<ValidatedConnectorLabel>, F10Error> {
+        let mut labels = Vec::with_capacity(specs.len());
+        for (label_idx, label_spec) in specs.iter().enumerate() {
+            let label_path = format!("{labels_path}[{label_idx}]");
             let at = validate_unit_interval(label_spec.at, &format!("{label_path}.at"))?;
             if let Some(seg) = label_spec.segment
                 && seg >= logical_segments
@@ -955,16 +1041,7 @@ impl<'a> IngestBuilder<'a> {
                 offset_y,
             });
         }
-
-        Ok(ValidatedEdgeConnector {
-            from,
-            to,
-            route,
-            stroke,
-            start_arrow: spec.start_arrow,
-            end_arrow: spec.end_arrow,
-            labels,
-        })
+        Ok(labels)
     }
 
     fn validate_text(
@@ -1932,6 +2009,82 @@ const fn port_side_relation(from: PortSide, to: PortSide) -> PortSideRelation {
     }
 }
 
+const fn opposite_port_side(side: PortSide) -> PortSide {
+    match side {
+        PortSide::Top => PortSide::Bottom,
+        PortSide::Bottom => PortSide::Top,
+        PortSide::Left => PortSide::Right,
+        PortSide::Right => PortSide::Left,
+    }
+}
+
+const fn port_side_str(side: PortSide) -> &'static str {
+    match side {
+        PortSide::Top => "top",
+        PortSide::Right => "right",
+        PortSide::Bottom => "bottom",
+        PortSide::Left => "left",
+    }
+}
+
+fn validate_bus_branch_ports(
+    branches: &[BusBranchSpec],
+    from_side: PortSide,
+    local_anchors: &IndexMap<AnchorId, NodeId>,
+    conn_path: &str,
+) -> Result<Vec<ValidatedPort>, F10Error> {
+    if branches.is_empty() {
+        return Err(F10Error::InvalidDiagram {
+            ast_path: format!("{conn_path}.branches"),
+            reason: "bus connector `branches` must contain at least one branch".to_owned(),
+        });
+    }
+
+    let expected_side = opposite_port_side(from_side);
+    let mut seen_ports: IndexSet<(NodeId, u32)> = IndexSet::with_capacity(branches.len());
+    let mut validated_ports = Vec::with_capacity(branches.len());
+    for (branch_idx, branch) in branches.iter().enumerate() {
+        let to_path = format!("{conn_path}.branches[{branch_idx}].to");
+        let to = validate_port(&branch.to, local_anchors, &to_path)?;
+        if to.side != expected_side {
+            return Err(F10Error::InvalidDiagram {
+                ast_path: format!("{to_path}.side"),
+                reason: format!(
+                    "bus branch `to.side` must be opposite to `from.side` (expected `{}`)",
+                    port_side_str(expected_side)
+                ),
+            });
+        }
+        let port_key = (to.target_node, to.at.unwrap_or(0.5).to_bits());
+        if !seen_ports.insert(port_key) {
+            return Err(F10Error::InvalidDiagram {
+                ast_path: to_path,
+                reason: format!(
+                    "bus connector has duplicate branch target port on anchor `{}`",
+                    to.anchor
+                ),
+            });
+        }
+        validated_ports.push(to);
+    }
+    Ok(validated_ports)
+}
+
+fn validate_elbow_bend(
+    bend: Option<ElbowBendSpec>,
+    bend_path: &str,
+) -> Result<ValidatedElbowBend, F10Error> {
+    match bend {
+        None => Ok(ValidatedElbowBend::Ratio(0.5)),
+        Some(ElbowBendSpec::Ratio { value }) => Ok(ValidatedElbowBend::Ratio(
+            validate_unit_interval(value, &format!("{bend_path}.value"))?,
+        )),
+        Some(ElbowBendSpec::Offset { value }) => Ok(ValidatedElbowBend::Offset(
+            validate_non_negative_pt(value, &format!("{bend_path}.value"))?,
+        )),
+    }
+}
+
 fn validate_edge_route(
     route: EdgeRouteSpec,
     from_side: PortSide,
@@ -1955,15 +2108,7 @@ fn validate_edge_route(
                 Ok(ValidatedEdgeRoute::ElbowPerpendicular)
             }
             PortSideRelation::Opposite => {
-                let validated_bend = match bend {
-                    None => ValidatedElbowBend::Ratio(0.5),
-                    Some(ElbowBendSpec::Ratio { value }) => ValidatedElbowBend::Ratio(
-                        validate_unit_interval(value, &format!("{route_path}.bend.value"))?,
-                    ),
-                    Some(ElbowBendSpec::Offset { value }) => ValidatedElbowBend::Offset(
-                        validate_non_negative_pt(value, &format!("{route_path}.bend.value"))?,
-                    ),
-                };
+                let validated_bend = validate_elbow_bend(bend, &format!("{route_path}.bend"))?;
                 Ok(ValidatedEdgeRoute::ElbowOpposite(validated_bend))
             }
         },

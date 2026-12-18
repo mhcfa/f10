@@ -7021,4 +7021,461 @@ mod enabled {
         );
         assert_eq!(cxn.sp_pr_xfrm_flips().unwrap(), (false, false));
     }
+
+    #[test]
+    fn bus_scenario_6_and_10_pptx_all_directions_flips_arrows_collapse_opacity_and_z_order() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+        let pt_emu = |pt: i64| pt * 12_700;
+
+        let make_box = |anchor: &str, left: f64, top: f64, w: f64, h: f64| -> Value {
+            json!({
+                "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+                "node": {
+                    "type": "box",
+                    "anchor": anchor,
+                    "width": w,
+                    "height": h,
+                    "fill": { "type": "solid", "color": "surface" }
+                }
+            })
+        };
+
+        // Slide 1 (600x480): 1-to-3 buses in all 4 directions (Bottom off-center fan-out, Top fan-in dashed,
+        // Right double-headed dotted, Left fan-out solid) + trunk & branch labels.
+        // Painted child boxes = 16; connectors = 4 * (1 + 1 + 3) = 20 `<p:cxnSp>`; labels = 2 merged pills.
+        // Slide 2 (600x480): Zero-length collapses (N=1 collinear = 2 cxnSp, Ratio(0.0) = 3 cxnSp,
+        // Ratio(1.0) = 3 cxnSp [1 staggered drop collapsed], sub-EMU 2e-5pt trunk skipped cleanly!)
+        // + opacity=0.5 bus verifying `<a:alpha val="50000"/>` on bus connectors and labels.
+        let spec = json!({
+            "defaultPageSize": { "width": 600.0, "height": 480.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "diagram",
+                        "child": {
+                            "type": "box",
+                            "width": 600.0,
+                            "height": 480.0,
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    // Bottom off-center hub at (40,40), branches at (100,100), (180,100), (260,100); y_bar=70, x=[40,260].
+                                    make_box("hb", 20.0, 20.0, 40.0, 20.0),
+                                    make_box("vb1", 80.0, 100.0, 40.0, 20.0),
+                                    make_box("vb2", 160.0, 100.0, 40.0, 20.0),
+                                    make_box("vb3", 240.0, 100.0, 40.0, 20.0),
+                                    // Top fan-in: hub at (140,220), branches at (60,160), (140,160), (220,160); y_bar=190, x=[60,220].
+                                    make_box("ht", 120.0, 220.0, 40.0, 20.0),
+                                    make_box("vt1", 40.0, 140.0, 40.0, 20.0),
+                                    make_box("vt2", 120.0, 140.0, 40.0, 20.0),
+                                    make_box("vt3", 200.0, 140.0, 40.0, 20.0),
+                                    // Right double-headed: hub at (340,90), branches at (420,30), (420,90), (420,150); x_bar=380, y=[30,150].
+                                    make_box("hr", 300.0, 80.0, 40.0, 20.0),
+                                    make_box("rb1", 420.0, 20.0, 40.0, 20.0),
+                                    make_box("rb2", 420.0, 80.0, 40.0, 20.0),
+                                    make_box("rb3", 420.0, 140.0, 40.0, 20.0),
+                                    // Left fan-out: hub at (520,310), branches at (440,250), (440,310), (440,370); x_bar=480, y=[250,370].
+                                    make_box("hl", 520.0, 300.0, 40.0, 20.0),
+                                    make_box("lb1", 400.0, 240.0, 40.0, 20.0),
+                                    make_box("lb2", 400.0, 300.0, 40.0, 20.0),
+                                    make_box("lb3", 400.0, 360.0, 40.0, 20.0)
+                                ]
+                            }
+                        },
+                        "connectors": [
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "hb", "side": "bottom" },
+                                "branches": [
+                                    {
+                                        "to": { "anchor": "vb1", "side": "top" },
+                                        "labels": [{
+                                            "node": {
+                                                "type": "box",
+                                                "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                                "fill": { "type": "solid", "color": "surface" },
+                                                "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "BR1" }] }
+                                            }
+                                        }]
+                                    },
+                                    { "to": { "anchor": "vb2", "side": "top" } },
+                                    { "to": { "anchor": "vb3", "side": "top" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink" },
+                                "endArrow": "triangle",
+                                "labels": [{
+                                    "node": {
+                                        "type": "box",
+                                        "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                        "fill": { "type": "solid", "color": "surface" },
+                                        "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "TRK" }] }
+                                    }
+                                }]
+                            },
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "ht", "side": "top" },
+                                "branches": [
+                                    { "to": { "anchor": "vt1", "side": "bottom" } },
+                                    { "to": { "anchor": "vt2", "side": "bottom" } },
+                                    { "to": { "anchor": "vt3", "side": "bottom" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink", "style": "dashed" },
+                                "startArrow": "triangle"
+                            },
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "hr", "side": "right" },
+                                "branches": [
+                                    { "to": { "anchor": "rb1", "side": "left" } },
+                                    { "to": { "anchor": "rb2", "side": "left" } },
+                                    { "to": { "anchor": "rb3", "side": "left" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink", "style": "dotted" },
+                                "startArrow": "triangle",
+                                "endArrow": "triangle"
+                            },
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "hl", "side": "left" },
+                                "branches": [
+                                    { "to": { "anchor": "lb1", "side": "right" } },
+                                    { "to": { "anchor": "lb2", "side": "right" } },
+                                    { "to": { "anchor": "lb3", "side": "right" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink" },
+                                "endArrow": "triangle"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 600.0,
+                        "height": 480.0,
+                        "opacity": 0.5,
+                        "child": {
+                            "type": "diagram",
+                            "child": {
+                                "type": "box",
+                                "width": 600.0,
+                                "height": 480.0,
+                                "child": {
+                                    "type": "layer",
+                                    "children": [
+                                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "c_hub", "width": 40.0, "height": 20.0 } },
+                                        { "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "c_col", "width": 40.0, "height": 20.0 } },
+                                        { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 140.0 }, "node": { "type": "box", "anchor": "c_far", "width": 40.0, "height": 20.0 } }
+                                    ]
+                                }
+                            },
+                            "connectors": [
+                                // 0: N=1 collinear -> 2 cxnSp (trunk + drop; crossbar collapsed).
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [{ "to": { "anchor": "c_col", "side": "top" } }],
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "endArrow": "triangle"
+                                },
+                                // 1: Ratio(0.0) -> 3 cxnSp (crossbar + 2 drops; trunk collapsed).
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [
+                                        { "to": { "anchor": "c_col", "side": "top" } },
+                                        { "to": { "anchor": "c_far", "side": "top" } }
+                                    ],
+                                    "bend": { "type": "ratio", "value": 0.0 },
+                                    "stroke": { "weight": 1.5, "color": "ink" }
+                                },
+                                // 2: Ratio(1.0) -> 3 cxnSp (trunk + crossbar + far drop; nearest drop collapsed).
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [
+                                        { "to": { "anchor": "c_col", "side": "top" } },
+                                        { "to": { "anchor": "c_far", "side": "top" } }
+                                    ],
+                                    "bend": { "type": "ratio", "value": 1.0 },
+                                    "stroke": { "weight": 1.5, "color": "ink" }
+                                },
+                                // 3: Sub-EMU Offset(2e-5 pt) trunk -> skipped cleanly in EMU space without consuming shape ID!
+                                //    Emits crossbar + 2 drops = 3 cxnSp + 1 label.
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [
+                                        { "to": { "anchor": "c_col", "side": "top" } },
+                                        { "to": { "anchor": "c_far", "side": "top" } }
+                                    ],
+                                    "bend": { "type": "offset", "value": 0.00002 },
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "labels": [{
+                                        "node": {
+                                            "type": "box",
+                                            "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                            "fill": { "type": "solid", "color": "surface" },
+                                            "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "OP-LBL" }] }
+                                        }
+                                    }]
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let bytes_b = doc.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(bytes_a, bytes_b, "bus PPTX bytes must be deterministic");
+
+        // Slide 1 hard OOXML invariants: ZERO stCxn, ZERO endCxn, ZERO custGeom anywhere on bus slide!
+        let sld1 = parsed.slide(1).unwrap();
+        assert!(sld1.descendants_named("a:stCxn").is_empty());
+        assert!(sld1.descendants_named("a:endCxn").is_empty());
+        assert!(sld1.descendants_named("a:custGeom").is_empty());
+
+        let s1 = parsed.slide_shapes(1).unwrap();
+        // 16 painted child boxes + 20 cxnSp (4 * (1+1+3)) + 2 label pills = 38 shapes!
+        assert_eq!(s1.len(), 38);
+        for cxn in &s1[16..36] {
+            assert_eq!(cxn.name, "p:cxnSp");
+            assert_eq!(
+                cxn.child("p:spPr")
+                    .unwrap()
+                    .child("a:prstGeom")
+                    .unwrap()
+                    .attr("prst"),
+                Some("straightConnector1")
+            );
+        }
+
+        // Bus 0 (Bottom off-center fan-out, shapes 16..21):
+        // trunk (40,40)->(40,70), crossbar (40,70)->(260,70), drops (100,70)->(100,100), (180,70)->(180,100), (260,70)->(260,100).
+        assert_eq!(
+            s1[16].sp_pr_xfrm().unwrap(),
+            (pt_emu(40), pt_emu(40), 0, pt_emu(30))
+        );
+        assert_eq!(s1[16].sp_pr_xfrm_flips().unwrap(), (false, false));
+        assert!(
+            s1[16]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        assert!(
+            s1[16]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:tailEnd")
+                .is_none()
+        );
+        assert_eq!(
+            s1[17].sp_pr_xfrm().unwrap(),
+            (pt_emu(40), pt_emu(70), pt_emu(220), 0)
+        );
+        assert!(
+            s1[17]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        assert!(
+            s1[17]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:tailEnd")
+                .is_none()
+        );
+        for (idx, x) in [(18, 100), (19, 180), (20, 260)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(x), pt_emu(70), 0, pt_emu(30))
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (false, false));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert_eq!(
+                ln.child("a:tailEnd").unwrap().attr("type"),
+                Some("triangle")
+            );
+        }
+
+        // Bus 1 (Top fan-in dashed, shapes 21..26): flipV=true on trunk & drops, headEnd ONLY on trunk!
+        assert_eq!(
+            s1[21].sp_pr_xfrm().unwrap(),
+            (pt_emu(140), pt_emu(190), 0, pt_emu(30))
+        );
+        assert_eq!(s1[21].sp_pr_xfrm_flips().unwrap(), (false, true));
+        let b1_trunk_ln = s1[21].child("p:spPr").unwrap().child("a:ln").unwrap();
+        assert_eq!(
+            b1_trunk_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("dash")
+        );
+        assert_eq!(
+            b1_trunk_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert!(b1_trunk_ln.child("a:tailEnd").is_none());
+        assert_eq!(
+            s1[22].sp_pr_xfrm().unwrap(),
+            (pt_emu(60), pt_emu(190), pt_emu(160), 0)
+        );
+        assert_eq!(s1[22].sp_pr_xfrm_flips().unwrap(), (false, false));
+        assert!(
+            s1[22]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        for (idx, x) in [(23, 60), (24, 140), (25, 220)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(x), pt_emu(160), 0, pt_emu(30))
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (false, true));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert!(ln.child("a:tailEnd").is_none());
+        }
+
+        // Bus 2 (Right double-headed dotted, shapes 26..31): headEnd on trunk, none on crossbar, tailEnd on drops!
+        assert_eq!(
+            s1[26].sp_pr_xfrm().unwrap(),
+            (pt_emu(340), pt_emu(90), pt_emu(40), 0)
+        );
+        assert_eq!(s1[26].sp_pr_xfrm_flips().unwrap(), (false, false));
+        let b2_trunk_ln = s1[26].child("p:spPr").unwrap().child("a:ln").unwrap();
+        assert_eq!(
+            b2_trunk_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("sysDot")
+        );
+        assert_eq!(
+            b2_trunk_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert!(b2_trunk_ln.child("a:tailEnd").is_none());
+        assert_eq!(
+            s1[27].sp_pr_xfrm().unwrap(),
+            (pt_emu(380), pt_emu(30), 0, pt_emu(120))
+        );
+        assert!(
+            s1[27]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        assert!(
+            s1[27]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:tailEnd")
+                .is_none()
+        );
+        for (idx, y) in [(28, 30), (29, 90), (30, 150)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(380), pt_emu(y), pt_emu(40), 0)
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (false, false));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert_eq!(
+                ln.child("a:tailEnd").unwrap().attr("type"),
+                Some("triangle")
+            );
+        }
+
+        // Bus 3 (Left fan-out, shapes 31..36): flipH=true on trunk & drops, flipH=false on vertical crossbar!
+        assert_eq!(
+            s1[31].sp_pr_xfrm().unwrap(),
+            (pt_emu(480), pt_emu(310), pt_emu(40), 0)
+        );
+        assert_eq!(s1[31].sp_pr_xfrm_flips().unwrap(), (true, false));
+        assert_eq!(
+            s1[32].sp_pr_xfrm().unwrap(),
+            (pt_emu(480), pt_emu(250), 0, pt_emu(120))
+        );
+        assert_eq!(s1[32].sp_pr_xfrm_flips().unwrap(), (false, false));
+        for (idx, y) in [(33, 250), (34, 310), (35, 370)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(440), pt_emu(y), pt_emu(40), 0)
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (true, false));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert_eq!(
+                ln.child("a:tailEnd").unwrap().attr("type"),
+                Some("triangle")
+            );
+        }
+
+        // Labels emitted AFTER all connectors (trunk label first, then branch label)!
+        assert_eq!(s1[36].name, "p:sp");
+        assert_eq!(s1[36].child("p:txBody").unwrap().text_content(), "TRK");
+        assert_eq!(s1[37].name, "p:sp");
+        assert_eq!(s1[37].child("p:txBody").unwrap().text_content(), "BR1");
+
+        // Slide 2: 2 + 3 + 3 + 3 = 11 cxnSp + 1 label pill = 12 shapes (consecutive IDs 2..=13, zero gaps!).
+        let s2 = parsed.slide_shapes(2).unwrap();
+        assert_eq!(
+            s2.len(),
+            12,
+            "expected 11 non-collapsed bus cxnSp + 1 label pill"
+        );
+        let ids: Vec<u64> = s2
+            .iter()
+            .map(|sh| {
+                sh.descendants_named("p:cNvPr")[0]
+                    .attr("id")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(ids, (2..=13).collect::<Vec<u64>>());
+        // Inherited opacity 0.5 propagated to bus connectors and label pill.
+        let cxn_alpha = s2[0]
+            .child("p:spPr")
+            .unwrap()
+            .child("a:ln")
+            .unwrap()
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap()
+            .child("a:alpha")
+            .unwrap()
+            .attr("val");
+        assert_eq!(cxn_alpha, Some("50000"));
+        assert_eq!(s2[11].child("p:txBody").unwrap().text_content(), "OP-LBL");
+    }
 }

@@ -15,9 +15,9 @@ use indexmap::IndexMap;
 use crate::charts::{ChartRenderSpec, ChartTheme};
 use crate::compiler::bind::table::{BoundTable, BoundTableStyle};
 use crate::compiler::ingest::{
-    ValidatedConnectorLabel, ValidatedDocument, ValidatedEdgeRoute, ValidatedEdges,
-    ValidatedGradientPoint, ValidatedGrid, ValidatedLayer, ValidatedLinkTarget, ValidatedMetadata,
-    ValidatedPort, ValidatedRow, ValidatedStack,
+    ValidatedBusBranch, ValidatedConnectorLabel, ValidatedDocument, ValidatedEdgeRoute,
+    ValidatedEdges, ValidatedElbowBend, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
+    ValidatedLinkTarget, ValidatedMetadata, ValidatedPort, ValidatedRow, ValidatedStack,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -292,10 +292,23 @@ pub(crate) struct BoundEdgeConnector {
     pub labels: Vec<ValidatedConnectorLabel>,
 }
 
+/// Bound 1-to-N / N-to-1 orthogonal bus connector with concrete `Rgba` stroke color.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundBusConnector {
+    pub from: ValidatedPort,
+    pub branches: Vec<ValidatedBusBranch>,
+    pub bend: ValidatedElbowBend,
+    pub stroke: BoundStrokeSide,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
 /// Bound connector inside a `diagram`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BoundConnector {
     Edge(BoundEdgeConnector),
+    Bus(BoundBusConnector),
 }
 
 /// Bound `diagram` pass-through container with concrete connector strokes.

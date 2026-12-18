@@ -59,6 +59,8 @@ export {
   autoSlot,
   autoTrack,
   box,
+  bus,
+  busBranch,
   connectorLabel,
   corridorRoute,
   dashedBorder,

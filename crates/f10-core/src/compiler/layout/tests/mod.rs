@@ -238,6 +238,9 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 laid_out.kind
             ),
             BoundNode::Diagram(diagram) => {
+                use crate::compiler::bind::BoundConnector;
+                use crate::compiler::layout::LaidOutConnector;
+
                 let LaidOutNodeKind::Diagram(ref laid_out_diagram) = laid_out.kind else {
                     panic!(
                         "node {} kind mismatch: expected Diagram, got {:?}",
@@ -245,16 +248,64 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                     );
                 };
                 assert_eq!(laid_out_diagram.connectors.len(), diagram.connectors.len());
-                for conn in &laid_out_diagram.connectors {
-                    for pt in &conn.render_points {
-                        assert_no_neg_zero_pt(pt.x);
-                        assert_no_neg_zero_pt(pt.y);
-                    }
-                    for pair in conn.render_points.windows(2) {
-                        assert_ne!(
-                            pair[0], pair[1],
-                            "collapsed render_points must never contain duplicate consecutive points"
-                        );
+                for (bound_conn, laid_conn) in
+                    diagram.connectors.iter().zip(&laid_out_diagram.connectors)
+                {
+                    match (bound_conn, laid_conn) {
+                        (
+                            BoundConnector::Edge(edge),
+                            LaidOutConnector::Edge {
+                                render_points,
+                                label_nodes,
+                            },
+                        ) => {
+                            assert_eq!(label_nodes.len(), edge.labels.len());
+                            for pt in render_points {
+                                assert_no_neg_zero_pt(pt.x);
+                                assert_no_neg_zero_pt(pt.y);
+                            }
+                            for pair in render_points.windows(2) {
+                                assert_ne!(
+                                    pair[0], pair[1],
+                                    "collapsed render_points must never contain duplicate consecutive points"
+                                );
+                            }
+                        }
+                        (
+                            BoundConnector::Bus(bus),
+                            LaidOutConnector::Bus {
+                                trunk,
+                                crossbar,
+                                drops,
+                                trunk_label_nodes,
+                                branch_label_nodes,
+                            },
+                        ) => {
+                            assert_eq!(drops.len(), bus.branches.len());
+                            assert_eq!(trunk_label_nodes.len(), bus.labels.len());
+                            assert_eq!(branch_label_nodes.len(), bus.branches.len());
+                            for (branch, nodes) in bus.branches.iter().zip(branch_label_nodes) {
+                                assert_eq!(nodes.len(), branch.labels.len());
+                            }
+                            for &(a, b) in trunk
+                                .iter()
+                                .chain(crossbar.iter())
+                                .chain(drops.iter().flatten())
+                            {
+                                assert_no_neg_zero_pt(a.x);
+                                assert_no_neg_zero_pt(a.y);
+                                assert_no_neg_zero_pt(b.x);
+                                assert_no_neg_zero_pt(b.y);
+                                assert_ne!(
+                                    a, b,
+                                    "non-collapsed bus segment must never have coincident endpoints"
+                                );
+                            }
+                        }
+                        (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+                        | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+                            panic!("connector kind mismatch between bound and laid-out diagram");
+                        }
                     }
                 }
             }
@@ -6485,8 +6536,12 @@ fn scenario_4_diagram_identity_passthrough_and_automatic_overlap_projection() {
         panic!("expected LaidOutNodeKind::Diagram");
     };
     let pts = |i: usize| -> Vec<(f32, f32)> {
-        laid_diag.connectors[i]
-            .render_points
+        let crate::compiler::layout::LaidOutConnector::Edge { render_points, .. } =
+            &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Edge");
+        };
+        render_points
             .iter()
             .map(|p| (p.x.get(), p.y.get()))
             .collect()
@@ -6642,8 +6697,12 @@ fn scenario_5_elbow_corridor_collapse_and_connector_label_placement() {
         panic!("expected LaidOutNodeKind::Diagram");
     };
     let pts = |i: usize| -> Vec<(f32, f32)> {
-        laid_diag.connectors[i]
-            .render_points
+        let crate::compiler::layout::LaidOutConnector::Edge { render_points, .. } =
+            &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Edge");
+        };
+        render_points
             .iter()
             .map(|p| (p.x.get(), p.y.get()))
             .collect()
@@ -7090,8 +7149,12 @@ fn regression_diagram_render_points_recollapse_after_f32_quantization() {
         panic!("expected LaidOutNodeKind::Diagram");
     };
     let pts = |i: usize| -> Vec<(f32, f32)> {
-        laid_diag.connectors[i]
-            .render_points
+        let crate::compiler::layout::LaidOutConnector::Edge { render_points, .. } =
+            &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Edge");
+        };
+        render_points
             .iter()
             .map(|p| (p.x.get(), p.y.get()))
             .collect()
@@ -7099,6 +7162,748 @@ fn regression_diagram_render_points_recollapse_after_f32_quantization() {
 
     assert_eq!(pts(0), vec![(200.0, 80.0), (200.0, 180.0)]);
     assert_eq!(pts(1), vec![(100.0, 200.0), (200.0, 200.0)]);
+}
+
+#[test]
+fn bus_scenario_3_and_5_all_four_directions_staggered_off_center_n1_and_distinct_at() {
+    use crate::Point;
+    use crate::compiler::layout::{LaidOutConnector, LaidOutNodeKind};
+
+    let fonts = default_latin_fonts();
+    let make_box = |anchor: &str, left: f64, top: f64, w: f64, h: f64| -> Value {
+        json!({
+            "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+            "node": { "type": "box", "anchor": anchor, "width": w, "height": h }
+        })
+    };
+
+    let doc = single_page_diagram_doc(
+        (600.0, 500.0),
+        json!({
+            "type": "diagram",
+            "label": "bus-dir-diag",
+            "child": {
+                "type": "box",
+                "width": 600.0,
+                "height": 500.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // Vertical Bottom fan-out (off-center hub left of all 3 staggered branches):
+                        // hub_b: (20, 20, 40, 20) -> bottom@0.5 = (40, 40)
+                        // vb1: (100, 100, 40, 20) -> top@0.5 = (120, 100) [nearest y = 100]
+                        // vb2: (200, 140, 40, 20) -> top@0.5 = (220, 140)
+                        // vb3: (300, 120, 40, 20) -> top@0.5 = (320, 120)
+                        make_box("hub_b", 20.0, 20.0, 40.0, 20.0),
+                        make_box("vb1", 100.0, 100.0, 40.0, 20.0),
+                        make_box("vb2", 200.0, 140.0, 40.0, 20.0),
+                        make_box("vb3", 300.0, 120.0, 40.0, 20.0),
+                        // Vertical Top fan-out (hub below, off-center right of all 3 staggered branches):
+                        // hub_t: (340, 260, 40, 20) -> top@0.5 = (360, 260)
+                        // vt1: (60, 180, 40, 20) -> bottom@0.5 = (80, 200) [nearest y = max = 200]
+                        // vt2: (160, 160, 40, 20) -> bottom@0.5 = (180, 180)
+                        // vt3: (260, 170, 40, 20) -> bottom@0.5 = (280, 190)
+                        make_box("hub_t", 340.0, 260.0, 40.0, 20.0),
+                        make_box("vt1", 60.0, 180.0, 40.0, 20.0),
+                        make_box("vt2", 160.0, 160.0, 40.0, 20.0),
+                        make_box("vt3", 260.0, 170.0, 40.0, 20.0),
+                        // Horizontal Right fan-out (off-center hub above all 3 staggered branches):
+                        // hub_r: (20, 300, 40, 20) -> right@0.5 = (60, 310)
+                        // hr1: (140, 340, 40, 20) -> left@0.5 = (140, 350) [nearest x = min = 140]
+                        // hr2: (180, 380, 40, 20) -> left@0.5 = (180, 390)
+                        // hr3: (160, 420, 40, 20) -> left@0.5 = (160, 430)
+                        make_box("hub_r", 20.0, 300.0, 40.0, 20.0),
+                        make_box("hr1", 140.0, 340.0, 40.0, 20.0),
+                        make_box("hr2", 180.0, 380.0, 40.0, 20.0),
+                        make_box("hr3", 160.0, 420.0, 40.0, 20.0),
+                        // Horizontal Left fan-out (off-center hub below all 3 staggered branches):
+                        // hub_l: (520, 440, 40, 20) -> left@0.5 = (520, 450)
+                        // hl1: (400, 320, 40, 20) -> right@0.5 = (440, 330) [nearest x = max = 440]
+                        // hl2: (360, 360, 40, 20) -> right@0.5 = (400, 370)
+                        // hl3: (380, 400, 40, 20) -> right@0.5 = (420, 410)
+                        make_box("hub_l", 520.0, 440.0, 40.0, 20.0),
+                        make_box("hl1", 400.0, 320.0, 40.0, 20.0),
+                        make_box("hl2", 360.0, 360.0, 40.0, 20.0),
+                        make_box("hl3", 380.0, 400.0, 40.0, 20.0),
+                        // N=1 overlapping boxes (must NOT perform cross-axis overlap projection!) & distinct `at` target:
+                        // n1_hub: (420, 20, 100, 20) -> bottom@0.5 = (470, 40)
+                        // n1_dst: (440, 100, 120, 20) -> top@0.5 = (500, 100), top@0.25 = (470, 100), top@0.75 = (530, 100)
+                        make_box("n1_hub", 420.0, 20.0, 100.0, 20.0),
+                        make_box("n1_dst", 440.0, 100.0, 120.0, 20.0)
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: Bottom Ratio(0.5): y_bar = 40 + (100 - 40)*0.5 = 70; x in [40, 320].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_b", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "vb1", "side": "top" } },
+                        { "to": { "anchor": "vb2", "side": "top" } },
+                        { "to": { "anchor": "vb3", "side": "top" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 1: Bottom Offset(15): y_bar = 40 + 15 = 55; x in [40, 320].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_b", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "vb1", "side": "top" } },
+                        { "to": { "anchor": "vb3", "side": "top" } }
+                    ],
+                    "bend": { "type": "offset", "value": 15.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 2: Top Ratio(0.25): ref_y = max(200, 180, 190) = 200 -> y_bar = 260 + (200 - 260)*0.25 = 245; x in [80, 360].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_t", "side": "top" },
+                    "branches": [
+                        { "to": { "anchor": "vt1", "side": "bottom" } },
+                        { "to": { "anchor": "vt2", "side": "bottom" } },
+                        { "to": { "anchor": "vt3", "side": "bottom" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 0.25 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: Top Offset(20): y_bar = 260 - 20 = 240.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_t", "side": "top" },
+                    "branches": [
+                        { "to": { "anchor": "vt1", "side": "bottom" } }
+                    ],
+                    "bend": { "type": "offset", "value": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 4: Right Ratio(0.5): ref_x = min(140, 180, 160) = 140 -> x_bar = 60 + 40 = 100; y in [310, 430].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_r", "side": "right" },
+                    "branches": [
+                        { "to": { "anchor": "hr1", "side": "left" } },
+                        { "to": { "anchor": "hr2", "side": "left" } },
+                        { "to": { "anchor": "hr3", "side": "left" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 5: Left Ratio(0.5): ref_x = max(440, 400, 420) = 440 -> x_bar = 520 + (440 - 520)*0.5 = 480; y in [330, 450].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_l", "side": "left" },
+                    "branches": [
+                        { "to": { "anchor": "hl1", "side": "right" } },
+                        { "to": { "anchor": "hl2", "side": "right" } },
+                        { "to": { "anchor": "hl3", "side": "right" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 6: Left Offset(30): x_bar = 520 - 30 = 490.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_l", "side": "left" },
+                    "branches": [
+                        { "to": { "anchor": "hl1", "side": "right" } }
+                    ],
+                    "bend": { "type": "offset", "value": 30.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 7: N=1 bus with overlapping boxes -> uses uniform at=0.5 ((470,40) & (500,100)), NOT overlap projection!
+                {
+                    "type": "bus",
+                    "from": { "anchor": "n1_hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "n1_dst", "side": "top" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 8: Scenario 3: two branches targeting same anchor `n1_dst` at 0.25 (x=470) and 0.75 (x=530).
+                {
+                    "type": "bus",
+                    "from": { "anchor": "n1_hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "n1_dst", "side": "top", "at": 0.25 } },
+                        { "to": { "anchor": "n1_dst", "side": "top", "at": 0.75 } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "bus-dir-diag");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    type SegF32 = Option<((f32, f32), (f32, f32))>;
+    let seg_f32 = |s: Option<(Point, Point)>| -> SegF32 {
+        s.map(|(a, b)| ((a.x.get(), a.y.get()), (b.x.get(), b.y.get())))
+    };
+    let get_bus = |i: usize| -> (SegF32, SegF32, Vec<SegF32>) {
+        let LaidOutConnector::Bus {
+            trunk,
+            crossbar,
+            drops,
+            ..
+        } = &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Bus at {i}");
+        };
+        (
+            seg_f32(*trunk),
+            seg_f32(*crossbar),
+            drops.iter().copied().map(seg_f32).collect(),
+        )
+    };
+
+    // 0: Bottom Ratio(0.5)
+    assert_eq!(
+        get_bus(0),
+        (
+            Some(((40.0, 40.0), (40.0, 70.0))),
+            Some(((40.0, 70.0), (320.0, 70.0))),
+            vec![
+                Some(((120.0, 70.0), (120.0, 100.0))),
+                Some(((220.0, 70.0), (220.0, 140.0))),
+                Some(((320.0, 70.0), (320.0, 120.0))),
+            ]
+        )
+    );
+    // Bit-identical quantized y_bar across trunk, crossbar, and every drop.
+    let LaidOutConnector::Bus {
+        trunk: Some((_, tb)),
+        crossbar: Some((cb0, cb1)),
+        drops,
+        ..
+    } = &laid_diag.connectors[0]
+    else {
+        panic!("expected non-collapsed bus 0");
+    };
+    assert_eq!(tb.y, cb0.y);
+    assert_eq!(cb0.y, cb1.y);
+    for drop in drops {
+        assert_eq!(drop.unwrap().0.y, cb0.y);
+    }
+
+    // 1: Bottom Offset(15)
+    assert_eq!(
+        get_bus(1),
+        (
+            Some(((40.0, 40.0), (40.0, 55.0))),
+            Some(((40.0, 55.0), (320.0, 55.0))),
+            vec![
+                Some(((120.0, 55.0), (120.0, 100.0))),
+                Some(((320.0, 55.0), (320.0, 120.0))),
+            ]
+        )
+    );
+    // 2: Top Ratio(0.25)
+    assert_eq!(
+        get_bus(2),
+        (
+            Some(((360.0, 260.0), (360.0, 245.0))),
+            Some(((80.0, 245.0), (360.0, 245.0))),
+            vec![
+                Some(((80.0, 245.0), (80.0, 200.0))),
+                Some(((180.0, 245.0), (180.0, 180.0))),
+                Some(((280.0, 245.0), (280.0, 190.0))),
+            ]
+        )
+    );
+    // 3: Top Offset(20)
+    assert_eq!(
+        get_bus(3),
+        (
+            Some(((360.0, 260.0), (360.0, 240.0))),
+            Some(((80.0, 240.0), (360.0, 240.0))),
+            vec![Some(((80.0, 240.0), (80.0, 200.0)))]
+        )
+    );
+    // 4: Right Ratio(0.5)
+    assert_eq!(
+        get_bus(4),
+        (
+            Some(((60.0, 310.0), (100.0, 310.0))),
+            Some(((100.0, 310.0), (100.0, 430.0))),
+            vec![
+                Some(((100.0, 350.0), (140.0, 350.0))),
+                Some(((100.0, 390.0), (180.0, 390.0))),
+                Some(((100.0, 430.0), (160.0, 430.0))),
+            ]
+        )
+    );
+    // 5: Left Ratio(0.5)
+    assert_eq!(
+        get_bus(5),
+        (
+            Some(((520.0, 450.0), (480.0, 450.0))),
+            Some(((480.0, 330.0), (480.0, 450.0))),
+            vec![
+                Some(((480.0, 330.0), (440.0, 330.0))),
+                Some(((480.0, 370.0), (400.0, 370.0))),
+                Some(((480.0, 410.0), (420.0, 410.0))),
+            ]
+        )
+    );
+    // 6: Left Offset(30)
+    assert_eq!(
+        get_bus(6),
+        (
+            Some(((520.0, 450.0), (490.0, 450.0))),
+            Some(((490.0, 330.0), (490.0, 450.0))),
+            vec![Some(((490.0, 330.0), (440.0, 330.0)))]
+        )
+    );
+    // 7: N=1 overlapping boxes (uniform at=0.5, no cross-axis overlap projection)
+    assert_eq!(
+        get_bus(7),
+        (
+            Some(((470.0, 40.0), (470.0, 70.0))),
+            Some(((470.0, 70.0), (500.0, 70.0))),
+            vec![Some(((500.0, 70.0), (500.0, 100.0)))]
+        )
+    );
+    // 8: Scenario 3 distinct `at` ports (0.25 and 0.75) on one anchor
+    assert_eq!(
+        get_bus(8),
+        (
+            Some(((470.0, 40.0), (470.0, 70.0))),
+            Some(((470.0, 70.0), (530.0, 70.0))),
+            vec![
+                Some(((470.0, 70.0), (470.0, 100.0))),
+                Some(((530.0, 70.0), (530.0, 100.0))),
+            ]
+        )
+    );
+}
+
+#[test]
+fn bus_scenario_6_zero_length_segment_collapse_and_collapsed_labels() {
+    use crate::compiler::layout::{LaidOutConnector, LaidOutNodeKind};
+
+    let fonts = default_latin_fonts();
+    let doc = single_page_diagram_doc(
+        (300.0, 220.0),
+        json!({
+            "type": "diagram",
+            "label": "collapse-bus",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 220.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "collinear", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 180.0 }, "node": { "type": "box", "anchor": "far", "width": 60.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: N=1 collinear (x0 == x1 == 110) -> crossbar = None, trunk and drop kept.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [{ "to": { "anchor": "collinear", "side": "top" } }],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 1: bend = Ratio(0.0) -> trunk = None, trunk label places at p0 (110, 40).
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "collinear", "side": "top" } },
+                        { "to": { "anchor": "far", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "box", "label": "lbl-zero-trunk", "width": 20.0, "height": 10.0 }
+                    }]
+                },
+                // 2: bend = Offset(0.0) -> trunk = None.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "collinear", "side": "top" } },
+                        { "to": { "anchor": "far", "side": "top" } }
+                    ],
+                    "bend": { "type": "offset", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: bend = Ratio(1.0) -> y_bar = 100 -> drops[0] = None, drops[1] = Some((210,100)->(210,140)),
+                //    branch 0 label still places cleanly at (110, 100).
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [
+                        {
+                            "to": { "anchor": "collinear", "side": "top" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": { "type": "box", "label": "lbl-zero-drop", "width": 16.0, "height": 8.0 }
+                            }]
+                        },
+                        { "to": { "anchor": "far", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 1.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "collapse-bus");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+
+    let LaidOutConnector::Bus {
+        trunk: t0,
+        crossbar: c0,
+        drops: d0,
+        ..
+    } = &laid_diag.connectors[0]
+    else {
+        panic!("expected Bus 0");
+    };
+    assert!(t0.is_some());
+    assert_eq!(*c0, None, "collinear N=1 crossbar must collapse to None");
+    assert_eq!(d0.len(), 1);
+    assert!(d0[0].is_some());
+
+    let LaidOutConnector::Bus {
+        trunk: t1,
+        crossbar: c1,
+        drops: d1,
+        ..
+    } = &laid_diag.connectors[1]
+    else {
+        panic!("expected Bus 1");
+    };
+    assert_eq!(*t1, None, "Ratio(0.0) trunk must collapse to None");
+    assert!(c1.is_some());
+    assert!(d1[0].is_some() && d1[1].is_some());
+
+    let LaidOutConnector::Bus { trunk: t2, .. } = &laid_diag.connectors[2] else {
+        panic!("expected Bus 2");
+    };
+    assert_eq!(*t2, None, "Offset(0.0) trunk must collapse to None");
+
+    let LaidOutConnector::Bus {
+        trunk: t3,
+        crossbar: c3,
+        drops: d3,
+        ..
+    } = &laid_diag.connectors[3]
+    else {
+        panic!("expected Bus 3");
+    };
+    assert!(t3.is_some());
+    assert!(c3.is_some());
+    assert_eq!(
+        *d3.first().unwrap(),
+        None,
+        "Ratio(1.0) nearest drop must collapse to None"
+    );
+    assert!(d3[1].is_some());
+
+    // Labels on collapsed segments center cleanly at collapsed anchor points.
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-zero-trunk").rect,
+        rect(100.0, 35.0, 20.0, 10.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-zero-drop").rect,
+        rect(102.0, 96.0, 16.0, 8.0),
+    );
+}
+
+#[test]
+fn bus_scenario_7_label_placement_and_pass3_hard_diagnostics() {
+    use crate::compiler::compile;
+    use crate::{ErrorCode, ImageAssets};
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Valid trunk and per-branch label placement.
+    // hub: (120, 20, 60, 20) -> bottom@0.5 = (150, 40)
+    // b1: (40, 120, 60, 20) -> top@0.5 = (70, 120)
+    // b2: (200, 120, 60, 20) -> top@0.5 = (230, 120)
+    // y_bar = 80. Trunk: (150, 40)->(150, 80). Drop0: (70, 80)->(70, 120). Drop1: (230, 80)->(230, 120).
+    let valid_doc = single_page_diagram_doc(
+        (300.0, 180.0),
+        json!({
+            "type": "diagram",
+            "label": "lbl-bus",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 180.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 200.0 }, "node": { "type": "box", "anchor": "b2", "width": 60.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [
+                    {
+                        "to": { "anchor": "b1", "side": "top" },
+                        "labels": [
+                            { "at": 0.0, "node": { "type": "box", "label": "b1-bar", "width": 20.0, "height": 10.0 } },
+                            { "at": 0.5, "segment": 0, "offset": { "x": 6.0, "y": -4.0 }, "node": { "type": "box", "label": "b1-mid", "width": 20.0, "height": 10.0 } }
+                        ]
+                    },
+                    {
+                        "to": { "anchor": "b2", "side": "top" },
+                        "labels": [
+                            { "at": 0.5, "node": { "type": "box", "label": "b2-mid", "width": 16.0, "height": 8.0 } }
+                        ]
+                    }
+                ],
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [
+                    { "at": 0.5, "offset": { "x": 10.0, "y": 0.0 }, "node": { "type": "box", "label": "trunk-mid", "width": 20.0, "height": 10.0 } },
+                    { "at": 1.0, "node": { "type": "box", "label": "trunk-bar", "width": 20.0, "height": 10.0 } }
+                ]
+            }]
+        }),
+    );
+
+    let (bound, out) = layout_value(&valid_doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+    // trunk-mid: anchor (150, 60) + (10, 0) = (160, 60), 20x10 -> (150, 55, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "trunk-mid").rect,
+        rect(150.0, 55.0, 20.0, 10.0),
+    );
+    // trunk-bar: anchor (150, 80), 20x10 -> (140, 75, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "trunk-bar").rect,
+        rect(140.0, 75.0, 20.0, 10.0),
+    );
+    // b1-bar: anchor (70, 80), 20x10 -> (60, 75, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "b1-bar").rect,
+        rect(60.0, 75.0, 20.0, 10.0),
+    );
+    // b1-mid: anchor (70, 100) + (6, -4) = (76, 96), 20x10 -> (66, 91, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "b1-mid").rect,
+        rect(66.0, 91.0, 20.0, 10.0),
+    );
+    // b2-mid: anchor (230, 100), 16x8 -> (222, 96, 16, 8)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "b2-mid").rect,
+        rect(222.0, 96.0, 16.0, 8.0),
+    );
+
+    // 2. Offset bend pushing crossbar past diagram_rect -> OVERFLOW at connectors[0].
+    let bend_ov_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "diagram",
+            "label": "ov-bus-diag",
+            "child": {
+                "type": "box",
+                "width": 200.0,
+                "height": 120.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "hub", "width": 40.0, "height": 20.0 } },
+                        { "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 40.0, "height": 20.0 } },
+                        { "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "b2", "width": 40.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [
+                    { "to": { "anchor": "b1", "side": "top" } },
+                    { "to": { "anchor": "b2", "side": "top" } }
+                ],
+                "bend": { "type": "offset", "value": 100.0 },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }),
+    );
+    let (_, bend_out) = layout_value(&bend_ov_doc, &fonts);
+    let conn_ov = bend_out
+        .diagnostics
+        .iter()
+        .find(|d| {
+            d.code == DiagnosticCode::Overflow
+                && d.ast_path.as_deref() == Some("pages[0].root.connectors[0]")
+        })
+        .expect("expected bus connector OVERFLOW");
+    assert_eq!(conn_ov.severity, Severity::Error);
+    assert_eq!(conn_ov.message, "vertical overflow by +20pt");
+
+    // 3. Branch label overflow, bare rule / bare layer UNBOUNDED_SIZE, and trunk/branch MISSING_GLYPH.
+    let lbl_err_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "diagram",
+            "label": "lbl-err-diag",
+            "child": {
+                "type": "box",
+                "width": 200.0,
+                "height": 120.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "hub", "width": 40.0, "height": 20.0 } },
+                        { "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 40.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [{
+                    "to": { "anchor": "b1", "side": "top" },
+                    "labels": [
+                        {
+                            "offset": { "x": -100.0, "y": 0.0 },
+                            "node": { "type": "box", "label": "oob-branch-lbl", "width": 30.0, "height": 12.0 }
+                        },
+                        {
+                            "node": {
+                                "type": "rule",
+                                "label": "bare-rule-branch",
+                                "direction": "horizontal",
+                                "weight": 1.0,
+                                "color": "ink"
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "layer",
+                                "label": "bare-layer-branch",
+                                "children": []
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "cjk-branch",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "\u{4E2D}" }]
+                            }
+                        }
+                    ]
+                }],
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "node": {
+                        "type": "text",
+                        "label": "cjk-trunk",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "\u{6587}" }]
+                    }
+                }]
+            }]
+        }),
+    );
+    let (_, lbl_out) = layout_value(&lbl_err_doc, &fonts);
+    let has_diag = |code: DiagnosticCode, path: &str| -> bool {
+        lbl_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == code && d.ast_path.as_deref() == Some(path))
+    };
+    assert!(
+        has_diag(
+            DiagnosticCode::Overflow,
+            "pages[0].root.connectors[0].branches[0].labels[0].node"
+        ),
+        "missing branch label OVERFLOW in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::UnboundedSize,
+            "pages[0].root.connectors[0].branches[0].labels[1].node"
+        ),
+        "missing bare rule UNBOUNDED_SIZE in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::UnboundedSize,
+            "pages[0].root.connectors[0].branches[0].labels[2].node"
+        ),
+        "missing bare layer UNBOUNDED_SIZE in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::MissingGlyph,
+            "pages[0].root.connectors[0].branches[0].labels[3].node"
+        ),
+        "missing branch MISSING_GLYPH in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::MissingGlyph,
+            "pages[0].root.connectors[0].labels[0].node"
+        ),
+        "missing trunk MISSING_GLYPH in {:?}",
+        lbl_out.diagnostics
+    );
+
+    // emit_pdf and emit_pptx block with EMIT_BLOCKED on bus Pass 3b errors.
+    let compiled_err = compile(
+        &serde_json::to_string(&bend_ov_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert_eq!(
+        compiled_err.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        compiled_err
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::EmitBlocked
+    );
 }
 
 mod charts;

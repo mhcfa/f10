@@ -13,6 +13,8 @@ import {
   assetFile,
   box,
   builtDocument,
+  bus,
+  busBranch,
   compile,
   connectorLabel,
   corridorRoute,
@@ -32,6 +34,7 @@ import {
   initSync,
   isF10Error,
   isInitialized,
+  offsetBend,
   page,
   port,
   ratioBend,
@@ -2044,6 +2047,177 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
       () => compile(invalidDiagramSpec),
       "INVALID_DIAGRAM",
       "pages[0].root.connectors[0].route",
+      { expectCause: true },
+    );
+  });
+
+  it("Scenario 11: compiles TS bus builders E2E through WASM (markdown, PDF, debug PDF, PPTX, determinism, and Pass 1 bus errors)", () => {
+    const busSpec = document({
+      defaultPageSize: { width: 480, height: 260 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "org" },
+          diagram(
+            {
+              label: "delivery-bus",
+              connectors: [
+                bus({
+                  from: port("hub", "bottom"),
+                  branches: [
+                    busBranch(
+                      port("leaf-a", "top"),
+                      connectorLabel(
+                        { at: 0, offset: { y: -10 } },
+                        box({ padding: [2, 5], fill: "surface" }, text("body", "NA")),
+                      ),
+                    ),
+                    port("leaf-b", "top"),
+                    {
+                      to: port("leaf-c", "top"),
+                      labels: box({ padding: [2, 5], fill: "surface" }, text("body", "APAC")),
+                    },
+                  ],
+                  bend: ratioBend(0.5),
+                  stroke: { weight: 1.5, color: "ink" },
+                  endArrow: "triangle",
+                  labels: box({ padding: [2, 5], fill: "surface" }, text("body", "CORE")),
+                }),
+                bus({
+                  from: port("hub", "right"),
+                  branches: [port("side-leaf", "left")],
+                  bend: offsetBend(18),
+                  stroke: { weight: 1, color: "ink", style: "dashed" },
+                  startArrow: "triangle",
+                  endArrow: "triangle",
+                }),
+              ],
+            },
+            box(
+              { padding: [20, 20] },
+              stack({ gap: 70 }, [
+                row({ gap: 60 }, [
+                  box(
+                    { anchor: "hub", width: 90, height: 32, fill: "surface" },
+                    text("body", "Hub"),
+                  ),
+                  box(
+                    { anchor: "side-leaf", width: 80, height: 32, fill: "surface" },
+                    text("body", "Side"),
+                  ),
+                ]),
+                row({ gap: 36 }, [
+                  box(
+                    { anchor: "leaf-a", width: 80, height: 32, fill: "surface" },
+                    text("body", "A"),
+                  ),
+                  box(
+                    { anchor: "leaf-b", width: 80, height: 32, fill: "surface" },
+                    text("body", "B"),
+                  ),
+                  box(
+                    { anchor: "leaf-c", width: 80, height: 32, fill: "surface" },
+                    text("body", "C"),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(busSpec);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.hasErrors()).toBe(false);
+
+    const md = compiled.toMarkdown("layout");
+    expect(md).toContain("`diagram` (`delivery-bus`)");
+    expect(md).toContain("| connectors: 2");
+    expect(md).toContain("[conn 0 label 0]");
+    expect(md).toContain("[conn 0 branch 0 label 0]");
+    expect(md).toContain("[conn 0 branch 2 label 0]");
+
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const debugPdf = compiled.emitDebugPdf();
+    expect(pdfHeaderOf(debugPdf)).toBe(PDF_HEADER);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    const slideXml = parseZip(pptxA).readText("ppt/slides/slide1.xml");
+    expect(slideXml).toContain('prst="straightConnector1"');
+    expect(slideXml).not.toContain("<a:custGeom>");
+    expect(slideXml).not.toContain("a:stCxn");
+    expect(slideXml).not.toContain("a:endCxn");
+    expect(slideXml).toContain("CORE");
+    expect(slideXml).toContain("NA");
+    expect(slideXml).toContain("APAC");
+
+    // Pass 1 fail-fast bus errors cross WASM cleanly with exact ErrorCode and astPath.
+    const emptyBranchesSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                bus({
+                  from: port("hub", "bottom"),
+                  branches: [],
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box({ anchor: "hub", width: 40, height: 20 }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(emptyBranchesSpec),
+      "INVALID_DIAGRAM",
+      "pages[0].root.connectors[0].branches",
+      { expectCause: true },
+    );
+
+    const dupBranchPortSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                bus({
+                  from: port("hub", "bottom"),
+                  branches: [port("dst", "top"), port("dst", "top", 0.5)],
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            row([
+              box({ anchor: "hub", width: 40, height: 20 }),
+              box({ anchor: "dst", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupBranchPortSpec),
+      "INVALID_DIAGRAM",
+      "pages[0].root.connectors[0].branches[1].to",
       { expectCause: true },
     );
   });

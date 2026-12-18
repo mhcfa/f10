@@ -452,10 +452,30 @@ pub(crate) struct ValidatedEdgeConnector {
     pub labels: Vec<ValidatedConnectorLabel>,
 }
 
+/// Validated single branch on a `bus` connector.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBusBranch {
+    pub to: ValidatedPort,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
+/// Validated 1-to-N / N-to-1 orthogonal bus connector.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBusConnector {
+    pub from: ValidatedPort,
+    pub branches: Vec<ValidatedBusBranch>,
+    pub bend: ValidatedElbowBend,
+    pub stroke: ValidatedStrokeSide,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
 /// Validated connector inside a `diagram`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedConnector {
     Edge(ValidatedEdgeConnector),
+    Bus(ValidatedBusConnector),
 }
 
 /// Validated `diagram` pass-through container with pre-resolved connectors.

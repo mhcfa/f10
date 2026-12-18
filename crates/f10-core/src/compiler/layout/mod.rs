@@ -182,11 +182,20 @@ pub(crate) struct LaidOutGrid {
     pub item_placements: Vec<LaidOutGridItemPlacement>,
 }
 
-/// Resolved geometry for a single `diagram` connector (collapsed render polyline + label root IDs).
+/// Resolved geometry for a single `diagram` connector (`Edge` collapsed polyline or `Bus` orthogonal segments).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LaidOutConnector {
-    pub render_points: Vec<Point>,
-    pub label_nodes: Vec<NodeId>,
+pub(crate) enum LaidOutConnector {
+    Edge {
+        render_points: Vec<Point>,
+        label_nodes: Vec<NodeId>,
+    },
+    Bus {
+        trunk: Option<(Point, Point)>,
+        crossbar: Option<(Point, Point)>,
+        drops: Vec<Option<(Point, Point)>>,
+        trunk_label_nodes: Vec<NodeId>,
+        branch_label_nodes: Vec<Vec<NodeId>>,
+    },
 }
 
 /// Resolved `diagram` container payload populated during Pass 3b.

@@ -1,12 +1,18 @@
 //! Pass 3b post-place `diagram` connector routing, polyline collapse, label placement, and bounds checks.
 
-use crate::compiler::bind::{BoundConnector, BoundDiagram, BoundEdgeConnector, BoundNode};
-use crate::compiler::ingest::{ValidatedEdgeRoute, ValidatedElbowBend, ValidatedPort};
+use crate::compiler::bind::{
+    BoundBusConnector, BoundConnector, BoundDiagram, BoundEdgeConnector, BoundIndexedNode,
+    BoundNode,
+};
+use crate::compiler::ingest::{
+    ValidatedConnectorLabel, ValidatedEdgeRoute, ValidatedElbowBend, ValidatedPort,
+};
 use crate::compiler::layout::solver::{Axis, PageSolver, place_node, pt_coord_f64};
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutConnector, LaidOutDiagram, LaidOutNode, LaidOutNodeKind,
 };
-use crate::geometry::{Point, Rect};
+use crate::geometry::{Point, Pt, Rect, Size};
+use crate::id::NodeId;
 use crate::spec::PortSide;
 
 const COLLAPSE_EPS: f64 = 1e-6;
@@ -48,12 +54,12 @@ pub(super) fn resolve_page_diagrams(
 
 fn solve_diagram(
     solver: &mut PageSolver<'_>,
-    diagram_node: &crate::compiler::bind::BoundIndexedNode,
+    diagram_node: &BoundIndexedNode,
     bound_diagram: &BoundDiagram,
     diagram_rect: Rect,
     placed: &mut [Option<LaidOutNode>],
 ) -> LaidOutDiagram {
-    let (diag_left, diag_top, diag_right, diag_bottom) = rect_edges_f64(diagram_rect);
+    let diag_bounds = rect_edges_f64(diagram_rect);
     let unbounded = BoxConstraints {
         width: AxisConstraint::Unbounded,
         height: AxisConstraint::Unbounded,
@@ -61,20 +67,27 @@ fn solve_diagram(
 
     let mut laid_out_connectors = Vec::with_capacity(bound_diagram.connectors.len());
     for (conn_idx, connector) in bound_diagram.connectors.iter().enumerate() {
-        match connector {
-            BoundConnector::Edge(edge) => {
-                let laid_out = solve_edge_connector(
-                    solver,
-                    diagram_node,
-                    conn_idx,
-                    edge,
-                    (diag_left, diag_top, diag_right, diag_bottom),
-                    unbounded,
-                    placed,
-                );
-                laid_out_connectors.push(laid_out);
-            }
-        }
+        let laid_out = match connector {
+            BoundConnector::Edge(edge) => solve_edge_connector(
+                solver,
+                diagram_node,
+                conn_idx,
+                edge,
+                diag_bounds,
+                unbounded,
+                placed,
+            ),
+            BoundConnector::Bus(bus) => solve_bus_connector(
+                solver,
+                diagram_node,
+                conn_idx,
+                bus,
+                diag_bounds,
+                unbounded,
+                placed,
+            ),
+        };
+        laid_out_connectors.push(laid_out);
     }
 
     LaidOutDiagram {
@@ -82,56 +95,37 @@ fn solve_diagram(
     }
 }
 
-fn solve_edge_connector(
+fn target_rect(placed: &[Option<LaidOutNode>], target_node: NodeId) -> Rect {
+    placed
+        .get(target_node.as_usize())
+        .and_then(Option::as_ref)
+        .map_or_else(
+            || {
+                Rect::from_origin_size(
+                    Point {
+                        x: Pt::ZERO,
+                        y: Pt::ZERO,
+                    },
+                    Size::ZERO,
+                )
+            },
+            |n| n.rect,
+        )
+}
+
+fn check_connector_bounds(
     solver: &mut PageSolver<'_>,
-    diagram_node: &crate::compiler::bind::BoundIndexedNode,
+    diagram_node: &BoundIndexedNode,
     conn_idx: usize,
-    edge: &BoundEdgeConnector,
+    vertices: &[(f64, f64)],
     diag_bounds: (f64, f64, f64, f64),
-    unbounded: BoxConstraints,
-    placed: &mut [Option<LaidOutNode>],
-) -> LaidOutConnector {
+) {
     let (diag_left, diag_top, diag_right, diag_bottom) = diag_bounds;
-    let from_rect = placed
-        .get(edge.from.target_node.as_usize())
-        .and_then(Option::as_ref)
-        .map_or_else(
-            || {
-                Rect::from_origin_size(
-                    Point {
-                        x: crate::geometry::Pt::ZERO,
-                        y: crate::geometry::Pt::ZERO,
-                    },
-                    crate::geometry::Size::ZERO,
-                )
-            },
-            |n| n.rect,
-        );
-    let to_rect = placed
-        .get(edge.to.target_node.as_usize())
-        .and_then(Option::as_ref)
-        .map_or_else(
-            || {
-                Rect::from_origin_size(
-                    Point {
-                        x: crate::geometry::Pt::ZERO,
-                        y: crate::geometry::Pt::ZERO,
-                    },
-                    crate::geometry::Size::ZERO,
-                )
-            },
-            |n| n.rect,
-        );
-
-    let (p0, p1) = resolve_edge_endpoints(from_rect, &edge.from, to_rect, &edge.to);
-    let logical = build_logical_polyline(p0, p1, edge.from.side, edge.route);
-
-    // Check polyline vertices against `diagram_rect` independently per axis.
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for &(px, py) in &logical {
+    for &(px, py) in vertices {
         min_x = min_x.min(px);
         min_y = min_y.min(py);
         max_x = max_x.max(px);
@@ -149,29 +143,38 @@ fn solve_edge_connector(
             solver.emit_connector_overflow(diagram_node, conn_idx, Axis::Vertical, vert_excess);
         }
     }
+}
 
-    // Collapse in f64, quantize to Pt(f32), and collapse once more so f32 rounding
-    // can never re-introduce duplicate consecutive points or forward-collinear triples.
-    let quantized: Vec<(f64, f64)> = collapse_polyline(&logical)
-        .into_iter()
-        .map(|(x, y)| {
-            (
-                f64::from(pt_coord_f64(x).get()),
-                f64::from(pt_coord_f64(y).get()),
-            )
-        })
-        .collect();
-    let render_points = collapse_polyline(&quantized)
-        .into_iter()
-        .map(|(x, y)| Point {
-            x: pt_coord_f64(x),
-            y: pt_coord_f64(y),
-        })
-        .collect();
+fn collapse_segment(a: (f64, f64), b: (f64, f64)) -> Option<(Point, Point)> {
+    if (b.0 - a.0).hypot(b.1 - a.1) <= COLLAPSE_EPS {
+        return None;
+    }
+    let pa = Point {
+        x: pt_coord_f64(a.0),
+        y: pt_coord_f64(a.1),
+    };
+    let pb = Point {
+        x: pt_coord_f64(b.0),
+        y: pt_coord_f64(b.1),
+    };
+    if pa == pb {
+        return None;
+    }
+    Some((pa, pb))
+}
 
-    let mut label_nodes = Vec::with_capacity(edge.labels.len());
-    for label in &edge.labels {
-        let anchor_pt = interpolate_label_anchor(&logical, label.segment, label.at);
+fn place_connector_labels(
+    solver: &mut PageSolver<'_>,
+    labels: &[ValidatedConnectorLabel],
+    logical: &[(f64, f64)],
+    diag_bounds: (f64, f64, f64, f64),
+    unbounded: BoxConstraints,
+    placed: &mut [Option<LaidOutNode>],
+) -> Vec<NodeId> {
+    let (diag_left, diag_top, diag_right, diag_bottom) = diag_bounds;
+    let mut label_nodes = Vec::with_capacity(labels.len());
+    for label in labels {
+        let anchor_pt = interpolate_label_anchor(logical, label.segment, label.at);
         let measured = solver.measure_node(label.node, unbounded);
         let cx = anchor_pt.0 + f64::from(label.offset_x.get());
         let cy = anchor_pt.1 + f64::from(label.offset_y.get());
@@ -200,10 +203,214 @@ fn solve_edge_connector(
 
         label_nodes.push(label.node);
     }
+    label_nodes
+}
 
-    LaidOutConnector {
+fn solve_edge_connector(
+    solver: &mut PageSolver<'_>,
+    diagram_node: &BoundIndexedNode,
+    conn_idx: usize,
+    edge: &BoundEdgeConnector,
+    diag_bounds: (f64, f64, f64, f64),
+    unbounded: BoxConstraints,
+    placed: &mut [Option<LaidOutNode>],
+) -> LaidOutConnector {
+    let from_rect = target_rect(placed, edge.from.target_node);
+    let to_rect = target_rect(placed, edge.to.target_node);
+
+    let (p0, p1) = resolve_edge_endpoints(from_rect, &edge.from, to_rect, &edge.to);
+    let logical = build_logical_polyline(p0, p1, edge.from.side, edge.route);
+
+    check_connector_bounds(solver, diagram_node, conn_idx, &logical, diag_bounds);
+
+    // Collapse in f64, quantize to Pt(f32), and collapse once more so f32 rounding
+    // can never re-introduce duplicate consecutive points or forward-collinear triples.
+    let quantized: Vec<(f64, f64)> = collapse_polyline(&logical)
+        .into_iter()
+        .map(|(x, y)| {
+            (
+                f64::from(pt_coord_f64(x).get()),
+                f64::from(pt_coord_f64(y).get()),
+            )
+        })
+        .collect();
+    let render_points = collapse_polyline(&quantized)
+        .into_iter()
+        .map(|(x, y)| Point {
+            x: pt_coord_f64(x),
+            y: pt_coord_f64(y),
+        })
+        .collect();
+
+    let label_nodes = place_connector_labels(
+        solver,
+        &edge.labels,
+        &logical,
+        diag_bounds,
+        unbounded,
+        placed,
+    );
+
+    LaidOutConnector::Edge {
         render_points,
         label_nodes,
+    }
+}
+
+fn solve_bus_connector(
+    solver: &mut PageSolver<'_>,
+    diagram_node: &BoundIndexedNode,
+    conn_idx: usize,
+    bus: &BoundBusConnector,
+    diag_bounds: (f64, f64, f64, f64),
+    unbounded: BoxConstraints,
+    placed: &mut [Option<LaidOutNode>],
+) -> LaidOutConnector {
+    let from_rect = target_rect(placed, bus.from.target_node);
+    let p0 = port_point_f64(from_rect, bus.from.side, bus.from.at.unwrap_or(0.5));
+
+    let branch_pts: Vec<(f64, f64)> = bus
+        .branches
+        .iter()
+        .map(|branch| {
+            let rect = target_rect(placed, branch.to.target_node);
+            port_point_f64(rect, branch.to.side, branch.to.at.unwrap_or(0.5))
+        })
+        .collect();
+
+    let Some(&(first_x, first_y)) = branch_pts.first() else {
+        let trunk_label_nodes = place_connector_labels(
+            solver,
+            &bus.labels,
+            &[p0, p0],
+            diag_bounds,
+            unbounded,
+            placed,
+        );
+        return LaidOutConnector::Bus {
+            trunk: None,
+            crossbar: None,
+            drops: Vec::new(),
+            trunk_label_nodes,
+            branch_label_nodes: Vec::new(),
+        };
+    };
+
+    let (p_trunk_bar, p_bar_min, p_bar_max, branch_segments) = match bus.from.side {
+        PortSide::Bottom | PortSide::Top => {
+            let ref_y = match bus.from.side {
+                PortSide::Bottom => branch_pts
+                    .iter()
+                    .skip(1)
+                    .map(|&(_, y)| y)
+                    .fold(first_y, f64::min),
+                PortSide::Top => branch_pts
+                    .iter()
+                    .skip(1)
+                    .map(|&(_, y)| y)
+                    .fold(first_y, f64::max),
+                PortSide::Left | PortSide::Right => p0.1,
+            };
+            let y_bar = match bus.bend {
+                ValidatedElbowBend::Ratio(f) => p0.1 + (ref_y - p0.1) * f64::from(f),
+                ValidatedElbowBend::Offset(d) => {
+                    p0.1 + exit_sign(bus.from.side) * f64::from(d.get())
+                }
+            };
+            let mut x_min = p0.0;
+            let mut x_max = p0.0;
+            for &(bx, _) in &branch_pts {
+                x_min = x_min.min(bx);
+                x_max = x_max.max(bx);
+            }
+            let branch_segs: Vec<((f64, f64), (f64, f64))> = branch_pts
+                .iter()
+                .map(|&(bx, by)| ((bx, y_bar), (bx, by)))
+                .collect();
+            ((p0.0, y_bar), (x_min, y_bar), (x_max, y_bar), branch_segs)
+        }
+        PortSide::Right | PortSide::Left => {
+            let ref_x = match bus.from.side {
+                PortSide::Right => branch_pts
+                    .iter()
+                    .skip(1)
+                    .map(|&(x, _)| x)
+                    .fold(first_x, f64::min),
+                PortSide::Left => branch_pts
+                    .iter()
+                    .skip(1)
+                    .map(|&(x, _)| x)
+                    .fold(first_x, f64::max),
+                PortSide::Top | PortSide::Bottom => p0.0,
+            };
+            let x_bar = match bus.bend {
+                ValidatedElbowBend::Ratio(f) => p0.0 + (ref_x - p0.0) * f64::from(f),
+                ValidatedElbowBend::Offset(d) => {
+                    p0.0 + exit_sign(bus.from.side) * f64::from(d.get())
+                }
+            };
+            let mut y_min = p0.1;
+            let mut y_max = p0.1;
+            for &(_, by) in &branch_pts {
+                y_min = y_min.min(by);
+                y_max = y_max.max(by);
+            }
+            let branch_segs: Vec<((f64, f64), (f64, f64))> = branch_pts
+                .iter()
+                .map(|&(bx, by)| ((x_bar, by), (bx, by)))
+                .collect();
+            ((x_bar, p0.1), (x_bar, y_min), (x_bar, y_max), branch_segs)
+        }
+    };
+
+    let mut bounds_vertices = Vec::with_capacity(4 + branch_pts.len());
+    bounds_vertices.push(p0);
+    bounds_vertices.push(p_trunk_bar);
+    bounds_vertices.push(p_bar_min);
+    bounds_vertices.push(p_bar_max);
+    bounds_vertices.extend_from_slice(&branch_pts);
+    check_connector_bounds(
+        solver,
+        diagram_node,
+        conn_idx,
+        &bounds_vertices,
+        diag_bounds,
+    );
+
+    let trunk = collapse_segment(p0, p_trunk_bar);
+    let crossbar = collapse_segment(p_bar_min, p_bar_max);
+    let drops: Vec<Option<(Point, Point)>> = branch_segments
+        .iter()
+        .map(|&(a, b)| collapse_segment(a, b))
+        .collect();
+
+    let trunk_label_nodes = place_connector_labels(
+        solver,
+        &bus.labels,
+        &[p0, p_trunk_bar],
+        diag_bounds,
+        unbounded,
+        placed,
+    );
+    let mut branch_label_nodes = Vec::with_capacity(bus.branches.len());
+    for (branch, &(p_drop_bar, p_to)) in bus.branches.iter().zip(&branch_segments) {
+        let nodes = place_connector_labels(
+            solver,
+            &branch.labels,
+            &[p_drop_bar, p_to],
+            diag_bounds,
+            unbounded,
+            placed,
+        );
+        branch_label_nodes.push(nodes);
+    }
+
+    LaidOutConnector::Bus {
+        trunk,
+        crossbar,
+        drops,
+        trunk_label_nodes,
+        branch_label_nodes,
     }
 }
 

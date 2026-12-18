@@ -1592,6 +1592,16 @@ impl OverlayCollector<'_> {
                                 self.visit_node(label.node, None, None);
                             }
                         }
+                        BoundConnector::Bus(bus) => {
+                            for label in &bus.labels {
+                                self.visit_node(label.node, None, None);
+                            }
+                            for branch in &bus.branches {
+                                for label in &branch.labels {
+                                    self.visit_node(label.node, None, None);
+                                }
+                            }
+                        }
                     }
                 }
             }

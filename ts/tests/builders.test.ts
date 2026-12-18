@@ -9,6 +9,8 @@ import {
   autoSlot,
   autoTrack,
   box,
+  bus,
+  busBranch,
   chart,
   connectorLabel,
   corridorRoute,
@@ -2113,6 +2115,244 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
     expectF10Error(invoke(diagram, { child: box(), connectors: "bad" }), "INVALID_VALUE");
     expectF10Error(invoke(diagram, { child: box(), connectors: [42] }), "INVALID_VALUE");
     expectF10Error(invoke(diagram, { child: box(), connectors: [], extra: 1 }), "INVALID_VALUE");
+  });
+
+  it("Scenario 11: builds canonical bus & busBranch specs, walks branch-label chart f64, validates strictly, and matches node/root export parity", async () => {
+    const hugeF64 = 1e50;
+    const branchChartNode = chart(timelineBars({ categories: ["Q1"], values: [hugeF64] }), {
+      width: 80,
+      height: 40,
+    });
+    const trunkChartNode = chart(timelineBars({ categories: ["Q2"], values: [hugeF64] }), {
+      width: 80,
+      height: 40,
+    });
+
+    // 1. busBranch with omitted / nullish / single / array labels.
+    const brBare = busBranch(port("b1", "top"));
+    expect(brBare).toEqual({ to: { anchor: "b1", side: "top" } });
+    expect(Object.hasOwn(brBare, "labels")).toBe(false);
+    assertNoUndefinedOwnProperties(brBare);
+
+    const brNullish = busBranch(port("b1", "top"), [null, false, undefined]);
+    expect(brNullish).toEqual({ to: { anchor: "b1", side: "top" } });
+    expect(Object.hasOwn(brNullish, "labels")).toBe(false);
+
+    const brSingle = busBranch(port("b1", "top", 0.25), text("body", "left"));
+    expect(brSingle).toEqual({
+      to: { anchor: "b1", side: "top", at: 0.25 },
+      labels: [{ node: text("body", "left") }],
+    });
+    assertNoUndefinedOwnProperties(brSingle);
+
+    const brMulti = busBranch(port("b2", "top"), [
+      null,
+      connectorLabel({ at: 0, offset: { y: -4 } }, branchChartNode),
+      false,
+    ]);
+    expect(brMulti).toEqual({
+      to: { anchor: "b2", side: "top" },
+      labels: [{ node: branchChartNode, at: 0, offset: { x: 0, y: -4 } }],
+    });
+    assertNoUndefinedOwnProperties(brMulti);
+
+    // 2. bus with bare PortSpec shorthand, object branches, busBranch(), nullish compaction, bends, arrows, and labels.
+    const minimalBus = bus({
+      from: port("hub", "bottom"),
+      branches: [port("b1", "top"), null, false, undefined, { to: port("b2", "top") }],
+      stroke: { weight: 1.5, color: "ink" },
+      labels: [null, false, undefined],
+    });
+    expect(minimalBus).toEqual({
+      type: "bus",
+      from: { anchor: "hub", side: "bottom" },
+      branches: [{ to: { anchor: "b1", side: "top" } }, { to: { anchor: "b2", side: "top" } }],
+      stroke: { weight: 1.5, color: "ink" },
+    });
+    expect(Object.keys(minimalBus)).toEqual(["type", "from", "branches", "stroke"]);
+    expect(Object.hasOwn(minimalBus, "bend")).toBe(false);
+    expect(Object.hasOwn(minimalBus, "startArrow")).toBe(false);
+    expect(Object.hasOwn(minimalBus, "endArrow")).toBe(false);
+    expect(Object.hasOwn(minimalBus, "labels")).toBe(false);
+    assertNoUndefinedOwnProperties(minimalBus);
+
+    const fullBus = bus({
+      from: port("hub", "bottom", 0.5),
+      branches: [
+        port("b1", "top"),
+        { to: port("b2", "top"), labels: text("body", "mid") },
+        brMulti,
+      ],
+      bend: ratioBend(0.4),
+      stroke: { weight: 1.25, color: "ink", style: "dashed" },
+      startArrow: "triangle",
+      endArrow: "triangle",
+      labels: trunkChartNode,
+    });
+    expect(Object.keys(fullBus)).toEqual([
+      "type",
+      "from",
+      "branches",
+      "bend",
+      "stroke",
+      "startArrow",
+      "endArrow",
+      "labels",
+    ]);
+    expect(fullBus.bend).toEqual({ type: "ratio", value: 0.4 });
+    expect(fullBus.branches).toHaveLength(3);
+    expect(fullBus.branches[1]?.labels).toEqual([{ node: text("body", "mid") }]);
+    expect(fullBus.labels).toEqual([{ node: trunkChartNode }]);
+    assertNoUndefinedOwnProperties(fullBus);
+
+    const offsetBus = bus({
+      from: port("hub", "right"),
+      branches: [port("b1", "left")],
+      bend: offsetBend(14),
+      stroke: { weight: 1, color: "ink", style: "dotted" },
+    });
+    expect(offsetBus.bend).toEqual({ type: "offset", value: 14 });
+
+    // 3. assertFiniteDocumentSpec preserves f64 chart values inside BOTH trunk labels AND branch labels.
+    const docWithBusCharts = document({
+      defaultPageSize: { width: 600, height: 400 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, diagram({ connectors: [fullBus] }, box()))],
+    });
+    expect(() => assertFiniteDocumentSpec(docWithBusCharts)).not.toThrow();
+    const serialized = serializeDocumentSpec(docWithBusCharts);
+    expect(serialized).toContain("1e+50");
+
+    // Non-chart bus numeric fields still reject f32 overflow (`branches[0].to.at`).
+    const badBusFloat = {
+      ...docWithBusCharts,
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "diagram",
+            child: box(),
+            connectors: [
+              {
+                type: "bus",
+                from: { anchor: "hub", side: "bottom" },
+                branches: [{ to: { anchor: "b1", side: "top", at: 1e50 } }],
+                stroke: { weight: 1, color: "ink" },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [badBusFloat]),
+      "pages[0].root.connectors[0].branches[0].to.at",
+    );
+
+    // 4. Strict upfront F10Error("INVALID_VALUE") + exact astPath checks on bus / busBranch.
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink" },
+        extra: 1,
+      }),
+      "extra",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: "not-an-array",
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [{ to: port("b1", "top"), extra: true }],
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches[0].extra",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [{ to: { anchor: "b1", side: "top", at: Number.NaN } }],
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches[0].to.at",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [{ to: port("b1", "top"), labels: [{ node: box(), segment: -1 }] }],
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches[0].labels[0].segment",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        bend: { type: "ratio", value: Number.POSITIVE_INFINITY },
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "bend.value",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink", extra: 1 },
+      }),
+      "stroke.extra",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink" },
+        startArrow: "open",
+      }),
+      "startArrow",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink" },
+        endArrow: "diamond",
+      }),
+      "endArrow",
+    );
+    expectInvalidValueAt(invoke(busBranch, { anchor: "b1", side: "top", extra: 1 }), "to.extra");
+    expectInvalidValueAt(
+      invoke(busBranch, port("b1", "top"), [{ node: box(), segment: 1.5 }]),
+      "labels[0].segment",
+    );
+
+    // 5. Export parity between ts/src/index.ts and ts/src/node/root.ts.
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.bus).toBe(bus);
+    expect(nodeRoot.busBranch).toBe(busBranch);
   });
 });
 

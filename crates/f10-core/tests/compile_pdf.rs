@@ -6410,3 +6410,650 @@ fn regression_diagram_pdf_preserves_both_arrows_when_f32_quantization_collapses_
         "expected endArrow triangle at (200, 180)"
     );
 }
+
+#[test]
+fn bus_scenario_6_and_9_pdf_all_directions_arrows_styles_collapse_opacity_and_z_order() {
+    let fonts = default_latin_fonts();
+    let empty_images = ImageAssets::new();
+
+    let green_box = |anchor: &str, left: f64, top: f64, w: f64, h: f64| -> Value {
+        json!({
+            "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+            "node": {
+                "type": "box",
+                "anchor": anchor,
+                "width": w,
+                "height": h,
+                "fill": { "type": "solid", "color": "#00ff00" }
+            }
+        })
+    };
+
+    // Page 0 (500x360):
+    // 0) Bottom fan-out (solid 1.5pt, endArrow): hub_b (120,20,60,20)->(150,40) to vb1 (40,100,40,20)->(60,100), vb2 (220,100,40,20)->(240,100)
+    //    y_bar=70; trunk (150,40)->(150,70), crossbar (60,70)->(240,70), drops (60,70)->(60,94), (240,70)->(240,94) + 2 DOWN triangles.
+    // 1) Top double-headed (dashed 1.5pt, startArrow+endArrow): hub_t (120,220,60,20)->(150,220) to vt1 (40,140,40,20)->(60,160), vt2 (220,140,40,20)->(240,160)
+    //    y_bar=190; trunk (150,214)->(150,190) + 1 DOWN triangle, untrimmed crossbar (60,190)->(240,190), drops (60,190)->(60,166), (240,190)->(240,166) + 2 UP triangles.
+    // 2) Right double-headed (dotted 1.5pt, startArrow+endArrow): hub_r (300,40,40,20)->(340,50) to hr1 (420,20,40,20)->(420,30), hr2 (420,60,40,20)->(420,70)
+    //    x_bar=380; trunk (346,50)->(380,50) + 1 LEFT triangle, untrimmed crossbar (380,30)->(380,70), drops (380,30)->(414,30), (380,70)->(414,70) + 2 RIGHT triangles.
+    // 3) Left translucent (solid 1.5pt, #ff000080, endArrow): hub_l (420,160,40,20)->(420,170) to hl1 (300,140,40,20)->(340,150), hl2 (300,180,40,20)->(340,190)
+    //    x_bar=380; trunk (420,170)->(380,170), crossbar (380,150)->(380,190), drops (380,150)->(346,150), (380,190)->(346,190) + 2 LEFT triangles.
+    // 4) Bottom N-to-1 fan-in (solid 1.5pt, startArrow ONLY, no endArrow): fi_hub (380,220,40,20)->(400,240) to fi_b1 (320,300,40,20)->(340,300), fi_b2 (440,300,40,20)->(460,300)
+    //    y_bar=270; trimmed trunk (400,246)->(400,270) + 1 UP triangle at (400,240), untrimmed crossbar (340,270)->(460,270), untrimmed drops (340,270)->(340,300), (460,270)->(460,300).
+    // 5) Collapsed zero-length trunk (Ratio(0.0)) + N=1 collinear crossbar collapse (x0==x1==150):
+    //    c_hub (120,260,60,20)->(150,280) to c_dst (120,320,60,20)->(150,320) with bend Ratio(0.0):
+    //    trunk=None, crossbar=None, drop0=(150,280)->(150,314) + 1 DOWN triangle at (150,320) + trunk label "ZERO-TRUNK" still rendered!
+    // Total Page 0 stroked segments = 4 + 4 + 4 + 4 + 4 + 1 = 21; total closed 3-point arrowheads = 2 + 3 + 3 + 2 + 1 + 1 = 12!
+    //
+    // Page 1 (260x160): box(opacity=0.5) wrapping a 1-to-2 Bottom bus with endArrow and labels.
+    let spec = json!({
+        "defaultPageSize": { "width": 500.0, "height": 360.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "box",
+                        "width": 500.0,
+                        "height": 360.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                green_box("hub_b", 120.0, 20.0, 60.0, 20.0),
+                                green_box("vb1", 40.0, 100.0, 40.0, 20.0),
+                                green_box("vb2", 220.0, 100.0, 40.0, 20.0),
+                                green_box("hub_t", 120.0, 220.0, 60.0, 20.0),
+                                green_box("vt1", 40.0, 140.0, 40.0, 20.0),
+                                green_box("vt2", 220.0, 140.0, 40.0, 20.0),
+                                green_box("hub_r", 300.0, 40.0, 40.0, 20.0),
+                                green_box("hr1", 420.0, 20.0, 40.0, 20.0),
+                                green_box("hr2", 420.0, 60.0, 40.0, 20.0),
+                                green_box("hub_l", 420.0, 160.0, 40.0, 20.0),
+                                green_box("hl1", 300.0, 140.0, 40.0, 20.0),
+                                green_box("hl2", 300.0, 180.0, 40.0, 20.0),
+                                green_box("fi_hub", 380.0, 220.0, 40.0, 20.0),
+                                green_box("fi_b1", 320.0, 300.0, 40.0, 20.0),
+                                green_box("fi_b2", 440.0, 300.0, 40.0, 20.0),
+                                green_box("c_hub", 120.0, 260.0, 60.0, 20.0),
+                                green_box("c_dst", 120.0, 320.0, 60.0, 20.0)
+                            ]
+                        }
+                    },
+                    "connectors": [
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "hub_b", "side": "bottom" },
+                            "branches": [
+                                {
+                                    "to": { "anchor": "vb1", "side": "top" },
+                                    "labels": [{
+                                        "node": {
+                                            "type": "box",
+                                            "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                            "fill": { "type": "solid", "color": "#0000ff" },
+                                            "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "BR-LBL" }] }
+                                        }
+                                    }]
+                                },
+                                { "to": { "anchor": "vb2", "side": "top" } }
+                            ],
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "endArrow": "triangle",
+                            "labels": [{
+                                "node": {
+                                    "type": "box",
+                                    "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                    "fill": { "type": "solid", "color": "#0000ff" },
+                                    "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "TRUNK-LBL" }] }
+                                }
+                            }]
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "hub_t", "side": "top" },
+                            "branches": [
+                                { "to": { "anchor": "vt1", "side": "bottom" } },
+                                { "to": { "anchor": "vt2", "side": "bottom" } }
+                            ],
+                            "stroke": { "weight": 1.5, "color": "#ff0000", "style": "dashed" },
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "hub_r", "side": "right" },
+                            "branches": [
+                                { "to": { "anchor": "hr1", "side": "left" } },
+                                { "to": { "anchor": "hr2", "side": "left" } }
+                            ],
+                            "stroke": { "weight": 1.5, "color": "#ff0000", "style": "dotted" },
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "hub_l", "side": "left" },
+                            "branches": [
+                                { "to": { "anchor": "hl1", "side": "right" } },
+                                { "to": { "anchor": "hl2", "side": "right" } }
+                            ],
+                            "stroke": { "weight": 1.5, "color": "#ff000080" },
+                            "endArrow": "triangle"
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "fi_hub", "side": "bottom" },
+                            "branches": [
+                                { "to": { "anchor": "fi_b1", "side": "top" } },
+                                { "to": { "anchor": "fi_b2", "side": "top" } }
+                            ],
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "startArrow": "triangle"
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "c_hub", "side": "bottom" },
+                            "branches": [{ "to": { "anchor": "c_dst", "side": "top" } }],
+                            "bend": { "type": "ratio", "value": 0.0 },
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "endArrow": "triangle",
+                            "labels": [{
+                                "node": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "ZERO-TRUNK" }] }
+                            }]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "size": { "width": 260.0, "height": 160.0 },
+                "root": {
+                    "type": "box",
+                    "width": 260.0,
+                    "height": 160.0,
+                    "opacity": 0.5,
+                    "child": {
+                        "type": "diagram",
+                        "child": {
+                            "type": "box",
+                            "width": 260.0,
+                            "height": 160.0,
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    green_box("op_hub", 100.0, 20.0, 60.0, 20.0),
+                                    green_box("op_b1", 30.0, 100.0, 40.0, 20.0),
+                                    green_box("op_b2", 190.0, 100.0, 40.0, 20.0)
+                                ]
+                            }
+                        },
+                        "connectors": [{
+                            "type": "bus",
+                            "from": { "anchor": "op_hub", "side": "bottom" },
+                            "branches": [
+                                { "to": { "anchor": "op_b1", "side": "top" } },
+                                { "to": { "anchor": "op_b2", "side": "top" } }
+                            ],
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "endArrow": "triangle",
+                            "labels": [{
+                                "node": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "OP-BUS" }] }
+                            }]
+                        }]
+                    }
+                }
+            }
+        ]
+    });
+
+    let spec_json = to_json(&spec);
+    let compiled_a = compile(&spec_json, &fonts, &empty_images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compile(&spec_json, &fonts, &empty_images)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(pdf_a, pdf_b, "bus PDF output must be deterministic");
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+
+    let stream = parsed.page_content_stream(pages[0]);
+    let tokens = tokenize_content_stream(stream.as_bytes());
+    let ops = extract_vector_ops(&tokens);
+
+    // Exactly 21 stroked segments (collapsed trunk + crossbar on bus 5 omitted cleanly).
+    let strokes: Vec<&ParsedVectorOp> = ops.iter().filter(|o| o.paint_op == "S").collect();
+    assert_eq!(
+        strokes.len(),
+        21,
+        "expected 21 bus stroked segments (4+4+4+4+4+1), got {}",
+        strokes.len()
+    );
+
+    // Verify stroke dash patterns across solid, dashed ([4w, 2w] = [6, 3]), and dotted ([w, 2w] = [1.5, 3]) buses.
+    for s in &strokes[0..4] {
+        assert_eq!(s.dash, None, "Bus 0 (solid) must have no dash pattern");
+    }
+    for s in &strokes[4..8] {
+        assert_eq!(
+            s.dash.as_deref(),
+            Some([6.0_f32, 3.0_f32].as_slice()),
+            "Bus 1 (dashed 1.5pt) must use [6.0, 3.0] dash pattern"
+        );
+    }
+    for s in &strokes[8..12] {
+        assert_eq!(
+            s.dash.as_deref(),
+            Some([1.5_f32, 3.0_f32].as_slice()),
+            "Bus 2 (dotted 1.5pt) must use [1.5, 3.0] dash pattern"
+        );
+    }
+    for s in &strokes[12..21] {
+        assert_eq!(
+            s.dash, None,
+            "Buses 3, 4, and 5 (solid) must have no dash pattern"
+        );
+    }
+
+    // Bus 0 (Bottom fan-out): untrimmed trunk & crossbar, trimmed drops.
+    assert!(approx_pt(strokes[0].points[0], (150.0, 40.0)));
+    assert!(approx_pt(strokes[0].points[1], (150.0, 70.0)));
+    assert!(approx_pt(strokes[1].points[0], (60.0, 70.0)));
+    assert!(approx_pt(strokes[1].points[1], (240.0, 70.0)));
+    assert!(approx_pt(strokes[2].points[0], (60.0, 70.0)));
+    assert!(approx_pt(strokes[2].points[1], (60.0, 94.0)));
+    assert!(approx_pt(strokes[3].points[0], (240.0, 70.0)));
+    assert!(approx_pt(strokes[3].points[1], (240.0, 94.0)));
+
+    // Bus 1 (Top double-headed): trimmed trunk (150,214)->(150,190), UNTRIMMED crossbar (60,190)->(240,190),
+    // and trimmed upward drops (60,190)->(60,166), (240,190)->(240,166).
+    assert!(approx_pt(strokes[4].points[0], (150.0, 214.0)));
+    assert!(approx_pt(strokes[4].points[1], (150.0, 190.0)));
+    assert!(approx_pt(strokes[5].points[0], (60.0, 190.0)));
+    assert!(approx_pt(strokes[5].points[1], (240.0, 190.0)));
+    assert!(approx_pt(strokes[6].points[0], (60.0, 190.0)));
+    assert!(approx_pt(strokes[6].points[1], (60.0, 166.0)));
+    assert!(approx_pt(strokes[7].points[0], (240.0, 190.0)));
+    assert!(approx_pt(strokes[7].points[1], (240.0, 166.0)));
+
+    // Bus 2 (Right double-headed): trimmed trunk (346,50)->(380,50), UNTRIMMED crossbar (380,30)->(380,70),
+    // and trimmed drops (380,30)->(414,30), (380,70)->(414,70).
+    assert!(approx_pt(strokes[8].points[0], (346.0, 50.0)));
+    assert!(approx_pt(strokes[8].points[1], (380.0, 50.0)));
+    assert!(approx_pt(strokes[9].points[0], (380.0, 30.0)));
+    assert!(approx_pt(strokes[9].points[1], (380.0, 70.0)));
+    assert!(approx_pt(strokes[10].points[0], (380.0, 30.0)));
+    assert!(approx_pt(strokes[10].points[1], (414.0, 30.0)));
+    assert!(approx_pt(strokes[11].points[0], (380.0, 70.0)));
+    assert!(approx_pt(strokes[11].points[1], (414.0, 70.0)));
+
+    // Bus 4 (Bottom N-to-1 startArrow-only fan-in): trimmed trunk (400,246)->(400,270),
+    // UNTRIMMED crossbar (340,270)->(460,270), and UNTRIMMED drops (340,270)->(340,300), (460,270)->(460,300).
+    assert!(approx_pt(strokes[16].points[0], (400.0, 246.0)));
+    assert!(approx_pt(strokes[16].points[1], (400.0, 270.0)));
+    assert!(approx_pt(strokes[17].points[0], (340.0, 270.0)));
+    assert!(approx_pt(strokes[17].points[1], (460.0, 270.0)));
+    assert!(approx_pt(strokes[18].points[0], (340.0, 270.0)));
+    assert!(approx_pt(strokes[18].points[1], (340.0, 300.0)));
+    assert!(approx_pt(strokes[19].points[0], (460.0, 270.0)));
+    assert!(approx_pt(strokes[19].points[1], (460.0, 300.0)));
+
+    // Bus 5 (collapsed trunk & crossbar) only strokes drop (150,280)->(150,314).
+    assert!(approx_pt(strokes[20].points[0], (150.0, 280.0)));
+    assert!(approx_pt(strokes[20].points[1], (150.0, 314.0)));
+
+    // Verify exact total closed 3-point arrowhead triangle fill count (2 + 3 + 3 + 2 + 1 + 1 = 12)
+    // and directional arrowhead triangles in all 4 orientations!
+    let arrow_tris: Vec<&ParsedVectorOp> = ops
+        .iter()
+        .filter(|o| o.paint_op == "f" && o.closed && o.points.len() == 3)
+        .collect();
+    assert_eq!(
+        arrow_tris.len(),
+        12,
+        "expected exactly 12 closed 3-point bus arrowheads on Page 0 (2+3+3+2+1+1), got {}",
+        arrow_tris.len()
+    );
+    // Bus 0: Bottom endArrow pointing DOWN into vb1 top (60, 100).
+    assert!(
+        arrow_tris
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(60.0, 100.0), (57.2, 94.0), (62.8, 94.0)])),
+        "missing Bottom endArrow triangle pointing down at (60, 100)"
+    );
+    // Bus 1: Top startArrow pointing DOWN into hub_t top (150, 220), and Top endArrows pointing UP into vt1/vt2 bottom.
+    assert!(
+        arrow_tris.iter().any(|op| triangle_matches(
+            &op.points,
+            [(150.0, 220.0), (147.2, 214.0), (152.8, 214.0)]
+        )),
+        "missing Top startArrow triangle pointing down into hub_t at (150, 220)"
+    );
+    assert!(
+        arrow_tris
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(60.0, 160.0), (57.2, 166.0), (62.8, 166.0)])),
+        "missing Top endArrow triangle pointing up into vt1 at (60, 160)"
+    );
+    assert!(
+        arrow_tris.iter().any(|op| triangle_matches(
+            &op.points,
+            [(240.0, 160.0), (237.2, 166.0), (242.8, 166.0)]
+        )),
+        "missing Top endArrow triangle pointing up into vt2 at (240, 160)"
+    );
+    // Bus 2: Right startArrow pointing LEFT into hub_r right (340, 50), and endArrow pointing RIGHT into hr1 left (420, 30).
+    assert!(
+        arrow_tris
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(340.0, 50.0), (346.0, 47.2), (346.0, 52.8)])),
+        "missing Right startArrow triangle pointing left at (340, 50)"
+    );
+    assert!(
+        arrow_tris
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(420.0, 30.0), (414.0, 27.2), (414.0, 32.8)])),
+        "missing Right endArrow triangle pointing right at (420, 30)"
+    );
+    // Bus 3: Left endArrow pointing LEFT into hl1 right (340, 150).
+    assert!(
+        arrow_tris.iter().any(|op| triangle_matches(
+            &op.points,
+            [(340.0, 150.0), (346.0, 147.2), (346.0, 152.8)]
+        )),
+        "missing Left endArrow triangle pointing left at (340, 150)"
+    );
+    // Bus 4: Bottom N-to-1 fan-in startArrow pointing UP into fi_hub bottom (400, 240).
+    assert!(
+        arrow_tris.iter().any(|op| triangle_matches(
+            &op.points,
+            [(400.0, 240.0), (397.2, 246.0), (402.8, 246.0)]
+        )),
+        "missing Bottom fan-in startArrow triangle pointing up into fi_hub at (400, 240)"
+    );
+
+    // Verify Page 0 translucent `#ff000080` bus emits ExtGState with stroke & fill alpha == 128/255.
+    let extract_dict_alpha = |dict: &str, key: &str| -> Option<f32> {
+        let needle = format!("/{key}");
+        let start = dict.find(&needle)? + needle.len();
+        let token = dict[start..].split_whitespace().next()?;
+        token
+            .trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
+            .parse::<f32>()
+            .ok()
+    };
+    let p0_resources = parsed.resolve_resources_dict(&parsed.obj(pages[0]).dict);
+    assert!(
+        p0_resources.contains("/ExtGState"),
+        "expected Page 0 /Resources to include /ExtGState for translucent #ff000080 bus: {p0_resources}"
+    );
+    let expected_alpha = 128.0_f32 / 255.0_f32;
+    let has_translucent_stroke_gs = parsed.objects.values().any(|obj| {
+        extract_name_value(&obj.dict, "Type") == Some("ExtGState")
+            && extract_dict_alpha(&obj.dict, "CA")
+                .is_some_and(|v| (v - expected_alpha).abs() < 5e-4)
+    });
+    let has_translucent_fill_gs = parsed.objects.values().any(|obj| {
+        extract_name_value(&obj.dict, "Type") == Some("ExtGState")
+            && extract_dict_alpha(&obj.dict, "ca")
+                .is_some_and(|v| (v - expected_alpha).abs() < 5e-4)
+    });
+    assert!(
+        has_translucent_stroke_gs && has_translucent_fill_gs,
+        "expected ExtGState with /CA and /ca == 128/255 ({expected_alpha}) for translucent #ff000080 bus"
+    );
+
+    // Z-order on Page 0: green child boxes < red bus strokes/arrowheads < blue trunk/branch label pills.
+    let last_green = tokens
+        .windows(4)
+        .rposition(|w| {
+            matches!(
+                w,
+                [StreamToken::Number(r), StreamToken::Number(g), StreamToken::Number(b), StreamToken::Op(op)]
+                    if *r == 0.0 && (*g - 1.0).abs() < 0.001 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected green child boxes");
+    let first_red_stroke = tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [StreamToken::Number(r), StreamToken::Number(g), StreamToken::Number(b), StreamToken::Op(op)]
+                    if (*r - 1.0).abs() < 0.001 && *g == 0.0 && *b == 0.0 && op == "RG"
+            )
+        })
+        .expect("expected red bus strokes");
+    let last_red_fill = tokens
+        .windows(4)
+        .rposition(|w| {
+            matches!(
+                w,
+                [StreamToken::Number(r), StreamToken::Number(g), StreamToken::Number(b), StreamToken::Op(op)]
+                    if (*r - 1.0).abs() < 0.001 && *g == 0.0 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected red bus arrowhead fills");
+    let first_blue_pill = tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [StreamToken::Number(r), StreamToken::Number(g), StreamToken::Number(b), StreamToken::Op(op)]
+                    if *r == 0.0 && *g == 0.0 && (*b - 1.0).abs() < 0.001 && op == "rg"
+            )
+        })
+        .expect("expected blue label pill fills");
+    assert!(
+        last_green < first_red_stroke && last_red_fill < first_blue_pill,
+        "expected child < bus connectors/arrows < bus labels z-order"
+    );
+
+    // All label texts (trunk, branch, and collapsed-trunk label) rendered cleanly.
+    let page0_text = parsed.extract_page_text(pages[0]);
+    for expected in ["TRUNK-LBL", "BR-LBL", "ZERO-TRUNK"] {
+        assert!(
+            page0_text.contains(expected),
+            "missing {expected} in {page0_text:?}"
+        );
+    }
+
+    // Page 1: opacity 0.5 wraps bus diagram inside Form XObject with /ca 0.5 ExtGState,
+    // 4 bus strokes, 2 arrowhead fills, and label text.
+    let p1_stream = parsed.page_content_stream(pages[1]);
+    assert!(p1_stream.contains("Do"));
+    let has_half_opacity_gs = parsed.objects.values().any(|obj| {
+        extract_name_value(&obj.dict, "Type") == Some("ExtGState")
+            && (obj.dict.contains("/ca 0.5") || obj.dict.contains("/CA 0.5"))
+    });
+    assert!(
+        has_half_opacity_gs,
+        "expected ExtGState with 0.5 opacity for box.opacity=0.5 wrapping bus diagram"
+    );
+    let form_streams: Vec<&[u8]> = parsed
+        .objects
+        .values()
+        .filter(|obj| extract_name_value(&obj.dict, "Subtype") == Some("Form"))
+        .filter_map(|obj| obj.stream.as_deref())
+        .collect();
+    assert!(!form_streams.is_empty());
+    let form_tokens: Vec<StreamToken> = form_streams
+        .iter()
+        .flat_map(|s| tokenize_content_stream(s))
+        .collect();
+    let form_ops = extract_vector_ops(&form_tokens);
+    let form_strokes: Vec<&ParsedVectorOp> =
+        form_ops.iter().filter(|o| o.paint_op == "S").collect();
+    assert_eq!(
+        form_strokes.len(),
+        4,
+        "expected 4 bus strokes (1+1+2) inside opacity Form XObject"
+    );
+    let form_fills: Vec<&ParsedVectorOp> = form_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert!(
+        form_fills
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(50.0, 100.0), (47.2, 94.0), (52.8, 94.0)])),
+        "expected left bus drop arrowhead triangle inside opacity Form XObject"
+    );
+    assert!(
+        form_fills
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(210.0, 100.0), (207.2, 94.0), (212.8, 94.0)])),
+        "expected right bus drop arrowhead triangle inside opacity Form XObject"
+    );
+    assert!(
+        form_tokens
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "BT")),
+        "expected bus label text inside opacity Form XObject"
+    );
+}
+
+#[test]
+fn bus_scenario_8_debug_pdf_traverses_trunk_and_branch_labels() {
+    let fonts = default_latin_fonts();
+    let empty_images = ImageAssets::new();
+
+    // AST `label` values (`bus-trunk-pill`, `bus-branch-pill`, `bus-trunk-err`, `bus-branch-err`)
+    // are never painted in the normal document body; they appear in the debug PDF ONLY when
+    // `OverlayCollector::visit_children` traverses `BoundConnector::Bus` trunk & branch labels.
+    let spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "label": "clean-bus-diag",
+                    "child": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 200.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 24.0 } },
+                                { "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 60.0, "height": 24.0 } },
+                                { "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 200.0 }, "node": { "type": "box", "anchor": "b2", "width": 60.0, "height": 24.0 } }
+                            ]
+                        }
+                    },
+                    "connectors": [{
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "branches": [
+                            {
+                                "to": { "anchor": "b1", "side": "top" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "box",
+                                        "label": "bus-branch-pill",
+                                        "width": 30.0,
+                                        "height": 14.0
+                                    }
+                                }]
+                            },
+                            { "to": { "anchor": "b2", "side": "top" } }
+                        ],
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [{
+                            "node": {
+                                "type": "box",
+                                "label": "bus-trunk-pill",
+                                "width": 30.0,
+                                "height": 14.0
+                            }
+                        }]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "label": "err-bus-diag",
+                    "child": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 200.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 24.0 } },
+                                { "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 60.0, "height": 24.0 } }
+                            ]
+                        }
+                    },
+                    "connectors": [{
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "branches": [{
+                            "to": { "anchor": "b1", "side": "top" },
+                            "labels": [{
+                                "offset": { "x": -100.0, "y": 0.0 },
+                                "node": {
+                                    "type": "box",
+                                    "label": "bus-branch-err",
+                                    "width": 30.0,
+                                    "height": 14.0
+                                }
+                            }]
+                        }],
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [{
+                            "offset": { "x": 0.0, "y": -90.0 },
+                            "node": {
+                                "type": "box",
+                                "label": "bus-trunk-err",
+                                "width": 30.0,
+                                "height": 14.0
+                            }
+                        }]
+                    }]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &empty_images).unwrap();
+    assert!(!compiled.diagnostics().is_empty());
+    let debug_pdf = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed_debug = ParsedPdf::parse(&debug_pdf);
+    let page_ids = parsed_debug.page_ids();
+    assert_eq!(page_ids.len(), 2);
+
+    let p0_text = parsed_debug.extract_page_text(page_ids[0]);
+    assert!(
+        p0_text.contains("box (bus-trunk-pill)"),
+        "expected debug PDF to render trunk label overlay pill, got: {p0_text:?}"
+    );
+    assert!(
+        p0_text.contains("box (bus-branch-pill)"),
+        "expected debug PDF to render branch label overlay pill, got: {p0_text:?}"
+    );
+
+    let p1_text = parsed_debug.extract_page_text(page_ids[1]);
+    assert!(
+        p1_text.contains("bus-trunk-err"),
+        "expected debug PDF to render trunk diagnostic overlay pill, got: {p1_text:?}"
+    );
+    assert!(
+        p1_text.contains("bus-branch-err"),
+        "expected debug PDF to render branch diagnostic overlay pill, got: {p1_text:?}"
+    );
+}

@@ -410,11 +410,38 @@ pub struct EdgeConnectorSpec {
     pub labels: Vec<ConnectorLabelSpec>,
 }
 
+/// Single branch target on a 1-to-N / N-to-1 `bus` connector.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BusBranchSpec {
+    pub to: PortSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ConnectorLabelSpec>,
+}
+
+/// Orthogonal 1-to-N fan-out or N-to-1 fan-in bus connector sharing one trunk and crossbar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BusConnectorSpec {
+    pub from: PortSpec,
+    pub branches: Vec<BusBranchSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend: Option<ElbowBendSpec>,
+    pub stroke: StrokeSideSpec,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub start_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub end_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ConnectorLabelSpec>,
+}
+
 /// Tagged connector specification inside `DiagramSpec.connectors`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ConnectorSpec {
     Edge(EdgeConnectorSpec),
+    Bus(BusConnectorSpec),
 }
 
 /// Identity pass-through layout container owning scoped anchors and post-layout connectors.

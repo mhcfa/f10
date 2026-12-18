@@ -11,6 +11,8 @@ import type {
   ArrowHead,
   BoxSpec,
   BoxStrokeSpec,
+  BusBranchSpec,
+  BusConnectorSpec,
   CellFillSpec,
   ConnectorLabelSpec,
   ConnectorSpec,
@@ -371,6 +373,23 @@ export interface EdgeOptions {
   readonly labels?: ConnectorLabelInput | readonly Maybe<ConnectorLabelInput>[];
 }
 
+export interface BusBranchObjectInput {
+  readonly to: PortSpec;
+  readonly labels?: ConnectorLabelInput | readonly Maybe<ConnectorLabelInput>[];
+}
+
+export type BusBranchInput = PortSpec | BusBranchObjectInput;
+
+export interface BusOptions {
+  readonly from: PortSpec;
+  readonly branches: readonly Maybe<BusBranchInput>[];
+  readonly bend?: ElbowBendSpec;
+  readonly stroke: StrokeSideSpec;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
+  readonly labels?: ConnectorLabelInput | readonly Maybe<ConnectorLabelInput>[];
+}
+
 export interface DiagramOptions {
   readonly child?: NodeSpec;
   readonly connectors: readonly Maybe<ConnectorSpec>[];
@@ -595,7 +614,7 @@ const CORRIDOR_ROUTE_KEYS = keysOf<{ readonly type: "corridor"; readonly clearan
   clearance: true,
 });
 const OFFSET_KEYS = keysOf<OffsetSpec>({ x: true, y: true });
-const EDGE_STROKE_SIDE_KEYS = keysOf<StrokeSideSpec>({
+const CONNECTOR_STROKE_SIDE_KEYS = keysOf<StrokeSideSpec>({
   weight: true,
   color: true,
   style: true,
@@ -615,6 +634,19 @@ const EDGE_OPTIONS_KEYS = keysOf<EdgeOptions>({
   from: true,
   to: true,
   route: true,
+  stroke: true,
+  startArrow: true,
+  endArrow: true,
+  labels: true,
+});
+const BUS_BRANCH_OBJECT_KEYS = keysOf<BusBranchObjectInput>({
+  to: true,
+  labels: true,
+});
+const BUS_OPTIONS_KEYS = keysOf<BusOptions>({
+  from: true,
+  branches: true,
+  bend: true,
   stroke: true,
   startArrow: true,
   endArrow: true,
@@ -1915,8 +1947,8 @@ function normalizeEdgeRouteInput(input: unknown, astPath: string): EdgeRouteSpec
   );
 }
 
-function normalizeEdgeStrokeSide(input: unknown, astPath: string): StrokeSideSpec {
-  assertObjectWithKeys(input, EDGE_STROKE_SIDE_KEYS, "edge stroke", astPath);
+function normalizeConnectorStrokeSide(input: unknown, astPath: string): StrokeSideSpec {
+  assertObjectWithKeys(input, CONNECTOR_STROKE_SIDE_KEYS, "connector stroke", astPath);
   const weight = normalizeUnknownFiniteNumber(
     getOwnProperty(input, "weight"),
     joinAstPath(astPath, "weight"),
@@ -2058,11 +2090,63 @@ export function connectorLabel(options: ConnectorLabelOptions, node: NodeSpec): 
   return normalizeConnectorLabelParts(options, node, "");
 }
 
+function normalizeConnectorLabelsOption(
+  labelsInput: ConnectorLabelInput | readonly Maybe<ConnectorLabelInput>[] | undefined,
+  labelsPath: string,
+): readonly ConnectorLabelSpec[] | undefined {
+  if (labelsInput === undefined) {
+    return undefined;
+  }
+  const normalizedLabels = isReadonlyArray(labelsInput)
+    ? compactMaybe(labelsInput).map((item, idx) =>
+        normalizeConnectorLabelInput(item, `${labelsPath}[${idx}]`),
+      )
+    : [normalizeConnectorLabelInput(labelsInput, `${labelsPath}[0]`)];
+  return normalizedLabels.length > 0 ? normalizedLabels : undefined;
+}
+
+function normalizeOptionalArrowHead(
+  options: object,
+  key: "startArrow" | "endArrow",
+): ArrowHead | undefined {
+  const rawArrow = getOwnProperty(options, key);
+  if (rawArrow === undefined) {
+    return undefined;
+  }
+  if (!isArrowHead(rawArrow)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${key}\`: expected "none" | "triangle"`,
+      {
+        astPath: key,
+      },
+    );
+  }
+  return rawArrow;
+}
+
+function isOwnBusBranchObject(value: BusBranchInput): value is BusBranchObjectInput {
+  return Object.hasOwn(value, "to");
+}
+
+function normalizeBusBranchInput(input: BusBranchInput, branchPath: string): BusBranchSpec {
+  assertObjectInput(input, branchPath);
+  if (isOwnBusBranchObject(input)) {
+    assertAllowedKeys(input, BUS_BRANCH_OBJECT_KEYS, "bus branch", branchPath);
+    const to = normalizePortSpec(getOwnProperty(input, "to"), joinAstPath(branchPath, "to"));
+    const labels = Object.hasOwn(input, "labels")
+      ? normalizeConnectorLabelsOption(input.labels, joinAstPath(branchPath, "labels"))
+      : undefined;
+    return labels !== undefined ? { to, labels } : { to };
+  }
+  return { to: normalizePortSpec(input, branchPath) };
+}
+
 export function edge(options: EdgeOptions): EdgeConnectorSpec {
   assertObjectWithKeys(options, EDGE_OPTIONS_KEYS, "edge", "");
   const from = normalizePortSpec(getOwnProperty(options, "from"), "from");
   const to = normalizePortSpec(getOwnProperty(options, "to"), "to");
-  const stroke = normalizeEdgeStrokeSide(getOwnProperty(options, "stroke"), "stroke");
+  const stroke = normalizeConnectorStrokeSide(getOwnProperty(options, "stroke"), "stroke");
 
   const out: {
     type: "edge";
@@ -2084,39 +2168,74 @@ export function edge(options: EdgeOptions): EdgeConnectorSpec {
   if (rawRoute !== undefined) {
     out.route = normalizeEdgeRouteInput(rawRoute, "route");
   }
-  const rawStartArrow = getOwnProperty(options, "startArrow");
-  if (rawStartArrow !== undefined) {
-    if (!isArrowHead(rawStartArrow)) {
-      throw new F10Error(
-        "INVALID_VALUE",
-        'invalid value at `startArrow`: expected "none" | "triangle"',
-        { astPath: "startArrow" },
-      );
-    }
-    out.startArrow = rawStartArrow;
+  const startArrow = normalizeOptionalArrowHead(options, "startArrow");
+  if (startArrow !== undefined) {
+    out.startArrow = startArrow;
   }
-  const rawEndArrow = getOwnProperty(options, "endArrow");
-  if (rawEndArrow !== undefined) {
-    if (!isArrowHead(rawEndArrow)) {
-      throw new F10Error(
-        "INVALID_VALUE",
-        'invalid value at `endArrow`: expected "none" | "triangle"',
-        { astPath: "endArrow" },
-      );
-    }
-    out.endArrow = rawEndArrow;
+  const endArrow = normalizeOptionalArrowHead(options, "endArrow");
+  if (endArrow !== undefined) {
+    out.endArrow = endArrow;
   }
-  if (Object.hasOwn(options, "labels") && options.labels !== undefined) {
-    const labelsInput = options.labels;
-    const normalizedLabels = isReadonlyArray(labelsInput)
-      ? compactMaybe(labelsInput).map((item, idx) =>
-          normalizeConnectorLabelInput(item, `labels[${idx}]`),
-        )
-      : [normalizeConnectorLabelInput(labelsInput, "labels[0]")];
-    if (normalizedLabels.length > 0) {
+  if (Object.hasOwn(options, "labels")) {
+    const normalizedLabels = normalizeConnectorLabelsOption(options.labels, "labels");
+    if (normalizedLabels !== undefined) {
       out.labels = normalizedLabels;
     }
   }
+  return out;
+}
+
+export function busBranch(
+  to: PortSpec,
+  labels?: ConnectorLabelInput | readonly Maybe<ConnectorLabelInput>[],
+): BusBranchSpec {
+  const normalizedTo = normalizePortSpec(to, "to");
+  const normalizedLabels = normalizeConnectorLabelsOption(labels, "labels");
+  return normalizedLabels !== undefined
+    ? { to: normalizedTo, labels: normalizedLabels }
+    : { to: normalizedTo };
+}
+
+export function bus(options: BusOptions): BusConnectorSpec {
+  assertObjectWithKeys(options, BUS_OPTIONS_KEYS, "bus", "");
+  const from = normalizePortSpec(getOwnProperty(options, "from"), "from");
+  if (!Object.hasOwn(options, "branches")) {
+    throw new F10Error("INVALID_VALUE", "invalid value at `branches`: expected array", {
+      astPath: "branches",
+    });
+  }
+  assertArrayInput(options.branches, "branches");
+  const branches = compactMaybe(options.branches).map((branch, idx) =>
+    normalizeBusBranchInput(branch, `branches[${idx}]`),
+  );
+  const rawBend = getOwnProperty(options, "bend");
+  const bend = rawBend !== undefined ? normalizeElbowBend(rawBend, "bend") : undefined;
+  const stroke = normalizeConnectorStrokeSide(getOwnProperty(options, "stroke"), "stroke");
+  const startArrow = normalizeOptionalArrowHead(options, "startArrow");
+  const endArrow = normalizeOptionalArrowHead(options, "endArrow");
+  const labels = Object.hasOwn(options, "labels")
+    ? normalizeConnectorLabelsOption(options.labels, "labels")
+    : undefined;
+
+  const out: {
+    type: "bus";
+    from: PortSpec;
+    branches: readonly BusBranchSpec[];
+    bend?: ElbowBendSpec;
+    stroke: StrokeSideSpec;
+    startArrow?: ArrowHead;
+    endArrow?: ArrowHead;
+    labels?: readonly ConnectorLabelSpec[];
+  } = {
+    type: "bus",
+    from,
+    branches,
+    ...(bend !== undefined ? { bend } : {}),
+    stroke,
+    ...(startArrow !== undefined ? { startArrow } : {}),
+    ...(endArrow !== undefined ? { endArrow } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+  };
   return out;
 }
 

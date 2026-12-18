@@ -939,7 +939,23 @@ export interface EdgeConnectorSpec {
   readonly labels?: readonly ConnectorLabelSpec[];
 }
 
-export type ConnectorSpec = EdgeConnectorSpec;
+export interface BusBranchSpec {
+  readonly to: PortSpec;
+  readonly labels?: readonly ConnectorLabelSpec[];
+}
+
+export interface BusConnectorSpec {
+  readonly type: "bus";
+  readonly from: PortSpec;
+  readonly branches: readonly BusBranchSpec[];
+  readonly bend?: ElbowBendSpec;
+  readonly stroke: StrokeSideSpec;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
+  readonly labels?: readonly ConnectorLabelSpec[];
+}
+
+export type ConnectorSpec = EdgeConnectorSpec | BusConnectorSpec;
 
 export interface DiagramSpec {
   readonly type: "diagram";

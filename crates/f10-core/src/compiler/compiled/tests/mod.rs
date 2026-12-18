@@ -3452,4 +3452,135 @@ fn scenario_3_and_7_diagram_markdown_layout_anchor_collapse_guard_and_slack_forw
     );
 }
 
+#[test]
+fn bus_scenario_8_markdown_and_debug_pdf_cover_edge_and_bus_trunk_branch_labels() {
+    use crate::DebugPdfOptions;
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "diagram",
+                "label": "mixed-diag",
+                "child": {
+                    "type": "box",
+                    "width": 320.0,
+                    "height": 220.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 130.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 30.0 }, "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 230.0 }, "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } }
+                        ]
+                    }
+                },
+                "connectors": [
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right" },
+                        "to": { "anchor": "b", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "label": "edge-lbl",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "peer" }]
+                            }
+                        }]
+                    },
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "branches": [
+                            {
+                                "to": { "anchor": "a", "side": "top" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "text",
+                                        "label": "br0-lbl",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "left" }]
+                                    }
+                                }]
+                            },
+                            {
+                                "to": { "anchor": "b", "side": "top" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "text",
+                                        "label": "br1-lbl",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "right" }]
+                                    }
+                                }]
+                            }
+                        ],
+                        "stroke": { "weight": 1.5, "color": "ink" },
+                        "endArrow": "triangle",
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "label": "trunk-lbl",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "bus" }]
+                            }
+                        }]
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "diagnostics: {:?}",
+        compiled.diagnostics()
+    );
+
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(
+        md.contains("`diagram` (`mixed-diag`) [") && md.contains("| connectors: 2"),
+        "expected connectors: 2 in:\n{md}"
+    );
+    let idx_edge = md
+        .find("[conn 0 label 0] `text` (`edge-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 0 label 0] in:\n{md}"));
+    let idx_trunk = md
+        .find("[conn 1 label 0] `text` (`trunk-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 1 label 0] in:\n{md}"));
+    let idx_br0 = md
+        .find("[conn 1 branch 0 label 0] `text` (`br0-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 1 branch 0 label 0] in:\n{md}"));
+    let idx_br1 = md
+        .find("[conn 1 branch 1 label 0] `text` (`br1-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 1 branch 1 label 0] in:\n{md}"));
+    assert!(
+        idx_edge < idx_trunk && idx_trunk < idx_br0 && idx_br0 < idx_br1,
+        "expected deterministic connector label order in markdown:\n{md}"
+    );
+
+    let debug_pdf = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert!(
+        debug_pdf.starts_with(b"%PDF-"),
+        "expected valid PDF bytes from emit_debug_pdf"
+    );
+    let debug_pdf_2 = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(debug_pdf, debug_pdf_2, "debug PDF must be deterministic");
+}
+
 mod charts;

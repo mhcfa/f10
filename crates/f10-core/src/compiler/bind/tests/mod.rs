@@ -3232,7 +3232,9 @@ fn bind_diagram_links_child_and_labels_to_parent_and_resolves_theme_and_pageref(
     let BoundNode::Diagram(bound_diag) = &bound.node(diag_id).unwrap().kind else {
         panic!("expected BoundNode::Diagram");
     };
-    let BoundConnector::Edge(bound_edge) = &bound_diag.connectors[0];
+    let BoundConnector::Edge(bound_edge) = &bound_diag.connectors[0] else {
+        panic!("expected BoundConnector::Edge");
+    };
     assert_eq!(bound_edge.stroke.color, rgba(0x38, 0xbd, 0xf8, 0xff));
     assert_eq!(bound_edge.end_arrow, ArrowHead::Triangle);
     assert_eq!(bound_edge.labels.len(), 1);
@@ -3245,6 +3247,128 @@ fn bind_diagram_links_child_and_labels_to_parent_and_resolves_theme_and_pageref(
     assert_eq!(label_text.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
     let combined: String = label_text.runs.iter().map(|r| r.text.as_str()).collect();
     assert_eq!(combined, "see p.9");
+}
+
+#[test]
+fn bus_scenario_4_bind_resolves_theme_stroke_pageref_and_parent_links() {
+    use crate::compiler::bind::BoundConnector;
+    use crate::spec::ArrowHead;
+
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "theme": "dark",
+                "label": "arch",
+                "child": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 30.0 } },
+                            {
+                                "node": {
+                                    "type": "row",
+                                    "children": [
+                                        { "node": { "type": "box", "anchor": "b1", "width": 60.0, "height": 30.0 } },
+                                        { "node": { "type": "box", "anchor": "b2", "width": 60.0, "height": 30.0 } }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                    "connectors": [{
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "branches": [
+                            {
+                                "to": { "anchor": "b1", "side": "top" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [
+                                            { "type": "text", "text": "b1 p." },
+                                            { "type": "pageRef", "targetId": "p2" }
+                                        ]
+                                    }
+                                }]
+                            },
+                            {
+                                "to": { "anchor": "b2", "side": "top" }
+                            }
+                        ],
+                        "stroke": { "weight": 1.5, "color": "accent" },
+                        "startArrow": "triangle",
+                        "endArrow": "triangle",
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "text", "text": "trunk p." },
+                                    { "type": "pageRef", "targetId": "p2" }
+                                ]
+                            }
+                        }]
+                    }]
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2",
+            "pageNumber": "9",
+            "root": { "type": "box", "width": 10.0, "height": 10.0 }
+        }
+    ]));
+
+    let fonts = default_latin_fonts();
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let by_path = |path: &str| -> NodeId {
+        bound
+            .nodes()
+            .iter()
+            .find(|n| n.ast_path == path)
+            .unwrap_or_else(|| panic!("missing node at {path}"))
+            .id
+    };
+
+    let diag_id = by_path("pages[0].root.child");
+    let trunk_lbl_id = by_path("pages[0].root.child.connectors[0].labels[0].node");
+    let branch_lbl_id = by_path("pages[0].root.child.connectors[0].branches[0].labels[0].node");
+
+    // Parent links point both trunk and branch label roots to diagram_id; nearest_ancestor_label resolves to "arch".
+    assert_eq!(bound.node(trunk_lbl_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.node(branch_lbl_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.nearest_ancestor_label(trunk_lbl_id), Some("arch"));
+    assert_eq!(bound.nearest_ancestor_label(branch_lbl_id), Some("arch"));
+
+    // Bus stroke color resolved under "dark" theme (`accent` = #38bdf8).
+    let BoundNode::Diagram(bound_diag) = &bound.node(diag_id).unwrap().kind else {
+        panic!("expected BoundNode::Diagram");
+    };
+    let BoundConnector::Bus(bound_bus) = &bound_diag.connectors[0] else {
+        panic!("expected BoundConnector::Bus");
+    };
+    assert_eq!(bound_bus.stroke.color, rgba(0x38, 0xbd, 0xf8, 0xff));
+    assert_eq!(bound_bus.start_arrow, ArrowHead::Triangle);
+    assert_eq!(bound_bus.end_arrow, ArrowHead::Triangle);
+    assert_eq!(bound_bus.labels[0].node, trunk_lbl_id);
+    assert_eq!(bound_bus.branches[0].labels[0].node, branch_lbl_id);
+
+    // Trunk and branch label texts resolved dark theme ink (#f8fafc) and pageRef("p2") -> "9".
+    for (lbl_id, expected_text) in [(trunk_lbl_id, "trunk p.9"), (branch_lbl_id, "b1 p.9")] {
+        let BoundNode::Text(txt) = &bound.node(lbl_id).unwrap().kind else {
+            panic!("expected BoundNode::Text");
+        };
+        assert_eq!(txt.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+        let combined: String = txt.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(combined, expected_text);
+    }
 }
 
 mod charts;

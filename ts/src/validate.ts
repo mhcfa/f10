@@ -38,6 +38,8 @@ type WalkContext =
   | "childItemObj"
   | "connectorsArray"
   | "connectorObj"
+  | "busBranchesArray"
+  | "busBranchObj"
   | "connectorLabelsArray"
   | "connectorLabelObj"
   | "chartSpecObj"
@@ -431,6 +433,8 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "childItemObj";
     case "connectorsArray":
       return "connectorObj";
+    case "busBranchesArray":
+      return "busBranchObj";
     case "connectorLabelsArray":
       return "connectorLabelObj";
     case "chartSeriesArray":
@@ -473,6 +477,7 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "nodeObj":
     case "childItemObj":
     case "connectorObj":
+    case "busBranchObj":
     case "connectorLabelObj":
     case "chartSpecObj":
     case "axisLimitsObj":
@@ -598,6 +603,14 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
     case "childItemObj":
       return key === "node" ? "nodeObj" : "normal";
     case "connectorObj":
+      if (key === "labels") {
+        return "connectorLabelsArray";
+      }
+      if (getOwnTypeTag(obj) === "bus" && key === "branches") {
+        return "busBranchesArray";
+      }
+      return "normal";
+    case "busBranchObj":
       return key === "labels" ? "connectorLabelsArray" : "normal";
     case "connectorLabelObj":
       return key === "node" ? "nodeObj" : "normal";
@@ -668,6 +681,7 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
     case "pagesArray":
     case "childItemsArray":
     case "connectorsArray":
+    case "busBranchesArray":
     case "connectorLabelsArray":
     case "chartSeriesArray":
     case "chartStepsArray":

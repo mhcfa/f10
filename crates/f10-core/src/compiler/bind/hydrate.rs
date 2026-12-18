@@ -10,11 +10,11 @@ use indexmap::{Equivalent, IndexMap};
 use crate::compiler::bind::chart::{bind_chart, bind_chart_theme};
 use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundConnector, BoundDiagram, BoundDocument,
-    BoundEdgeConnector, BoundFill, BoundFontFamily, BoundFontStack, BoundGradientStop, BoundImage,
-    BoundImageAsset, BoundIndexedNode, BoundList, BoundListItem, BoundListMarker, BoundNode,
-    BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle,
-    BoundTheme, FontStackId, ImageAssetId,
+    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundBusConnector, BoundConnector, BoundDiagram,
+    BoundDocument, BoundEdgeConnector, BoundFill, BoundFontFamily, BoundFontStack,
+    BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList, BoundListItem,
+    BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
+    BoundTextRun, BoundTextStyle, BoundTheme, FontStackId, ImageAssetId,
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
@@ -533,6 +533,16 @@ fn compute_parent_links(nodes: &[IndexedNode]) -> Vec<Option<NodeId>> {
                                 record(label.node, node.id);
                             }
                         }
+                        ValidatedConnector::Bus(bus) => {
+                            for label in &bus.labels {
+                                record(label.node, node.id);
+                            }
+                            for branch in &bus.branches {
+                                for label in &branch.labels {
+                                    record(label.node, node.id);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -761,6 +771,15 @@ fn bind_diagram(
                 start_arrow: edge.start_arrow,
                 end_arrow: edge.end_arrow,
                 labels: edge.labels,
+            }),
+            ValidatedConnector::Bus(bus) => BoundConnector::Bus(BoundBusConnector {
+                from: bus.from,
+                branches: bus.branches,
+                bend: bus.bend,
+                stroke: bind_stroke_side(&bus.stroke, theme_id, colors, conn_path.field("stroke"))?,
+                start_arrow: bus.start_arrow,
+                end_arrow: bus.end_arrow,
+                labels: bus.labels,
             }),
         };
         connectors.push(bound_connector);

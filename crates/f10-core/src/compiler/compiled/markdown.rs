@@ -828,6 +828,38 @@ impl<'a> RenderContext<'a> {
                                 );
                             }
                         }
+                        BoundConnector::Bus(bus) => {
+                            for (label_idx, label) in bus.labels.iter().enumerate() {
+                                let tag = format!("[conn {conn_idx} label {label_idx}]");
+                                self.render_node(
+                                    out,
+                                    NodeRenderArgs {
+                                        node_id: label.node,
+                                        depth: child_depth,
+                                        slot_tag: Some(&tag),
+                                        parent_theme: &node.active_theme,
+                                        enclosing_avail: None,
+                                    },
+                                );
+                            }
+                            for (branch_idx, branch) in bus.branches.iter().enumerate() {
+                                for (label_idx, label) in branch.labels.iter().enumerate() {
+                                    let tag = format!(
+                                        "[conn {conn_idx} branch {branch_idx} label {label_idx}]"
+                                    );
+                                    self.render_node(
+                                        out,
+                                        NodeRenderArgs {
+                                            node_id: label.node,
+                                            depth: child_depth,
+                                            slot_tag: Some(&tag),
+                                            parent_theme: &node.active_theme,
+                                            enclosing_avail: None,
+                                        },
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }

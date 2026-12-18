@@ -27,7 +27,8 @@ use crate::compiler::emit::pptx::units::{Emu, HundredthsPt};
 use crate::compiler::emit::pptx::xml::XmlWriter;
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::layout::{
-    LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
+    LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker,
+    LaidOutNodeKind, LaidOutPage,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -436,27 +437,177 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
             .iter()
             .zip(&laid_out_diagram.connectors)
         {
-            match bound_conn {
-                BoundConnector::Edge(edge) => {
+            match (bound_conn, laid_out_conn) {
+                (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
                     self.emit_diagram_edge(
                         w,
                         node_id,
-                        &laid_out_conn.render_points,
+                        render_points,
                         edge.stroke,
                         (edge.start_arrow, edge.end_arrow),
                         inherited_opacity,
                     )?;
                 }
+                (
+                    BoundConnector::Bus(bus),
+                    LaidOutConnector::Bus {
+                        trunk,
+                        crossbar,
+                        drops,
+                        ..
+                    },
+                ) => {
+                    if let Some(seg) = *trunk {
+                        self.emit_diagram_bus_segment(
+                            w,
+                            node_id,
+                            seg,
+                            bus.stroke,
+                            (bus.start_arrow, ArrowHead::None),
+                            inherited_opacity,
+                        )?;
+                    }
+                    if let Some(seg) = *crossbar {
+                        self.emit_diagram_bus_segment(
+                            w,
+                            node_id,
+                            seg,
+                            bus.stroke,
+                            (ArrowHead::None, ArrowHead::None),
+                            inherited_opacity,
+                        )?;
+                    }
+                    for &seg in drops.iter().flatten() {
+                        self.emit_diagram_bus_segment(
+                            w,
+                            node_id,
+                            seg,
+                            bus.stroke,
+                            (ArrowHead::None, bus.end_arrow),
+                            inherited_opacity,
+                        )?;
+                    }
+                }
+                (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+                | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+                    return Err(F10Error::PptxEmitFailed {
+                        reason: format!("diagram connector kind mismatch for node {node_id}"),
+                    });
+                }
             }
         }
 
         for laid_out_conn in &laid_out_diagram.connectors {
-            for &label_node_id in &laid_out_conn.label_nodes {
-                self.emit_node(w, label_node_id, inherited_opacity)?;
+            match laid_out_conn {
+                LaidOutConnector::Edge { label_nodes, .. } => {
+                    for &label_node_id in label_nodes {
+                        self.emit_node(w, label_node_id, inherited_opacity)?;
+                    }
+                }
+                LaidOutConnector::Bus {
+                    trunk_label_nodes,
+                    branch_label_nodes,
+                    ..
+                } => {
+                    for &label_node_id in trunk_label_nodes {
+                        self.emit_node(w, label_node_id, inherited_opacity)?;
+                    }
+                    for branch_labels in branch_label_nodes {
+                        for &label_node_id in branch_labels {
+                            self.emit_node(w, label_node_id, inherited_opacity)?;
+                        }
+                    }
+                }
             }
         }
 
         Ok(())
+    }
+
+    fn emit_straight_connector(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        endpoints: ((i64, i64), (i64, i64)),
+        side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        let ((x0, y0), (x1, y1)) = endpoints;
+        if !side.weight.is_positive() || (x0 == x1 && y0 == y1) {
+            return Ok(());
+        }
+        let off_x = x0.min(x1);
+        let off_y = y0.min(y1);
+        let max_x = x0.max(x1);
+        let max_y = y0.max(y1);
+        let cx = max_x
+            .checked_sub(off_x)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector width overflow for diagram node {node_id}"),
+            })?;
+        let cy = max_y
+            .checked_sub(off_y)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector height overflow for diagram node {node_id}"),
+            })?;
+        let cx = Emu::from_raw_non_negative("connector cx", cx)?.get();
+        let cy = Emu::from_raw_non_negative("connector cy", cy)?.get();
+        let flip_h = x1 < x0;
+        let flip_v = y1 < y0;
+        let (start_arrow, end_arrow) = arrows;
+
+        let shape_id = self.slide_ctx.next_shape_id()?;
+        let id_str = shape_id.to_string();
+        let name = format!("Connector {shape_id}");
+        w.elem("p:cxnSp", &[], |w| {
+            w.elem("p:nvCxnSpPr", &[], |w| {
+                w.empty(
+                    "p:cNvPr",
+                    &[("id", id_str.as_str()), ("name", name.as_str())],
+                )?;
+                w.empty("p:cNvCxnSpPr", &[])?;
+                w.empty("p:nvPr", &[])
+            })?;
+            w.elem("p:spPr", &[], |w| {
+                write_emu_xfrm(w, off_x, off_y, cx, cy, flip_h, flip_v)?;
+                w.elem("a:prstGeom", &[("prst", "straightConnector1")], |w| {
+                    w.empty("a:avLst", &[])
+                })?;
+                write_ln_with_arrows(
+                    w,
+                    side,
+                    inherited_opacity,
+                    StrokeAlign::Center,
+                    start_arrow,
+                    end_arrow,
+                )
+            })
+        })
+    }
+
+    fn emit_diagram_bus_segment(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        segment: (Point, Point),
+        side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        if !side.weight.is_positive() {
+            return Ok(());
+        }
+        let (a, b) = segment;
+        let start = (
+            Emu::from_pt("connector x", a.x)?.get(),
+            Emu::from_pt("connector y", a.y)?.get(),
+        );
+        let end = (
+            Emu::from_pt("connector x", b.x)?.get(),
+            Emu::from_pt("connector y", b.y)?.get(),
+        );
+        self.emit_straight_connector(w, node_id, (start, end), side, arrows, inherited_opacity)
     }
 
     fn emit_diagram_edge(
@@ -483,55 +634,18 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
             return Ok(());
         }
 
-        let (start_arrow, end_arrow) = arrows;
-        if let &[(x0, y0), (x1, y1)] = emu_pts.as_slice() {
-            let off_x = x0.min(x1);
-            let off_y = y0.min(y1);
-            let max_x = x0.max(x1);
-            let max_y = y0.max(y1);
-            let cx = max_x
-                .checked_sub(off_x)
-                .ok_or_else(|| F10Error::PptxEmitFailed {
-                    reason: format!("connector width overflow for diagram node {node_id}"),
-                })?;
-            let cy = max_y
-                .checked_sub(off_y)
-                .ok_or_else(|| F10Error::PptxEmitFailed {
-                    reason: format!("connector height overflow for diagram node {node_id}"),
-                })?;
-            let cx = Emu::from_raw_non_negative("connector cx", cx)?.get();
-            let cy = Emu::from_raw_non_negative("connector cy", cy)?.get();
-            let flip_h = x1 < x0;
-            let flip_v = y1 < y0;
-
-            let shape_id = self.slide_ctx.next_shape_id()?;
-            let id_str = shape_id.to_string();
-            let name = format!("Connector {shape_id}");
-            return w.elem("p:cxnSp", &[], |w| {
-                w.elem("p:nvCxnSpPr", &[], |w| {
-                    w.empty(
-                        "p:cNvPr",
-                        &[("id", id_str.as_str()), ("name", name.as_str())],
-                    )?;
-                    w.empty("p:cNvCxnSpPr", &[])?;
-                    w.empty("p:nvPr", &[])
-                })?;
-                w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, off_x, off_y, cx, cy, flip_h, flip_v)?;
-                    w.elem("a:prstGeom", &[("prst", "straightConnector1")], |w| {
-                        w.empty("a:avLst", &[])
-                    })?;
-                    write_ln_with_arrows(
-                        w,
-                        side,
-                        inherited_opacity,
-                        StrokeAlign::Center,
-                        start_arrow,
-                        end_arrow,
-                    )
-                })
-            });
+        if let &[start, end] = emu_pts.as_slice() {
+            return self.emit_straight_connector(
+                w,
+                node_id,
+                (start, end),
+                side,
+                arrows,
+                inherited_opacity,
+            );
         }
+
+        let (start_arrow, end_arrow) = arrows;
 
         let mut min_x = i64::MAX;
         let mut min_y = i64::MAX;

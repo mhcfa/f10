@@ -45,7 +45,8 @@ use crate::compiler::emit::pdf::svg::{SvgDrawRequest, paint_svg_image};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedLinkTarget, ValidatedMetadata};
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
-    LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
+    LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker,
+    LaidOutNodeKind, LaidOutPage,
 };
 use crate::error::{EmitTarget, F10Error};
 use crate::fonts::{FontSet, FontVariationCoord};
@@ -638,24 +639,84 @@ impl EmitContext<'_, '_, '_, '_> {
             .iter()
             .zip(&laid_out_diagram.connectors)
         {
-            match bound_conn {
-                BoundConnector::Edge(edge) => {
+            match (bound_conn, laid_out_conn) {
+                (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
                     paint_connector_polyline(
                         self.surface,
-                        &laid_out_conn.render_points,
+                        render_points,
                         edge.stroke,
                         edge.start_arrow,
                         edge.end_arrow,
                     )?;
                 }
+                (
+                    BoundConnector::Bus(bus),
+                    LaidOutConnector::Bus {
+                        trunk,
+                        crossbar,
+                        drops,
+                        ..
+                    },
+                ) => {
+                    if let Some((a, b)) = *trunk {
+                        draw_arrowed_segment(
+                            self.surface,
+                            (a.x.get(), a.y.get()),
+                            (b.x.get(), b.y.get()),
+                            bus.stroke,
+                            bus.start_arrow,
+                            ArrowHead::None,
+                        )?;
+                    }
+                    if let Some((a, b)) = *crossbar {
+                        draw_arrowed_segment(
+                            self.surface,
+                            (a.x.get(), a.y.get()),
+                            (b.x.get(), b.y.get()),
+                            bus.stroke,
+                            ArrowHead::None,
+                            ArrowHead::None,
+                        )?;
+                    }
+                    for &(a, b) in drops.iter().flatten() {
+                        draw_arrowed_segment(
+                            self.surface,
+                            (a.x.get(), a.y.get()),
+                            (b.x.get(), b.y.get()),
+                            bus.stroke,
+                            ArrowHead::None,
+                            bus.end_arrow,
+                        )?;
+                    }
+                }
+                (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+                | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!("diagram connector kind mismatch for node {node_id}"),
+                    });
+                }
             }
         }
 
-        for bound_conn in &bound_diagram.connectors {
-            match bound_conn {
-                BoundConnector::Edge(edge) => {
-                    for label in &edge.labels {
-                        self.paint_node(label.node, clip_bounds)?;
+        for laid_out_conn in &laid_out_diagram.connectors {
+            match laid_out_conn {
+                LaidOutConnector::Edge { label_nodes, .. } => {
+                    for &label_node in label_nodes {
+                        self.paint_node(label_node, clip_bounds)?;
+                    }
+                }
+                LaidOutConnector::Bus {
+                    trunk_label_nodes,
+                    branch_label_nodes,
+                    ..
+                } => {
+                    for &label_node in trunk_label_nodes {
+                        self.paint_node(label_node, clip_bounds)?;
+                    }
+                    for branch_labels in branch_label_nodes {
+                        for &label_node in branch_labels {
+                            self.paint_node(label_node, clip_bounds)?;
+                        }
                     }
                 }
             }
