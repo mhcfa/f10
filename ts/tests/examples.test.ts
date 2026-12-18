@@ -447,7 +447,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     );
     expect(layout.stdout).toMatch(
       new RegExp(
-        `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
+        `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 9\\/9 \\| minTile: ${PT_RE}pt$`,
         "m",
       ),
     );
@@ -464,7 +464,7 @@ describe("examples/meridian-grid E2E showcase", () => {
       ),
     );
     expect(layout.stdout).toMatch(
-      /`diagram` \(`grid-architecture-diagram`\) \[[^\]]+\] \| connectors: 9 \| anchors: 6$/m,
+      /`diagram` \(`grid-architecture-diagram`\) \[[^\]]+\] \| connectors: 8 \| anchors: 6$/m,
     );
     expect(layout.stdout).not.toContain("collisions:");
     expect(layout.stdout).toContain("| corridor(12pt) |");
@@ -539,7 +539,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
     expect(unmappedSlidesXml).not.toContain("<asvg:svgBlip");
     assertNativeDiagramPptxSlide(unmappedZip, 19, {
-      straightConnectors: 15,
+      straightConnectors: 14,
       custGeoms: 2,
       expectedTexts: [
         "Vertically Integrated Edge Core",
@@ -575,7 +575,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(mappedSlidesXml).not.toContain('typeface="Newsreader"');
     expect(mappedSlidesXml).not.toContain('typeface="JetBrains Mono"');
     assertNativeDiagramPptxSlide(mappedZip, 19, {
-      straightConnectors: 15,
+      straightConnectors: 14,
       custGeoms: 2,
       expectedTexts: [
         "Vertically Integrated Edge Core",
@@ -988,7 +988,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 8\\/9 \\(omitted: "GridOS" 2\\.3%\\) \\| minTile: ${PT_RE}pt$`,
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 9 \\| groupLabels: 3\\/3 \\| tileLabels: 9\\/9 \\| minTile: ${PT_RE}pt$`,
             "m",
           ),
         );
@@ -999,7 +999,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
           ),
         );
         expect(layout.stdout).toMatch(
-          /`diagram` \(`grid-architecture-diagram`\) \[[^\]]+\] \| connectors: 9 \| anchors: 6$/m,
+          /`diagram` \(`grid-architecture-diagram`\) \[[^\]]+\] \| connectors: 8 \| anchors: 6$/m,
         );
         expect(layout.stdout).not.toContain("collisions:");
         expect(layout.stdout).toContain("| corridor(12pt) |");
@@ -1146,7 +1146,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(zhDeckP19Text).toContain("垂直整合硬件与边缘控制中枢");
         expect(zhDeckP19Text).toContain("345 kV 升压变电站与双向交直流输电母线");
         assertNativeDiagramPptxSlide(pptxZip, 19, {
-          straightConnectors: 15,
+          straightConnectors: 14,
           custGeoms: 2,
           expectedTexts: ["垂直整合硬件与边缘控制中枢", "345 kV 升压变电站与双向交直流输电母线"],
           expectedTypefaces: ["Instrument Sans"],
@@ -1270,7 +1270,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
     expect(unmappedSlidesXml).not.toContain("<asvg:svgBlip");
     assertNativeDiagramPptxSlide(unmappedZip, 19, {
-      straightConnectors: 15,
+      straightConnectors: 14,
       custGeoms: 2,
       expectedTexts: ["垂直整合硬件与边缘控制中枢", "345 kV 升压变电站与双向交直流输电母线"],
       expectedTypefaces: ["Instrument Sans"],
@@ -1304,7 +1304,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     expect(mappedSlidesXml).not.toContain('typeface="Noto Serif CJK SC"');
     expect(mappedSlidesXml).not.toContain('typeface="Noto Sans Mono CJK SC"');
     assertNativeDiagramPptxSlide(mappedZip, 19, {
-      straightConnectors: 15,
+      straightConnectors: 14,
       custGeoms: 2,
       expectedTexts: ["垂直整合硬件与边缘控制中枢", "345 kV 升压变电站与双向交直流输电母线"],
       expectedTypefaces: ["Calibri"],

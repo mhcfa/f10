@@ -122,7 +122,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
     textStyles: {
       diagLegend: {
         fontRole: "sans",
-        size: 8.6,
+        size: 8.5,
         weight: 600,
         leading: 11.0,
         color: "primary",
@@ -130,7 +130,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagCardTitle: {
         fontRole: "sans",
-        size: 9.6,
+        size: 9.5,
         weight: 700,
         leading: 12.2,
         color: "primary",
@@ -138,7 +138,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagCoreTitle: {
         fontRole: "sans",
-        size: 10.2,
+        size: 10,
         weight: 700,
         leading: 13.0,
         color: "primary",
@@ -146,7 +146,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagLead: {
         fontRole: "sans",
-        size: 8.4,
+        size: 8.5,
         weight: 600,
         leading: 11.2,
         color: "ink",
@@ -154,7 +154,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagBody: {
         fontRole: "sans",
-        size: 8.1,
+        size: 8,
         weight: 400,
         leading: 10.8,
         color: "body",
@@ -170,7 +170,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagSubBody: {
         fontRole: "sans",
-        size: 7.8,
+        size: 8,
         weight: 400,
         leading: 10.4,
         color: "body",
@@ -178,7 +178,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagNote: {
         fontRole: "sans",
-        size: 7.9,
+        size: 8,
         weight: 600,
         leading: 10.5,
         color: "muted",
@@ -186,7 +186,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagMuted: {
         fontRole: "sans",
-        size: 7.6,
+        size: 7.5,
         weight: 400,
         leading: 10.2,
         color: "muted",
@@ -194,7 +194,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagPill: {
         fontRole: "sans",
-        size: 7.6,
+        size: 7.5,
         weight: 600,
         leading: 9.6,
         color: "primary",
@@ -202,32 +202,32 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagEdge: {
         fontRole: "sans",
-        size: 7.3,
+        size: 7.5,
         weight: 700,
-        leading: 9.0,
+        leading: 9.2,
         color: "primary",
         tnum: true,
       },
       diagEdgeSub: {
         fontRole: "sans",
-        size: 7.0,
+        size: 7.5,
         weight: 400,
-        leading: 8.6,
+        leading: 9.0,
         color: "muted",
         tnum: true,
       },
       diagStageKicker: {
         fontRole: "sans",
-        size: 7.3,
+        size: 7.5,
         weight: 700,
-        leading: 9.2,
+        leading: 9.4,
         letterSpacing: 0,
         color: "primary",
         tnum: true,
       },
       diagStageMetric: {
         fontRole: "sans",
-        size: 9.8,
+        size: 10,
         weight: 700,
         leading: 12.6,
         color: "ink",
@@ -235,7 +235,7 @@ export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
       },
       diagStageDetail: {
         fontRole: "sans",
-        size: 7.6,
+        size: 7.5,
         weight: 400,
         leading: 10.0,
         color: "muted",
@@ -787,12 +787,6 @@ export function buildMeridianLandscapeDiagram(): NodeSpec {
           ),
         }),
         edge({
-          from: port("om", "top"),
-          to: port("gridos", "bottom"),
-          route: "straight",
-          stroke: { weight: 1.4, color: "positive", style: "dashed" },
-        }),
-        edge({
           from: port("gridos", "right"),
           to: port("fleet", "left"),
           route: "straight",
@@ -832,7 +826,7 @@ export function buildMeridianLandscapeDiagram(): NodeSpec {
       flex(
         1,
         box(
-          { padding: [22, 0, 22, 0], align: "stretch", valign: "stretch" },
+          { padding: [22, 0, 28, 0], align: "stretch", valign: "stretch" },
           grid(
             {
               columns: [fr(1.0), fr(1.22), fr(1.02), fr(1.06)],

@@ -673,7 +673,7 @@ export function takeawayBox(
 
 export interface HeroBlockOptions {
   readonly align?: "start" | "center";
-  readonly valign?: "top" | "optical";
+  readonly valign?: "top" | "compact" | "optical";
   readonly eyebrow?: string;
   readonly numeral?: string;
   readonly title: InlinesInput;
@@ -795,6 +795,16 @@ export function heroBlock(format: PageFormat, options: HeroBlockOptions): NodeSp
     return box(
       {
         padding: { top: m.heroTop, right: 0, bottom: 0, left: 0 },
+        align: "stretch",
+        valign: "start",
+        ...labelOpt,
+      },
+      content,
+    );
+  }
+  if (options.valign === "compact") {
+    return box(
+      {
         align: "stretch",
         valign: "start",
         ...labelOpt,

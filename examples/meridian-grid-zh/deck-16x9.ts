@@ -149,9 +149,11 @@ const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
 const gmFy28Pct = (ANNUAL.grossProfit[idxFy28] / revFy28) * 100;
 const gmExpansionBps = Math.round((gmFy26Pct - gmFy25Pct) * 100);
 
+const ebitdaFy24 = ANNUAL.ebitda[idxFy24];
 const ebitdaFy25 = ANNUAL.ebitda[idxFy25];
 const ebitdaFy26 = ANNUAL.ebitda[idxFy26];
 const ebitdaFy28 = ANNUAL.ebitda[idxFy28];
+const ebitdaMarginFy24Pct = (ebitdaFy24 / revFy24) * 100;
 const ebitdaMarginFy25Pct = (ebitdaFy25 / revFy25) * 100;
 const ebitdaMarginFy26Pct = (ebitdaFy26 / revFy26) * 100;
 const ebitdaMarginFy28Pct = (ebitdaFy28 / revFy28) * 100;
@@ -296,7 +298,7 @@ const lightTheme = withDeckDiagramTheme(
     textStyles: {
       metaSmall: {
         fontRole: "sans",
-        size: 7.4,
+        size: 7.5,
         weight: 400,
         leading: 10.6,
         color: "muted",
@@ -304,7 +306,7 @@ const lightTheme = withDeckDiagramTheme(
       },
       cardKicker: {
         fontRole: "sans",
-        size: 7.4,
+        size: 7.5,
         weight: 700,
         leading: 9.8,
         color: "secondary",
@@ -313,7 +315,7 @@ const lightTheme = withDeckDiagramTheme(
       },
       cardMetric: {
         fontRole: "sans",
-        size: 13.8,
+        size: 14,
         weight: 700,
         leading: 17,
         color: "primary",
@@ -321,7 +323,7 @@ const lightTheme = withDeckDiagramTheme(
       },
       cardBody: {
         fontRole: "sans",
-        size: 8.2,
+        size: 8,
         weight: 400,
         leading: 12.2,
         color: "body",
@@ -330,7 +332,7 @@ const lightTheme = withDeckDiagramTheme(
       },
       listTiny: {
         extends: "cardBody",
-        size: 7.4,
+        size: 7.5,
         leading: 10.6,
         color: "lead",
       },
@@ -355,14 +357,14 @@ const lightTheme = withDeckDiagramTheme(
       },
       coverKicker: {
         extends: "cardKicker",
-        size: 8.4,
+        size: 8.5,
         leading: 11.2,
         color: "#7CB7EE",
         letterSpacing: 1.0,
       },
       coverBadge: {
         extends: "cardKicker",
-        size: 7.6,
+        size: 7.5,
         weight: 700,
         leading: 10.2,
         color: "#061422",
@@ -371,26 +373,26 @@ const lightTheme = withDeckDiagramTheme(
       },
       coverMetaLabel: {
         extends: "cardKicker",
-        size: 7.0,
+        size: 7.5,
         leading: 9.6,
         color: "#9EB7D0",
         letterSpacing: 0.4,
       },
       coverMetaValue: {
         extends: "cardMetric",
-        size: 9.8,
+        size: 10,
         leading: 13.2,
         color: "#FFFFFF",
       },
       tblSeg: {
         extends: "cardBody",
-        size: 8.0,
+        size: 8,
         leading: 11.2,
         color: "ink",
       },
       tblSegHeader: {
         extends: "tblSeg",
-        size: 7.7,
+        size: 7.5,
         weight: 700,
         leading: 10.6,
         color: "primary",
@@ -407,13 +409,13 @@ const lightTheme = withDeckDiagramTheme(
       },
       tblSegTotal: {
         extends: "tblSegSub",
-        size: 8.2,
+        size: 8,
         weight: 700,
         leading: 11.5,
       },
       tblSched: {
         extends: "tblSeg",
-        size: 7.6,
+        size: 7.5,
         leading: 10.2,
       },
       tblSchedHeader: {
@@ -423,7 +425,7 @@ const lightTheme = withDeckDiagramTheme(
       },
       tblSchedSection: {
         extends: "tblSchedHeader",
-        size: 7.3,
+        size: 7.5,
         leading: 9.8,
         letterSpacing: 0.3,
       },
@@ -434,19 +436,19 @@ const lightTheme = withDeckDiagramTheme(
       },
       tblSchedTotal: {
         extends: "tblSchedSub",
-        size: 7.8,
+        size: 8,
         weight: 700,
         leading: 10.6,
       },
       tblCompact: {
         extends: "cardBody",
-        size: 7.6,
+        size: 7.5,
         leading: 10.4,
         color: "ink",
       },
       tblCompactHeader: {
         extends: "tblCompact",
-        size: 7.2,
+        size: 7.5,
         weight: 700,
         leading: 9.6,
         color: "primary",
@@ -567,7 +569,7 @@ const buildToc = (entries: readonly TocEntry[]): NodeSpec => {
         const isLast = idx === colEntries.length - 1;
         return box(
           {
-            padding: [6.5, 4.5],
+            padding: [8.5, 4.5],
             stroke: {
               bottom: isLast
                 ? { weight: 1.2, color: "primary" }
@@ -980,7 +982,7 @@ const execSummaryPage = slidePage(
                 value: fmtDollarM(revFy26),
                 delta: `同比 ${fmtSignedPct(revYoyFy26Pct)}`,
                 deltaTone: "positive",
-                deltaLayout: "inline",
+                deltaLayout: "below",
                 note: `硬件占比 ${fmtPct(hwShareFy26Pct)} / 经常性 ${fmtPct(recShareFy26Pct)}。`,
                 nodeLabel: "kpi-revenue",
               }),
@@ -1018,7 +1020,7 @@ const execSummaryPage = slidePage(
                 value: fmtDollarM(fcfFy26),
                 delta: `同比 ${fmtSignedPct(fcfYoyFy26Pct)}`,
                 deltaTone: "positive",
-                deltaLayout: "inline",
+                deltaLayout: "below",
                 note: `已度过 ${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)} 扩产高峰。`,
                 nodeLabel: "kpi-fcf",
               }),
@@ -2145,7 +2147,7 @@ const marginMixPage = slidePage(
                       endIndex: 4,
                       startValue: gmFy24Pct,
                       endValue: gmFy28Pct,
-                      label: `+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp 毛利率`,
+                      label: `+${(ebitdaMarginFy28Pct - ebitdaMarginFy24Pct).toFixed(1)}pp EBITDA 率`,
                       color: "positive",
                     }),
                   ],
@@ -2530,7 +2532,7 @@ const pnlFlowPage = slidePage(
             footer: "基准：FY26E 合并总营收（$1,130M）。",
             label: "pnl-unit-econ-mod",
           },
-          stack({ gap: 3.4, align: "stretch" }, [
+          stack({ gap: 4.5, align: "stretch" }, [
             statRow("合并总营收", "$100.00", "primary"),
             hRule({ weight: 0.4, color: "borderStrong" }),
             statRow("直接营业成本", `-${per100(totalCogsFy26M)}`, "negative"),
@@ -2548,12 +2550,12 @@ const pnlFlowPage = slidePage(
             statRow("税费及营运资金", `-${per100(taxWcFy26M)}`, "muted"),
             hRule({ weight: 0.75, color: "primary" }),
             statRow("自由现金流", per100(fcfFy26), "positive"),
-            vSpacer(3),
+            vSpacer(5),
             box(
               {
                 fill: "forecastTint",
                 stroke: { top: { weight: 1.5, color: "positive" } },
-                padding: [5, 8],
+                padding: [7, 9],
               },
               stack({ gap: 1.5 }, [
                 text("cardKicker", "EBITDA → FCF 转化率"),
@@ -2613,7 +2615,7 @@ const allocationMapPage = slidePage(
                   percentFmt: "{:.1%}",
                   groupLabels: "nameValueAndPercent",
                   tileLabels: "nameValueAndPercent",
-                  legendLoc: "top",
+                  legendLoc: "none",
                   groups: [
                     treemapGroup(
                       "直接营业成本",
@@ -2679,7 +2681,7 @@ const allocationMapPage = slidePage(
             }),
           ),
         ),
-        { label: "allocation-map-grid" },
+        { weights: [5.6, 4.4], label: "allocation-map-grid" },
       ),
     ),
     takeawayBox(
@@ -2811,12 +2813,6 @@ const scenariosPage = slidePage(
                       shape: "diamond",
                       label: `12M 目标价 (${fmtPrice(COMPANY.targetPrice12m, 0)})`,
                       labelPlacement: "legend",
-                      color: "positive",
-                    }),
-                    callout({
-                      categoryIndex: idxFy28,
-                      value: bullFy28,
-                      text: `乐观 FY28E: ${fmtPrice(bullFy28, 0)}`,
                       color: "positive",
                     }),
                   ],
@@ -2973,12 +2969,6 @@ const peersPage = slidePage(
                       endValue: subjectPeer.evEbitdaFy26e,
                       label: `折价 ${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
                       color: "positive",
-                    }),
-                    callout({
-                      categoryIndex: 0,
-                      value: peersByEvEbitda[0]?.evEbitdaFy26e ?? 22.6,
-                      text: "行业最高: 22.6x",
-                      color: "series1",
                     }),
                   ],
                 }),
@@ -3181,8 +3171,8 @@ const peerMatrixPage = slidePage(
                   yValueFmt: "{:.0f}%",
                   sizeLabel: "总市值",
                   sizeFmt: "${:.1f}B",
-                  sizeLegendLoc: "bottom",
-                  legendLoc: "top",
+                  sizeLegendLoc: "top",
+                  legendLoc: "lowerRight",
                   series: [
                     bubbleSeries(
                       "子午电网 (MGS)",
@@ -3475,14 +3465,14 @@ const closingPage = slidePage(
     },
     bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
   },
-  stack({ gap: 16, align: "center", justify: "center", label: "closing-center-stack" }, [
+  stack({ gap: 18, align: "center", justify: "center", label: "closing-center-stack" }, [
     spring(0.85),
     image("markDark", { height: 41, label: "closing-logo" }),
     box(
       { maxWidth: 680, align: "center" },
       heroBlock("16:9", {
         align: "center",
-        valign: "top",
+        valign: "compact",
         eyebrow: COMPANY.author,
         title: `${COMPANY.legalName} — 研究联络`,
         titleScale: "section",

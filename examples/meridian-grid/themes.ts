@@ -65,7 +65,7 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   },
   lead: {
     fontRole: "sans",
-    size: 10.8,
+    size: 10.5,
     weight: 400,
     leading: 15,
     color: "lead",
@@ -76,7 +76,7 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   },
   moduleTitle: {
     fontRole: "sans",
-    size: 11.8,
+    size: 12,
     weight: 600,
     leading: 15.5,
     color: "primary",
@@ -85,9 +85,9 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   },
   subtitle: {
     fontRole: "sans",
-    size: 8.8,
+    size: 8.5,
     weight: 400,
-    leading: 13.2,
+    leading: 12.8,
     color: "muted",
     tnum: true,
   },
@@ -133,7 +133,7 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   },
   kpiLabel: {
     fontRole: "sans",
-    size: 8.8,
+    size: 8.5,
     weight: 500,
     leading: 11.5,
     color: "muted",
@@ -144,7 +144,7 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   kpiNote: { fontRole: "sans", size: 8, weight: 400, leading: 11.2, color: "muted", tnum: true },
   takeaway: {
     fontRole: "sans",
-    size: 9.8,
+    size: 9.5,
     weight: 400,
     leading: 14,
     color: "ink",
@@ -155,7 +155,7 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   },
   tocHeader: {
     fontRole: "sans",
-    size: 7.8,
+    size: 8,
     weight: 600,
     leading: 10,
     letterSpacing: 0.65,
@@ -165,7 +165,7 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   tocNum: { fontRole: "sans", size: 9, weight: 600, leading: 12, color: "secondary", tnum: true },
   tocBody: {
     fontRole: "sans",
-    size: 9.8,
+    size: 10,
     weight: 500,
     leading: 13.8,
     color: "ink",
@@ -174,7 +174,7 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
   },
   tocPage: {
     fontRole: "sans",
-    size: 8.4,
+    size: 8.5,
     weight: 600,
     leading: 12,
     color: "primary",
@@ -209,13 +209,13 @@ const DECK_TEXT_STYLES: Readonly<Record<string, TextStyleSpec>> = {
     tnum: true,
   },
   heroTitleSection: {
-    fontRole: "sans",
+    fontRole: "serif",
     size: 27,
-    weight: 600,
+    weight: 400,
     leading: 30,
     letterSpacing: -0.3,
     color: "primary",
-    strongWeight: 700,
+    strongWeight: 600,
     tnum: true,
   },
   heroSubtitle: {
@@ -295,8 +295,8 @@ function makeChartTheme(scale: "deck" | "brief"): ChartThemeSpec {
     typography:
       scale === "deck"
         ? {
-            regular: { tickSize: 8.2, axisLabelSize: 8.5, valueSize: 7.6, legendSize: 8 },
-            compact: { tickSize: 7.2, axisLabelSize: 7.8, valueSize: 6.8, legendSize: 7.2 },
+            regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 7.5, legendSize: 8 },
+            compact: { tickSize: 7.5, axisLabelSize: 8, valueSize: 7, legendSize: 7.5 },
           }
         : {
             regular: { tickSize: 10.2, axisLabelSize: 11, valueSize: 9.6, legendSize: 10 },
