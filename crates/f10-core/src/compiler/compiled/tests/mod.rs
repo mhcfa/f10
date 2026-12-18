@@ -3298,4 +3298,158 @@ fn to_markdown_layout_renders_rule_arrow_cues_before_diagnostic_suffixes() {
     );
 }
 
+#[test]
+fn scenario_3_and_7_diagram_markdown_layout_anchor_collapse_guard_and_slack_forwarding() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Includes:
+    // - Standalone unpainted anchored box outside any diagram (must NOT collapse under WrapperDisplay::Collapsed!).
+    // - Diagram wrapping a row with slack (enclosing_avail forwarded unchanged through diagram to child!).
+    // - Anchored boxes inside diagram, plus connector label subtree emitted under `[conn i label j]`.
+    let diagram_node = json!({
+        "type": "diagram",
+        "label": "arch-flow",
+        "child": {
+            "type": "row",
+            "label": "inner-row",
+            "gap": 40.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "box",
+                        "anchor": "svc-a",
+                        "width": 60.0,
+                        "height": 30.0,
+                        "fill": { "type": "solid", "color": "surface" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "A" }]
+                        }
+                    }
+                },
+                {
+                    "node": {
+                        "type": "box",
+                        "anchor": "svc-b",
+                        "width": 60.0,
+                        "height": 30.0,
+                        "fill": { "type": "solid", "color": "surface" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "B" }]
+                        }
+                    }
+                }
+            ]
+        },
+        "connectors": [
+            {
+                "type": "edge",
+                "from": { "anchor": "svc-a", "side": "right" },
+                "to": { "anchor": "svc-b", "side": "left" },
+                "stroke": { "weight": 1.5, "color": "ink" },
+                "endArrow": "triangle",
+                "labels": [{
+                    "node": {
+                        "type": "box",
+                        "label": "pill-lbl",
+                        "fill": { "type": "solid", "color": "surface" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "RPC" }]
+                        }
+                    }
+                }]
+            }
+        ]
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 10.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "anchor": "standalone-card",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Standalone" }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "height": 100.0,
+                            "child": diagram_node
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "diagnostics: {:?}",
+        compiled.diagnostics()
+    );
+
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    // Standalone unpainted anchored box is NOT collapsed under default WrapperDisplay::Collapsed.
+    assert!(
+        md.contains("`box` [") && md.contains("| anchor=standalone-card"),
+        "expected standalone anchored box preserved in markdown:\n{md}"
+    );
+    // Diagram line reports `connectors: 1`.
+    assert!(
+        md.contains("`diagram` (`arch-flow`) [") && md.contains("| connectors: 1"),
+        "expected diagram line with connectors count in:\n{md}"
+    );
+    // Anchored boxes inside diagram show `| anchor=...`.
+    assert!(
+        md.contains("| anchor=svc-a"),
+        "missing anchor=svc-a in:\n{md}"
+    );
+    assert!(
+        md.contains("| anchor=svc-b"),
+        "missing anchor=svc-b in:\n{md}"
+    );
+    // Inner row still reports horizontal slack because `diagram` forwards `enclosing_avail` unchanged.
+    let inner_row_line = md
+        .lines()
+        .find(|l| l.contains("`row` (`inner-row`)"))
+        .unwrap_or_else(|| panic!("missing inner-row in:\n{md}"));
+    assert!(
+        inner_row_line.contains("slack: +70pt v, +140pt h"),
+        "expected forwarded horizontal/vertical slack on inner-row, got: {inner_row_line}"
+    );
+    // Connector label subtree appears with `[conn 0 label 0]` slot tag and no bogus slack.
+    let conn_lbl_line = md
+        .lines()
+        .find(|l| l.contains("[conn 0 label 0] `box` (`pill-lbl`)"))
+        .unwrap_or_else(|| panic!("missing [conn 0 label 0] line in:\n{md}"));
+    assert!(
+        !conn_lbl_line.contains("slack:"),
+        "connector label must not report bogus enclosing slack: {conn_lbl_line}"
+    );
+}
+
 mod charts;

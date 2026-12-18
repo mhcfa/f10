@@ -12,10 +12,16 @@ import type {
   BoxSpec,
   BoxStrokeSpec,
   CellFillSpec,
+  ConnectorLabelSpec,
+  ConnectorSpec,
+  DiagramSpec,
   Direction,
   DocumentMetadata,
   DocumentSpec,
+  EdgeConnectorSpec,
+  EdgeRouteSpec,
   EdgesSpec,
+  ElbowBendSpec,
   FillSpec,
   FlexItemSpec,
   GradientPointSpec,
@@ -35,14 +41,18 @@ import type {
   ListMarkerSpec,
   ListSpec,
   NodeSpec,
+  OffsetSpec,
   PageEntrySpec,
   PageSizeSpec,
   PageSpec,
+  PortSide,
+  PortSpec,
   RowSpec,
   RuleSpec,
   SolidFillSpec,
   SpanStyleSpec,
   StackSpec,
+  StrokeSideSpec,
   StrokeStyle,
   TableBorderSpec,
   TableCellSpec,
@@ -64,6 +74,8 @@ import {
   assertOptionalObjectWithKeys,
   defineDataProperty,
   formatMapKey,
+  getOwnProperty,
+  joinAstPath,
   keysOf,
   mapDense,
   normalizeFiniteNumber,
@@ -205,6 +217,7 @@ export interface BoxOptions {
   readonly valign?: Align;
   readonly theme?: string;
   readonly label?: string;
+  readonly anchor?: string;
   readonly child?: Maybe<NodeSpec>;
 }
 
@@ -292,6 +305,7 @@ export interface BoxWrapperOptions {
   readonly align?: Align;
   readonly valign?: Align;
   readonly theme?: string;
+  readonly anchor?: string;
 }
 
 export type ImageBoxOptions = BoxWrapperOptions;
@@ -333,6 +347,36 @@ export interface NumberMarkerOptions {
   readonly suffix?: string;
 }
 
+export type EdgeRouteInput = "straight" | "elbow" | EdgeRouteSpec;
+
+export interface ConnectorLabelOptions {
+  readonly at?: number;
+  readonly segment?: number;
+  readonly offset?: Partial<OffsetSpec>;
+}
+
+export interface ConnectorLabelObjectInput extends ConnectorLabelOptions {
+  readonly node: NodeSpec;
+}
+
+export type ConnectorLabelInput = NodeSpec | ConnectorLabelObjectInput;
+
+export interface EdgeOptions {
+  readonly from: PortSpec;
+  readonly to: PortSpec;
+  readonly route?: EdgeRouteInput;
+  readonly stroke: StrokeSideSpec;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
+  readonly labels?: ConnectorLabelInput | readonly Maybe<ConnectorLabelInput>[];
+}
+
+export interface DiagramOptions {
+  readonly child?: NodeSpec;
+  readonly connectors: readonly Maybe<ConnectorSpec>[];
+  readonly label?: string;
+}
+
 const PAGE_SIZE_KEYS = keysOf<PageSizeSpec>({ width: true, height: true });
 const DOCUMENT_METADATA_KEYS = keysOf<DocumentMetadata>({
   title: true,
@@ -371,6 +415,7 @@ const BOX_OPTIONS_KEYS = keysOf<BoxOptions>({
   valign: true,
   theme: true,
   label: true,
+  anchor: true,
   child: true,
 });
 const SPACER_OPTIONS_KEYS = keysOf<SpacerOptions>({
@@ -517,6 +562,7 @@ const IMAGE_OPTIONS_KEYS = keysOf<ImageOptions>({
   align: true,
   valign: true,
   theme: true,
+  anchor: true,
 });
 const RULE_OPTIONS_KEYS = keysOf<RuleOptions>({
   weight: true,
@@ -529,6 +575,55 @@ const RULE_OPTIONS_KEYS = keysOf<RuleOptions>({
 const NUMBER_MARKER_OPTIONS_KEYS = keysOf<NumberMarkerOptions>({
   start: true,
   suffix: true,
+});
+const PORT_SPEC_KEYS = keysOf<PortSpec>({
+  anchor: true,
+  side: true,
+  at: true,
+});
+const ELBOW_BEND_KEYS = keysOf<{ readonly type: "ratio" | "offset"; readonly value: number }>({
+  type: true,
+  value: true,
+});
+const STRAIGHT_ROUTE_KEYS = keysOf<{ readonly type: "straight" }>({ type: true });
+const ELBOW_ROUTE_KEYS = keysOf<{ readonly type: "elbow"; readonly bend?: ElbowBendSpec }>({
+  type: true,
+  bend: true,
+});
+const CORRIDOR_ROUTE_KEYS = keysOf<{ readonly type: "corridor"; readonly clearance: number }>({
+  type: true,
+  clearance: true,
+});
+const OFFSET_KEYS = keysOf<OffsetSpec>({ x: true, y: true });
+const EDGE_STROKE_SIDE_KEYS = keysOf<StrokeSideSpec>({
+  weight: true,
+  color: true,
+  style: true,
+});
+const CONNECTOR_LABEL_OPTIONS_KEYS = keysOf<ConnectorLabelOptions>({
+  at: true,
+  segment: true,
+  offset: true,
+});
+const CONNECTOR_LABEL_OBJECT_KEYS = keysOf<ConnectorLabelObjectInput>({
+  node: true,
+  at: true,
+  segment: true,
+  offset: true,
+});
+const EDGE_OPTIONS_KEYS = keysOf<EdgeOptions>({
+  from: true,
+  to: true,
+  route: true,
+  stroke: true,
+  startArrow: true,
+  endArrow: true,
+  labels: true,
+});
+const DIAGRAM_OPTIONS_KEYS = keysOf<DiagramOptions>({
+  child: true,
+  connectors: true,
+  label: true,
 });
 
 export function isReadonlyArray(value: unknown): value is readonly unknown[] {
@@ -856,6 +951,7 @@ export function box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec {
     valign?: Align;
     theme?: string;
     label?: string;
+    anchor?: string;
     child?: NodeSpec;
   } = { type: "box" };
 
@@ -894,6 +990,7 @@ export function box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec {
   if (options?.valign !== undefined) out.valign = options.valign;
   if (options?.theme !== undefined) out.theme = options.theme;
   if (options?.label !== undefined) out.label = options.label;
+  if (options?.anchor !== undefined) out.anchor = options.anchor;
 
   const resolvedChild = normalizeMaybeValue(options?.child !== undefined ? options.child : child);
   if (resolvedChild !== undefined) {
@@ -1591,7 +1688,8 @@ export function hasBoxWrapperOption(options: BoxWrapperOptions): boolean {
     options.opacity !== undefined ||
     options.align !== undefined ||
     options.valign !== undefined ||
-    options.theme !== undefined
+    options.theme !== undefined ||
+    options.anchor !== undefined
   );
 }
 
@@ -1626,6 +1724,7 @@ export function wrapInBox(
     valign?: Align;
     theme?: string;
     label?: string;
+    anchor?: string;
   } = {};
 
   if (options.width !== undefined) wrapperOptions.width = options.width;
@@ -1642,6 +1741,7 @@ export function wrapInBox(
   if (options.valign !== undefined) wrapperOptions.valign = options.valign;
   if (options.theme !== undefined) wrapperOptions.theme = options.theme;
   if (options.label !== undefined) wrapperOptions.label = options.label;
+  if (options.anchor !== undefined) wrapperOptions.anchor = options.anchor;
 
   return box(wrapperOptions, child);
 }
@@ -1702,4 +1802,366 @@ export function hRule(options: RuleOptions): RuleSpec {
 
 export function vRule(options: RuleOptions): RuleSpec {
   return rule("vertical", options);
+}
+
+// ---------------------------------------------------------------------------
+// Diagram & connector builders
+// ---------------------------------------------------------------------------
+
+function isPortSide(value: unknown): value is PortSide {
+  return value === "top" || value === "right" || value === "bottom" || value === "left";
+}
+
+function isStrokeStyle(value: unknown): value is StrokeStyle {
+  return value === "solid" || value === "dashed" || value === "dotted";
+}
+
+function isArrowHead(value: unknown): value is ArrowHead {
+  return value === "none" || value === "triangle";
+}
+
+function normalizeUnknownFiniteNumber(value: unknown, astPath: string): number {
+  if (typeof value !== "number") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${astPath}\`: expected finite f32 number, got ${typeof value}`,
+      { astPath },
+    );
+  }
+  return normalizeFiniteNumber(value, astPath);
+}
+
+function normalizePortSpec(input: unknown, astPath: string): PortSpec {
+  assertObjectWithKeys(input, PORT_SPEC_KEYS, "port", astPath);
+  const rawAnchor = getOwnProperty(input, "anchor");
+  if (typeof rawAnchor !== "string") {
+    const anchorPath = joinAstPath(astPath, "anchor");
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${anchorPath}\`: expected string`, {
+      astPath: anchorPath,
+    });
+  }
+  const rawSide = getOwnProperty(input, "side");
+  if (!isPortSide(rawSide)) {
+    const sidePath = joinAstPath(astPath, "side");
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${sidePath}\`: expected "top" | "right" | "bottom" | "left"`,
+      { astPath: sidePath },
+    );
+  }
+  const rawAt = getOwnProperty(input, "at");
+  if (rawAt !== undefined) {
+    return {
+      anchor: rawAnchor,
+      side: rawSide,
+      at: normalizeUnknownFiniteNumber(rawAt, joinAstPath(astPath, "at")),
+    };
+  }
+  return { anchor: rawAnchor, side: rawSide };
+}
+
+function normalizeElbowBend(input: unknown, astPath: string): ElbowBendSpec {
+  assertObjectWithKeys(input, ELBOW_BEND_KEYS, "elbow bend", astPath);
+  const rawType = getOwnProperty(input, "type");
+  if (rawType !== "ratio" && rawType !== "offset") {
+    const typePath = joinAstPath(astPath, "type");
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${typePath}\`: expected "ratio" | "offset"`,
+      { astPath: typePath },
+    );
+  }
+  const value = normalizeUnknownFiniteNumber(
+    getOwnProperty(input, "value"),
+    joinAstPath(astPath, "value"),
+  );
+  return { type: rawType, value };
+}
+
+function normalizeEdgeRouteInput(input: unknown, astPath: string): EdgeRouteSpec {
+  if (input === "straight") {
+    return { type: "straight" };
+  }
+  if (input === "elbow") {
+    return { type: "elbow" };
+  }
+  assertObjectInput(input, astPath);
+  const rawType = getOwnProperty(input, "type");
+  if (rawType === "straight") {
+    assertAllowedKeys(input, STRAIGHT_ROUTE_KEYS, "straight route", astPath);
+    return { type: "straight" };
+  }
+  if (rawType === "elbow") {
+    assertAllowedKeys(input, ELBOW_ROUTE_KEYS, "elbow route", astPath);
+    const rawBend = getOwnProperty(input, "bend");
+    if (rawBend !== undefined) {
+      return { type: "elbow", bend: normalizeElbowBend(rawBend, joinAstPath(astPath, "bend")) };
+    }
+    return { type: "elbow" };
+  }
+  if (rawType === "corridor") {
+    assertAllowedKeys(input, CORRIDOR_ROUTE_KEYS, "corridor route", astPath);
+    const clearance = normalizeUnknownFiniteNumber(
+      getOwnProperty(input, "clearance"),
+      joinAstPath(astPath, "clearance"),
+    );
+    return { type: "corridor", clearance };
+  }
+  const typePath = joinAstPath(astPath, "type");
+  throw new F10Error(
+    "INVALID_VALUE",
+    `invalid value at \`${typePath}\`: expected "straight" | "elbow" | "corridor"`,
+    { astPath: typePath },
+  );
+}
+
+function normalizeEdgeStrokeSide(input: unknown, astPath: string): StrokeSideSpec {
+  assertObjectWithKeys(input, EDGE_STROKE_SIDE_KEYS, "edge stroke", astPath);
+  const weight = normalizeUnknownFiniteNumber(
+    getOwnProperty(input, "weight"),
+    joinAstPath(astPath, "weight"),
+  );
+  const rawColor = getOwnProperty(input, "color");
+  if (typeof rawColor !== "string") {
+    const colorPath = joinAstPath(astPath, "color");
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${colorPath}\`: expected string`, {
+      astPath: colorPath,
+    });
+  }
+  const rawStyle = getOwnProperty(input, "style");
+  if (rawStyle !== undefined && !isStrokeStyle(rawStyle)) {
+    const stylePath = joinAstPath(astPath, "style");
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${stylePath}\`: expected "solid" | "dashed" | "dotted"`,
+      { astPath: stylePath },
+    );
+  }
+  return rawStyle !== undefined
+    ? { weight, color: rawColor, style: rawStyle }
+    : { weight, color: rawColor };
+}
+
+function normalizeOffsetInput(input: unknown, astPath: string): OffsetSpec {
+  assertObjectWithKeys(input, OFFSET_KEYS, "offset", astPath);
+  const rawX = getOwnProperty(input, "x");
+  const rawY = getOwnProperty(input, "y");
+  const x = rawX !== undefined ? normalizeUnknownFiniteNumber(rawX, joinAstPath(astPath, "x")) : 0;
+  const y = rawY !== undefined ? normalizeUnknownFiniteNumber(rawY, joinAstPath(astPath, "y")) : 0;
+  return { x, y };
+}
+
+const MAX_U32 = 0xffff_ffff;
+
+function normalizeConnectorLabelParts(
+  options: object,
+  node: NodeSpec,
+  astPath: string,
+): ConnectorLabelSpec {
+  assertObjectInput(node, joinAstPath(astPath, "node"));
+  const out: {
+    node: NodeSpec;
+    at?: number;
+    segment?: number;
+    offset?: OffsetSpec;
+  } = { node };
+
+  const rawAt = getOwnProperty(options, "at");
+  if (rawAt !== undefined) {
+    out.at = normalizeUnknownFiniteNumber(rawAt, joinAstPath(astPath, "at"));
+  }
+  const rawSegment = getOwnProperty(options, "segment");
+  if (rawSegment !== undefined) {
+    const segmentPath = joinAstPath(astPath, "segment");
+    if (
+      typeof rawSegment !== "number" ||
+      !Number.isFinite(rawSegment) ||
+      !Number.isInteger(rawSegment) ||
+      rawSegment < 0 ||
+      rawSegment > MAX_U32
+    ) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid value at \`${segmentPath}\`: expected non-negative u32 integer`,
+        { astPath: segmentPath },
+      );
+    }
+    out.segment = rawSegment === 0 ? 0 : rawSegment;
+  }
+  const rawOffset = getOwnProperty(options, "offset");
+  if (rawOffset !== undefined) {
+    out.offset = normalizeOffsetInput(rawOffset, joinAstPath(astPath, "offset"));
+  }
+  return out;
+}
+
+function normalizeConnectorLabelInput(
+  input: ConnectorLabelInput,
+  labelPath: string,
+): ConnectorLabelSpec {
+  assertObjectInput(input, labelPath);
+  if (isOwnNodeWrapper(input)) {
+    assertAllowedKeys(input, CONNECTOR_LABEL_OBJECT_KEYS, "connector label", labelPath);
+    return normalizeConnectorLabelParts(input, input.node, labelPath);
+  }
+  const rawType = getOwnProperty(input, "type");
+  if (typeof rawType !== "string") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${labelPath}\`: expected NodeSpec or { node, ... } connector label object`,
+      { astPath: labelPath },
+    );
+  }
+  return { node: input };
+}
+
+export function port(anchor: string, side: PortSide, at?: number): PortSpec {
+  if (typeof anchor !== "string") {
+    throw new F10Error("INVALID_VALUE", "invalid value at `anchor`: expected string", {
+      astPath: "anchor",
+    });
+  }
+  if (!isPortSide(side)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      'invalid value at `side`: expected "top" | "right" | "bottom" | "left"',
+      { astPath: "side" },
+    );
+  }
+  if (at !== undefined) {
+    return { anchor, side, at: normalizeFiniteNumber(at, "at") };
+  }
+  return { anchor, side };
+}
+
+export function ratioBend(value: number): ElbowBendSpec {
+  return { type: "ratio", value: normalizeFiniteNumber(value, "value") };
+}
+
+export function offsetBend(value: number): ElbowBendSpec {
+  return { type: "offset", value: normalizeFiniteNumber(value, "value") };
+}
+
+export function elbowRoute(bend?: ElbowBendSpec): EdgeRouteSpec {
+  if (bend === undefined) {
+    return { type: "elbow" };
+  }
+  return { type: "elbow", bend: normalizeElbowBend(bend, "bend") };
+}
+
+export function corridorRoute(clearance: number): EdgeRouteSpec {
+  return { type: "corridor", clearance: normalizeFiniteNumber(clearance, "clearance") };
+}
+
+export function connectorLabel(options: ConnectorLabelOptions, node: NodeSpec): ConnectorLabelSpec {
+  assertObjectWithKeys(options, CONNECTOR_LABEL_OPTIONS_KEYS, "connectorLabel", "");
+  return normalizeConnectorLabelParts(options, node, "");
+}
+
+export function edge(options: EdgeOptions): EdgeConnectorSpec {
+  assertObjectWithKeys(options, EDGE_OPTIONS_KEYS, "edge", "");
+  const from = normalizePortSpec(getOwnProperty(options, "from"), "from");
+  const to = normalizePortSpec(getOwnProperty(options, "to"), "to");
+  const stroke = normalizeEdgeStrokeSide(getOwnProperty(options, "stroke"), "stroke");
+
+  const out: {
+    type: "edge";
+    from: PortSpec;
+    to: PortSpec;
+    route?: EdgeRouteSpec;
+    stroke: StrokeSideSpec;
+    startArrow?: ArrowHead;
+    endArrow?: ArrowHead;
+    labels?: readonly ConnectorLabelSpec[];
+  } = {
+    type: "edge",
+    from,
+    to,
+    stroke,
+  };
+
+  const rawRoute = getOwnProperty(options, "route");
+  if (rawRoute !== undefined) {
+    out.route = normalizeEdgeRouteInput(rawRoute, "route");
+  }
+  const rawStartArrow = getOwnProperty(options, "startArrow");
+  if (rawStartArrow !== undefined) {
+    if (!isArrowHead(rawStartArrow)) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        'invalid value at `startArrow`: expected "none" | "triangle"',
+        { astPath: "startArrow" },
+      );
+    }
+    out.startArrow = rawStartArrow;
+  }
+  const rawEndArrow = getOwnProperty(options, "endArrow");
+  if (rawEndArrow !== undefined) {
+    if (!isArrowHead(rawEndArrow)) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        'invalid value at `endArrow`: expected "none" | "triangle"',
+        { astPath: "endArrow" },
+      );
+    }
+    out.endArrow = rawEndArrow;
+  }
+  if (Object.hasOwn(options, "labels") && options.labels !== undefined) {
+    const labelsInput = options.labels;
+    const normalizedLabels = isReadonlyArray(labelsInput)
+      ? compactMaybe(labelsInput).map((item, idx) =>
+          normalizeConnectorLabelInput(item, `labels[${idx}]`),
+        )
+      : [normalizeConnectorLabelInput(labelsInput, "labels[0]")];
+    if (normalizedLabels.length > 0) {
+      out.labels = normalizedLabels;
+    }
+  }
+  return out;
+}
+
+export function diagram(options: DiagramOptions, child?: NodeSpec): DiagramSpec {
+  assertObjectWithKeys(options, DIAGRAM_OPTIONS_KEYS, "diagram", "");
+  const hasOptionChild = Object.hasOwn(options, "child") && options.child !== undefined;
+  if (hasOptionChild && child !== undefined) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "diagram cannot specify `child` in both options and the second argument",
+    );
+  }
+  const resolvedChild = hasOptionChild ? options.child : child;
+  assertObjectInput(resolvedChild, "child");
+
+  if (!Object.hasOwn(options, "connectors")) {
+    throw new F10Error("INVALID_VALUE", "invalid value at `connectors`: expected array", {
+      astPath: "connectors",
+    });
+  }
+  assertArrayInput(options.connectors, "connectors");
+  const connectors = compactMaybe(options.connectors).map((conn, idx) => {
+    assertObjectInput(conn, `connectors[${idx}]`);
+    return conn;
+  });
+
+  const out: {
+    type: "diagram";
+    child: NodeSpec;
+    connectors: readonly ConnectorSpec[];
+    label?: string;
+  } = {
+    type: "diagram",
+    child: resolvedChild,
+    connectors,
+  };
+
+  const rawLabel = getOwnProperty(options, "label");
+  if (rawLabel !== undefined) {
+    if (typeof rawLabel !== "string") {
+      throw new F10Error("INVALID_VALUE", "invalid value at `label`: expected string", {
+        astPath: "label",
+      });
+    }
+    out.label = rawLabel;
+  }
+  return out;
 }

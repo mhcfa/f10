@@ -9,10 +9,11 @@ use crate::compiler::bind::{
     BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::ValidatedFlexItem;
+use crate::compiler::layout::diagram::resolve_page_diagrams;
 use crate::compiler::layout::table::{LaidOutTable, TableNodeMeta, solve_table};
 use crate::compiler::layout::{
-    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutGrid, LaidOutList, LaidOutNode,
-    LaidOutNodeKind, LaidOutPage, LayoutOutput,
+    AxisConstraint, BoxConstraints, LaidOutDiagram, LaidOutDocument, LaidOutGrid, LaidOutList,
+    LaidOutNode, LaidOutNodeKind, LaidOutPage, LayoutOutput,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::F10Error;
@@ -171,6 +172,9 @@ pub(super) enum MeasuredNodeKind {
     },
     Layer {
         children: Vec<PositionedChild>,
+    },
+    Diagram {
+        child: Box<MeasuredNode>,
     },
     Text(ShapedParagraph),
     List(LaidOutList),
@@ -361,6 +365,10 @@ fn layout_page(
         },
         placed,
     );
+    resolve_page_diagrams(&mut solver, page_index, placed);
+    if let Some(err) = solver.fatal_error {
+        return Err(err);
+    }
 
     Ok((laid_out_page, solver.diagnostics))
 }
@@ -400,6 +408,33 @@ impl<'a> PageSolver<'a> {
         }
         let message = format_overflow_message(axis, excess_f64);
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
+    }
+
+    pub(super) fn emit_connector_overflow(
+        &mut self,
+        diagram_node: &BoundIndexedNode,
+        connector_index: usize,
+        axis: Axis,
+        excess_f64: f64,
+    ) {
+        if !excess_f64.is_finite() || excess_f64 <= 0.0 {
+            return;
+        }
+        let ancestor_label = self.ancestor_label(diagram_node).map(str::to_owned);
+        self.diagnostics.push(Diagnostic {
+            code: DiagnosticCode::Overflow,
+            severity: Severity::Error,
+            page: self.page_number,
+            page_id: self.page_id.map(str::to_owned),
+            node_id: Some(diagram_node.id),
+            ast_path: Some(format!(
+                "{}.connectors[{connector_index}]",
+                diagram_node.ast_path
+            )),
+            label: diagram_node.label.clone(),
+            ancestor_label,
+            message: format_overflow_message(axis, excess_f64),
+        });
     }
 
     fn emit_text_vertical_overflow(
@@ -482,6 +517,19 @@ impl<'a> PageSolver<'a> {
             ),
             BoundNode::Grid(grid) => self.measure_grid(node, grid, constraints),
             BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
+            BoundNode::Diagram(diagram) => {
+                let child = self.measure_node(diagram.child, constraints);
+                let size = child.size;
+                let content_size = child.content_size;
+                MeasuredNode {
+                    id: node.id,
+                    size,
+                    content_size,
+                    kind: MeasuredNodeKind::Diagram {
+                        child: Box::new(child),
+                    },
+                }
+            }
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
             BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
             BoundNode::Table(bound_table) => self.measure_table(node, bound_table, constraints),
@@ -1466,7 +1514,11 @@ impl<'a> PageSolver<'a> {
     }
 }
 
-fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOutNode>]) {
+pub(super) fn place_node(
+    measured: MeasuredNode,
+    origin: Point,
+    placed: &mut [Option<LaidOutNode>],
+) {
     let rect = Rect::from_origin_size(origin, measured.size);
     let kind = match measured.kind {
         MeasuredNodeKind::Box {
@@ -1532,6 +1584,12 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
                 place_node(child_pos.node, child_origin, placed);
             }
             LaidOutNodeKind::Layer
+        }
+        MeasuredNodeKind::Diagram { child } => {
+            place_node(*child, origin, placed);
+            LaidOutNodeKind::Diagram(LaidOutDiagram {
+                connectors: Vec::new(),
+            })
         }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
         MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),
@@ -1662,6 +1720,7 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
+        | BoundNode::Diagram(_)
         | BoundNode::Text(_)
         | BoundNode::List(_)
         | BoundNode::Table(_)

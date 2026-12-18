@@ -10,7 +10,7 @@ use crate::charts::{
     MAX_COLLISION_TEXT_CHARS, truncate_inline_text,
 };
 use crate::compiler::bind::table::BoundTableRowKind;
-use crate::compiler::bind::{BoundDocument, BoundFill, BoundListMarker, BoundNode};
+use crate::compiler::bind::{BoundConnector, BoundDocument, BoundFill, BoundListMarker, BoundNode};
 use crate::compiler::compiled::{CompiledDocument, MarkdownOptions};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
 use crate::compiler::inspect::{
@@ -316,6 +316,9 @@ impl<'a> RenderContext<'a> {
 
         match &node.kind {
             BoundNode::Box(bound_box) => {
+                if let Some(anchor) = &bound_box.anchor {
+                    let _ = write!(out, " | anchor={anchor}");
+                }
                 if let Some(inner_rect) = laid_out_box_inner_rect(&laid_out.kind) {
                     if inner_rect.size() != rect.size() {
                         let _ = write!(
@@ -393,6 +396,9 @@ impl<'a> RenderContext<'a> {
             }
             BoundNode::Layer(layer) => {
                 let _ = write!(out, " | layers: {}", layer.children.len());
+            }
+            BoundNode::Diagram(diagram) => {
+                let _ = write!(out, " | connectors: {}", diagram.connectors.len());
             }
             BoundNode::Text(bound_text) => {
                 let _ = write!(out, " | {}", bound_text.text_style);
@@ -794,6 +800,37 @@ impl<'a> RenderContext<'a> {
                     );
                 }
             }
+            BoundNode::Diagram(diagram) => {
+                self.render_node(
+                    out,
+                    NodeRenderArgs {
+                        node_id: diagram.child,
+                        depth: child_depth,
+                        slot_tag: None,
+                        parent_theme: &node.active_theme,
+                        enclosing_avail,
+                    },
+                );
+                for (conn_idx, connector) in diagram.connectors.iter().enumerate() {
+                    match connector {
+                        BoundConnector::Edge(edge) => {
+                            for (label_idx, label) in edge.labels.iter().enumerate() {
+                                let tag = format!("[conn {conn_idx} label {label_idx}]");
+                                self.render_node(
+                                    out,
+                                    NodeRenderArgs {
+                                        node_id: label.node,
+                                        depth: child_depth,
+                                        slot_tag: Some(&tag),
+                                        parent_theme: &node.active_theme,
+                                        enclosing_avail: None,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             BoundNode::Text(_)
             | BoundNode::List(_)
             | BoundNode::Table(_)
@@ -1169,6 +1206,7 @@ const fn laid_out_text_payload(kind: &LaidOutNodeKind) -> Option<&ShapedParagrap
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)
         | LaidOutNodeKind::Image { .. }
@@ -1185,6 +1223,7 @@ const fn laid_out_list_payload(kind: &LaidOutNodeKind) -> Option<&LaidOutList> {
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::Table(_)
         | LaidOutNodeKind::Image { .. }
@@ -1201,6 +1240,7 @@ const fn laid_out_table_payload(kind: &LaidOutNodeKind) -> Option<&LaidOutTable>
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Image { .. }
@@ -1217,6 +1257,7 @@ const fn laid_out_image_draw_rect(kind: &LaidOutNodeKind) -> Option<Rect> {
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)

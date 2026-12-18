@@ -4,8 +4,8 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListMarker,
-    BoundNode, BoundPage, BoundRule, BoundStrokeSide, BoundText,
+    BoundBox, BoundBoxStroke, BoundConnector, BoundDiagram, BoundDocument, BoundFill, BoundImage,
+    BoundList, BoundListMarker, BoundNode, BoundPage, BoundRule, BoundStrokeSide, BoundText,
 };
 use crate::compiler::emit::common::{
     SharedTextShaper, clamp_radius, collect_bound_list_items, is_degenerate_uniform_stroke,
@@ -14,8 +14,9 @@ use crate::compiler::emit::pptx::chart::{ChartEmitContext, emit_chart};
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
 use crate::compiler::emit::pptx::image::{ImageEmitRequest, MediaRegistry, emit_image};
 use crate::compiler::emit::pptx::style::{
-    StrokeAlign, resolve_stack_primary_family, write_fill, write_ln, write_ln_with_arrows,
-    write_no_ln, write_rect_or_round_rect_geom, write_rect_xfrm, write_solid_fill, write_srgb_clr,
+    CustomGeomFill, EmuPathCmd, StrokeAlign, resolve_stack_primary_family, write_cust_geom,
+    write_emu_xfrm, write_fill, write_ln, write_ln_with_arrows, write_no_ln,
+    write_rect_or_round_rect_geom, write_rect_xfrm, write_solid_fill, write_srgb_clr,
 };
 use crate::compiler::emit::pptx::table::emit_table;
 use crate::compiler::emit::pptx::text::{
@@ -26,11 +27,11 @@ use crate::compiler::emit::pptx::units::{Emu, HundredthsPt};
 use crate::compiler::emit::pptx::xml::XmlWriter;
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::layout::{
-    LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
+    LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
-use crate::geometry::{Pt, Rect};
+use crate::geometry::{Point, Pt, Rect};
 use crate::id::NodeId;
 use crate::spec::{Align, ArrowHead, Direction, ImageFit, Rgba, TextAlign};
 use crate::text::{PhysicalTextAlign, ShapedParagraph, resolve_physical_align};
@@ -206,6 +207,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -261,6 +263,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
@@ -283,6 +286,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
@@ -318,6 +322,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Image { .. }
@@ -346,6 +351,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -370,6 +376,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -378,7 +385,218 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                     reason: format!("layout kind mismatch for chart node {node_id}"),
                 }),
             },
+            BoundNode::Diagram(bound_diagram) => match &laid_out_node.kind {
+                LaidOutNodeKind::Diagram(laid_out_diagram) => self.emit_diagram(
+                    w,
+                    node_id,
+                    bound_diagram,
+                    laid_out_diagram,
+                    inherited_opacity,
+                ),
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
+                | LaidOutNodeKind::Rule => Err(F10Error::PptxEmitFailed {
+                    reason: format!("layout kind mismatch for diagram node {node_id}"),
+                }),
+            },
         }
+    }
+
+    fn emit_diagram(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        bound_diagram: &BoundDiagram,
+        laid_out_diagram: &LaidOutDiagram,
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        if bound_diagram.connectors.len() != laid_out_diagram.connectors.len() {
+            return Err(F10Error::PptxEmitFailed {
+                reason: format!(
+                    "diagram node {node_id} connector count mismatch (bound={}, laid_out={})",
+                    bound_diagram.connectors.len(),
+                    laid_out_diagram.connectors.len()
+                ),
+            });
+        }
+
+        // Uniform paint z-order: 1. child -> 2. connector strokes/arrowheads -> 3. connector labels.
+        self.emit_node(w, bound_diagram.child, inherited_opacity)?;
+
+        for (bound_conn, laid_out_conn) in bound_diagram
+            .connectors
+            .iter()
+            .zip(&laid_out_diagram.connectors)
+        {
+            match bound_conn {
+                BoundConnector::Edge(edge) => {
+                    self.emit_diagram_edge(
+                        w,
+                        node_id,
+                        &laid_out_conn.render_points,
+                        edge.stroke,
+                        (edge.start_arrow, edge.end_arrow),
+                        inherited_opacity,
+                    )?;
+                }
+            }
+        }
+
+        for laid_out_conn in &laid_out_diagram.connectors {
+            for &label_node_id in &laid_out_conn.label_nodes {
+                self.emit_node(w, label_node_id, inherited_opacity)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn emit_diagram_edge(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        render_points: &[Point],
+        side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        if !side.weight.is_positive() || render_points.len() < 2 {
+            return Ok(());
+        }
+
+        let mut emu_pts = Vec::with_capacity(render_points.len());
+        for pt in render_points {
+            let ex = Emu::from_pt("connector x", pt.x)?.get();
+            let ey = Emu::from_pt("connector y", pt.y)?.get();
+            emu_pts.push((ex, ey));
+        }
+        let emu_pts = collapse_emu_polyline(emu_pts);
+        if emu_pts.len() < 2 {
+            return Ok(());
+        }
+
+        let (start_arrow, end_arrow) = arrows;
+        if let &[(x0, y0), (x1, y1)] = emu_pts.as_slice() {
+            let off_x = x0.min(x1);
+            let off_y = y0.min(y1);
+            let max_x = x0.max(x1);
+            let max_y = y0.max(y1);
+            let cx = max_x
+                .checked_sub(off_x)
+                .ok_or_else(|| F10Error::PptxEmitFailed {
+                    reason: format!("connector width overflow for diagram node {node_id}"),
+                })?;
+            let cy = max_y
+                .checked_sub(off_y)
+                .ok_or_else(|| F10Error::PptxEmitFailed {
+                    reason: format!("connector height overflow for diagram node {node_id}"),
+                })?;
+            let cx = Emu::from_raw_non_negative("connector cx", cx)?.get();
+            let cy = Emu::from_raw_non_negative("connector cy", cy)?.get();
+            let flip_h = x1 < x0;
+            let flip_v = y1 < y0;
+
+            let shape_id = self.slide_ctx.next_shape_id()?;
+            let id_str = shape_id.to_string();
+            let name = format!("Connector {shape_id}");
+            return w.elem("p:cxnSp", &[], |w| {
+                w.elem("p:nvCxnSpPr", &[], |w| {
+                    w.empty(
+                        "p:cNvPr",
+                        &[("id", id_str.as_str()), ("name", name.as_str())],
+                    )?;
+                    w.empty("p:cNvCxnSpPr", &[])?;
+                    w.empty("p:nvPr", &[])
+                })?;
+                w.elem("p:spPr", &[], |w| {
+                    write_emu_xfrm(w, off_x, off_y, cx, cy, flip_h, flip_v)?;
+                    w.elem("a:prstGeom", &[("prst", "straightConnector1")], |w| {
+                        w.empty("a:avLst", &[])
+                    })?;
+                    write_ln_with_arrows(
+                        w,
+                        side,
+                        inherited_opacity,
+                        StrokeAlign::Center,
+                        start_arrow,
+                        end_arrow,
+                    )
+                })
+            });
+        }
+
+        let mut min_x = i64::MAX;
+        let mut min_y = i64::MAX;
+        let mut max_x = i64::MIN;
+        let mut max_y = i64::MIN;
+        for &(ex, ey) in &emu_pts {
+            min_x = min_x.min(ex);
+            min_y = min_y.min(ey);
+            max_x = max_x.max(ex);
+            max_y = max_y.max(ey);
+        }
+        if min_x == max_x && min_y == max_y {
+            return Ok(());
+        }
+
+        let raw_w = max_x
+            .checked_sub(min_x)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector path width overflow for diagram node {node_id}"),
+            })?;
+        let raw_h = max_y
+            .checked_sub(min_y)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector path height overflow for diagram node {node_id}"),
+            })?;
+        let w_emu = Emu::from_raw_non_negative("connector path w", raw_w.max(1))?.get();
+        let h_emu = Emu::from_raw_non_negative("connector path h", raw_h.max(1))?.get();
+
+        let mut cmds = Vec::with_capacity(emu_pts.len());
+        for (idx, &(ex, ey)) in emu_pts.iter().enumerate() {
+            let px = ex - min_x;
+            let py = ey - min_y;
+            if idx == 0 {
+                cmds.push(EmuPathCmd::MoveTo(px, py));
+            } else {
+                cmds.push(EmuPathCmd::LineTo(px, py));
+            }
+        }
+
+        let shape_id = self.slide_ctx.next_shape_id()?;
+        let id_str = shape_id.to_string();
+        let name = format!("Connector {shape_id}");
+        w.elem("p:sp", &[], |w| {
+            w.elem("p:nvSpPr", &[], |w| {
+                w.empty(
+                    "p:cNvPr",
+                    &[("id", id_str.as_str()), ("name", name.as_str())],
+                )?;
+                w.empty("p:cNvSpPr", &[])?;
+                w.empty("p:nvPr", &[])
+            })?;
+            w.elem("p:spPr", &[], |w| {
+                write_emu_xfrm(w, min_x, min_y, w_emu, h_emu, false, false)?;
+                write_cust_geom(w, w_emu, h_emu, CustomGeomFill::None, &cmds)?;
+                w.empty("a:noFill", &[])?;
+                write_ln_with_arrows(
+                    w,
+                    side,
+                    inherited_opacity,
+                    StrokeAlign::Center,
+                    start_arrow,
+                    end_arrow,
+                )
+            })
+        })
     }
 
     fn emit_box(
@@ -1470,4 +1688,28 @@ fn rects_match(a: Rect, b: Rect, eps: f32) -> bool {
         && (a.y().get() - b.y().get()).abs() <= eps
         && (a.width().get() - b.width().get()).abs() <= eps
         && (a.height().get() - b.height().get()).abs() <= eps
+}
+
+/// Drops consecutive coincident EMU points and merges strictly forward collinear EMU triples
+/// using exact `i128` cross/dot products so flat sub-EMU bends emit `straightConnector1`.
+fn collapse_emu_polyline(mut pts: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    pts.dedup();
+    let mut collapsed: Vec<(i64, i64)> = Vec::with_capacity(pts.len());
+    for pt in pts {
+        while let [.., a, b] = collapsed.as_slice() {
+            let v1x = i128::from(b.0) - i128::from(a.0);
+            let v1y = i128::from(b.1) - i128::from(a.1);
+            let v2x = i128::from(pt.0) - i128::from(b.0);
+            let v2y = i128::from(pt.1) - i128::from(b.1);
+            let cross = v1x * v2y - v1y * v2x;
+            let dot = v1x * v2x + v1y * v2y;
+            if cross == 0 && dot > 0 {
+                collapsed.pop();
+            } else {
+                break;
+            }
+        }
+        collapsed.push(pt);
+    }
+    collapsed
 }

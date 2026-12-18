@@ -575,6 +575,7 @@ const CHART_OPTIONS_KEYS = keysOf<ChartOptions>({
   align: true,
   valign: true,
   theme: true,
+  anchor: true,
 });
 const EXHIBIT_OPTIONS_KEYS = keysOf<ExhibitOptions>({
   title: true,
@@ -598,6 +599,7 @@ const EXHIBIT_OPTIONS_KEYS = keysOf<ExhibitOptions>({
   align: true,
   valign: true,
   theme: true,
+  anchor: true,
 });
 const REFERENCE_LINE_OPTIONS_KEYS = keysOf<ReferenceLineOptions>({
   label: true,

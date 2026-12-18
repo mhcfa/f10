@@ -22,6 +22,26 @@ pub(super) enum StrokeAlign {
     Inset,
 }
 
+/// DrawingML `<a:path>` fill mode for `<a:custGeom>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CustomGeomFill {
+    Default,
+    None,
+}
+
+/// Local integer-EMU path command for `<a:custGeom><a:pathLst><a:path>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EmuPathCmd {
+    MoveTo(i64, i64),
+    LineTo(i64, i64),
+    CubicTo {
+        ctrl1: (i64, i64),
+        ctrl2: (i64, i64),
+        to: (i64, i64),
+    },
+    Close,
+}
+
 /// Projected OOXML linear gradient (`ang` + remapped & padded `[0..=100_000]` stops).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProjectedLinearGradient {
@@ -274,6 +294,92 @@ pub(super) fn write_rect_xfrm(w: &mut XmlWriter, rect: Rect) -> Result<(), F10Er
         w.empty("a:off", &[("x", x.as_str()), ("y", y.as_str())])?;
         w.empty("a:ext", &[("cx", cx.as_str()), ("cy", cy.as_str())])
     })
+}
+
+/// Writes `<a:xfrm [flipH="1"] [flipV="1"]><a:off .../><a:ext .../></a:xfrm>` from integer EMU.
+pub(super) fn write_emu_xfrm(
+    w: &mut XmlWriter,
+    x: i64,
+    y: i64,
+    cx: i64,
+    cy: i64,
+    flip_h: bool,
+    flip_v: bool,
+) -> Result<(), F10Error> {
+    let x_str = x.to_string();
+    let y_str = y.to_string();
+    let cx_str = cx.to_string();
+    let cy_str = cy.to_string();
+    let attrs: &[(&str, &str)] = match (flip_h, flip_v) {
+        (false, false) => &[],
+        (true, false) => &[("flipH", "1")],
+        (false, true) => &[("flipV", "1")],
+        (true, true) => &[("flipH", "1"), ("flipV", "1")],
+    };
+    w.elem("a:xfrm", attrs, |w| {
+        w.empty("a:off", &[("x", x_str.as_str()), ("y", y_str.as_str())])?;
+        w.empty("a:ext", &[("cx", cx_str.as_str()), ("cy", cy_str.as_str())])
+    })
+}
+
+/// Writes `<a:custGeom>` in strict ECMA-376 `CT_CustomGeometry2D` child order
+/// (`avLst -> gdLst -> ahLst -> cxnLst -> rect -> pathLst`).
+pub(super) fn write_cust_geom(
+    w: &mut XmlWriter,
+    path_w: i64,
+    path_h: i64,
+    fill_mode: CustomGeomFill,
+    cmds: &[EmuPathCmd],
+) -> Result<(), F10Error> {
+    let w_str = path_w.to_string();
+    let h_str = path_h.to_string();
+    let path_attrs: &[(&str, &str)] = match fill_mode {
+        CustomGeomFill::None => &[
+            ("w", w_str.as_str()),
+            ("h", h_str.as_str()),
+            ("fill", "none"),
+        ],
+        CustomGeomFill::Default => &[("w", w_str.as_str()), ("h", h_str.as_str())],
+    };
+
+    w.elem("a:custGeom", &[], |w| {
+        w.empty("a:avLst", &[])?;
+        w.empty("a:gdLst", &[])?;
+        w.empty("a:ahLst", &[])?;
+        w.empty("a:cxnLst", &[])?;
+        w.empty("a:rect", &[("l", "l"), ("t", "t"), ("r", "r"), ("b", "b")])?;
+        w.elem("a:pathLst", &[], |w| {
+            w.elem("a:path", path_attrs, |w| {
+                for cmd in cmds {
+                    match *cmd {
+                        EmuPathCmd::MoveTo(px, py) => {
+                            w.elem("a:moveTo", &[], |w| write_emu_pt(w, px, py))?;
+                        }
+                        EmuPathCmd::LineTo(px, py) => {
+                            w.elem("a:lnTo", &[], |w| write_emu_pt(w, px, py))?;
+                        }
+                        EmuPathCmd::CubicTo { ctrl1, ctrl2, to } => {
+                            w.elem("a:cubicBezTo", &[], |w| {
+                                write_emu_pt(w, ctrl1.0, ctrl1.1)?;
+                                write_emu_pt(w, ctrl2.0, ctrl2.1)?;
+                                write_emu_pt(w, to.0, to.1)
+                            })?;
+                        }
+                        EmuPathCmd::Close => {
+                            w.empty("a:close", &[])?;
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })
+    })
+}
+
+fn write_emu_pt(w: &mut XmlWriter, x: i64, y: i64) -> Result<(), F10Error> {
+    let x_str = x.to_string();
+    let y_str = y.to_string();
+    w.empty("a:pt", &[("x", x_str.as_str()), ("y", y_str.as_str())])
 }
 
 /// Writes `<a:prstGeom prst="roundRect">` with `adj` when `clamped_radius > 0`, else `prst="rect"`.

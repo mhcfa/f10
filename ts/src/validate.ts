@@ -36,6 +36,10 @@ type WalkContext =
   | "nodeObj"
   | "childItemsArray"
   | "childItemObj"
+  | "connectorsArray"
+  | "connectorObj"
+  | "connectorLabelsArray"
+  | "connectorLabelObj"
   | "chartSpecObj"
   | "axisLimitsObj"
   | "chartSeriesArray"
@@ -425,6 +429,10 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "pageObj";
     case "childItemsArray":
       return "childItemObj";
+    case "connectorsArray":
+      return "connectorObj";
+    case "connectorLabelsArray":
+      return "connectorLabelObj";
     case "chartSeriesArray":
       return "chartSeriesObj";
     case "chartStepsArray":
@@ -464,6 +472,8 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "pageObj":
     case "nodeObj":
     case "childItemObj":
+    case "connectorObj":
+    case "connectorLabelObj":
     case "chartSpecObj":
     case "axisLimitsObj":
     case "chartSeriesObj":
@@ -565,8 +575,11 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
       return "normal";
     case "nodeObj": {
       const nodeType = getOwnTypeTag(obj);
-      if (nodeType === "box" && key === "child") {
+      if ((nodeType === "box" || nodeType === "diagram") && key === "child") {
         return "nodeObj";
+      }
+      if (nodeType === "diagram" && key === "connectors") {
+        return "connectorsArray";
       }
       if (
         (nodeType === "stack" ||
@@ -583,6 +596,10 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
       return "normal";
     }
     case "childItemObj":
+      return key === "node" ? "nodeObj" : "normal";
+    case "connectorObj":
+      return key === "labels" ? "connectorLabelsArray" : "normal";
+    case "connectorLabelObj":
       return key === "node" ? "nodeObj" : "normal";
     case "chartSpecObj": {
       const chartType = getOwnTypeTag(obj);
@@ -650,6 +667,8 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
     }
     case "pagesArray":
     case "childItemsArray":
+    case "connectorsArray":
+    case "connectorLabelsArray":
     case "chartSeriesArray":
     case "chartStepsArray":
     case "chartRangesArray":

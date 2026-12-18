@@ -15,8 +15,9 @@ use indexmap::IndexMap;
 use crate::charts::{ChartRenderSpec, ChartTheme};
 use crate::compiler::bind::table::{BoundTable, BoundTableStyle};
 use crate::compiler::ingest::{
-    ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
-    ValidatedLinkTarget, ValidatedMetadata, ValidatedRow, ValidatedStack,
+    ValidatedConnectorLabel, ValidatedDocument, ValidatedEdgeRoute, ValidatedEdges,
+    ValidatedGradientPoint, ValidatedGrid, ValidatedLayer, ValidatedLinkTarget, ValidatedMetadata,
+    ValidatedPort, ValidatedRow, ValidatedStack,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -26,7 +27,7 @@ use crate::id::{FontFaceId, NodeId};
 use crate::images::ImageBytes;
 use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
-    Align, ArrowHead, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba,
+    Align, AnchorId, ArrowHead, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba,
     StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
@@ -270,12 +271,38 @@ pub(crate) enum BoundNode {
     Row(ValidatedRow),
     Grid(ValidatedGrid),
     Layer(ValidatedLayer),
+    Diagram(BoundDiagram),
     Text(BoundText),
     List(BoundList),
     Table(BoundTable),
     Image(BoundImage),
     Chart(Box<BoundChart>),
     Rule(BoundRule),
+}
+
+/// Bound 1-to-1 edge connector with concrete `Rgba` stroke color.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundEdgeConnector {
+    pub from: ValidatedPort,
+    pub to: ValidatedPort,
+    pub route: ValidatedEdgeRoute,
+    pub stroke: BoundStrokeSide,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
+/// Bound connector inside a `diagram`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum BoundConnector {
+    Edge(BoundEdgeConnector),
+}
+
+/// Bound `diagram` pass-through container with concrete connector strokes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundDiagram {
+    pub child: NodeId,
+    pub connectors: Vec<BoundConnector>,
 }
 
 /// Bound `chart` leaf pairing resolved theme (`Arc<ChartTheme>`) and preset specification.
@@ -307,6 +334,7 @@ pub(crate) struct BoundBox {
     pub opacity: f32,
     pub align: Align,
     pub valign: Align,
+    pub anchor: Option<AnchorId>,
     pub child: Option<NodeId>,
 }
 

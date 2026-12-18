@@ -12,8 +12,8 @@ use crate::compiler::bind::BoundStrokeSide;
 use crate::compiler::emit::common::{SharedTextShaper, clamp_radius};
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
 use crate::compiler::emit::pptx::style::{
-    StrokeAlign, resolve_paragraph_run_fonts, write_ln, write_no_ln, write_rect_or_round_rect_geom,
-    write_solid_fill,
+    CustomGeomFill, EmuPathCmd, StrokeAlign, resolve_paragraph_run_fonts, write_cust_geom,
+    write_emu_xfrm, write_ln, write_no_ln, write_rect_or_round_rect_geom, write_solid_fill,
 };
 use crate::compiler::emit::pptx::text::{ChartTextRunStyle, write_chart_text_body};
 use crate::compiler::emit::pptx::units::Emu;
@@ -147,18 +147,6 @@ struct Subpath {
     start: (f64, f64),
     segments: Vec<PathSeg>,
     closed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EmuPathCmd {
-    MoveTo(i64, i64),
-    LineTo(i64, i64),
-    CubicTo {
-        ctrl1: (i64, i64),
-        ctrl2: (i64, i64),
-        to: (i64, i64),
-    },
-    Close,
 }
 
 struct LoweredChartShape<'a> {
@@ -1155,7 +1143,12 @@ fn write_lowered_shape(
                 })?;
                 w.elem("p:spPr", &[], |w| {
                     write_emu_xfrm(w, *x, *y, *path_w, *path_h, false, false)?;
-                    write_cust_geom(w, *path_w, *path_h, fill.is_none(), cmds)?;
+                    let fill_mode = if fill.is_none() {
+                        CustomGeomFill::None
+                    } else {
+                        CustomGeomFill::Default
+                    };
+                    write_cust_geom(w, *path_w, *path_h, fill_mode, cmds)?;
                     write_optional_solid_fill(w, *fill, inherited_opacity)?;
                     write_optional_chart_ln(w, *stroke, inherited_opacity)
                 })
@@ -1195,31 +1188,6 @@ fn write_lowered_shape(
     }
 }
 
-fn write_emu_xfrm(
-    w: &mut XmlWriter,
-    x: i64,
-    y: i64,
-    cx: i64,
-    cy: i64,
-    flip_h: bool,
-    flip_v: bool,
-) -> Result<(), F10Error> {
-    let x_str = x.to_string();
-    let y_str = y.to_string();
-    let cx_str = cx.to_string();
-    let cy_str = cy.to_string();
-    let attrs: &[(&str, &str)] = match (flip_h, flip_v) {
-        (false, false) => &[],
-        (true, false) => &[("flipH", "1")],
-        (false, true) => &[("flipV", "1")],
-        (true, true) => &[("flipH", "1"), ("flipV", "1")],
-    };
-    w.elem("a:xfrm", attrs, |w| {
-        w.empty("a:off", &[("x", x_str.as_str()), ("y", y_str.as_str())])?;
-        w.empty("a:ext", &[("cx", cx_str.as_str()), ("cy", cy_str.as_str())])
-    })
-}
-
 fn write_optional_solid_fill(
     w: &mut XmlWriter,
     fill: Option<Rgba>,
@@ -1240,67 +1208,6 @@ fn write_optional_chart_ln(
         Some(s) => write_ln(w, s.side, inherited_opacity, StrokeAlign::Center),
         None => write_no_ln(w),
     }
-}
-
-fn write_cust_geom(
-    w: &mut XmlWriter,
-    path_w: i64,
-    path_h: i64,
-    fill_none: bool,
-    cmds: &[EmuPathCmd],
-) -> Result<(), F10Error> {
-    let w_str = path_w.to_string();
-    let h_str = path_h.to_string();
-    let path_attrs: &[(&str, &str)] = if fill_none {
-        &[
-            ("w", w_str.as_str()),
-            ("h", h_str.as_str()),
-            ("fill", "none"),
-        ]
-    } else {
-        &[("w", w_str.as_str()), ("h", h_str.as_str())]
-    };
-
-    // Strict ECMA-376 CT_CustomGeometry2D XSD child order:
-    // avLst -> gdLst -> ahLst -> cxnLst -> rect -> pathLst.
-    w.elem("a:custGeom", &[], |w| {
-        w.empty("a:avLst", &[])?;
-        w.empty("a:gdLst", &[])?;
-        w.empty("a:ahLst", &[])?;
-        w.empty("a:cxnLst", &[])?;
-        w.empty("a:rect", &[("l", "l"), ("t", "t"), ("r", "r"), ("b", "b")])?;
-        w.elem("a:pathLst", &[], |w| {
-            w.elem("a:path", path_attrs, |w| {
-                for cmd in cmds {
-                    match *cmd {
-                        EmuPathCmd::MoveTo(px, py) => {
-                            w.elem("a:moveTo", &[], |w| write_emu_pt(w, px, py))?;
-                        }
-                        EmuPathCmd::LineTo(px, py) => {
-                            w.elem("a:lnTo", &[], |w| write_emu_pt(w, px, py))?;
-                        }
-                        EmuPathCmd::CubicTo { ctrl1, ctrl2, to } => {
-                            w.elem("a:cubicBezTo", &[], |w| {
-                                write_emu_pt(w, ctrl1.0, ctrl1.1)?;
-                                write_emu_pt(w, ctrl2.0, ctrl2.1)?;
-                                write_emu_pt(w, to.0, to.1)
-                            })?;
-                        }
-                        EmuPathCmd::Close => {
-                            w.empty("a:close", &[])?;
-                        }
-                    }
-                }
-                Ok(())
-            })
-        })
-    })
-}
-
-fn write_emu_pt(w: &mut XmlWriter, x: i64, y: i64) -> Result<(), F10Error> {
-    let x_str = x.to_string();
-    let y_str = y.to_string();
-    w.empty("a:pt", &[("x", x_str.as_str()), ("y", y_str.as_str())])
 }
 
 // ---------------------------------------------------------------------------

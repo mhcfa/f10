@@ -32,15 +32,19 @@ pub(crate) use chart::{
     XyCalloutMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
 };
 pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
-pub(crate) use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
-#[cfg(test)]
-pub(crate) use node::LayerItemSpec;
-pub(crate) use node::{
-    Align, ArrowDimensions, ArrowHead, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec,
-    GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec,
-    Justify, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec,
-    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+pub(crate) use id::{
+    AnchorId, AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId,
 };
+pub(crate) use node::{
+    Align, ArrowDimensions, ArrowHead, BoxSpec, BoxStrokeSpec, ConnectorSpec, DiagramSpec,
+    Direction, EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, FlexItemSpec,
+    GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec,
+    Justify, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, PortSide, PortSpec,
+    RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle,
+    TextAlign, TextSpec,
+};
+#[cfg(test)]
+pub(crate) use node::{ConnectorLabelSpec, LayerItemSpec, OffsetSpec};
 pub(crate) use table::{
     CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableRowKind, TableSpec,
     TableStyleSpec,
@@ -117,20 +121,22 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec, BarColorMode, BarSeriesSpec,
-        BoxSpec, BoxStrokeSpec, BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec,
-        ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
-        ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, ColorId,
-        Direction, DocumentMetadata, DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec,
-        FontRoleId, FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
-        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
-        GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
-        LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
-        MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec,
-        ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec,
-        SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
-        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
-        ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+        Align, AnchorId, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec, BarColorMode,
+        BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind, CalloutMarkSpec,
+        ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
+        ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
+        ChartTypographySpec, ColorId, ConnectorLabelSpec, ConnectorSpec, DiagramSpec, Direction,
+        DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec,
+        EndLabelMode, FillSpec, FlexItemSpec, FontRoleId, FootballFieldRangeSpec,
+        FootballFieldSpec, GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec,
+        GridRowTrackSpec, GridSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
+        ImageFit, ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec, LineSeriesSpec,
+        ListItemSpec, ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, OffsetSpec,
+        PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, ReferenceLineMarkSpec,
+        RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackMode,
+        StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle,
+        TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec,
+        ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -4418,5 +4424,234 @@ mod tests {
                 dims.width
             );
         }
+    }
+
+    #[test]
+    fn scenario_1_diagram_canonical_schema_roundtrip_defaults_and_strict_deserialization() {
+        // AnchorId traits and borrowing match other SpecIds.
+        let aid = AnchorId::new_unchecked("box-a".to_owned());
+        assert_eq!(aid.as_str(), "box-a");
+        assert_eq!(<AnchorId as Borrow<str>>::borrow(&aid), "box-a");
+        assert_eq!(format!("{aid}"), "box-a");
+
+        // Canonical full document with box.anchor, straight/elbow/corridor edges, labels, and omitted defaults.
+        let raw = json!({
+            "defaultPageSize": { "width": 600.0, "height": 400.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "surface": "#f8fafc" },
+                    "fonts": { "sans": ["Inter"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "label": "flow",
+                    "child": {
+                        "type": "row",
+                        "gap": 40.0,
+                        "children": [
+                            { "node": { "type": "box", "anchor": "a", "width": 80.0, "height": 40.0 } },
+                            { "node": { "type": "box", "anchor": "b", "width": 80.0, "height": 40.0 } }
+                        ]
+                    },
+                    "connectors": [
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "b", "side": "left" },
+                            "stroke": { "weight": 1.5, "color": "ink" },
+                            "labels": [
+                                {
+                                    "node": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "sync" }]
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right", "at": 0.25 },
+                            "to": { "anchor": "b", "side": "left", "at": 0.75 },
+                            "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.4 } },
+                            "stroke": { "weight": 1.0, "color": "ink", "style": "dashed" },
+                            "startArrow": "triangle",
+                            "endArrow": "triangle",
+                            "labels": [
+                                {
+                                    "node": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "elbow" }]
+                                    },
+                                    "at": 0.2,
+                                    "segment": 1,
+                                    "offset": { "x": 4.0, "y": -6.0 }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "b", "side": "left" },
+                            "route": { "type": "elbow", "bend": { "type": "offset", "value": 12.0 } },
+                            "stroke": { "weight": 1.0, "color": "ink" }
+                        },
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "top" },
+                            "to": { "anchor": "b", "side": "top" },
+                            "route": { "type": "corridor", "clearance": 18.0 },
+                            "stroke": { "weight": 1.25, "color": "ink", "style": "dotted" },
+                            "endArrow": "triangle"
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc: DocumentSpec = serde_json::from_value(raw).unwrap();
+        let crate::spec::PageEntrySpec::Page(page) = &doc.pages[0];
+        let Some(NodeSpec::Diagram(diag)) = &page.root else {
+            panic!("expected NodeSpec::Diagram");
+        };
+        assert_eq!(diag.label.as_deref(), Some("flow"));
+        assert_eq!(diag.connectors.len(), 4);
+
+        // Edge 0 hydrated defaults: route = Straight {}, startArrow/endArrow = None, label.at = 0.5.
+        let ConnectorSpec::Edge(e0) = &diag.connectors[0];
+        assert_eq!(e0.route, EdgeRouteSpec::Straight {});
+        assert_eq!(e0.start_arrow, ArrowHead::None);
+        assert_eq!(e0.end_arrow, ArrowHead::None);
+        assert_eq!(e0.from.side, PortSide::Right);
+        assert_eq!(e0.from.at, None);
+        assert_eq!(e0.labels.len(), 1);
+        assert_eq!(e0.labels[0].at, 0.5);
+        assert_eq!(e0.labels[0].segment, None);
+        assert_eq!(e0.labels[0].offset, None);
+
+        // Edge 1 explicit elbow ratio, arrows, segment, offset.
+        let ConnectorSpec::Edge(e1) = &diag.connectors[1];
+        assert_eq!(
+            e1.route,
+            EdgeRouteSpec::Elbow {
+                bend: Some(ElbowBendSpec::Ratio { value: 0.4 })
+            }
+        );
+        assert_eq!(e1.start_arrow, ArrowHead::Triangle);
+        assert_eq!(e1.end_arrow, ArrowHead::Triangle);
+        assert_eq!(e1.labels[0].at, 0.2);
+        assert_eq!(e1.labels[0].segment, Some(1));
+        assert_eq!(e1.labels[0].offset, Some(OffsetSpec { x: 4.0, y: -6.0 }));
+
+        // Edge 2 explicit elbow offset.
+        let ConnectorSpec::Edge(e2) = &diag.connectors[2];
+        assert_eq!(
+            e2.route,
+            EdgeRouteSpec::Elbow {
+                bend: Some(ElbowBendSpec::Offset { value: 12.0 })
+            }
+        );
+
+        // Edge 3 corridor.
+        let ConnectorSpec::Edge(e3) = &diag.connectors[3];
+        assert_eq!(e3.route, EdgeRouteSpec::Corridor { clearance: 18.0 });
+        assert_eq!(e3.start_arrow, ArrowHead::None);
+        assert_eq!(e3.end_arrow, ArrowHead::Triangle);
+
+        // Re-serialization round-trip preserves exact equality and omits none arrows / empty labels.
+        let serialized = serde_json::to_value(&doc).unwrap();
+        let conn0_json = &serialized["pages"][0]["root"]["connectors"][0];
+        assert!(conn0_json.get("startArrow").is_none());
+        assert!(conn0_json.get("endArrow").is_none());
+        let conn2_json = &serialized["pages"][0]["root"]["connectors"][2];
+        assert!(conn2_json.get("labels").is_none());
+        let reparsed: DocumentSpec = serde_json::from_value(serialized).unwrap();
+        assert_eq!(reparsed, doc);
+
+        // Strict deny_unknown_fields across every new diagram/connector/port/route/bend/label/offset struct.
+        assert!(
+            serde_json::from_value::<PortSpec>(json!({
+                "anchor": "a", "side": "left", "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ElbowBendSpec>(json!({
+                "type": "ratio", "value": 0.5, "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ElbowBendSpec>(json!({
+                "type": "offset", "value": 10.0, "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeRouteSpec>(json!({
+                "type": "straight", "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeRouteSpec>(json!({
+                "type": "elbow", "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeRouteSpec>(json!({
+                "type": "corridor", "clearance": 10.0, "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<OffsetSpec>(json!({
+                "x": 1.0, "y": 2.0, "z": 3.0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ConnectorLabelSpec>(json!({
+                "node": { "type": "box" }, "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeConnectorSpec>(json!({
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ConnectorSpec>(json!({
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<DiagramSpec>(json!({
+                "child": { "type": "box" },
+                "connectors": [],
+                "extra": true
+            }))
+            .is_err()
+        );
     }
 }

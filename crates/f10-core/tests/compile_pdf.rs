@@ -5884,3 +5884,529 @@ fn rule_arrowheads_pdf_vector_geometry_trimming_short_zero_opacity_and_determini
     assert!(approx_pt(plain_ops[0].points[0], (0.0, 0.75)));
     assert!(approx_pt(plain_ops[0].points[1], (100.0, 0.75)));
 }
+
+#[test]
+fn scenario_7_diagram_pdf_vector_paths_shaft_trim_z_order_debug_pdf_and_determinism() {
+    let fonts = default_latin_fonts();
+    let empty_images = ImageAssets::new();
+
+    // Page 0: straight (solid + endArrow), elbow (dashed + both arrows + pill box->text label),
+    //         corridor (dotted + endArrow), short-end-segment elbow (trim >= end_seg_len never eats 90° corner),
+    //         and zero-length collapsed edge with label (skips stroke, still renders label text).
+    // Page 1: opacity = 0.5 wrapping diagram.
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 260.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "label": "pdf-diag",
+                    "child": {
+                        "type": "box",
+                        "width": 400.0,
+                        "height": 260.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                {
+                                    "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                    "node": {
+                                        "type": "box",
+                                        "anchor": "a",
+                                        "width": 60.0,
+                                        "height": 40.0,
+                                        "fill": { "type": "solid", "color": "#00ff00" }
+                                    }
+                                },
+                                {
+                                    "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                                    "node": {
+                                        "type": "box",
+                                        "anchor": "b",
+                                        "width": 60.0,
+                                        "height": 40.0,
+                                        "fill": { "type": "solid", "color": "#00ff00" }
+                                    }
+                                },
+                                {
+                                    "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                                    "node": {
+                                        "type": "box",
+                                        "anchor": "c",
+                                        "width": 60.0,
+                                        "height": 40.0,
+                                        "fill": { "type": "solid", "color": "#00ff00" }
+                                    }
+                                },
+                                {
+                                    // Abuts `a` at x=80, y=40..80 -> zero-length straight edge from a.right to d.left!
+                                    "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                                    "node": {
+                                        "type": "box",
+                                        "anchor": "d",
+                                        "width": 20.0,
+                                        "height": 40.0
+                                    }
+                                },
+                                {
+                                    // Short end-segment elbow test: a.right (80,60) -> e.top (140,63):
+                                    // elbow [(80,60), (140,60), (140,63)] has end segment length = 3pt < 6pt arrow trim!
+                                    "inset": { "top": 63.0, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                                    "node": {
+                                        "type": "box",
+                                        "anchor": "e",
+                                        "width": 40.0,
+                                        "height": 20.0
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "connectors": [
+                        // 0: straight a.right (80,60) -> b.left (180,60), red stroke, endArrow.
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "b", "side": "left" },
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "endArrow": "triangle",
+                            "labels": [{
+                                "node": {
+                                    "type": "box",
+                                    "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                    "fill": { "type": "solid", "color": "#0000ff" },
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "PILL-1" }]
+                                    }
+                                }
+                            }]
+                        },
+                        // 1: perpendicular elbow a.bottom (50,80) -> c.left (180,160), dashed, both arrows.
+                        //    Points: (50,80) -> (50,160) -> (180,160). Trimmed start -> (50,86), end -> (174,160).
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "bottom" },
+                            "to": { "anchor": "c", "side": "left" },
+                            "route": { "type": "elbow" },
+                            "stroke": { "weight": 1.5, "color": "#ff0000", "style": "dashed" },
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        },
+                        // 2: corridor top a.top (50,40) -> b.top (210,40), clearance 20 -> lane y=20, dotted, endArrow.
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "top" },
+                            "to": { "anchor": "b", "side": "top" },
+                            "route": { "type": "corridor", "clearance": 20.0 },
+                            "stroke": { "weight": 1.5, "color": "#ff0000", "style": "dotted" },
+                            "endArrow": "triangle"
+                        },
+                        // 3: short-end-segment elbow a.right (80,60) -> e.top (140,63), endArrow (trim=6pt >= 3pt).
+                        //    Dropping the final vertex leaves shaft [(80,60), (140,60)] without eating past the 90° corner!
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "e", "side": "top" },
+                            "route": { "type": "elbow" },
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "endArrow": "triangle"
+                        },
+                        // 4: zero-length collapsed straight edge a.right (80,60) -> d.left (80,60) with label.
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "d", "side": "left" },
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "endArrow": "triangle",
+                            "labels": [{
+                                "node": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "ZERO-LBL" }]
+                                }
+                            }]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 260.0,
+                    "height": 100.0,
+                    "opacity": 0.5,
+                    "child": {
+                        "type": "diagram",
+                        "child": {
+                            "type": "row",
+                            "gap": 80.0,
+                            "children": [
+                                {
+                                    "node": {
+                                        "type": "box",
+                                        "anchor": "op-a",
+                                        "width": 60.0,
+                                        "height": 40.0,
+                                        "fill": { "type": "solid", "color": "#00ff00" }
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "box",
+                                        "anchor": "op-b",
+                                        "width": 60.0,
+                                        "height": 40.0,
+                                        "fill": { "type": "solid", "color": "#00ff00" }
+                                    }
+                                }
+                            ]
+                        },
+                        "connectors": [{
+                            "type": "edge",
+                            "from": { "anchor": "op-a", "side": "right" },
+                            "to": { "anchor": "op-b", "side": "left" },
+                            "stroke": { "weight": 1.5, "color": "#ff0000" },
+                            "endArrow": "triangle",
+                            "labels": [{
+                                "node": {
+                                    "type": "box",
+                                    "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                    "fill": { "type": "solid", "color": "#0000ff" },
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "HALF-OP" }]
+                                    }
+                                }
+                            }]
+                        }]
+                    }
+                }
+            }
+        ]
+    });
+
+    let spec_json = to_json(&spec);
+    let compiled_a = compile(&spec_json, &fonts, &empty_images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        compiled_a.diagnostics()
+    );
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compile(&spec_json, &fonts, &empty_images)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(pdf_a, pdf_b, "diagram PDF output must be deterministic");
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let stream = parsed.page_content_stream(pages[0]);
+    let tokens = tokenize_content_stream(stream.as_bytes());
+    let ops = extract_vector_ops(&tokens);
+
+    // 4 stroked connectors (edge 4 is zero-length and skipped cleanly!).
+    let strokes: Vec<&ParsedVectorOp> = ops.iter().filter(|o| o.paint_op == "S").collect();
+    assert_eq!(
+        strokes.len(),
+        4,
+        "expected 4 stroked connectors, got {}",
+        strokes.len()
+    );
+
+    // Edge 0: straight trimmed shaft (80,60) -> (174,60).
+    assert_eq!(strokes[0].points.len(), 2);
+    assert!(approx_pt(strokes[0].points[0], (80.0, 60.0)));
+    assert!(approx_pt(strokes[0].points[1], (174.0, 60.0)));
+
+    // Edge 1: continuous 3-point mitered path (50,86) -> (50,160) -> (174,160) with dashed stroke.
+    assert_eq!(strokes[1].points.len(), 3);
+    assert!(approx_pt(strokes[1].points[0], (50.0, 86.0)));
+    assert!(approx_pt(strokes[1].points[1], (50.0, 160.0)));
+    assert!(approx_pt(strokes[1].points[2], (174.0, 160.0)));
+
+    // Edge 2: continuous 4-point corridor path (50,40) -> (50,20) -> (210,20) -> (210,34).
+    assert_eq!(strokes[2].points.len(), 4);
+    assert!(approx_pt(strokes[2].points[0], (50.0, 40.0)));
+    assert!(approx_pt(strokes[2].points[1], (50.0, 20.0)));
+    assert!(approx_pt(strokes[2].points[2], (210.0, 20.0)));
+    assert!(approx_pt(strokes[2].points[3], (210.0, 34.0)));
+
+    // Edge 3: short end segment (3pt < 6pt trim) drops final vertex cleanly without eating around the 90° corner -> [(80,60), (140,60)].
+    assert_eq!(strokes[3].points.len(), 2);
+    assert!(approx_pt(strokes[3].points[0], (80.0, 60.0)));
+    assert!(approx_pt(strokes[3].points[1], (140.0, 60.0)));
+
+    // Z-order: green boxes (diagram.child) -> red connector strokes & triangles -> blue label pill & text.
+    let last_green_pos = tokens
+        .windows(4)
+        .rposition(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if *r == 0.0 && (*g - 1.0).abs() < 0.001 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected green child boxes");
+    let first_red_stroke = tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - 1.0).abs() < 0.001 && *g == 0.0 && *b == 0.0 && op == "RG"
+            )
+        })
+        .expect("expected red connector stroke");
+    let last_red_fill = tokens
+        .windows(4)
+        .rposition(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if (*r - 1.0).abs() < 0.001 && *g == 0.0 && *b == 0.0 && op == "rg"
+            )
+        })
+        .expect("expected red arrowhead fills");
+    let blue_pill_pos = tokens
+        .windows(4)
+        .position(|w| {
+            matches!(
+                w,
+                [
+                    StreamToken::Number(r),
+                    StreamToken::Number(g),
+                    StreamToken::Number(b),
+                    StreamToken::Op(op)
+                ] if *r == 0.0 && *g == 0.0 && (*b - 1.0).abs() < 0.001 && op == "rg"
+            )
+        })
+        .expect("expected blue label pill fill");
+    assert!(
+        last_green_pos < first_red_stroke && last_red_fill < blue_pill_pos,
+        "expected child < connector strokes/arrows < connector labels z-order"
+    );
+
+    // Both pill label AND zero-length connector's label text rendered.
+    let page_text = parsed.extract_page_text(pages[0]);
+    assert!(
+        page_text.contains("PILL-1"),
+        "missing PILL-1 in {page_text:?}"
+    );
+    assert!(
+        page_text.contains("ZERO-LBL"),
+        "missing ZERO-LBL in {page_text:?}"
+    );
+
+    // Page 1: box(opacity: 0.5) wrapping diagram emits transparency-group Form XObject + /ca 0.5 ExtGState
+    // containing the diagram's boxes, trimmed connector shaft, filled triangle, and label pill/text.
+    let p1_stream = parsed.page_content_stream(pages[1]);
+    assert!(
+        p1_stream.contains("Do"),
+        "expected opacity Form XObject invocation on page 1: {p1_stream}"
+    );
+    let has_half_opacity_gs = parsed.objects.values().any(|obj| {
+        extract_name_value(&obj.dict, "Type") == Some("ExtGState")
+            && (obj.dict.contains("/ca 0.5") || obj.dict.contains("/CA 0.5"))
+    });
+    assert!(
+        has_half_opacity_gs,
+        "expected ExtGState with 0.5 opacity for box.opacity=0.5 wrapping diagram"
+    );
+    let form_streams: Vec<&[u8]> = parsed
+        .objects
+        .values()
+        .filter(|obj| extract_name_value(&obj.dict, "Subtype") == Some("Form"))
+        .filter_map(|obj| obj.stream.as_deref())
+        .collect();
+    assert!(
+        !form_streams.is_empty(),
+        "expected Form XObject stream for opacity=0.5 diagram"
+    );
+    let form_tokens: Vec<StreamToken> = form_streams
+        .iter()
+        .flat_map(|s| tokenize_content_stream(s))
+        .collect();
+    let form_ops = extract_vector_ops(&form_tokens);
+    let form_strokes: Vec<&ParsedVectorOp> =
+        form_ops.iter().filter(|o| o.paint_op == "S").collect();
+    assert_eq!(
+        form_strokes.len(),
+        1,
+        "expected 1 connector shaft stroke inside opacity Form XObject"
+    );
+    assert!(approx_pt(form_strokes[0].points[0], (60.0, 20.0)));
+    assert!(approx_pt(form_strokes[0].points[1], (134.0, 20.0)));
+    let form_fills: Vec<&ParsedVectorOp> = form_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert!(
+        form_fills
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(140.0, 20.0), (134.0, 17.2), (134.0, 22.8)])),
+        "expected connector triangle fill inside opacity Form XObject"
+    );
+    assert!(
+        form_tokens
+            .iter()
+            .any(|t| matches!(t, StreamToken::Op(op) if op == "BT")),
+        "expected connector label text inside opacity Form XObject"
+    );
+
+    // Debug PDF renders cleanly even when Pass 3b reports connector & label errors.
+    let err_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "diagram",
+                "label": "err-diag",
+                "child": {
+                    "type": "row",
+                    "gap": 40.0,
+                    "children": [
+                        { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                        { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                    ]
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "top" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 15.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "offset": { "x": 0.0, "y": -30.0 },
+                        "node": {
+                            "type": "box",
+                            "label": "err-lbl",
+                            "width": 40.0,
+                            "height": 14.0,
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "OOB" }]
+                            }
+                        }
+                    }]
+                }]
+            }
+        }]
+    });
+    let compiled_err = compile(&to_json(&err_spec), &fonts, &empty_images).unwrap();
+    assert!(!compiled_err.diagnostics().is_empty());
+    let debug_pdf = compiled_err
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let parsed_debug = ParsedPdf::parse(&debug_pdf);
+    assert_eq!(parsed_debug.page_ids().len(), 1);
+    let debug_text = parsed_debug.extract_page_text(parsed_debug.page_ids()[0]);
+    assert!(
+        debug_text.contains("err-lbl"),
+        "expected debug PDF to visit connector label diagnostic pill, got: {debug_text:?}"
+    );
+}
+
+#[test]
+fn regression_diagram_pdf_preserves_both_arrows_when_f32_quantization_collapses_elbow_leg() {
+    let fonts = default_latin_fonts();
+    let empty_images = ImageAssets::new();
+    let third_500 = 500.0_f32 / 3.0_f32;
+    let third_200 = 200.0_f32 / 3.0_f32;
+
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "diagram",
+                "child": {
+                    "type": "box",
+                    "width": 400.0,
+                    "height": 300.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 100.0 },
+                                "node": { "type": "box", "anchor": "a", "width": 100.0, "height": 40.0 }
+                            },
+                            {
+                                "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": third_500 },
+                                "node": { "type": "box", "anchor": "b", "width": third_200, "height": 40.0 }
+                            }
+                        ]
+                    }
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.5, "color": "#ff0000" },
+                    "startArrow": "triangle",
+                    "endArrow": "triangle"
+                }]
+            }
+        }]
+    });
+
+    let compiled = compile(&to_json(&spec), &fonts, &empty_images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+    let pdf = compiled.emit_pdf().unwrap();
+
+    let parsed = ParsedPdf::parse(&pdf);
+    let stream = parsed.page_content_stream(parsed.page_ids()[0]);
+    let tokens = tokenize_content_stream(stream.as_bytes());
+    let ops = extract_vector_ops(&tokens);
+
+    let strokes: Vec<&ParsedVectorOp> = ops.iter().filter(|o| o.paint_op == "S").collect();
+    assert_eq!(strokes.len(), 1);
+    assert_eq!(strokes[0].points.len(), 2);
+    // Both ends trimmed by 6pt (3 * max(1.5, 2.0)): (200, 86) -> (200, 174).
+    assert!(approx_pt(strokes[0].points[0], (200.0, 86.0)));
+    assert!(approx_pt(strokes[0].points[1], (200.0, 174.0)));
+
+    let fills: Vec<&ParsedVectorOp> = ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(
+        fills.len(),
+        2,
+        "expected both startArrow and endArrow triangles, got {}",
+        fills.len()
+    );
+    assert!(
+        fills
+            .iter()
+            .any(|op| triangle_matches(&op.points, [(200.0, 80.0), (197.2, 86.0), (202.8, 86.0)])),
+        "expected startArrow triangle at (200, 80)"
+    );
+    assert!(
+        fills.iter().any(|op| triangle_matches(
+            &op.points,
+            [(200.0, 180.0), (197.2, 174.0), (202.8, 174.0)]
+        )),
+        "expected endArrow triangle at (200, 180)"
+    );
+}

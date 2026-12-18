@@ -1,5 +1,6 @@
 //! Pass 3 single-pass constraint layout solver (`BoundDocument` + `FontSet` -> `LaidOutDocument`).
 
+mod diagram;
 mod grid;
 mod layer;
 mod list;
@@ -181,6 +182,19 @@ pub(crate) struct LaidOutGrid {
     pub item_placements: Vec<LaidOutGridItemPlacement>,
 }
 
+/// Resolved geometry for a single `diagram` connector (collapsed render polyline + label root IDs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaidOutConnector {
+    pub render_points: Vec<Point>,
+    pub label_nodes: Vec<NodeId>,
+}
+
+/// Resolved `diagram` container payload populated during Pass 3b.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaidOutDiagram {
+    pub connectors: Vec<LaidOutConnector>,
+}
+
 /// Node-kind-specific layout payload (semantic AST properties remain in `BoundDocument`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaidOutNodeKind {
@@ -189,6 +203,7 @@ pub(crate) enum LaidOutNodeKind {
     Row,
     Grid(LaidOutGrid),
     Layer,
+    Diagram(LaidOutDiagram),
     Text(ShapedParagraph),
     List(LaidOutList),
     Table(LaidOutTable),

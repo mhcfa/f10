@@ -97,6 +97,9 @@ pub enum ErrorCode {
     InvalidPageSelector,
     MissingChartTheme,
     InvalidChart,
+    DuplicateAnchor,
+    UnknownAnchor,
+    InvalidDiagram,
 }
 
 impl ErrorCode {
@@ -138,6 +141,9 @@ impl ErrorCode {
             Self::InvalidPageSelector => "INVALID_PAGE_SELECTOR",
             Self::MissingChartTheme => "MISSING_CHART_THEME",
             Self::InvalidChart => "INVALID_CHART",
+            Self::DuplicateAnchor => "DUPLICATE_ANCHOR",
+            Self::UnknownAnchor => "UNKNOWN_ANCHOR",
+            Self::InvalidDiagram => "INVALID_DIAGRAM",
         }
     }
 }
@@ -259,6 +265,12 @@ pub enum F10Error {
     MissingChartTheme { ast_path: String, theme: String },
     #[error("invalid chart at `{ast_path}`: {reason}")]
     InvalidChart { ast_path: String, reason: String },
+    #[error("duplicate anchor `{anchor}` at `{ast_path}`")]
+    DuplicateAnchor { ast_path: String, anchor: String },
+    #[error("unknown anchor `{anchor}` at `{ast_path}`")]
+    UnknownAnchor { ast_path: String, anchor: String },
+    #[error("invalid diagram at `{ast_path}`: {reason}")]
+    InvalidDiagram { ast_path: String, reason: String },
 }
 
 impl F10Error {
@@ -300,6 +312,9 @@ impl F10Error {
             Self::InvalidPageSelector { .. } => ErrorCode::InvalidPageSelector,
             Self::MissingChartTheme { .. } => ErrorCode::MissingChartTheme,
             Self::InvalidChart { .. } => ErrorCode::InvalidChart,
+            Self::DuplicateAnchor { .. } => ErrorCode::DuplicateAnchor,
+            Self::UnknownAnchor { .. } => ErrorCode::UnknownAnchor,
+            Self::InvalidDiagram { .. } => ErrorCode::InvalidDiagram,
         }
     }
 
@@ -340,7 +355,10 @@ impl F10Error {
             | Self::NestedInline { ast_path, .. }
             | Self::InvalidLinkUrl { ast_path, .. }
             | Self::MissingChartTheme { ast_path, .. }
-            | Self::InvalidChart { ast_path, .. } => Some(ast_path.as_str()),
+            | Self::InvalidChart { ast_path, .. }
+            | Self::DuplicateAnchor { ast_path, .. }
+            | Self::UnknownAnchor { ast_path, .. }
+            | Self::InvalidDiagram { ast_path, .. } => Some(ast_path.as_str()),
         }
     }
 }
@@ -731,6 +749,36 @@ mod tests {
                 Some("pages[0].root.spec.categories"),
                 "invalid chart at `pages[0].root.spec.categories`: categories must not be empty",
             ),
+            (
+                F10Error::DuplicateAnchor {
+                    ast_path: "pages[0].root.child.children[1].node.anchor".to_owned(),
+                    anchor: "step-a".to_owned(),
+                },
+                ErrorCode::DuplicateAnchor,
+                "\"DUPLICATE_ANCHOR\"",
+                Some("pages[0].root.child.children[1].node.anchor"),
+                "duplicate anchor `step-a` at `pages[0].root.child.children[1].node.anchor`",
+            ),
+            (
+                F10Error::UnknownAnchor {
+                    ast_path: "pages[0].root.connectors[0].to.anchor".to_owned(),
+                    anchor: "missing".to_owned(),
+                },
+                ErrorCode::UnknownAnchor,
+                "\"UNKNOWN_ANCHOR\"",
+                Some("pages[0].root.connectors[0].to.anchor"),
+                "unknown anchor `missing` at `pages[0].root.connectors[0].to.anchor`",
+            ),
+            (
+                F10Error::InvalidDiagram {
+                    ast_path: "pages[0].root.connectors[0].route".to_owned(),
+                    reason: "corridor route requires matching sides".to_owned(),
+                },
+                ErrorCode::InvalidDiagram,
+                "\"INVALID_DIAGRAM\"",
+                Some("pages[0].root.connectors[0].route"),
+                "invalid diagram at `pages[0].root.connectors[0].route`: corridor route requires matching sides",
+            ),
         ];
 
         for (error, expected_code, expected_json, expected_path, expected_substr) in cases {
@@ -812,9 +860,12 @@ mod tests {
             ErrorCode::InvalidPageSelector,
             ErrorCode::MissingChartTheme,
             ErrorCode::InvalidChart,
+            ErrorCode::DuplicateAnchor,
+            ErrorCode::UnknownAnchor,
+            ErrorCode::InvalidDiagram,
         ];
 
-        assert_eq!(all_codes.len(), 35);
+        assert_eq!(all_codes.len(), 38);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {

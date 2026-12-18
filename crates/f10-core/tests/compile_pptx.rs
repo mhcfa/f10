@@ -6360,4 +6360,665 @@ mod enabled {
             "omitted and explicit-none arrowless rules must emit byte-identical PPTX bytes"
         );
     }
+
+    #[test]
+    fn scenario_8_diagram_unglued_pptx_all_8_directions_multi_segment_custgeom_z_order_and_zero_skip()
+     {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // 3x3 grid of anchored 40x40 boxes centered on `c` at (200, 140), surrounded by 8 boxes at
+        // E/W/S/N/SE/SW/NE/NW offsets, plus an abutting box `abut` for zero-length edge testing.
+        // Center box `c`: x=200..240, y=140..180 (right=240, left=200, top=140, bottom=180, mid=(220,160))
+        // `e`:  (300, 140) -> c.right (240,160) -> e.left (300,160): E  (dx=+60, dy=0)  flipH=0 flipV=0
+        // `w`:  (100, 140) -> c.left  (200,160) -> w.right(140,160): W  (dx=-60, dy=0)  flipH=1 flipV=0
+        // `s`:  (200, 240) -> c.bottom(220,180) -> s.top  (220,240): S  (dx=0, dy=+60)  flipH=0 flipV=0
+        // `n`:  (200,  40) -> c.top   (220,140) -> n.bottom(220,80): N  (dx=0, dy=-60)  flipH=0 flipV=1
+        // `se`: (300, 240) -> c.right (240,160) -> se.top (320,240): SE (dx=+80, dy=+80) flipH=0 flipV=0
+        // `sw`: (100, 240) -> c.left  (200,160) -> sw.top (120,240): SW (dx=-80, dy=+80) flipH=1 flipV=0
+        // `ne`: (300,  40) -> c.right (240,160) -> ne.bottom(320,80): NE (dx=+80, dy=-80) flipH=0 flipV=1
+        // `nw`: (100,  40) -> c.left  (200,160) -> nw.bottom(120,80): NW (dx=-80, dy=-80) flipH=1 flipV=1
+        // `abut`: (240, 140) -> c.right (240,160) -> abut.left (240,160): zero-length skipped!
+        let make_box = |anchor: &str, left: f64, top: f64| -> Value {
+            json!({
+                "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+                "node": {
+                    "type": "box",
+                    "anchor": anchor,
+                    "width": 40.0,
+                    "height": 40.0,
+                    "fill": { "type": "solid", "color": "surface" }
+                }
+            })
+        };
+
+        let connectors = vec![
+            // 0: E
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "e", "side": "left" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 1: W
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "left" }, "to": { "anchor": "w", "side": "right" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 2: S
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "bottom" }, "to": { "anchor": "s", "side": "top" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 3: N
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "top" }, "to": { "anchor": "n", "side": "bottom" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 4: SE (double-headed)
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "se", "side": "top" }, "stroke": { "weight": 1.5, "color": "ink" }, "startArrow": "triangle", "endArrow": "triangle" }),
+            // 5: SW
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "left" }, "to": { "anchor": "sw", "side": "top" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 6: NE
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "ne", "side": "bottom" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 7: NW
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "left" }, "to": { "anchor": "nw", "side": "bottom" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 8: Flat-collapsed opposite elbow (`c.right` -> `e.left`, same y) -> emits 1-segment `<p:cxnSp>`!
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "e", "side": "left" }, "route": { "type": "elbow" }, "stroke": { "weight": 1.0, "color": "ink" } }),
+            // 9: Multi-segment perpendicular elbow (`c.right` -> `se.top`), dashed, both arrows -> `<p:sp>` `<a:custGeom>`.
+            json!({
+                "type": "edge",
+                "from": { "anchor": "c", "side": "right" },
+                "to": { "anchor": "se", "side": "top" },
+                "route": { "type": "elbow" },
+                "stroke": { "weight": 1.5, "color": "ink", "style": "dashed" },
+                "startArrow": "triangle",
+                "endArrow": "triangle",
+                "labels": [{
+                    "node": {
+                        "type": "box",
+                        "padding": { "top": 2.0, "right": 6.0, "bottom": 2.0, "left": 6.0 },
+                        "fill": { "type": "solid", "color": "surface" },
+                        "radius": 4.0,
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "ELBOW-PILL" }]
+                        }
+                    }
+                }]
+            }),
+            // 10: Multi-segment corridor (`n.top` -> `ne.top`, clearance 15), dotted, endArrow -> `<p:sp>` `<a:custGeom>`.
+            json!({
+                "type": "edge",
+                "from": { "anchor": "n", "side": "top" },
+                "to": { "anchor": "ne", "side": "top" },
+                "route": { "type": "corridor", "clearance": 15.0 },
+                "stroke": { "weight": 2.0, "color": "ink", "style": "dotted" },
+                "endArrow": "triangle"
+            }),
+            // 11: Zero-length collapsed straight edge (`c.right` -> `abut.left`) -> skipped cleanly without consuming shape ID!
+            json!({
+                "type": "edge",
+                "from": { "anchor": "c", "side": "right" },
+                "to": { "anchor": "abut", "side": "left" },
+                "stroke": { "weight": 1.5, "color": "ink" },
+                "endArrow": "triangle"
+            }),
+        ];
+
+        let spec = json!({
+            "defaultPageSize": { "width": 500.0, "height": 340.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "box",
+                        "width": 500.0,
+                        "height": 340.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                make_box("c", 200.0, 140.0),
+                                make_box("e", 300.0, 140.0),
+                                make_box("w", 100.0, 140.0),
+                                make_box("s", 200.0, 240.0),
+                                make_box("n", 200.0, 40.0),
+                                make_box("se", 300.0, 240.0),
+                                make_box("sw", 100.0, 240.0),
+                                make_box("ne", 300.0, 40.0),
+                                make_box("nw", 100.0, 40.0),
+                                {
+                                    "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+                                    "node": { "type": "box", "anchor": "abut", "width": 10.0, "height": 40.0 }
+                                }
+                            ]
+                        }
+                    },
+                    "connectors": connectors
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let bytes_b = doc.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(bytes_a, bytes_b, "diagram PPTX bytes must be deterministic");
+
+        let sld = parsed.slide(1).unwrap();
+        // Hard OOXML invariants: ZERO <a:stCxn>, ZERO <a:endCxn>, ZERO <a:custGeom> inside <p:cxnSp>.
+        assert!(sld.descendants_named("a:stCxn").is_empty());
+        assert!(sld.descendants_named("a:endCxn").is_empty());
+        for cxn in sld.descendants_named("p:cxnSp") {
+            assert!(
+                cxn.descendants_named("a:custGeom").is_empty(),
+                "p:cxnSp must never contain a:custGeom"
+            );
+        }
+
+        // Slide shapes z-order:
+        // [0..9): 9 painted child boxes (`c`, `e`, `w`, `s`, `n`, `se`, `sw`, `ne`, `nw`; `abut` is unpainted so omitted)
+        // [9..18): 9 one-segment `<p:cxnSp>` connectors (8 compass directions + flat-collapsed elbow)
+        // [18..20): 2 multi-segment `<p:sp>` `<a:custGeom>` connectors (elbow + corridor)
+        // [20]: 1 merged `box -> text` pill label (`ELBOW-PILL`) AFTER all connectors!
+        // (Zero-length connector 11 emitted NO shape and consumed NO shape ID!)
+        let shapes = parsed.slide_shapes(1).unwrap();
+        assert_eq!(
+            shapes.len(),
+            21,
+            "expected 9 boxes + 9 cxnSp + 2 custGeom + 1 merged pill"
+        );
+
+        // Verify consecutive shape IDs (confirming skipped zero-length edge consumed NO shape ID):
+        // shape[0] has id=2 .. shape[20] has id=22.
+        let ids: Vec<u64> = shapes
+            .iter()
+            .map(|sh| {
+                sh.descendants_named("p:cNvPr")[0]
+                    .attr("id")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .collect();
+        let expected_ids: Vec<u64> = (2..=22).collect();
+        assert_eq!(
+            ids, expected_ids,
+            "skipped zero-length connector must not leave shape ID gap"
+        );
+
+        // Verify all 8 compass directions + flat-collapsed elbow on `<p:cxnSp prst="straightConnector1">`:
+        let pt_emu = |pt: i64| pt * 12_700;
+        type ExpectedCxn = (usize, (i64, i64, i64, i64), (bool, bool));
+        let expected_cxns: [ExpectedCxn; 9] = [
+            // E:  (240,160)->(300,160)
+            (9, (pt_emu(240), pt_emu(160), pt_emu(60), 0), (false, false)),
+            // W:  (200,160)->(140,160)
+            (10, (pt_emu(140), pt_emu(160), pt_emu(60), 0), (true, false)),
+            // S:  (220,180)->(220,240)
+            (
+                11,
+                (pt_emu(220), pt_emu(180), 0, pt_emu(60)),
+                (false, false),
+            ),
+            // N:  (220,140)->(220,80)
+            (12, (pt_emu(220), pt_emu(80), 0, pt_emu(60)), (false, true)),
+            // SE: (240,160)->(320,240)
+            (
+                13,
+                (pt_emu(240), pt_emu(160), pt_emu(80), pt_emu(80)),
+                (false, false),
+            ),
+            // SW: (200,160)->(120,240)
+            (
+                14,
+                (pt_emu(120), pt_emu(160), pt_emu(80), pt_emu(80)),
+                (true, false),
+            ),
+            // NE: (240,160)->(320,80)
+            (
+                15,
+                (pt_emu(240), pt_emu(80), pt_emu(80), pt_emu(80)),
+                (false, true),
+            ),
+            // NW: (200,160)->(120,80)
+            (
+                16,
+                (pt_emu(120), pt_emu(80), pt_emu(80), pt_emu(80)),
+                (true, true),
+            ),
+            // Flat-collapsed elbow E: (240,160)->(300,160)
+            (
+                17,
+                (pt_emu(240), pt_emu(160), pt_emu(60), 0),
+                (false, false),
+            ),
+        ];
+        for (idx, expected_xfrm, expected_flips) in expected_cxns {
+            let el = shapes[idx];
+            assert_eq!(el.name, "p:cxnSp", "shape[{idx}] must be p:cxnSp");
+            assert_eq!(
+                el.sp_pr_xfrm().unwrap(),
+                expected_xfrm,
+                "xfrm mismatch on shape[{idx}]"
+            );
+            assert_eq!(
+                el.sp_pr_xfrm_flips().unwrap(),
+                expected_flips,
+                "flipH/flipV mismatch on shape[{idx}]"
+            );
+            let prst = el
+                .child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst");
+            assert_eq!(prst, Some("straightConnector1"));
+        }
+
+        // Verify SE double-headed arrows on shape[13].
+        let se_ln = shapes[13].child("p:spPr").unwrap().child("a:ln").unwrap();
+        assert_eq!(
+            se_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert_eq!(
+            se_ln.child("a:tailEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+
+        // Verify multi-segment elbow on shape[18]: `<p:sp>` with `<a:custGeom>`, `<a:path fill="none">`,
+        // `<a:noFill/>`, dashed `<a:ln>` with both headEnd & tailEnd, open polyline (no `<a:close>`).
+        let elbow_sp = shapes[18];
+        assert_eq!(elbow_sp.name, "p:sp");
+        assert_eq!(
+            elbow_sp.sp_pr_xfrm().unwrap(),
+            (pt_emu(240), pt_emu(160), pt_emu(80), pt_emu(80))
+        );
+        let elbow_sp_pr = elbow_sp.child("p:spPr").unwrap();
+        assert!(elbow_sp_pr.child("a:noFill").is_some());
+        let elbow_path = elbow_sp_pr
+            .child("a:custGeom")
+            .unwrap()
+            .child("a:pathLst")
+            .unwrap()
+            .child("a:path")
+            .unwrap();
+        assert_eq!(elbow_path.attr("fill"), Some("none"));
+        assert!(elbow_path.children_named("a:close").is_empty());
+        let elbow_cmds: Vec<&str> = elbow_path
+            .child_elements()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(elbow_cmds, vec!["a:moveTo", "a:lnTo", "a:lnTo"]);
+        let elbow_ln = elbow_sp_pr.child("a:ln").unwrap();
+        assert_eq!(
+            elbow_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("dash")
+        );
+        assert_eq!(
+            elbow_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert_eq!(
+            elbow_ln.child("a:tailEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+
+        // Verify multi-segment corridor on shape[19]: `<p:sp>` with `<a:custGeom>`, dotted `<a:ln>`,
+        // 4 points (moveTo + 3 lnTo), open path, tailEnd only.
+        let corr_sp = shapes[19];
+        assert_eq!(corr_sp.name, "p:sp");
+        assert_eq!(
+            corr_sp.sp_pr_xfrm().unwrap(),
+            (pt_emu(220), pt_emu(25), pt_emu(100), pt_emu(15))
+        );
+        let corr_sp_pr = corr_sp.child("p:spPr").unwrap();
+        assert!(corr_sp_pr.child("a:noFill").is_some());
+        let corr_path = corr_sp_pr
+            .child("a:custGeom")
+            .unwrap()
+            .child("a:pathLst")
+            .unwrap()
+            .child("a:path")
+            .unwrap();
+        assert_eq!(corr_path.attr("fill"), Some("none"));
+        let corr_cmds: Vec<&str> = corr_path
+            .child_elements()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(corr_cmds, vec!["a:moveTo", "a:lnTo", "a:lnTo", "a:lnTo"]);
+        let corr_ln = corr_sp_pr.child("a:ln").unwrap();
+        assert_eq!(
+            corr_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("sysDot")
+        );
+        assert!(corr_ln.child("a:headEnd").is_none());
+        assert_eq!(
+            corr_ln.child("a:tailEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+
+        // Verify label pill shape[20] emitted AFTER all connectors with `box -> text` merge intact!
+        let pill_sp = shapes[20];
+        assert_eq!(pill_sp.name, "p:sp");
+        assert_eq!(
+            pill_sp
+                .child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst"),
+            Some("roundRect")
+        );
+        assert_eq!(
+            pill_sp.child("p:txBody").unwrap().text_content(),
+            "ELBOW-PILL"
+        );
+    }
+
+    #[test]
+    fn scenario_6_and_8_diagram_opacity_inheritance_and_sub_emu_dedup_pptx() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Slide 1: `box({ opacity: 0.5 })` wrapping a `diagram` with a 1-segment straight connector,
+        // a multi-segment elbow connector, and a merged `box -> text` pill label.
+        // Slide 2: perpendicular elbow whose vertical leg is `2e-5 pt` (~0.25 EMU -> quantizes to 0 EMU
+        // while staying above Pass 3's 1e-6 pt collapse threshold), verifying post-EMU dedup collapses it
+        // cleanly into a 1-segment `<p:cxnSp prst="straightConnector1">` with zero duplicate vertices.
+        let spec = json!({
+            "defaultPageSize": { "width": 400.0, "height": 260.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 400.0,
+                        "height": 260.0,
+                        "opacity": 0.5,
+                        "child": {
+                            "type": "diagram",
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    {
+                                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "anchor": "a",
+                                            "width": 60.0,
+                                            "height": 40.0,
+                                            "fill": { "type": "solid", "color": "surface" }
+                                        }
+                                    },
+                                    {
+                                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "anchor": "b",
+                                            "width": 60.0,
+                                            "height": 40.0,
+                                            "fill": { "type": "solid", "color": "surface" }
+                                        }
+                                    },
+                                    {
+                                        "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "anchor": "c",
+                                            "width": 60.0,
+                                            "height": 40.0,
+                                            "fill": { "type": "solid", "color": "surface" }
+                                        }
+                                    }
+                                ]
+                            },
+                            "connectors": [
+                                {
+                                    "type": "edge",
+                                    "from": { "anchor": "a", "side": "right" },
+                                    "to": { "anchor": "b", "side": "left" },
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "endArrow": "triangle",
+                                    "labels": [{
+                                        "node": {
+                                            "type": "box",
+                                            "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                            "fill": { "type": "solid", "color": "surface" },
+                                            "child": {
+                                                "type": "text",
+                                                "textStyle": "body",
+                                                "runs": [{ "type": "text", "text": "HALF" }]
+                                            }
+                                        }
+                                    }]
+                                },
+                                {
+                                    "type": "edge",
+                                    "from": { "anchor": "a", "side": "bottom" },
+                                    "to": { "anchor": "c", "side": "left" },
+                                    "route": { "type": "elbow" },
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "endArrow": "triangle"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "diagram",
+                        "child": {
+                            "type": "box",
+                            "width": 400.0,
+                            "height": 260.0,
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    {
+                                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                        "node": { "type": "box", "anchor": "s1", "width": 40.0, "height": 40.0 }
+                                    },
+                                    {
+                                        "inset": { "top": 40.00002, "right": 0.0, "bottom": 0.0, "left": 100.0 },
+                                        "node": { "type": "box", "anchor": "s2", "width": 40.0, "height": 40.0 }
+                                    }
+                                ]
+                            }
+                        },
+                        "connectors": [{
+                            "type": "edge",
+                            "from": { "anchor": "s1", "side": "right" },
+                            "to": { "anchor": "s2", "side": "top" },
+                            "route": { "type": "elbow" },
+                            "stroke": { "weight": 1.5, "color": "ink" },
+                            "endArrow": "triangle"
+                        }]
+                    }
+                }
+            ]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let bytes_b = doc.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(bytes_a, bytes_b);
+
+        // Slide 1: 3 child boxes + 1 straight cxnSp + 1 elbow custGeom sp + 1 merged pill label sp.
+        let s1 = parsed.slide_shapes(1).unwrap();
+        assert_eq!(s1.len(), 6);
+
+        let straight_cxn = s1[3];
+        assert_eq!(straight_cxn.name, "p:cxnSp");
+        assert_eq!(
+            straight_cxn
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:solidFill")
+                .unwrap()
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000"),
+            "1-segment connector line must inherit opacity 0.5"
+        );
+
+        let elbow_sp = s1[4];
+        assert_eq!(elbow_sp.name, "p:sp");
+        assert_eq!(
+            elbow_sp
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:solidFill")
+                .unwrap()
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000"),
+            "multi-segment connector line must inherit opacity 0.5"
+        );
+
+        let label_pill = s1[5];
+        assert_eq!(label_pill.name, "p:sp");
+        assert_eq!(label_pill.child("p:txBody").unwrap().text_content(), "HALF");
+        assert_eq!(
+            label_pill
+                .child("p:spPr")
+                .unwrap()
+                .child("a:solidFill")
+                .unwrap()
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000"),
+            "connector label fill must inherit opacity 0.5"
+        );
+        let run_alpha = label_pill.descendants_named("a:rPr")[0]
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap()
+            .child("a:alpha")
+            .unwrap()
+            .attr("val");
+        assert_eq!(
+            run_alpha,
+            Some("50000"),
+            "connector label text run must inherit opacity 0.5"
+        );
+
+        // Slide 2: sub-EMU vertical leg (`2e-5 pt`) deduplicates in EMU space into a single `<p:cxnSp>`
+        // (`straightConnector1`) from (60, 40) to (120, 40) with zero `<a:custGeom>` emitted.
+        let s2 = parsed.slide_shapes(2).unwrap();
+        assert_eq!(
+            s2.len(),
+            1,
+            "expected only the deduplicated straight connector"
+        );
+        assert!(
+            parsed
+                .slide(2)
+                .unwrap()
+                .descendants_named("a:custGeom")
+                .is_empty()
+        );
+        let dedup_cxn = s2[0];
+        assert_eq!(dedup_cxn.name, "p:cxnSp");
+        assert_eq!(
+            dedup_cxn
+                .child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst"),
+            Some("straightConnector1")
+        );
+        assert_eq!(
+            dedup_cxn.sp_pr_xfrm().unwrap(),
+            (60 * 12_700, 40 * 12_700, 60 * 12_700, 0)
+        );
+        assert_eq!(dedup_cxn.sp_pr_xfrm_flips().unwrap(), (false, false));
+    }
+
+    #[test]
+    fn regression_diagram_pptx_sub_emu_opposite_elbow_merges_collinear_into_straight_connector() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Opposite-side elbow with explicit `at: 0.5` and a sub-EMU vertical offset (`2e-5 pt`,
+        // surviving f32 quantization and COLLAPSE_EPS) produces 4 points whose EMU coordinates
+        // deduplicate to 3 forward-collinear points -> must merge into a single `<p:cxnSp>`
+        // (`straightConnector1`) rather than emitting a 1-EMU-tall `<a:custGeom>`.
+        let spec = json!({
+            "defaultPageSize": { "width": 300.0, "height": 160.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 160.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                {
+                                    "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                    "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 40.0 }
+                                },
+                                {
+                                    "inset": { "top": 20.00002, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                                    "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 40.0 }
+                                }
+                            ]
+                        }
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right", "at": 0.5 },
+                        "to": { "anchor": "b", "side": "left", "at": 0.5 },
+                        "route": { "type": "elbow" },
+                        "stroke": { "weight": 1.5, "color": "ink" },
+                        "startArrow": "triangle",
+                        "endArrow": "triangle"
+                    }]
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let shapes = parsed.slide_shapes(1).unwrap();
+        assert_eq!(shapes.len(), 1);
+        assert!(
+            parsed
+                .slide(1)
+                .unwrap()
+                .descendants_named("a:custGeom")
+                .is_empty(),
+            "collinear post-EMU opposite elbow must not emit a:custGeom"
+        );
+        let cxn = shapes[0];
+        assert_eq!(cxn.name, "p:cxnSp");
+        assert_eq!(
+            cxn.child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst"),
+            Some("straightConnector1")
+        );
+        assert_eq!(
+            cxn.sp_pr_xfrm().unwrap(),
+            (60 * 12_700, 40 * 12_700, 60 * 12_700, 0)
+        );
+        assert_eq!(cxn.sp_pr_xfrm_flips().unwrap(), (false, false));
+    }
 }

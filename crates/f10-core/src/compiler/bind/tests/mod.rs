@@ -3149,4 +3149,102 @@ fn bind_rule_preserves_arrowheads() {
     assert_eq!(arrowed.end_arrow, ArrowHead::Triangle);
 }
 
+#[test]
+fn bind_diagram_links_child_and_labels_to_parent_and_resolves_theme_and_pageref() {
+    use crate::compiler::bind::BoundConnector;
+    use crate::spec::ArrowHead;
+
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "theme": "dark",
+                "child": {
+                    "type": "diagram",
+                    "label": "flow-diag",
+                    "child": {
+                        "type": "row",
+                        "children": [
+                            { "node": { "type": "box", "anchor": "src", "width": 60.0, "height": 30.0 } },
+                            { "node": { "type": "box", "anchor": "dst", "width": 60.0, "height": 30.0 } }
+                        ]
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "src", "side": "right" },
+                        "to": { "anchor": "dst", "side": "left" },
+                        "stroke": { "weight": 1.5, "color": "accent" },
+                        "endArrow": "triangle",
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "text", "text": "see p." },
+                                    { "type": "pageRef", "targetId": "p2" }
+                                ]
+                            }
+                        }]
+                    }]
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2",
+            "pageNumber": "9",
+            "root": { "type": "box", "width": 10.0, "height": 10.0 }
+        }
+    ]));
+
+    let fonts = default_latin_fonts();
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let by_path = |path: &str| -> NodeId {
+        bound
+            .nodes()
+            .iter()
+            .find(|n| n.ast_path == path)
+            .unwrap_or_else(|| panic!("missing node at {path}"))
+            .id
+    };
+
+    let diag_id = by_path("pages[0].root.child");
+    let row_id = by_path("pages[0].root.child.child");
+    let src_id = by_path("pages[0].root.child.child.children[0].node");
+    let label_id = by_path("pages[0].root.child.connectors[0].labels[0].node");
+
+    // Parent links point both child and connector labels directly to diagram_id.
+    assert_eq!(bound.node(row_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.node(label_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.nearest_ancestor_label(row_id), Some("flow-diag"));
+    assert_eq!(bound.nearest_ancestor_label(label_id), Some("flow-diag"));
+
+    // Anchor preserved on BoundBox.
+    let BoundNode::Box(src_box) = &bound.node(src_id).unwrap().kind else {
+        panic!("expected BoundNode::Box");
+    };
+    assert_eq!(src_box.anchor.as_ref().map(|a| a.as_str()), Some("src"));
+
+    // Connector stroke resolved under inherited "dark" theme (`accent` = #38bdf8).
+    let BoundNode::Diagram(bound_diag) = &bound.node(diag_id).unwrap().kind else {
+        panic!("expected BoundNode::Diagram");
+    };
+    let BoundConnector::Edge(bound_edge) = &bound_diag.connectors[0];
+    assert_eq!(bound_edge.stroke.color, rgba(0x38, 0xbd, 0xf8, 0xff));
+    assert_eq!(bound_edge.end_arrow, ArrowHead::Triangle);
+    assert_eq!(bound_edge.labels.len(), 1);
+    assert_eq!(bound_edge.labels[0].node, label_id);
+
+    // Label text inherited dark theme (`ink` = #f8fafc) and resolved `pageRef("p2")` -> "9".
+    let BoundNode::Text(label_text) = &bound.node(label_id).unwrap().kind else {
+        panic!("expected BoundNode::Text for connector label");
+    };
+    assert_eq!(label_text.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    let combined: String = label_text.runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(combined, "see p.9");
+}
+
 mod charts;

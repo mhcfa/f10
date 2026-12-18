@@ -5,17 +5,25 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
+  assertFiniteDocumentSpec,
   autoSlot,
   autoTrack,
   box,
+  chart,
+  connectorLabel,
+  corridorRoute,
   dashedBorder,
   dashMarker,
+  diagram,
   discMarker,
   document,
   dottedBorder,
   doubleBorder,
+  edge,
   edges,
+  elbowRoute,
   emph,
+  exhibit,
   flex,
   fr,
   grid,
@@ -31,12 +39,15 @@ import {
   listItem,
   noFill,
   numberMarker,
+  offsetBend,
   page,
   PAGE_SIZES,
   pageNumber,
   pageRef,
   pageSize,
+  port,
   pt,
+  ratioBend,
   row,
   rule,
   serializeDocumentSpec,
@@ -57,6 +68,7 @@ import {
   text,
   textRun,
   theme,
+  timelineBars,
   totalPages,
   vRule,
   vSpacer,
@@ -1818,6 +1830,289 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
     assertNoUndefinedOwnProperties(omittedUndefined);
     expect(Object.hasOwn(omittedUndefined, "startArrow")).toBe(false);
     expect(Object.hasOwn(omittedUndefined, "endArrow")).toBe(false);
+  });
+
+  it("Scenario 9: builds canonical diagram, edge, port, routes, bends, connectorLabel, box/image/chart/exhibit anchors, validates strictly, and walks finite f64 chart values", () => {
+    // 1. Anchor support on box, image, chart, and exhibit wrappers.
+    const anchoredBox = box({ anchor: "card-a", width: 80, height: 40 });
+    expect(anchoredBox.anchor).toBe("card-a");
+
+    const anchoredImg = image("logo", { anchor: "img-a", width: 60 });
+    expect(anchoredImg.type).toBe("box");
+    if (anchoredImg.type === "box") {
+      expect(anchoredImg.anchor).toBe("img-a");
+      expect(anchoredImg.child?.type).toBe("image");
+    }
+
+    const hugeF64 = 1e50;
+    const anchoredChart = chart(timelineBars({ categories: ["Q1"], values: [hugeF64] }), {
+      anchor: "chart-a",
+      width: 120,
+      height: 80,
+    });
+    expect(anchoredChart.type).toBe("box");
+    if (anchoredChart.type === "box") {
+      expect(anchoredChart.anchor).toBe("chart-a");
+      expect(anchoredChart.child?.type).toBe("chart");
+    }
+
+    const anchoredExhibit = exhibit({
+      anchor: "exh-a",
+      title: text("body", "Rev"),
+      body: box({ width: 100, height: 60 }),
+    });
+    expect(anchoredExhibit.type).toBe("box");
+    if (anchoredExhibit.type === "box") {
+      expect(anchoredExhibit.anchor).toBe("exh-a");
+      expect(anchoredExhibit.child?.type).toBe("stack");
+    }
+
+    // 2. Ports, bends, routes, connectorLabel partial offset shorthands, single vs array/empty labels.
+    expect(port("a", "right")).toEqual({ anchor: "a", side: "right" });
+    expect(Object.hasOwn(port("a", "right"), "at")).toBe(false);
+    expect(port("a", "left", -0)).toEqual({ anchor: "a", side: "left", at: 0 });
+    expect(ratioBend(0.4)).toEqual({ type: "ratio", value: 0.4 });
+    expect(offsetBend(12)).toEqual({ type: "offset", value: 12 });
+    expect(elbowRoute()).toEqual({ type: "elbow" });
+    expect(elbowRoute(ratioBend(0.3))).toEqual({
+      type: "elbow",
+      bend: { type: "ratio", value: 0.3 },
+    });
+    expect(corridorRoute(18)).toEqual({ type: "corridor", clearance: 18 });
+
+    const lblX = connectorLabel({ offset: { x: 4 } }, text("body", "X"));
+    expect(lblX).toEqual({ node: text("body", "X"), offset: { x: 4, y: 0 } });
+    const lblY = connectorLabel({ at: 0.25, segment: 1, offset: { y: -6 } }, text("body", "Y"));
+    expect(lblY).toEqual({
+      node: text("body", "Y"),
+      at: 0.25,
+      segment: 1,
+      offset: { x: 0, y: -6 },
+    });
+    assertNoUndefinedOwnProperties(lblX);
+    assertNoUndefinedOwnProperties(lblY);
+
+    const eSingleLabel = edge({
+      from: port("card-a", "right"),
+      to: port("chart-a", "left"),
+      route: "straight",
+      stroke: { weight: 1.5, color: "ink" },
+      endArrow: "triangle",
+      labels: text("body", "sync"),
+    });
+    expect(eSingleLabel).toEqual({
+      type: "edge",
+      from: { anchor: "card-a", side: "right" },
+      to: { anchor: "chart-a", side: "left" },
+      route: { type: "straight" },
+      stroke: { weight: 1.5, color: "ink" },
+      endArrow: "triangle",
+      labels: [{ node: text("body", "sync") }],
+    });
+    assertNoUndefinedOwnProperties(eSingleLabel);
+
+    const eEmptyLabels = edge({
+      from: port("card-a", "right"),
+      to: port("chart-a", "left"),
+      route: "elbow",
+      stroke: { weight: 1, color: "ink", style: "dashed" },
+      labels: [false, null, undefined],
+    });
+    expect(Object.hasOwn(eEmptyLabels, "labels")).toBe(false);
+    expect(eEmptyLabels.route).toEqual({ type: "elbow" });
+    assertNoUndefinedOwnProperties(eEmptyLabels);
+
+    const labelChartNode = chart(timelineBars({ categories: ["Q1"], values: [hugeF64] }), {
+      width: 80,
+      height: 40,
+    });
+    const eLabelWithChart = edge({
+      from: port("card-a", "top"),
+      to: port("chart-a", "top"),
+      route: corridorRoute(16),
+      stroke: { weight: 1, color: "ink", style: "dotted" },
+      startArrow: "triangle",
+      endArrow: "triangle",
+      labels: [null, { node: labelChartNode, offset: { y: -4 } }, false],
+    });
+    expect(eLabelWithChart.labels).toEqual([{ node: labelChartNode, offset: { x: 0, y: -4 } }]);
+
+    const diagViaArg = diagram(
+      { label: "arch", connectors: [eSingleLabel, null, false, eLabelWithChart] },
+      row({ gap: 20 }, [anchoredBox, anchoredChart]),
+    );
+    expect(diagViaArg.type).toBe("diagram");
+    expect(diagViaArg.label).toBe("arch");
+    expect(diagViaArg.connectors).toHaveLength(2);
+    assertNoUndefinedOwnProperties(diagViaArg);
+
+    const diagViaOption = diagram({
+      child: row([anchoredBox, anchoredChart]),
+      connectors: [eSingleLabel],
+    });
+    expect(diagViaOption.child.type).toBe("row");
+    expect(Object.hasOwn(diagViaOption, "label")).toBe(false);
+
+    // 3. assertFiniteDocumentSpec preserves chart f64 (> f32::MAX) inside BOTH diagram.child AND connector labels.
+    const docWithDiagramCharts = document({
+      defaultPageSize: { width: 600, height: 400 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, diagViaArg)],
+    });
+    expect(() => assertFiniteDocumentSpec(docWithDiagramCharts)).not.toThrow();
+    const serialized = serializeDocumentSpec(docWithDiagramCharts);
+    expect(serialized).toContain("1e+50");
+
+    // Non-chart diagram numeric fields still reject f32 overflow / NaN.
+    const badDiagramFloat = {
+      ...docWithDiagramCharts,
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "diagram",
+            child: box(),
+            connectors: [
+              {
+                type: "edge",
+                from: { anchor: "a", side: "right", at: 1e50 },
+                to: { anchor: "b", side: "left" },
+                stroke: { weight: 1, color: "ink" },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expectF10Error(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [badDiagramFloat]),
+      "INVALID_VALUE",
+    );
+
+    // 4. Strict upfront F10Error("INVALID_VALUE") checks (never INVALID_BOX_STROKE on edge.stroke).
+    expectInvalidValueAt(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink", extra: true },
+      }),
+      "stroke.extra",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink", style: "double" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: "ink",
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+        extra: 1,
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: { anchor: "a", side: "right", extra: 1 },
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        route: { type: "corridor", clearance: 10, extra: 1 },
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        route: { type: "elbow", bend: { type: "ratio", value: 0.5, extra: 1 } },
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+        endArrow: "open",
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+        labels: [{ at: 0.5 }],
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(invoke(port, 42, "right"), "INVALID_VALUE");
+    expectF10Error(invoke(port, "a", "center"), "INVALID_VALUE");
+    expectF10Error(invoke(port, "a", "right", Number.NaN), "INVALID_VALUE");
+    expectF10Error(invoke(ratioBend, Number.POSITIVE_INFINITY), "INVALID_VALUE");
+    expectF10Error(invoke(offsetBend, "10"), "INVALID_VALUE");
+    expectF10Error(invoke(corridorRoute, Number.NaN), "INVALID_VALUE");
+    expectF10Error(invoke(elbowRoute, { type: "bad", value: 1 }), "INVALID_VALUE");
+    expectF10Error(invoke(connectorLabel, { extra: 1 }, box()), "INVALID_VALUE");
+    expectF10Error(invoke(connectorLabel, { offset: { x: 1, z: 2 } }, box()), "INVALID_VALUE");
+    expectF10Error(invoke(connectorLabel, {}, null), "INVALID_VALUE");
+    // Connector label `segment` must be a non-negative u32 integer (`0..=0xffff_ffff`).
+    expect(connectorLabel({ segment: -0 }, box())).toEqual({ node: box(), segment: 0 });
+    expect(connectorLabel({ segment: 0xffff_ffff }, box())).toEqual({
+      node: box(),
+      segment: 0xffff_ffff,
+    });
+    for (const badSegment of [-1, 1.5, 0x1_0000_0000, Number.NaN, Number.POSITIVE_INFINITY, "0"]) {
+      expectInvalidValueAt(invoke(connectorLabel, { segment: badSegment }, box()), "segment");
+      expectInvalidValueAt(
+        invoke(edge, {
+          from: port("a", "right"),
+          to: port("b", "left"),
+          stroke: { weight: 1, color: "ink" },
+          labels: [{ node: box(), segment: badSegment }],
+        }),
+        "labels[0].segment",
+      );
+    }
+
+    // diagram child duplicate / missing / non-object & connectors validation.
+    expectF10Error(invoke(diagram, { child: box(), connectors: [] }, box()), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { connectors: [] }), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { connectors: [] }, null), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { child: box(), connectors: "bad" }), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { child: box(), connectors: [42] }), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { child: box(), connectors: [], extra: 1 }), "INVALID_VALUE");
   });
 });
 

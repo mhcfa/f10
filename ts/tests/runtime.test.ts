@@ -14,7 +14,12 @@ import {
   box,
   builtDocument,
   compile,
+  connectorLabel,
+  corridorRoute,
+  diagram,
   document,
+  edge,
+  elbowRoute,
   formatNumber,
   formatSignedDelta,
   fr,
@@ -28,6 +33,8 @@ import {
   isF10Error,
   isInitialized,
   page,
+  port,
+  ratioBend,
   row,
   rule,
   stack,
@@ -1848,6 +1855,195 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
       () => Reflect.apply(compile, undefined, [invalidArrowSpec]),
       "INVALID_JSON",
       undefined,
+      { expectCause: true },
+    );
+  });
+
+  it("Scenario 9: compiles TS diagram builders E2E through WASM (markdown, PDF, debug PDF, PPTX, determinism, and Pass 1 diagram errors)", () => {
+    const diagramSpec = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "arch" },
+          diagram(
+            {
+              label: "service-flow",
+              connectors: [
+                edge({
+                  from: port("api", "right"),
+                  to: port("db", "left"),
+                  route: "straight",
+                  stroke: { weight: 1.5, color: "ink" },
+                  endArrow: "triangle",
+                  labels: connectorLabel(
+                    { offset: { y: -12 } },
+                    box({ padding: [2, 6], fill: "surface", radius: 4 }, text("body", "SQL")),
+                  ),
+                }),
+                edge({
+                  from: port("api", "bottom"),
+                  to: port("worker", "left"),
+                  route: elbowRoute(),
+                  stroke: { weight: 1.5, color: "ink", style: "dashed" },
+                  startArrow: "triangle",
+                  endArrow: "triangle",
+                }),
+                edge({
+                  from: port("api", "top"),
+                  to: port("db", "top"),
+                  route: corridorRoute(18),
+                  stroke: { weight: 1, color: "ink", style: "dotted" },
+                  endArrow: "triangle",
+                }),
+                edge({
+                  from: port("db", "bottom"),
+                  to: port("worker", "top"),
+                  route: elbowRoute(ratioBend(0.5)),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box(
+              { padding: [24, 16] },
+              stack({ gap: 40 }, [
+                row({ gap: 80 }, [
+                  box(
+                    { anchor: "api", width: 80, height: 36, fill: "surface" },
+                    text("body", "API"),
+                  ),
+                  box({ anchor: "db", width: 80, height: 36, fill: "surface" }, text("body", "DB")),
+                ]),
+                row({ gap: 80 }, [
+                  box({ width: 80, height: 36 }),
+                  box(
+                    { anchor: "worker", width: 80, height: 36, fill: "surface" },
+                    text("body", "Worker"),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(diagramSpec);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.hasErrors()).toBe(false);
+
+    const md = compiled.toMarkdown("layout");
+    expect(md).toContain("`diagram` (`service-flow`)");
+    expect(md).toContain("| connectors: 4");
+    expect(md).toContain("| anchor=api");
+    expect(md).toContain("| anchor=db");
+    expect(md).toContain("| anchor=worker");
+    expect(md).toContain("[conn 0 label 0]");
+
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const debugPdf = compiled.emitDebugPdf();
+    expect(pdfHeaderOf(debugPdf)).toBe(PDF_HEADER);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    const slideXml = parseZip(pptxA).readText("ppt/slides/slide1.xml");
+    expect(slideXml).toContain('prst="straightConnector1"');
+    expect(slideXml).toContain("<a:custGeom>");
+    expect(slideXml).toContain('fill="none"');
+    expect(slideXml).toContain("SQL");
+    expect(slideXml).not.toContain("a:stCxn");
+    expect(slideXml).not.toContain("a:endCxn");
+
+    // Pass 1 fail-fast diagram error codes and exact astPath across WASM boundary:
+    const dupAnchorSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            { connectors: [] },
+            row([
+              box({ anchor: "dup", width: 40, height: 20 }),
+              box({ anchor: "dup", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupAnchorSpec),
+      "DUPLICATE_ANCHOR",
+      "pages[0].root.child.children[1].node.anchor",
+      { expectCause: true },
+    );
+
+    const unknownAnchorSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("ghost", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box({ anchor: "a", width: 40, height: 20 }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(unknownAnchorSpec),
+      "UNKNOWN_ANCHOR",
+      "pages[0].root.connectors[0].to.anchor",
+      { expectCause: true },
+    );
+
+    const invalidDiagramSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                edge({
+                  from: port("a", "top"),
+                  to: port("b", "bottom"),
+                  route: corridorRoute(12),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            row([
+              box({ anchor: "a", width: 40, height: 20 }),
+              box({ anchor: "b", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(invalidDiagramSpec),
+      "INVALID_DIAGRAM",
+      "pages[0].root.connectors[0].route",
       { expectCause: true },
     );
   });

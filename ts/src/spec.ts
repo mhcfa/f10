@@ -160,6 +160,7 @@ export interface BoxSpec {
   readonly valign?: Align;
   readonly theme?: string;
   readonly label?: string;
+  readonly anchor?: string;
   readonly child?: NodeSpec;
 }
 
@@ -898,12 +899,62 @@ export interface RuleSpec {
   readonly label?: string;
 }
 
+export type PortSide = "top" | "right" | "bottom" | "left";
+
+export interface PortSpec {
+  readonly anchor: string;
+  readonly side: PortSide;
+  readonly at?: number;
+}
+
+export type ElbowBendSpec =
+  | { readonly type: "ratio"; readonly value: number }
+  | { readonly type: "offset"; readonly value: number };
+
+export type EdgeRouteSpec =
+  | { readonly type: "straight" }
+  | { readonly type: "elbow"; readonly bend?: ElbowBendSpec }
+  | { readonly type: "corridor"; readonly clearance: number };
+
+export interface OffsetSpec {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface ConnectorLabelSpec {
+  readonly node: NodeSpec;
+  readonly at?: number;
+  readonly segment?: number;
+  readonly offset?: OffsetSpec;
+}
+
+export interface EdgeConnectorSpec {
+  readonly type: "edge";
+  readonly from: PortSpec;
+  readonly to: PortSpec;
+  readonly route?: EdgeRouteSpec;
+  readonly stroke: StrokeSideSpec;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
+  readonly labels?: readonly ConnectorLabelSpec[];
+}
+
+export type ConnectorSpec = EdgeConnectorSpec;
+
+export interface DiagramSpec {
+  readonly type: "diagram";
+  readonly child: NodeSpec;
+  readonly connectors: readonly ConnectorSpec[];
+  readonly label?: string;
+}
+
 export type NodeSpec =
   | BoxSpec
   | StackSpec
   | RowSpec
   | GridSpec
   | LayerSpec
+  | DiagramSpec
   | TextSpec
   | ListSpec
   | TableSpec

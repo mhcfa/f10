@@ -18,7 +18,7 @@ use krilla::text::KrillaGlyph;
 #[cfg(feature = "svg")]
 use crate::compiler::bind::ImageAssetId;
 use crate::compiler::bind::{
-    BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundStrokeSide,
+    BoundConnector, BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundStrokeSide,
 };
 use crate::compiler::emit::common::SharedTextShaper;
 use crate::compiler::emit::pdf::{
@@ -1003,7 +1003,13 @@ impl OverlayCollector<'_> {
             enclosing_origin,
         );
         self.collect_node_diagnostics_and_pills(bound, laid_out, node_rect_opt);
-        self.visit_children(bound, laid_out, grid_cell_rects.as_ref());
+        self.visit_children(
+            bound,
+            laid_out,
+            grid_cell_rects.as_ref(),
+            enclosing_avail,
+            enclosing_origin,
+        );
     }
 
     fn collect_structure_and_slack(
@@ -1236,7 +1242,7 @@ impl OverlayCollector<'_> {
                     });
                 }
             }
-            BoundNode::Layer(_) => {
+            BoundNode::Layer(_) | BoundNode::Diagram(_) => {
                 if let Some(r) = node_rect_opt {
                     self.out.structure.push(StructureOverlay::RectStroke {
                         rect: r,
@@ -1528,6 +1534,8 @@ impl OverlayCollector<'_> {
         bound: &BoundIndexedNode,
         laid_out: &LaidOutNode,
         grid_cell_rects: Option<&(Vec<(f64, f64)>, GridRowLookup)>,
+        enclosing_avail: Option<AvailSize>,
+        enclosing_origin: Option<(f64, f64)>,
     ) {
         match &bound.kind {
             BoundNode::Box(bound_box) => {
@@ -1573,6 +1581,18 @@ impl OverlayCollector<'_> {
             BoundNode::Layer(layer) => {
                 for item in &layer.children {
                     self.visit_node(item.node, None, None);
+                }
+            }
+            BoundNode::Diagram(diagram) => {
+                self.visit_node(diagram.child, enclosing_avail, enclosing_origin);
+                for connector in &diagram.connectors {
+                    match connector {
+                        BoundConnector::Edge(edge) => {
+                            for label in &edge.labels {
+                                self.visit_node(label.node, None, None);
+                            }
+                        }
+                    }
                 }
             }
             BoundNode::Text(_)
@@ -1823,6 +1843,7 @@ fn is_empty_flex_spacer(doc: &BoundDocument, node_id: NodeId, axis: FlexAxis) ->
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
+        | BoundNode::Diagram(_)
         | BoundNode::Text(_)
         | BoundNode::List(_)
         | BoundNode::Table(_)

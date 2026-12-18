@@ -55,9 +55,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 35 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(35);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(35);
+  it("enumerates all 38 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(38);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(38);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -94,6 +94,9 @@ describe("errors contract", () => {
       "INVALID_PAGE_SELECTOR",
       "MISSING_CHART_THEME",
       "INVALID_CHART",
+      "DUPLICATE_ANCHOR",
+      "UNKNOWN_ANCHOR",
+      "INVALID_DIAGRAM",
     ]);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
@@ -103,8 +106,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(39);
-    expect(new Set(ERROR_CODES).size).toBe(39);
+    expect(ERROR_CODES).toHaveLength(42);
+    expect(new Set(ERROR_CODES).size).toBe(42);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {

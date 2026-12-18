@@ -259,6 +259,7 @@ pub(crate) fn resolve_collapsed_node<'a>(
             && steps < max_steps
             && let BoundNode::Box(bound_box) = &bound_node.kind
             && !bound_box.is_painted()
+            && bound_box.anchor.is_none()
             && let Some(child_id) = bound_box.child
             && child_id != current_id
             && let Some(inner_rect) = laid_out_box_inner_rect(&laid_out.kind)
@@ -317,6 +318,7 @@ pub(crate) const fn bound_node_kind_str(kind: &BoundNode) -> &'static str {
         BoundNode::Row(_) => "row",
         BoundNode::Grid(_) => "grid",
         BoundNode::Layer(_) => "layer",
+        BoundNode::Diagram(_) => "diagram",
         BoundNode::Text(_) => "text",
         BoundNode::List(_) => "list",
         BoundNode::Table(_) => "table",
@@ -333,6 +335,7 @@ pub(crate) const fn laid_out_box_inner_rect(kind: &LaidOutNodeKind) -> Option<Re
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)
@@ -349,6 +352,7 @@ pub(crate) const fn laid_out_grid_payload(kind: &LaidOutNodeKind) -> Option<&Lai
         | LaidOutNodeKind::Stack
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)
@@ -366,6 +370,7 @@ pub(crate) fn laid_out_chart_scene(kind: &LaidOutNodeKind) -> Option<&ChartScene
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)

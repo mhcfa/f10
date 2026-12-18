@@ -237,6 +237,27 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 bound_node.id,
                 laid_out.kind
             ),
+            BoundNode::Diagram(diagram) => {
+                let LaidOutNodeKind::Diagram(ref laid_out_diagram) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Diagram, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_eq!(laid_out_diagram.connectors.len(), diagram.connectors.len());
+                for conn in &laid_out_diagram.connectors {
+                    for pt in &conn.render_points {
+                        assert_no_neg_zero_pt(pt.x);
+                        assert_no_neg_zero_pt(pt.y);
+                    }
+                    for pair in conn.render_points.windows(2) {
+                        assert_ne!(
+                            pair[0], pair[1],
+                            "collapsed render_points must never contain duplicate consecutive points"
+                        );
+                    }
+                }
+            }
             BoundNode::Text(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Text(_)),
                 "node {} kind mismatch: expected Text, got {:?}",
@@ -6371,6 +6392,713 @@ fn rule_arrowheads_cross_axis_sizing_and_overflow_direct_and_deferred() {
             ),
         ]
     );
+}
+
+fn single_page_diagram_doc((w, h): (f32, f32), root: Value) -> Value {
+    base_doc(w, h, json!([{ "type": "page", "root": root }]))
+}
+
+#[test]
+fn scenario_4_diagram_identity_passthrough_and_automatic_overlap_projection() {
+    use crate::compiler::layout::LaidOutNodeKind;
+
+    let fonts = default_latin_fonts();
+    // Place boxes at exact coordinates via a `layer` inside a 300x200 box wrapped in `diagram`.
+    // - `a`: (0, 0) 50x60   (y in [0, 60])
+    // - `b`: (90, 20) 50x80 (y in [20, 100]) -> strictly overlaps `a` on [20, 60] -> mid y = 40
+    // - `c`: (90, 60) 50x40 (y in [60, 100]) -> flush boundary-touching `a` at y = 60 (`lo == hi`) -> no snap!
+    // - `d`: (90, 110) 50x40 (y in [110, 150]) -> disjoint from `a` -> no snap!
+    // - `e`: (20, 130) 80x30 (x in [20, 100]) -> strictly overlaps `a` (x in [0, 50]) on [20, 50] -> mid x = 35
+    let doc = single_page_diagram_doc(
+        (300.0, 200.0),
+        json!({
+            "type": "diagram",
+            "label": "overlap-diag",
+            "child": {
+                "type": "box",
+                "label": "diag-canvas",
+                "width": 300.0,
+                "height": 200.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0 }, "node": { "type": "box", "anchor": "a", "width": 50.0, "height": 60.0 } },
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 90.0 }, "node": { "type": "box", "anchor": "b", "width": 50.0, "height": 80.0 } },
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 90.0 }, "node": { "type": "box", "anchor": "c", "width": 50.0, "height": 40.0 } },
+                        { "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 90.0 }, "node": { "type": "box", "anchor": "d", "width": 50.0, "height": 40.0 } },
+                        { "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 20.0 }, "node": { "type": "box", "anchor": "e", "width": 80.0, "height": 30.0 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: strictly overlapping horizontal opposite -> snaps to y = 40 (dead-flat).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 1: flush boundary-touching (`lo == hi == 60`) -> independent 0.5 -> (50, 30) to (90, 80).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "c", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 2: disjoint -> independent 0.5 -> (50, 30) to (90, 130).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "d", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: partial `at` (`from.at = 0.25`, `to.at` omitted) -> NO projection -> (50, 15) to (90, 60).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right", "at": 0.25 },
+                    "to": { "anchor": "b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 4: vertical opposite (`bottom` -> `top`) strictly overlapping x in [20, 50] -> snaps to x = 35.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "bottom" },
+                    "to": { "anchor": "e", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "overlap-diag");
+    let canvas_node = node_by_label(&bound, &out, "diag-canvas");
+    assert_eq!(diag_node.rect, canvas_node.rect);
+
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let pts = |i: usize| -> Vec<(f32, f32)> {
+        laid_diag.connectors[i]
+            .render_points
+            .iter()
+            .map(|p| (p.x.get(), p.y.get()))
+            .collect()
+    };
+
+    assert_eq!(pts(0), vec![(50.0, 40.0), (90.0, 40.0)]);
+    assert_eq!(pts(1), vec![(50.0, 30.0), (90.0, 80.0)]);
+    assert_eq!(pts(2), vec![(50.0, 30.0), (90.0, 130.0)]);
+    assert_eq!(pts(3), vec![(50.0, 15.0), (90.0, 60.0)]);
+    assert_eq!(pts(4), vec![(35.0, 60.0), (35.0, 130.0)]);
+}
+
+#[test]
+fn scenario_5_elbow_corridor_collapse_and_connector_label_placement() {
+    use crate::compiler::layout::LaidOutNodeKind;
+
+    let fonts = default_latin_fonts();
+    // 400x300 canvas with boxes:
+    // - `a`: (60, 60) 60x40   (right=120, bottom=100, center=(90, 80))
+    // - `b`: (220, 140) 60x40 (left=220, top=140, right=280, bottom=180, center=(250, 160))
+    // - `c`: (220, 60) 60x40  (same y as `a` -> flat alignment for opposite elbow!)
+    // - `d`: (120, 60) 60x40  (abuts `a`'s right edge at x=120, same y -> zero-length straight!)
+    let doc = single_page_diagram_doc(
+        (400.0, 300.0),
+        json!({
+            "type": "diagram",
+            "label": "geom-diag",
+            "child": {
+                "type": "box",
+                "width": 400.0,
+                "height": 300.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 60.0 }, "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 220.0 }, "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 220.0 }, "node": { "type": "box", "anchor": "c", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "d", "width": 60.0, "height": 40.0 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: Perpendicular elbow `a.right (120,80)` -> `b.top (250,140)` -> [(120,80), (250,80), (250,140)].
+                //    Length = 130 + 60 = 190. Half arc-length = 95 -> along seg 0 at (215, 80).
+                //    Label with offset (+5, -10) -> centered at (220, 70) with size 20x10 -> rect (210, 65, 20, 10).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "offset": { "x": 5.0, "y": -10.0 },
+                        "node": { "type": "box", "label": "lbl-arc", "width": 20.0, "height": 10.0 }
+                    }]
+                },
+                // 1: Opposite elbow `a.right (120,80)` -> `b.left (220,160)` with ratio 0.25 -> x_mid = 145.
+                //    Polyline [(120,80), (145,80), (145,160), (220,160)].
+                //    Label on segment 1 at 0.25 -> (145, 100), size 10x10 -> rect (140, 95, 10, 10).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.25 } },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "segment": 1,
+                        "at": 0.25,
+                        "node": { "type": "box", "label": "lbl-seg", "width": 10.0, "height": 10.0 }
+                    }]
+                },
+                // 2: Opposite elbow `b.left (220,160)` -> `a.right (120,80)` with offset 15 (exit_sign Left = -1 -> x_mid = 205).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "b", "side": "left" },
+                    "to": { "anchor": "a", "side": "right" },
+                    "route": { "type": "elbow", "bend": { "type": "offset", "value": 15.0 } },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: Opposite elbow flat alignment degeneracy: `a.right (120,80)` -> `c.left (220,80)` with ratio 0.3 -> x_mid = 150.
+                //    Logical polyline [(120,80), (150,80), (150,80), (220,80)] collapses to 2 render_points [(120,80), (220,80)],
+                //    while label with `segment: 1` evaluates uncollapsed segment 1 -> (150, 80)!
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "c", "side": "left" },
+                    "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.3 } },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "segment": 1,
+                        "at": 0.5,
+                        "node": { "type": "box", "label": "lbl-flat-seg1", "width": 12.0, "height": 8.0 }
+                    }]
+                },
+                // 4: Corridor top (clearance 20): a.top (90,60) -> b.top (250,140), lane_y = 60 - 20 = 40.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "top" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 5: Corridor bottom (clearance 20): a.bottom (90,100) -> b.bottom (250,180), lane_y = 180 + 20 = 200.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "bottom" },
+                    "to": { "anchor": "b", "side": "bottom" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 6: Corridor left (clearance 20): a.left (60,80) -> b.left (220,160), lane_x = 60 - 20 = 40.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "left" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 7: Corridor right (clearance 20): a.right (120,80) -> b.right (280,160), lane_x = 280 + 20 = 300.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "right" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 8: Zero-length collapsed straight edge: `a.right (120,80)` -> `d.left (120,80)`.
+                //    Collapses to 1 point (len < 2), label still centers at (120, 80) without 0/0 NaN.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "d", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "box", "label": "lbl-zero", "width": 16.0, "height": 10.0 }
+                    }]
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "geom-diag");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let pts = |i: usize| -> Vec<(f32, f32)> {
+        laid_diag.connectors[i]
+            .render_points
+            .iter()
+            .map(|p| (p.x.get(), p.y.get()))
+            .collect()
+    };
+
+    assert_eq!(pts(0), vec![(120.0, 80.0), (250.0, 80.0), (250.0, 140.0)]);
+    assert_eq!(
+        pts(1),
+        vec![(120.0, 80.0), (145.0, 80.0), (145.0, 160.0), (220.0, 160.0)]
+    );
+    assert_eq!(
+        pts(2),
+        vec![(220.0, 160.0), (205.0, 160.0), (205.0, 80.0), (120.0, 80.0)]
+    );
+    assert_eq!(pts(3), vec![(120.0, 80.0), (220.0, 80.0)]);
+    assert_eq!(
+        pts(4),
+        vec![(90.0, 60.0), (90.0, 40.0), (250.0, 40.0), (250.0, 140.0)]
+    );
+    assert_eq!(
+        pts(5),
+        vec![(90.0, 100.0), (90.0, 200.0), (250.0, 200.0), (250.0, 180.0)]
+    );
+    assert_eq!(
+        pts(6),
+        vec![(60.0, 80.0), (40.0, 80.0), (40.0, 160.0), (220.0, 160.0)]
+    );
+    assert_eq!(
+        pts(7),
+        vec![(120.0, 80.0), (300.0, 80.0), (300.0, 160.0), (280.0, 160.0)]
+    );
+    assert!(
+        pts(8).len() < 2,
+        "zero-length edge should collapse below 2 points, got {:?}",
+        pts(8)
+    );
+
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-arc").rect,
+        rect(210.0, 65.0, 20.0, 10.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-seg").rect,
+        rect(140.0, 95.0, 10.0, 10.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-flat-seg1").rect,
+        rect(144.0, 76.0, 12.0, 8.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-zero").rect,
+        rect(112.0, 75.0, 16.0, 10.0),
+    );
+}
+
+#[test]
+fn scenario_6_pass3b_hard_diagnostics_unbounded_missing_glyph_overflow_and_label_inheritance() {
+    use crate::compiler::compile;
+    use crate::{ErrorCode, ImageAssets};
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Polyline overflow (both axes) + mutual exclusivity of label/ancestor_label +
+    //    label rect overflow + bare flex/fr/rule/layer UNBOUNDED_SIZE + MISSING_GLYPH.
+    let diag_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "box",
+            "label": "outer-box",
+            "width": 200.0,
+            "height": 120.0,
+            "child": {
+                "type": "diagram",
+                "label": "main-diag",
+                "child": {
+                    "type": "row",
+                    "gap": 40.0,
+                    "children": [
+                        { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                        { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                    ]
+                },
+                "connectors": [
+                    // 0: Corridor top exceeds top of diagram_rect (y = 0 - 15 = -15 -> +15pt vertical overflow).
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "top" },
+                        "to": { "anchor": "b", "side": "top" },
+                        "route": { "type": "corridor", "clearance": 15.0 },
+                        "stroke": { "weight": 1.0, "color": "ink" }
+                    },
+                    // 1: Label pushed outside both horizontal and vertical bounds -> 2 OVERFLOW diagnostics on label root.
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right" },
+                        "to": { "anchor": "b", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [
+                            {
+                                "offset": { "x": 150.0, "y": -30.0 },
+                                "node": { "type": "box", "label": "oob-label", "width": 40.0, "height": 20.0 }
+                            },
+                            // Bare flex inside label -> UNBOUNDED_SIZE.
+                            {
+                                "node": {
+                                    "type": "row",
+                                    "label": "bare-flex-label",
+                                    "children": [
+                                        { "size": { "type": "flex", "weight": 1.0 }, "node": { "type": "box", "height": 10.0 } }
+                                    ]
+                                }
+                            },
+                            // Bare fr grid inside label -> UNBOUNDED_SIZE.
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "bare-fr-label",
+                                    "columns": [{ "type": "fr", "weight": 1.0 }],
+                                    "children": [
+                                        { "node": { "type": "box", "height": 10.0 } }
+                                    ]
+                                }
+                            },
+                            // Bare rule inside label -> UNBOUNDED_SIZE.
+                            {
+                                "node": {
+                                    "type": "rule",
+                                    "label": "bare-rule-label",
+                                    "direction": "horizontal",
+                                    "weight": 1.0,
+                                    "color": "ink"
+                                }
+                            },
+                            // Missing glyph inside label -> MISSING_GLYPH.
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "label": "cjk-label",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "\u{4E2D}" }]
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }),
+    );
+
+    let (bound, out) = layout_value(&diag_doc, &fonts);
+    let diag_id = bound
+        .nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("main-diag"))
+        .unwrap()
+        .id;
+
+    // Polyline overflow has node_id = diagram_id, ast_path = "...connectors[0]", label = Some("main-diag"), ancestor_label = None.
+    let conn_ov = out
+        .diagnostics
+        .iter()
+        .find(|d| {
+            d.code == DiagnosticCode::Overflow
+                && d.ast_path.as_deref() == Some("pages[0].root.child.connectors[0]")
+        })
+        .expect("expected connector polyline OVERFLOW");
+    assert_eq!(conn_ov.severity, Severity::Error);
+    assert_eq!(conn_ov.node_id, Some(diag_id));
+    assert_eq!(conn_ov.label.as_deref(), Some("main-diag"));
+    assert_eq!(conn_ov.ancestor_label, None);
+    assert_eq!(conn_ov.message, "vertical overflow by +15pt");
+
+    // Label overflow on both axes carries `label = Some("oob-label")` and `ancestor_label = None`.
+    let lbl_ovs: Vec<&str> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::Overflow && d.label.as_deref() == Some("oob-label"))
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        lbl_ovs.len(),
+        2,
+        "expected both H and V overflow on oob-label, got {lbl_ovs:?}"
+    );
+
+    // Unbounded size on bare flex, fr grid, and rule inside labels.
+    for lbl in ["bare-flex-label", "bare-fr-label", "bare-rule-label"] {
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.code == DiagnosticCode::UnboundedSize && d.label.as_deref() == Some(lbl)),
+            "expected UNBOUNDED_SIZE for `{lbl}`, diagnostics: {:?}",
+            out.diagnostics
+        );
+    }
+
+    // Missing glyph inside connector label.
+    let mg = out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::MissingGlyph && d.label.as_deref() == Some("cjk-label"))
+        .expect("expected MISSING_GLYPH on cjk-label");
+    assert_eq!(mg.severity, Severity::Error);
+
+    // Unlabeled diagram inside labeled box populates `ancestor_label = Some("outer-box")` on connector overflow,
+    // and unlabeled label root inside labeled diagram populates `ancestor_label = Some("main-diag")`.
+    let unlabeled_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "box",
+            "label": "outer-box",
+            "width": 200.0,
+            "height": 120.0,
+            "child": {
+                "type": "diagram",
+                "child": {
+                    "type": "row",
+                    "gap": 40.0,
+                    "children": [
+                        { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                        { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                    ]
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "top" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 12.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }]
+            }
+        }),
+    );
+    let (_, unlabeled_out) = layout_value(&unlabeled_doc, &fonts);
+    let inherited_ov = unlabeled_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::Overflow)
+        .expect("expected inherited ancestor_label overflow");
+    assert_eq!(inherited_ov.label, None);
+    assert_eq!(inherited_ov.ancestor_label.as_deref(), Some("outer-box"));
+
+    // Verify Pass 3b errors block emit_pdf / emit_pptx via EMIT_BLOCKED.
+    let compiled_err = compile(
+        &serde_json::to_string(&unlabeled_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert_eq!(
+        compiled_err.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        compiled_err
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::EmitBlocked
+    );
+
+    // Unlabeled label root inside labeled diagram populates `ancestor_label = Some("main-diag")`.
+    let unlabeled_lbl_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "diagram",
+            "label": "main-diag",
+            "child": {
+                "type": "row",
+                "gap": 40.0,
+                "children": [
+                    { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                    { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                ]
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "offset": { "x": 0.0, "y": -50.0 },
+                    "node": { "type": "box", "width": 20.0, "height": 12.0 }
+                }]
+            }]
+        }),
+    );
+    let (_, unlabeled_lbl_out) = layout_value(&unlabeled_lbl_doc, &fonts);
+    let lbl_anc = unlabeled_lbl_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::Overflow)
+        .expect("expected label overflow");
+    assert_eq!(lbl_anc.label, None);
+    assert_eq!(lbl_anc.ancestor_label.as_deref(), Some("main-diag"));
+
+    // 2. Fatal Pass 3b error (`INVALID_CHART`) inside a connector label propagates out of `layout_document`.
+    let mut chart_err_doc = single_page_diagram_doc(
+        (300.0, 200.0),
+        json!({
+            "type": "diagram",
+            "child": {
+                "type": "row",
+                "gap": 40.0,
+                "children": [
+                    { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                    { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                ]
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "node": {
+                        "type": "box",
+                        "width": 120.0,
+                        "height": 80.0,
+                        "child": {
+                            "type": "chart",
+                            "label": "label-chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1"],
+                                "values": [10.0]
+                            }
+                        }
+                    }
+                }]
+            }]
+        }),
+    );
+    chart_err_doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["ink"],
+        "actualColor": "ink",
+        "forecastColor": "ink",
+        "positiveColor": "ink",
+        "negativeColor": "ink",
+        "mutedBarColor": "ink",
+        "axisColor": "ink",
+        "gridColor": "ink",
+        "labelColor": "ink",
+        "mutedLabelColor": "ink",
+        "forecastZoneFill": "#ffffff",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "#ffffff",
+        "referenceLineColor": "ink",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 120.0, "shortHeight": 80.0 },
+        "minPlotSize": { "width": 20.0, "height": 20.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.0, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.0, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    let mut chart_bound = bind_value(&chart_err_doc, &fonts);
+    let chart_node_id = node_id_by_label(&chart_bound, "label-chart");
+    let BoundNode::Chart(ref mut bound_chart) =
+        chart_bound.nodes_mut()[chart_node_id.as_usize()].kind
+    else {
+        panic!("expected BoundNode::Chart");
+    };
+    let crate::charts::ChartRenderSpec::TimelineBars(ref mut tb) = bound_chart.spec else {
+        panic!("expected TimelineBars");
+    };
+    tb.values.pop();
+    let err = layout_document(&chart_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].node.child")
+    );
+}
+
+#[test]
+fn regression_diagram_render_points_recollapse_after_f32_quantization() {
+    use crate::compiler::layout::LaidOutNodeKind;
+
+    let fonts = default_latin_fonts();
+    // Exact f32 values whose f64 midpoint (200.00000381469727) exceeds COLLAPSE_EPS (1e-6)
+    // yet rounds back to 200.0_f32 after Pt(f32) quantization:
+    let third_500 = 500.0_f32 / 3.0_f32;
+    let third_200 = 200.0_f32 / 3.0_f32;
+
+    let doc = single_page_diagram_doc(
+        (400.0, 300.0),
+        json!({
+            "type": "diagram",
+            "label": "quant-diag",
+            "child": {
+                "type": "box",
+                "width": 400.0,
+                "height": 300.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 100.0 }, "node": { "type": "box", "anchor": "a", "width": 100.0, "height": 40.0 } },
+                        { "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": third_500 }, "node": { "type": "box", "anchor": "b", "width": third_200, "height": 40.0 } },
+                        { "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "c", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": third_500, "right": 0.0, "bottom": 0.0, "left": 200.0 }, "node": { "type": "box", "anchor": "d", "width": 60.0, "height": third_200 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: Perpendicular elbow whose first horizontal leg (3.81e-6 pt) collapses in f32.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.5, "color": "ink" },
+                    "startArrow": "triangle",
+                    "endArrow": "triangle"
+                },
+                // 1: Opposite-side elbow (explicit `at: 0.5` disables overlap projection) whose
+                //    middle vertical leg (3.81e-6 pt) collapses in f32 into a flat collinear line.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "c", "side": "right", "at": 0.5 },
+                    "to": { "anchor": "d", "side": "left", "at": 0.5 },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.5, "color": "ink" },
+                    "startArrow": "triangle",
+                    "endArrow": "triangle"
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "quant-diag");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let pts = |i: usize| -> Vec<(f32, f32)> {
+        laid_diag.connectors[i]
+            .render_points
+            .iter()
+            .map(|p| (p.x.get(), p.y.get()))
+            .collect()
+    };
+
+    assert_eq!(pts(0), vec![(200.0, 80.0), (200.0, 180.0)]);
+    assert_eq!(pts(1), vec![(100.0, 200.0), (200.0, 200.0)]);
 }
 
 mod charts;
