@@ -5328,3 +5328,559 @@ fn svg_embeds_bundled_variable_fonts_with_expected_pdf_font_descriptors() {
         assert!(!inspect_embedded_static_ttf_stream(stream).is_empty());
     }
 }
+
+#[derive(Debug, Clone)]
+struct ParsedVectorOp {
+    points: Vec<(f32, f32)>,
+    closed: bool,
+    dash: Option<Vec<f32>>,
+    paint_op: String,
+}
+
+fn extract_vector_ops(tokens: &[StreamToken]) -> Vec<ParsedVectorOp> {
+    let mut out = Vec::new();
+    let mut cur_points: Vec<(f32, f32)> = Vec::new();
+    let mut cur_closed = false;
+    let mut cur_dash: Option<Vec<f32>> = None;
+    let mut dash_stack: Vec<Option<Vec<f32>>> = Vec::new();
+    let mut i = 0;
+
+    while i < tokens.len() {
+        match &tokens[i] {
+            StreamToken::Op(op) if op == "q" => {
+                dash_stack.push(cur_dash.clone());
+                i += 1;
+            }
+            StreamToken::Op(op) if op == "Q" => {
+                cur_dash = dash_stack.pop().unwrap_or(None);
+                i += 1;
+            }
+            StreamToken::ArrayStart => {
+                let mut arr = Vec::new();
+                let mut j = i + 1;
+                while j < tokens.len() {
+                    match &tokens[j] {
+                        StreamToken::Number(n) => arr.push(*n),
+                        StreamToken::ArrayEnd => break,
+                        _ => break,
+                    }
+                    j += 1;
+                }
+                if j + 2 < tokens.len()
+                    && matches!(tokens[j], StreamToken::ArrayEnd)
+                    && matches!(tokens[j + 1], StreamToken::Number(_))
+                    && matches!(&tokens[j + 2], StreamToken::Op(op) if op == "d")
+                {
+                    cur_dash = if arr.is_empty() { None } else { Some(arr) };
+                    i = j + 3;
+                    continue;
+                }
+                i += 1;
+            }
+            StreamToken::Number(x) if i + 2 < tokens.len() => {
+                if let (StreamToken::Number(y), StreamToken::Op(op)) =
+                    (&tokens[i + 1], &tokens[i + 2])
+                    && (op == "m" || op == "l")
+                {
+                    cur_points.push((*x, *y));
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            }
+            StreamToken::Op(op) if op == "h" => {
+                cur_closed = true;
+                i += 1;
+            }
+            StreamToken::Op(op)
+                if op == "S" || op == "s" || op == "f" || op == "f*" || op == "B" =>
+            {
+                if !cur_points.is_empty() {
+                    out.push(ParsedVectorOp {
+                        points: std::mem::take(&mut cur_points),
+                        closed: cur_closed,
+                        dash: cur_dash.clone(),
+                        paint_op: op.clone(),
+                    });
+                }
+                cur_closed = false;
+                i += 1;
+            }
+            StreamToken::Op(op) if op == "n" => {
+                cur_points.clear();
+                cur_closed = false;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn approx_pt(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
+}
+
+fn triangle_matches(actual: &[(f32, f32)], expected: [(f32, f32); 3]) -> bool {
+    actual.len() == 3
+        && expected
+            .iter()
+            .all(|exp| actual.iter().any(|act| approx_pt(*act, *exp)))
+}
+
+#[test]
+fn rule_arrowheads_pdf_vector_geometry_trimming_short_zero_opacity_and_determinism() {
+    let fonts = default_latin_fonts();
+    let empty_images = ImageAssets::new();
+
+    // 1. Horizontal start/end/both/dashed + vertical both (weight 3.0 -> len 9.0, width 8.4)
+    //    + short rules (single 4pt, double 10pt, exact-boundary 12pt) + 0pt-length rule + opacity < 1.
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                // Page 0: horizontal end-only (x=20..120, y=10..15.6, y_mid=12.8, weight=1.5)
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 100.0,
+                        "child": {
+                            "type": "rule",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            },
+            {
+                // Page 1: horizontal start-only dashed (x=20..120, y=10..15.6, y_mid=12.8, weight=1.5)
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 100.0,
+                        "child": {
+                            "type": "rule",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "style": "dashed",
+                            "startArrow": "triangle"
+                        }
+                    }
+                }
+            },
+            {
+                // Page 2: horizontal both arrows (x=20..120, y=10..15.6, y_mid=12.8, weight=1.5)
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 100.0,
+                        "child": {
+                            "type": "rule",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            },
+            {
+                // Page 3: vertical both arrows (x=10..18.4, x_mid=14.2, y=20..120, weight=3.0 -> len=9.0, w=8.4)
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                    "child": {
+                        "type": "box",
+                        "height": 100.0,
+                        "child": {
+                            "type": "rule",
+                            "direction": "vertical",
+                            "weight": 3.0,
+                            "color": "ink",
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            },
+            {
+                // Page 4: short single-arrow (4pt <= 6pt): shaft omitted, 1 unscaled triangle tip at x=24, base at x=18
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 4.0,
+                        "child": {
+                            "type": "rule",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            },
+            {
+                // Page 5: short double-arrow (10pt < 12pt): shaft omitted (no reversal), 2 unscaled triangles
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 10.0,
+                        "child": {
+                            "type": "rule",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            },
+            {
+                // Page 6: exact-boundary double-arrow (12pt == start_trim + end_trim): shaft omitted, bases meet at x=26
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 12.0,
+                        "child": {
+                            "type": "rule",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            },
+            {
+                // Page 7: 0pt-length arrowed rule -> emits nothing
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 0.0,
+                    "height": 10.0,
+                    "child": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.5,
+                        "color": "ink",
+                        "startArrow": "triangle",
+                        "endArrow": "triangle"
+                    }
+                }
+            },
+            {
+                // Page 8: box.opacity < 1 wrapping arrowed rule
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 100.0,
+                    "opacity": 0.5,
+                    "child": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.5,
+                        "color": "ink",
+                        "endArrow": "triangle"
+                    }
+                }
+            }
+        ]
+    });
+
+    let spec_json = to_json(&spec);
+    let compiled_a = compile(&spec_json, &fonts, &empty_images).unwrap();
+    assert!(compiled_a.diagnostics().is_empty());
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compile(&spec_json, &fonts, &empty_images)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "PDF arrowed rules output must be deterministic"
+    );
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 9);
+
+    // Page 0: horizontal end-only
+    let p0_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[0]).as_bytes(),
+    ));
+    let p0_strokes: Vec<&ParsedVectorOp> = p0_ops.iter().filter(|o| o.paint_op == "S").collect();
+    let p0_fills: Vec<&ParsedVectorOp> = p0_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(
+        p0_strokes.len(),
+        1,
+        "expected 1 trimmed shaft on page 0: {p0_ops:?}"
+    );
+    assert_eq!(p0_strokes[0].points.len(), 2);
+    assert!(approx_pt(p0_strokes[0].points[0], (20.0, 12.8)));
+    assert!(approx_pt(p0_strokes[0].points[1], (114.0, 12.8)));
+    assert_eq!(
+        p0_fills.len(),
+        1,
+        "expected 1 filled triangle on page 0: {p0_ops:?}"
+    );
+    assert!(p0_fills[0].closed);
+    assert!(
+        triangle_matches(
+            &p0_fills[0].points,
+            [(120.0, 12.8), (114.0, 10.0), (114.0, 15.6)]
+        ),
+        "unexpected end triangle vertices: {:?}",
+        p0_fills[0].points
+    );
+
+    // Page 1: horizontal start-only dashed (`[6 3] 0 d`)
+    let p1_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[1]).as_bytes(),
+    ));
+    let p1_strokes: Vec<&ParsedVectorOp> = p1_ops.iter().filter(|o| o.paint_op == "S").collect();
+    let p1_fills: Vec<&ParsedVectorOp> = p1_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(p1_strokes.len(), 1);
+    assert!(approx_pt(p1_strokes[0].points[0], (26.0, 12.8)));
+    assert!(approx_pt(p1_strokes[0].points[1], (120.0, 12.8)));
+    let dash = p1_strokes[0]
+        .dash
+        .as_ref()
+        .expect("expected dash pattern on dashed arrowed rule");
+    assert_eq!(dash.len(), 2);
+    assert!((dash[0] - 6.0).abs() < 0.01 && (dash[1] - 3.0).abs() < 0.01);
+    assert_eq!(p1_fills.len(), 1);
+    assert!(p1_fills[0].closed);
+    assert!(
+        triangle_matches(
+            &p1_fills[0].points,
+            [(20.0, 12.8), (26.0, 10.0), (26.0, 15.6)]
+        ),
+        "unexpected start triangle vertices: {:?}",
+        p1_fills[0].points
+    );
+
+    // Page 2: horizontal both arrows
+    let p2_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[2]).as_bytes(),
+    ));
+    let p2_strokes: Vec<&ParsedVectorOp> = p2_ops.iter().filter(|o| o.paint_op == "S").collect();
+    let p2_fills: Vec<&ParsedVectorOp> = p2_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(p2_strokes.len(), 1);
+    assert!(approx_pt(p2_strokes[0].points[0], (26.0, 12.8)));
+    assert!(approx_pt(p2_strokes[0].points[1], (114.0, 12.8)));
+    assert_eq!(p2_fills.len(), 2);
+    assert!(triangle_matches(
+        &p2_fills[0].points,
+        [(20.0, 12.8), (26.0, 10.0), (26.0, 15.6)]
+    ));
+    assert!(triangle_matches(
+        &p2_fills[1].points,
+        [(120.0, 12.8), (114.0, 10.0), (114.0, 15.6)]
+    ));
+
+    // Page 3: vertical both arrows (weight 3.0 -> len 9.0, width 8.4 -> half_w 4.2, x_mid 14.2)
+    let p3_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[3]).as_bytes(),
+    ));
+    let p3_strokes: Vec<&ParsedVectorOp> = p3_ops.iter().filter(|o| o.paint_op == "S").collect();
+    let p3_fills: Vec<&ParsedVectorOp> = p3_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(p3_strokes.len(), 1);
+    assert!(approx_pt(p3_strokes[0].points[0], (14.2, 29.0)));
+    assert!(approx_pt(p3_strokes[0].points[1], (14.2, 111.0)));
+    assert_eq!(p3_fills.len(), 2);
+    assert!(triangle_matches(
+        &p3_fills[0].points,
+        [(14.2, 20.0), (10.0, 29.0), (18.4, 29.0)]
+    ));
+    assert!(triangle_matches(
+        &p3_fills[1].points,
+        [(14.2, 120.0), (10.0, 111.0), (18.4, 111.0)]
+    ));
+
+    // Page 4: short single-arrow (4pt <= 6pt) -> shaft omitted, 1 unscaled triangle
+    let p4_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[4]).as_bytes(),
+    ));
+    assert!(
+        p4_ops.iter().all(|o| o.paint_op != "S"),
+        "expected omitted shaft on short single-arrow rule: {p4_ops:?}"
+    );
+    let p4_fills: Vec<&ParsedVectorOp> = p4_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(p4_fills.len(), 1);
+    assert!(triangle_matches(
+        &p4_fills[0].points,
+        [(24.0, 12.8), (18.0, 10.0), (18.0, 15.6)]
+    ));
+
+    // Page 5: short double-arrow (10pt <= 12pt) -> shaft omitted without reversal, 2 unscaled triangles
+    let p5_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[5]).as_bytes(),
+    ));
+    assert!(
+        p5_ops.iter().all(|o| o.paint_op != "S"),
+        "expected omitted shaft on short double-arrow rule: {p5_ops:?}"
+    );
+    let p5_fills: Vec<&ParsedVectorOp> = p5_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(p5_fills.len(), 2);
+    assert!(triangle_matches(
+        &p5_fills[0].points,
+        [(20.0, 12.8), (26.0, 10.0), (26.0, 15.6)]
+    ));
+    assert!(triangle_matches(
+        &p5_fills[1].points,
+        [(30.0, 12.8), (24.0, 10.0), (24.0, 15.6)]
+    ));
+
+    // Page 6: exact-boundary double-arrow (12pt == 6pt + 6pt) -> shaft omitted, 2 triangles meet at x=26
+    let p6_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[6]).as_bytes(),
+    ));
+    assert!(
+        p6_ops.iter().all(|o| o.paint_op != "S"),
+        "expected omitted shaft at exact main_len == start_trim + end_trim: {p6_ops:?}"
+    );
+    let p6_fills: Vec<&ParsedVectorOp> = p6_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(p6_fills.len(), 2);
+    assert!(triangle_matches(
+        &p6_fills[0].points,
+        [(20.0, 12.8), (26.0, 10.0), (26.0, 15.6)]
+    ));
+    assert!(triangle_matches(
+        &p6_fills[1].points,
+        [(32.0, 12.8), (26.0, 10.0), (26.0, 15.6)]
+    ));
+
+    // Page 7: 0pt-length arrowed rule -> zero stroked or filled paths emitted
+    let p7_ops = extract_vector_ops(&tokenize_content_stream(
+        parsed.page_content_stream(pages[7]).as_bytes(),
+    ));
+    assert!(
+        p7_ops.is_empty(),
+        "expected zero vector ops for 0pt-length arrowed rule: {p7_ops:?}"
+    );
+
+    // Page 8: box.opacity = 0.5 -> emits transparency group Form XObject containing trimmed shaft + triangle
+    let p8_stream = parsed.page_content_stream(pages[8]);
+    assert!(
+        p8_stream.contains("Do"),
+        "expected opacity Form XObject invocation on page 8: {p8_stream}"
+    );
+    let form_ops: Vec<ParsedVectorOp> = parsed
+        .objects
+        .values()
+        .filter(|obj| extract_name_value(&obj.dict, "Subtype") == Some("Form"))
+        .filter_map(|obj| obj.stream.as_deref())
+        .flat_map(|s| extract_vector_ops(&tokenize_content_stream(s)))
+        .collect();
+    let form_strokes: Vec<&ParsedVectorOp> =
+        form_ops.iter().filter(|o| o.paint_op == "S").collect();
+    let form_fills: Vec<&ParsedVectorOp> = form_ops.iter().filter(|o| o.paint_op == "f").collect();
+    assert_eq!(form_strokes.len(), 1);
+    assert!(approx_pt(form_strokes[0].points[0], (0.0, 2.8)));
+    assert!(approx_pt(form_strokes[0].points[1], (94.0, 2.8)));
+    assert_eq!(form_fills.len(), 1);
+    assert!(triangle_matches(
+        &form_fills[0].points,
+        [(100.0, 2.8), (94.0, 0.0), (94.0, 5.6)]
+    ));
+    let has_half_opacity_gs = parsed.objects.values().any(|obj| {
+        extract_name_value(&obj.dict, "Type") == Some("ExtGState")
+            && (obj.dict.contains("/ca 0.5") || obj.dict.contains("/CA 0.5"))
+    });
+    assert!(
+        has_half_opacity_gs,
+        "expected ExtGState with 0.5 opacity for box.opacity=0.5"
+    );
+
+    // 2. Arrowless rules: omitted vs explicit `"none"` produce bit-for-bit identical PDF bytes
+    //    and emit a single untrimmed shaft with zero filled triangles.
+    let plain_omitted = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 100.0,
+                "child": {
+                    "type": "rule",
+                    "direction": "horizontal",
+                    "weight": 1.5,
+                    "color": "ink"
+                }
+            }
+        }]
+    });
+    let plain_explicit_none = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 100.0,
+                "child": {
+                    "type": "rule",
+                    "direction": "horizontal",
+                    "weight": 1.5,
+                    "color": "ink",
+                    "startArrow": "none",
+                    "endArrow": "none"
+                }
+            }
+        }]
+    });
+    let plain_pdf_a = compile(&to_json(&plain_omitted), &fonts, &empty_images)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    let plain_pdf_b = compile(&to_json(&plain_explicit_none), &fonts, &empty_images)
+        .unwrap()
+        .emit_pdf()
+        .unwrap();
+    assert_eq!(
+        plain_pdf_a, plain_pdf_b,
+        "omitted and explicit-none arrowless rules must emit byte-identical PDFs"
+    );
+    let plain_parsed = ParsedPdf::parse(&plain_pdf_a);
+    let plain_ops = extract_vector_ops(&tokenize_content_stream(
+        plain_parsed
+            .page_content_stream(plain_parsed.page_ids()[0])
+            .as_bytes(),
+    ));
+    assert_eq!(plain_ops.len(), 1);
+    assert_eq!(plain_ops[0].paint_op, "S");
+    assert!(approx_pt(plain_ops[0].points[0], (0.0, 0.75)));
+    assert!(approx_pt(plain_ops[0].points[1], (100.0, 0.75)));
+}

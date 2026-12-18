@@ -62,11 +62,14 @@ import {
   vSpacer,
 } from "../src/index.js";
 import type {
+  ArrowHead,
   BoxSpec,
   BoxStrokeInput,
   ImageLeafOptions,
   ImageOptions,
   ImageSpec,
+  RuleOptions,
+  RuleSpec,
 } from "../src/index.js";
 import {
   assertNoUndefinedOwnProperties,
@@ -1616,8 +1619,11 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
       // Image & rules
       [invoke(image, "hero", { key: "dup" }), "key"],
       [invoke(rule, "horizontal", { weight: 1, color: "ink", direction: "vertical" }), "direction"],
+      [invoke(rule, "horizontal", { weight: 1, color: "ink", arrow: "triangle" }), "arrow"],
       [invoke(hRule, { weight: 1, color: "ink", extra: 1 }), "extra"],
+      [invoke(hRule, { weight: 1, color: "ink", end_arrow: "triangle" }), "end_arrow"],
       [invoke(vRule, { weight: 1, color: "ink", extra: 1 }), "extra"],
+      [invoke(vRule, { weight: 1, color: "ink", start_arrow: "triangle" }), "start_arrow"],
     ];
 
     for (const [fn, expectedPath] of cases) {
@@ -1736,6 +1742,82 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
       const err = expectF10Error(call, "INVALID_VALUE");
       expect(Object.hasOwn(err, "astPath")).toBe(false);
     }
+  });
+
+  it("emits canonical RuleSpec objects with startArrow/endArrow passthrough and exports ArrowHead", () => {
+    expectTypeOf<ArrowHead>().toEqualTypeOf<"none" | "triangle">();
+    expectTypeOf<RuleSpec["startArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+    expectTypeOf<RuleSpec["endArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+    expectTypeOf<RuleOptions["startArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+    expectTypeOf<RuleOptions["endArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+
+    const plain = hRule({ weight: 1.5, color: "ink" });
+    expect(plain).toEqual({
+      type: "rule",
+      direction: "horizontal",
+      weight: 1.5,
+      color: "ink",
+    });
+    expect(Object.hasOwn(plain, "startArrow")).toBe(false);
+    expect(Object.hasOwn(plain, "endArrow")).toBe(false);
+
+    const explicitNone = rule("horizontal", {
+      weight: 1.5,
+      color: "ink",
+      startArrow: "none",
+      endArrow: "none",
+    });
+    expect(explicitNone).toEqual({
+      type: "rule",
+      direction: "horizontal",
+      weight: 1.5,
+      color: "ink",
+      startArrow: "none",
+      endArrow: "none",
+    });
+
+    const endOnly = hRule({
+      weight: 1.5,
+      color: "ink",
+      style: "dashed",
+      endArrow: "triangle",
+      label: "flow-end",
+    });
+    expect(endOnly).toEqual({
+      type: "rule",
+      direction: "horizontal",
+      weight: 1.5,
+      color: "ink",
+      style: "dashed",
+      endArrow: "triangle",
+      label: "flow-end",
+    });
+    expect(Object.hasOwn(endOnly, "startArrow")).toBe(false);
+
+    const bothVertical = vRule({
+      weight: 2,
+      color: "accent",
+      startArrow: "triangle",
+      endArrow: "triangle",
+    });
+    expect(bothVertical).toEqual({
+      type: "rule",
+      direction: "vertical",
+      weight: 2,
+      color: "accent",
+      startArrow: "triangle",
+      endArrow: "triangle",
+    });
+
+    const omittedUndefined = hRule({
+      weight: 1,
+      color: "ink",
+      startArrow: undefined,
+      endArrow: undefined,
+    });
+    assertNoUndefinedOwnProperties(omittedUndefined);
+    expect(Object.hasOwn(omittedUndefined, "startArrow")).toBe(false);
+    expect(Object.hasOwn(omittedUndefined, "endArrow")).toBe(false);
   });
 });
 

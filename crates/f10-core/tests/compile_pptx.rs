@@ -6042,4 +6042,322 @@ mod enabled {
             "  finance , board  "
         );
     }
+
+    #[test]
+    fn rule_arrowheads_pptx_straight_connector_head_tail_ends_opacity_zero_and_determinism() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Slide 1: horizontal start-only, horizontal end-only dashed, horizontal both dotted,
+        //          vertical both (weight 3.0 -> cross 8.4pt), box.opacity=0.5 arrowed rule,
+        //          zero-length arrowed rule (emits no shape), and plain arrowless rule.
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "align": "start",
+                    "children": [
+                        {
+                            // 0: horizontal start-only, y=0..5.6, y_mid=2.8, w=100
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "ink",
+                                    "startArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 1: horizontal end-only dashed, y=5.6..11.2, y_mid=8.4, w=100
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "accent",
+                                    "style": "dashed",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 2: horizontal both dotted, y=11.2..16.8, y_mid=14.0, w=80
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 2.0,
+                                    "color": "ink",
+                                    "style": "dotted",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 3: vertical both (weight 3.0 -> w=8.4, x_mid=4.2), y=16.8..76.8, h=60
+                            "node": {
+                                "type": "box",
+                                "height": 60.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "vertical",
+                                    "weight": 3.0,
+                                    "color": "ink",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 4: box.opacity=0.5 arrowed rule, y=76.8..82.4, y_mid=79.6, w=100
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "opacity": 0.5,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "accent",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // zero-length arrowed rule -> emits NO shape
+                            "node": {
+                                "type": "box",
+                                "width": 0.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "ink",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 5: plain arrowless rule -> stays on prst="line" with no headEnd/tailEnd
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "ink"
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc_a = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc_a, &PptxOptions::default());
+        let doc_b = compile_ok(&spec, &fonts, &images);
+        let bytes_b = doc_b.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(
+            bytes_a, bytes_b,
+            "PPTX arrowed rule emission must be deterministic"
+        );
+
+        let shapes = parsed.slide_shapes(1).unwrap();
+        // 6 connectors emitted (zero-length arrowed rule omitted!).
+        assert_eq!(
+            shapes.len(),
+            6,
+            "expected 6 connector shapes (zero-length arrowed rule omitted), got {}",
+            shapes.len()
+        );
+        for shape in &shapes {
+            assert_eq!(shape.name, "p:cxnSp");
+        }
+
+        struct InspectedCxn<'a> {
+            prst: &'a str,
+            xfrm: (i64, i64, i64, i64),
+            ln: &'a XmlElement,
+            ln_children: Vec<&'a str>,
+            dash: &'a str,
+            head_end: Option<&'a XmlElement>,
+            tail_end: Option<&'a XmlElement>,
+        }
+
+        fn inspect_cxn(el: &XmlElement) -> InspectedCxn<'_> {
+            let sp_pr = el.child("p:spPr").unwrap();
+            let prst = sp_pr.child("a:prstGeom").unwrap().attr("prst").unwrap();
+            let xfrm = el.sp_pr_xfrm().unwrap();
+            let ln = sp_pr.child("a:ln").unwrap();
+            let ln_children: Vec<&str> = ln
+                .child_elements()
+                .into_iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            let dash = ln.child("a:prstDash").unwrap().attr("val").unwrap();
+            let head_end = ln.child("a:headEnd");
+            let tail_end = ln.child("a:tailEnd");
+            InspectedCxn {
+                prst,
+                xfrm,
+                ln,
+                ln_children,
+                dash,
+                head_end,
+                tail_end,
+            }
+        }
+
+        // 0: horizontal start-only -> straightConnector1, y_mid = 2.8pt = 35560 EMU
+        let c0 = inspect_cxn(shapes[0]);
+        assert_eq!(c0.prst, "straightConnector1");
+        assert_eq!(c0.xfrm, (0, 35_560, 1_270_000, 0));
+        assert_eq!(
+            c0.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:headEnd"]
+        );
+        assert_eq!(c0.dash, "solid");
+        let h0 = c0.head_end.unwrap();
+        assert_eq!(h0.attr("type"), Some("triangle"));
+        assert_eq!(h0.attr("w"), Some("med"));
+        assert_eq!(h0.attr("len"), Some("med"));
+        assert!(c0.tail_end.is_none());
+
+        // 1: horizontal end-only dashed -> straightConnector1, y_mid = 8.4pt = 106680 EMU
+        let c1 = inspect_cxn(shapes[1]);
+        assert_eq!(c1.prst, "straightConnector1");
+        assert_eq!(c1.xfrm, (0, 106_680, 1_270_000, 0));
+        assert_eq!(
+            c1.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:tailEnd"]
+        );
+        assert_eq!(c1.dash, "dash");
+        assert!(c1.head_end.is_none());
+        let t1 = c1.tail_end.unwrap();
+        assert_eq!(t1.attr("type"), Some("triangle"));
+        assert_eq!(t1.attr("w"), Some("med"));
+        assert_eq!(t1.attr("len"), Some("med"));
+
+        // 2: horizontal both dotted -> straightConnector1, y_mid = 14.0pt = 177800 EMU
+        let c2 = inspect_cxn(shapes[2]);
+        assert_eq!(c2.prst, "straightConnector1");
+        assert_eq!(c2.xfrm, (0, 177_800, 1_016_000, 0));
+        assert_eq!(
+            c2.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:headEnd", "a:tailEnd"]
+        );
+        assert_eq!(c2.dash, "sysDot");
+        for end_el in [c2.head_end.unwrap(), c2.tail_end.unwrap()] {
+            assert_eq!(end_el.attr("type"), Some("triangle"));
+            assert_eq!(end_el.attr("w"), Some("med"));
+            assert_eq!(end_el.attr("len"), Some("med"));
+        }
+
+        // 3: vertical both (weight 3.0 -> cross 8.4pt, x_mid = 4.2pt = 53340 EMU, y = 16.8pt = 213360 EMU)
+        let c3 = inspect_cxn(shapes[3]);
+        assert_eq!(c3.prst, "straightConnector1");
+        assert_eq!(c3.xfrm, (53_340, 213_360, 0, 762_000));
+        assert_eq!(c3.ln.attr("w"), Some("38100"));
+        assert_eq!(
+            c3.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:headEnd", "a:tailEnd"]
+        );
+        assert_eq!(c3.dash, "solid");
+        assert_eq!(c3.head_end.unwrap().attr("type"), Some("triangle"));
+        assert_eq!(c3.tail_end.unwrap().attr("type"), Some("triangle"));
+
+        // 4: box.opacity = 0.5 -> alpha 50000 inside solidFill/srgbClr
+        let c4 = inspect_cxn(shapes[4]);
+        assert_eq!(c4.prst, "straightConnector1");
+        assert_eq!(
+            c4.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:tailEnd"]
+        );
+        let alpha4 = c4
+            .ln
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap()
+            .child("a:alpha")
+            .unwrap();
+        assert_eq!(alpha4.attr("val"), Some("50000"));
+        assert!(c4.head_end.is_none());
+        assert_eq!(c4.tail_end.unwrap().attr("type"), Some("triangle"));
+
+        // 5: arrowless rule stays on prst="line" with no headEnd/tailEnd
+        let c5 = inspect_cxn(shapes[5]);
+        assert_eq!(c5.prst, "line");
+        assert_eq!(c5.ln_children, vec!["a:solidFill", "a:prstDash"]);
+        assert_eq!(c5.dash, "solid");
+        assert!(c5.head_end.is_none());
+        assert!(c5.tail_end.is_none());
+
+        // Omitted vs explicit `"none"` arrowless rules produce bit-for-bit identical PPTX bytes.
+        let plain_omitted = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 100.0,
+                    "child": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.5,
+                        "color": "ink"
+                    }
+                }
+            }]
+        });
+        let plain_explicit_none = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 100.0,
+                    "child": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.5,
+                        "color": "ink",
+                        "startArrow": "none",
+                        "endArrow": "none"
+                    }
+                }
+            }]
+        });
+        let plain_bytes_a = compile_ok(&plain_omitted, &fonts, &images)
+            .emit_pptx(&PptxOptions::default())
+            .unwrap();
+        let plain_bytes_b = compile_ok(&plain_explicit_none, &fonts, &images)
+            .emit_pptx(&PptxOptions::default())
+            .unwrap();
+        assert_eq!(
+            plain_bytes_a, plain_bytes_b,
+            "omitted and explicit-none arrowless rules must emit byte-identical PPTX bytes"
+        );
+    }
 }

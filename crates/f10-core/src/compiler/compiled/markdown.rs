@@ -28,7 +28,7 @@ use crate::error::F10Error;
 use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
-use crate::spec::{Align, Direction, ImageFit, Justify, StrokeStyle, ThemeId};
+use crate::spec::{Align, ArrowHead, Direction, ImageFit, Justify, StrokeStyle, ThemeId};
 use crate::text::ShapedParagraph;
 
 const MAX_PREVIEW_CHARS: usize = 48;
@@ -665,6 +665,7 @@ impl<'a> RenderContext<'a> {
                     StrokeStyle::Dashed => out.push_str(" dashed"),
                     StrokeStyle::Dotted => out.push_str(" dotted"),
                 }
+                write_rule_arrows_segment(out, bound_rule.start_arrow, bound_rule.end_arrow);
             }
         }
 
@@ -1117,6 +1118,28 @@ const fn direction_str(direction: Direction) -> &'static str {
     match direction {
         Direction::Horizontal => "horizontal",
         Direction::Vertical => "vertical",
+    }
+}
+
+const fn arrow_head_str(arrow: ArrowHead) -> Option<&'static str> {
+    match arrow {
+        ArrowHead::None => None,
+        ArrowHead::Triangle => Some("triangle"),
+    }
+}
+
+fn write_rule_arrows_segment(out: &mut String, start: ArrowHead, end: ArrowHead) {
+    match (arrow_head_str(start), arrow_head_str(end)) {
+        (None, None) => {}
+        (Some(s), None) => {
+            let _ = write!(out, " | arrows: start={s}");
+        }
+        (None, Some(e)) => {
+            let _ = write!(out, " | arrows: end={e}");
+        }
+        (Some(s), Some(e)) => {
+            let _ = write!(out, " | arrows: start={s}, end={e}");
+        }
     }
 }
 

@@ -4314,4 +4314,55 @@ fn metadata_blank_fields_normalize_to_absent_while_preserving_non_blank_and_chec
     }
 }
 
+#[test]
+fn rule_arrowheads_ingest_and_reject_invalid_json() {
+    use crate::spec::ArrowHead;
+
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "stack",
+        "children": [
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink" } },
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "none", "endArrow": "none" } },
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "triangle" } },
+            { "node": { "type": "rule", "direction": "vertical", "weight": 2.0, "color": "ink", "endArrow": "triangle" } },
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 3.0, "color": "ink", "startArrow": "triangle", "endArrow": "triangle" } }
+        ]
+    });
+
+    let validated = ingest_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let expected = [
+        (NodeId::new(1), ArrowHead::None, ArrowHead::None),
+        (NodeId::new(2), ArrowHead::None, ArrowHead::None),
+        (NodeId::new(3), ArrowHead::Triangle, ArrowHead::None),
+        (NodeId::new(4), ArrowHead::None, ArrowHead::Triangle),
+        (NodeId::new(5), ArrowHead::Triangle, ArrowHead::Triangle),
+    ];
+    for (id, expected_start, expected_end) in expected {
+        let ValidatedNode::Rule(rule) = &validated.node(id).unwrap().kind else {
+            panic!("expected ValidatedNode::Rule at {id:?}");
+        };
+        assert_eq!(rule.start_arrow, expected_start);
+        assert_eq!(rule.end_arrow, expected_end);
+    }
+
+    // Invalid enum values and unknown keys fail fast with F10Error::InvalidJson.
+    for bad_rule in [
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "endArrow": "stealth" }),
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "open" }),
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "end_arrow": "triangle" }),
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "arrow": "triangle" }),
+    ] {
+        let mut bad_doc = base_doc();
+        bad_doc["pages"][0]["root"] = bad_rule.clone();
+        let err = ingest_json(&serde_json::to_string(&bad_doc).unwrap()).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidJson,
+            "expected InvalidJson for {bad_rule}, got {err:?}"
+        );
+        assert!(matches!(err, F10Error::InvalidJson { .. }));
+    }
+}
+
 mod charts;

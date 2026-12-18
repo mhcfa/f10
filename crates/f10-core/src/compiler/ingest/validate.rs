@@ -1134,6 +1134,8 @@ fn validate_rule(
             weight,
             color,
             style: spec.style,
+            start_arrow: spec.start_arrow,
+            end_arrow: spec.end_arrow,
         },
     ))
 }

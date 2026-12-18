@@ -18,8 +18,8 @@ use crate::error::F10Error;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    Align, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, ImageFit, Justify,
-    PageId, Rgba, StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
+    Align, ArrowHead, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, ImageFit,
+    Justify, PageId, Rgba, StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
@@ -490,4 +490,6 @@ pub(crate) struct ValidatedRule {
     pub weight: Pt,
     pub color: ColorSpec,
     pub style: StrokeStyle,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
 }

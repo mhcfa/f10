@@ -269,6 +269,7 @@ export type {
 export type {
   Align,
   AreaSeriesSpec,
+  ArrowHead,
   AxisLimitsSpec,
   BandMarkSpec,
   BandSpanSpec,

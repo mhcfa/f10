@@ -8,6 +8,7 @@ import {
 } from "./shorthands.js";
 import type {
   Align,
+  ArrowHead,
   BoxSpec,
   BoxStrokeSpec,
   CellFillSpec,
@@ -310,6 +311,8 @@ export interface RuleOptions {
   readonly weight: number;
   readonly color: string;
   readonly style?: StrokeStyle;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
   readonly label?: string;
 }
 
@@ -519,6 +522,8 @@ const RULE_OPTIONS_KEYS = keysOf<RuleOptions>({
   weight: true,
   color: true,
   style: true,
+  startArrow: true,
+  endArrow: true,
   label: true,
 });
 const NUMBER_MARKER_OPTIONS_KEYS = keysOf<NumberMarkerOptions>({
@@ -1675,6 +1680,8 @@ export function rule(direction: Direction, options: RuleOptions): RuleSpec {
     weight: number;
     color: string;
     style?: StrokeStyle;
+    startArrow?: ArrowHead;
+    endArrow?: ArrowHead;
     label?: string;
   } = {
     type: "rule",
@@ -1683,6 +1690,8 @@ export function rule(direction: Direction, options: RuleOptions): RuleSpec {
     color: options.color,
   };
   if (options.style !== undefined) out.style = options.style;
+  if (options.startArrow !== undefined) out.startArrow = options.startArrow;
+  if (options.endArrow !== undefined) out.endArrow = options.endArrow;
   if (options.label !== undefined) out.label = options.label;
   return out;
 }

@@ -729,6 +729,8 @@ fn bind_rule(
         weight: rule.weight,
         color,
         style: rule.style,
+        start_arrow: rule.start_arrow,
+        end_arrow: rule.end_arrow,
     })
 }
 

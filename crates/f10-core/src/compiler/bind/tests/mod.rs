@@ -3119,4 +3119,34 @@ fn parent_links_and_nearest_ancestor_label_handle_all_containers_and_cycles() {
     assert_eq!(bound.nearest_ancestor_label(stack_id), None);
 }
 
+#[test]
+fn bind_rule_preserves_arrowheads() {
+    use crate::spec::ArrowHead;
+
+    let doc = two_theme_base_doc(json!([{
+        "type": "page",
+        "root": {
+            "type": "stack",
+            "children": [
+                { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink" } },
+                { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "triangle", "endArrow": "triangle" } }
+            ]
+        }
+    }]));
+    let fonts = default_latin_fonts();
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let BoundNode::Rule(plain) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Rule at node 1");
+    };
+    assert_eq!(plain.start_arrow, ArrowHead::None);
+    assert_eq!(plain.end_arrow, ArrowHead::None);
+
+    let BoundNode::Rule(arrowed) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected BoundNode::Rule at node 2");
+    };
+    assert_eq!(arrowed.start_arrow, ArrowHead::Triangle);
+    assert_eq!(arrowed.end_arrow, ArrowHead::Triangle);
+}
+
 mod charts;

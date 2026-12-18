@@ -12,7 +12,7 @@ use crate::compiler::ingest::ValidatedGradientPoint;
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::Rect;
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{ArrowHead, Rgba, StrokeStyle};
 use crate::text::ShapedParagraph;
 
 /// DrawingML `<a:ln>` alignment mode.
@@ -193,12 +193,40 @@ pub(super) const fn prst_dash_val(style: StrokeStyle) -> &'static str {
     }
 }
 
+/// Maps `ArrowHead` to DrawingML `<a:headEnd>` / `<a:tailEnd>` `type` (`None` omits the element).
+const fn arrow_end_type(head: ArrowHead) -> Option<&'static str> {
+    match head {
+        ArrowHead::None => None,
+        ArrowHead::Triangle => Some("triangle"),
+    }
+}
+
 /// Writes `<a:ln w="..." cap="flat" [algn="in"]>` with solid color + preset dash.
 pub(super) fn write_ln(
     w: &mut XmlWriter,
     side: BoundStrokeSide,
     inherited_opacity: f64,
     align: StrokeAlign,
+) -> Result<(), F10Error> {
+    write_ln_with_arrows(
+        w,
+        side,
+        inherited_opacity,
+        align,
+        ArrowHead::None,
+        ArrowHead::None,
+    )
+}
+
+/// Writes `<a:ln w="..." cap="flat" [algn="in"]>` with solid color, preset dash, and optional
+/// `<a:headEnd>` / `<a:tailEnd>` elements in ECMA-376 `CT_LineProperties` child order.
+pub(super) fn write_ln_with_arrows(
+    w: &mut XmlWriter,
+    side: BoundStrokeSide,
+    inherited_opacity: f64,
+    align: StrokeAlign,
+    start_arrow: ArrowHead,
+    end_arrow: ArrowHead,
 ) -> Result<(), F10Error> {
     let width_emu = Emu::from_line_width_pt(side.weight)?;
     let width_str = width_emu.to_string();
@@ -209,7 +237,20 @@ pub(super) fn write_ln(
     };
     w.elem("a:ln", attrs, |w| {
         write_solid_fill(w, side.color, inherited_opacity)?;
-        w.empty("a:prstDash", &[("val", dash)])
+        w.empty("a:prstDash", &[("val", dash)])?;
+        if let Some(head_type) = arrow_end_type(start_arrow) {
+            w.empty(
+                "a:headEnd",
+                &[("type", head_type), ("w", "med"), ("len", "med")],
+            )?;
+        }
+        if let Some(tail_type) = arrow_end_type(end_arrow) {
+            w.empty(
+                "a:tailEnd",
+                &[("type", tail_type), ("w", "med"), ("len", "med")],
+            )?;
+        }
+        Ok(())
     })
 }
 
@@ -957,5 +998,90 @@ mod tests {
                 cs: "FallbackFont",
             }
         );
+    }
+
+    #[test]
+    fn write_ln_with_arrows_emits_schema_ordered_head_and_tail_ends() {
+        use crate::compiler::bind::BoundStrokeSide;
+        use crate::compiler::emit::pptx::style::{StrokeAlign, write_ln, write_ln_with_arrows};
+        use crate::spec::{ArrowHead, StrokeStyle};
+
+        let render = |side: BoundStrokeSide,
+                      opacity: f64,
+                      align: StrokeAlign,
+                      start: ArrowHead,
+                      end: ArrowHead|
+         -> String {
+            let mut w = XmlWriter::new();
+            w.elem("root", &[], |w| {
+                write_ln_with_arrows(w, side, opacity, align, start, end)
+            })
+            .unwrap();
+            String::from_utf8(w.finish().unwrap()).unwrap()
+        };
+
+        let side = BoundStrokeSide {
+            weight: Pt::new("w", 1.5).unwrap(),
+            color: RED,
+            style: StrokeStyle::Dashed,
+        };
+
+        // Arrowless matches write_ln byte-for-byte with no headEnd/tailEnd.
+        let mut plain_w = XmlWriter::new();
+        plain_w
+            .elem("root", &[], |w| write_ln(w, side, 1.0, StrokeAlign::Center))
+            .unwrap();
+        let plain_expected = String::from_utf8(plain_w.finish().unwrap()).unwrap();
+        let plain = render(
+            side,
+            1.0,
+            StrokeAlign::Center,
+            ArrowHead::None,
+            ArrowHead::None,
+        );
+        assert_eq!(plain, plain_expected);
+        assert!(!plain.contains("headEnd"));
+        assert!(!plain.contains("tailEnd"));
+
+        // Start-only emits headEnd after prstDash.
+        let start_only = render(
+            side,
+            1.0,
+            StrokeAlign::Center,
+            ArrowHead::Triangle,
+            ArrowHead::None,
+        );
+        assert!(start_only.contains(
+            r#"<a:ln w="19050" cap="flat"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="dash"/><a:headEnd type="triangle" w="med" len="med"/></a:ln>"#
+        ));
+
+        // End-only emits tailEnd after prstDash.
+        let end_only = render(
+            side,
+            0.5,
+            StrokeAlign::Center,
+            ArrowHead::None,
+            ArrowHead::Triangle,
+        );
+        assert!(end_only.contains(
+            r#"<a:ln w="19050" cap="flat"><a:solidFill><a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr></a:solidFill><a:prstDash val="dash"/><a:tailEnd type="triangle" w="med" len="med"/></a:ln>"#
+        ));
+
+        // Both arrows emit solidFill -> prstDash -> headEnd -> tailEnd in exact order.
+        let dotted_side = BoundStrokeSide {
+            weight: Pt::new("w", 2.0).unwrap(),
+            color: BLUE,
+            style: StrokeStyle::Dotted,
+        };
+        let both = render(
+            dotted_side,
+            1.0,
+            StrokeAlign::Inset,
+            ArrowHead::Triangle,
+            ArrowHead::Triangle,
+        );
+        assert!(both.contains(
+            r#"<a:ln w="25400" cap="flat" algn="in"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:prstDash val="sysDot"/><a:headEnd type="triangle" w="med" len="med"/><a:tailEnd type="triangle" w="med" len="med"/></a:ln>"#
+        ));
     }
 }

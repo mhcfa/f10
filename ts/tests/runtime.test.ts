@@ -21,12 +21,15 @@ import {
   hasBundledFonts,
   hasPptxSupport,
   hasSvgSupport,
+  hRule,
   image,
   init,
   initSync,
   isF10Error,
   isInitialized,
   page,
+  row,
+  rule,
   stack,
   strong,
   table,
@@ -35,8 +38,9 @@ import {
   tableHeaderRow,
   text,
   theme,
+  vRule,
 } from "../src/index.js";
-import type { DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
+import type { ArrowHead, DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
 import { decodeDiagnosticList, decodeFontFaceInfoList } from "../src/runtime.js";
 import {
   DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
@@ -1722,5 +1726,129 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
       expect(oob.diagnostics()).toEqual([]);
       expectF10Error(() => oob.emitPptx(), "PPTX_EMIT_FAILED", undefined, { expectCause: true });
     }
+  });
+
+  it("compiles, audits, and emits PDF + PPTX for arrowed rule builders end-to-end via WASM", () => {
+    const startHead: ArrowHead = "triangle";
+    const endHead: ArrowHead = "triangle";
+
+    const arrowSpec = document({
+      metadata: { title: "Arrowed Rules E2E" },
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          stack({ gap: 8, align: "start" }, [
+            box(
+              { width: 100 },
+              hRule({
+                weight: 1.5,
+                color: "ink",
+                style: "dashed",
+                endArrow: endHead,
+                label: "h-end",
+              }),
+            ),
+            box(
+              { width: 100 },
+              rule("horizontal", {
+                weight: 1.5,
+                color: "ink",
+                startArrow: "none",
+                endArrow: "none",
+                label: "h-plain",
+              }),
+            ),
+            row({ gap: 8, valign: "stretch" }, [
+              box({ width: 20, height: 40 }),
+              vRule({
+                weight: 1.5,
+                color: "ink",
+                startArrow: startHead,
+                endArrow: endHead,
+                label: "v-both",
+              }),
+            ]),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(arrowSpec);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.hasErrors()).toBe(false);
+
+    const md = compiled.toMarkdown("layout");
+    expect(md).toContain(
+      "`rule` (`h-end`) [0,0 100x5.6pt] | horizontal 1.5pt dashed | arrows: end=triangle",
+    );
+    expect(md).toContain("`rule` (`h-plain`) [0,13.6 100x1.5pt] | horizontal 1.5pt");
+    expect(md).not.toContain("`rule` (`h-plain`) [0,13.6 100x1.5pt] | horizontal 1.5pt | arrows:");
+    expect(md).toContain(
+      "`rule` (`v-both`) [28,23.1 5.6x40pt] | vertical 1.5pt | arrows: start=triangle, end=triangle",
+    );
+
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    const slideXml = parseZip(pptxA).readText("ppt/slides/slide1.xml");
+    expect(slideXml).toContain('prst="straightConnector1"');
+    expect(slideXml).toContain('prst="line"');
+    expect(slideXml).toContain('<a:headEnd type="triangle" w="med" len="med"/>');
+    expect(slideXml).toContain('<a:tailEnd type="triangle" w="med" len="med"/>');
+
+    // Constrained cross-axis emits OVERFLOW (+1.6pt) and blocks emitPdf/emitPptx.
+    const overflowSpec = document({
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          box(
+            { width: 80, height: 4 },
+            hRule({ weight: 1.5, color: "ink", endArrow: "triangle", label: "tight-arrow" }),
+          ),
+        ),
+      ],
+    });
+    using overflowing = compile(overflowSpec);
+    expect(overflowing.diagnostics()).toHaveLength(1);
+    expect(overflowing.diagnostics()[0]?.code).toBe("OVERFLOW");
+    expect(overflowing.diagnostics()[0]?.message).toBe("vertical overflow by +1.6pt");
+    expectF10Error(() => overflowing.emitPdf(), "EMIT_BLOCKED");
+    expectF10Error(() => overflowing.emitPptx(), "EMIT_BLOCKED");
+
+    // Invalid arrow enum value fails fast in Rust Pass 1 with INVALID_JSON.
+    const invalidArrowSpec: unknown = {
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "rule",
+            direction: "horizontal",
+            weight: 1.5,
+            color: "ink",
+            endArrow: "open",
+          },
+        },
+      ],
+    };
+    expectF10Error(
+      () => Reflect.apply(compile, undefined, [invalidArrowSpec]),
+      "INVALID_JSON",
+      undefined,
+      { expectCause: true },
+    );
   });
 });

@@ -14,8 +14,8 @@ use crate::compiler::emit::pptx::chart::{ChartEmitContext, emit_chart};
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
 use crate::compiler::emit::pptx::image::{ImageEmitRequest, MediaRegistry, emit_image};
 use crate::compiler::emit::pptx::style::{
-    StrokeAlign, resolve_stack_primary_family, write_fill, write_ln, write_no_ln,
-    write_rect_or_round_rect_geom, write_rect_xfrm, write_solid_fill, write_srgb_clr,
+    StrokeAlign, resolve_stack_primary_family, write_fill, write_ln, write_ln_with_arrows,
+    write_no_ln, write_rect_or_round_rect_geom, write_rect_xfrm, write_solid_fill, write_srgb_clr,
 };
 use crate::compiler::emit::pptx::table::emit_table;
 use crate::compiler::emit::pptx::text::{
@@ -32,7 +32,7 @@ use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Rect};
 use crate::id::NodeId;
-use crate::spec::{Align, Direction, ImageFit, Rgba, TextAlign};
+use crate::spec::{Align, ArrowHead, Direction, ImageFit, Rgba, TextAlign};
 use crate::text::{PhysicalTextAlign, ShapedParagraph, resolve_physical_align};
 
 const XMLNS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -537,28 +537,52 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                     && top.weight.is_positive()
                 {
                     let y_line = y + f64::from(top.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x, y_line, wf, 0.0], top, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x, y_line, wf, 0.0],
+                        top,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 if let Some(right) = sides.right
                     && height > 0.0
                     && right.weight.is_positive()
                 {
                     let x_line = x + wf - f64::from(right.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x_line, y, 0.0, hf], right, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x_line, y, 0.0, hf],
+                        right,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 if let Some(bottom) = sides.bottom
                     && width > 0.0
                     && bottom.weight.is_positive()
                 {
                     let y_line = y + hf - f64::from(bottom.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x, y_line, wf, 0.0], bottom, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x, y_line, wf, 0.0],
+                        bottom,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 if let Some(left) = sides.left
                     && height > 0.0
                     && left.weight.is_positive()
                 {
                     let x_line = x + f64::from(left.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x_line, y, 0.0, hf], left, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x_line, y, 0.0, hf],
+                        left,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 Ok(())
             }
@@ -949,6 +973,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
             color: rule.color,
             style: rule.style,
         };
+        let arrows = (rule.start_arrow, rule.end_arrow);
         match rule.direction {
             Direction::Horizontal => {
                 if wf > 0.0 {
@@ -956,6 +981,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                         w,
                         [x, y + hf * 0.5, wf, 0.0],
                         side,
+                        arrows,
                         inherited_opacity,
                     )?;
                 }
@@ -966,6 +992,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                         w,
                         [x + wf * 0.5, y, 0.0, hf],
                         side,
+                        arrows,
                         inherited_opacity,
                     )?;
                 }
@@ -979,9 +1006,16 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
         w: &mut XmlWriter,
         geom_pt: [f64; 4],
         side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
         inherited_opacity: f64,
     ) -> Result<(), F10Error> {
         let [x_pt, y_pt, cx_pt, cy_pt] = geom_pt;
+        let (start_arrow, end_arrow) = arrows;
+        let prst = if start_arrow.is_none() && end_arrow.is_none() {
+            "line"
+        } else {
+            "straightConnector1"
+        };
         let shape_id = self.slide_ctx.next_shape_id()?;
         let id_str = shape_id.to_string();
         let name = format!("Line {shape_id}");
@@ -1004,10 +1038,15 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                     w.empty("a:off", &[("x", x.as_str()), ("y", y.as_str())])?;
                     w.empty("a:ext", &[("cx", cx.as_str()), ("cy", cy.as_str())])
                 })?;
-                w.elem("a:prstGeom", &[("prst", "line")], |w| {
-                    w.empty("a:avLst", &[])
-                })?;
-                write_ln(w, side, inherited_opacity, StrokeAlign::Center)
+                w.elem("a:prstGeom", &[("prst", prst)], |w| w.empty("a:avLst", &[]))?;
+                write_ln_with_arrows(
+                    w,
+                    side,
+                    inherited_opacity,
+                    StrokeAlign::Center,
+                    start_arrow,
+                    end_arrow,
+                )
             })
         })
     }

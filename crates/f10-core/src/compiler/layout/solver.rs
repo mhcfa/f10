@@ -1107,16 +1107,21 @@ impl<'a> PageSolver<'a> {
         container_main_axis: Axis,
         rule_cross_c: AxisConstraint,
     ) -> MeasuredNode {
+        let (cross_extent, cross_extent_f64) = rule_cross_extent(rule);
         if let Some(max_cross) = rule_cross_c.max_bound()
-            && rule.weight > max_cross
+            && cross_extent > max_cross
         {
             self.emit_overflow(
                 node,
                 container_main_axis,
-                f64::from(rule.weight.get()) - f64::from(max_cross.get()),
+                displayed_overflow_excess(
+                    cross_extent,
+                    max_cross,
+                    cross_extent_f64 - f64::from(max_cross.get()),
+                ),
             );
         }
-        let size = container_main_axis.make_size(rule.weight, Pt::ZERO);
+        let size = container_main_axis.make_size(cross_extent, Pt::ZERO);
         MeasuredNode {
             id: node.id,
             size,
@@ -1436,17 +1441,22 @@ impl<'a> PageSolver<'a> {
             }
         };
 
+        let (cross_extent, cross_extent_f64) = rule_cross_extent(rule);
         if let Some(max_cross) = cross_c.max_bound()
-            && rule.weight > max_cross
+            && cross_extent > max_cross
         {
             self.emit_overflow(
                 node,
                 cross_axis,
-                f64::from(rule.weight.get()) - f64::from(max_cross.get()),
+                displayed_overflow_excess(
+                    cross_extent,
+                    max_cross,
+                    cross_extent_f64 - f64::from(max_cross.get()),
+                ),
             );
         }
 
-        let size = main_axis.make_size(main_len, rule.weight);
+        let size = main_axis.make_size(main_len, cross_extent);
         MeasuredNode {
             id: node.id,
             size,
@@ -1721,6 +1731,20 @@ pub(super) const fn rule_main_axis(direction: Direction) -> Axis {
         Direction::Horizontal => Axis::Horizontal,
         Direction::Vertical => Axis::Vertical,
     }
+}
+
+fn rule_cross_extent(rule: &BoundRule) -> (Pt, f64) {
+    let weight_f64 = f64::from(rule.weight.get());
+    let start_w = rule
+        .start_arrow
+        .dimensions(weight_f64)
+        .map_or(0.0, |d| d.width);
+    let end_w = rule
+        .end_arrow
+        .dimensions(weight_f64)
+        .map_or(0.0, |d| d.width);
+    let cross_f64 = weight_f64.max(start_w).max(end_w);
+    (pt_non_neg_f64(cross_f64), cross_f64)
 }
 
 fn resolve_box_axis_final(

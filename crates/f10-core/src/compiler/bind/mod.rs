@@ -26,8 +26,8 @@ use crate::id::{FontFaceId, NodeId};
 use crate::images::ImageBytes;
 use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
-    Align, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba, StrokeStyle,
-    TableStyleId, TextAlign, TextStyleId, ThemeId,
+    Align, ArrowHead, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba,
+    StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Binds static page tokens, scoped theme surfaces, hermetic font stacks, image assets, and flat inline runs.
@@ -369,6 +369,8 @@ pub(crate) struct BoundRule {
     pub weight: Pt,
     pub color: Rgba,
     pub style: StrokeStyle,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
 }
 
 /// Fully cascaded concrete inline run style consumed directly by Pass 3 text shaping.

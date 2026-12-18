@@ -5960,4 +5960,417 @@ fn overflow_f64_rounding_parity_integer_and_sub_tenth_delta() {
     );
 }
 
+#[test]
+fn rule_arrowheads_cross_axis_sizing_and_overflow_direct_and_deferred() {
+    let fonts = default_latin_fonts();
+
+    // Direct `measure_rule` cases: auto-height row, thick weight scaling, exact-fit 5.6pt,
+    // constrained 4.0pt overflow (+1.6pt), valign centering, and arrowless baseline.
+    let direct_doc = base_doc(
+        300.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "id": "p-direct",
+            "root": {
+                "type": "stack",
+                "align": "start",
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "row",
+                                "label": "row-arrow",
+                                "children": [{
+                                    "size": { "type": "flex", "weight": 1.0 },
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "hrule-arrow",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "row",
+                                "label": "row-plain",
+                                "children": [{
+                                    "size": { "type": "flex", "weight": 1.0 },
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "hrule-plain",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "hrule-thick-arrow",
+                                "direction": "horizontal",
+                                "weight": 3.0,
+                                "color": "border",
+                                "startArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 5.6,
+                            "child": {
+                                "type": "rule",
+                                "label": "hrule-exact-fit",
+                                "direction": "horizontal",
+                                "weight": 1.5,
+                                "color": "border",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 4.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "hrule-overflow",
+                                "direction": "horizontal",
+                                "weight": 1.5,
+                                "color": "border",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "row",
+                                "valign": "center",
+                                "children": [
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "hrule-centered",
+                                            "direction": "horizontal",
+                                            "weight": 1.5,
+                                            "color": "border",
+                                            "startArrow": "triangle",
+                                            "endArrow": "triangle"
+                                        }
+                                    },
+                                    { "node": { "type": "box", "width": 20.0, "height": 20.0 } }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+
+    let (direct_bound, direct_out) = layout_value(&direct_doc, &fonts);
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "row-arrow").rect,
+        rect(0.0, 0.0, 100.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-arrow").rect,
+        rect(0.0, 0.0, 100.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "row-plain").rect,
+        rect(0.0, 5.6, 100.0, 1.5),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-plain").rect,
+        rect(0.0, 5.6, 100.0, 1.5),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-thick-arrow").rect,
+        rect(0.0, 7.1, 100.0, 8.4),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-exact-fit").rect,
+        rect(0.0, 15.5, 80.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-overflow").rect,
+        rect(0.0, 21.1, 80.0, 5.6),
+    );
+    // Centered inside 20pt row starting at y = 25.1: offset = (20 - 5.6) / 2 = 7.2 -> y = 32.3.
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-centered").rect,
+        rect(0.0, 32.3, 80.0, 5.6),
+    );
+
+    let direct_diags: Vec<(Option<&str>, DiagnosticCode, &str)> = direct_out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        direct_diags,
+        vec![(
+            Some("hrule-overflow"),
+            DiagnosticCode::Overflow,
+            "vertical overflow by +1.6pt"
+        )]
+    );
+
+    // Deferred `measure_deferred_cross_rule` cases across `row`, `stack`, and `grid` auto-row.
+    let deferred_doc = base_doc(
+        300.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "id": "p-deferred",
+            "root": {
+                "type": "stack",
+                "align": "start",
+                "children": [
+                    {
+                        "node": {
+                            "type": "row",
+                            "label": "deferred-row",
+                            "valign": "stretch",
+                            "children": [
+                                { "node": { "type": "box", "width": 20.0, "height": 40.0 } },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "row-vrule-arrow",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "row-vrule-plain",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 24.0,
+                            "child": {
+                                "type": "row",
+                                "valign": "stretch",
+                                "children": [
+                                    { "node": { "type": "box", "width": 20.0, "height": 20.0 } },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "row-vrule-overflow",
+                                            "direction": "vertical",
+                                            "weight": 1.5,
+                                            "color": "border",
+                                            "startArrow": "triangle"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "stack",
+                            "label": "deferred-stack",
+                            "align": "stretch",
+                            "children": [
+                                { "node": { "type": "box", "width": 80.0, "height": 10.0 } },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "stack-hrule-arrow",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "startArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "stack-hrule-plain",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "height": 14.0,
+                            "child": {
+                                "type": "stack",
+                                "align": "stretch",
+                                "children": [
+                                    { "node": { "type": "box", "width": 50.0, "height": 10.0 } },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "stack-hrule-overflow",
+                                            "direction": "horizontal",
+                                            "weight": 1.5,
+                                            "color": "border",
+                                            "endArrow": "triangle"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "grid",
+                            "label": "deferred-grid",
+                            "columns": [
+                                { "type": "pt", "value": 20.0 },
+                                { "type": "pt", "value": 5.6 },
+                                { "type": "pt", "value": 4.0 },
+                                { "type": "pt", "value": 1.5 }
+                            ],
+                            "rows": [{ "type": "auto" }],
+                            "valign": "stretch",
+                            "children": [
+                                { "node": { "type": "box", "width": 20.0, "height": 30.0 } },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "grid-vrule-exact",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "grid-vrule-overflow",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "grid-vrule-plain",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+
+    let (deferred_bound, deferred_out) = layout_value(&deferred_doc, &fonts);
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "row-vrule-arrow").rect,
+        rect(20.0, 0.0, 5.6, 40.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "row-vrule-plain").rect,
+        rect(25.6, 0.0, 1.5, 40.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "row-vrule-overflow").rect,
+        rect(20.0, 40.0, 5.6, 20.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "stack-hrule-arrow").rect,
+        rect(0.0, 70.0, 80.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "stack-hrule-plain").rect,
+        rect(0.0, 75.6, 80.0, 1.5),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "stack-hrule-overflow").rect,
+        rect(0.0, 87.1, 50.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "grid-vrule-exact").rect,
+        rect(20.0, 91.1, 5.6, 30.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "grid-vrule-overflow").rect,
+        rect(25.6, 91.1, 5.6, 30.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "grid-vrule-plain").rect,
+        rect(29.6, 91.1, 1.5, 30.0),
+    );
+
+    let deferred_diags: Vec<(Option<&str>, DiagnosticCode, &str)> = deferred_out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        deferred_diags,
+        vec![
+            (
+                Some("row-vrule-overflow"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +1.6pt"
+            ),
+            (
+                Some("stack-hrule-overflow"),
+                DiagnosticCode::Overflow,
+                "vertical overflow by +1.6pt"
+            ),
+            (
+                Some("grid-vrule-overflow"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +1.6pt"
+            ),
+        ]
+    );
+}
+
 mod charts;

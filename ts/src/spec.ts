@@ -12,6 +12,8 @@ export type Direction = "horizontal" | "vertical";
 
 export type StrokeStyle = "solid" | "dashed" | "dotted";
 
+export type ArrowHead = "none" | "triangle";
+
 export type ImageFit = "contain" | "cover" | "fill";
 
 export type TableRowKind = "data" | "section" | "subtotal" | "total";
@@ -891,6 +893,8 @@ export interface RuleSpec {
   readonly weight: number;
   readonly color: string;
   readonly style?: StrokeStyle;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
   readonly label?: string;
 }
 

@@ -56,6 +56,45 @@ pub enum StrokeStyle {
     Dotted,
 }
 
+/// Endpoint arrowhead style for `rule` leaves and diagram connectors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowHead {
+    #[default]
+    None,
+    Triangle,
+}
+
+/// Resolved arrowhead geometry in PostScript points (`pt`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ArrowDimensions {
+    pub length: f64,
+    pub width: f64,
+}
+
+impl ArrowHead {
+    pub(crate) const fn is_none(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Triangle => false,
+        }
+    }
+
+    /// `None => None`; `Triangle => base = stroke_weight_pt.max(2.0), length = 3.0 * base, width = 2.8 * base`.
+    pub(crate) fn dimensions(self, stroke_weight_pt: f64) -> Option<ArrowDimensions> {
+        match self {
+            Self::None => None,
+            Self::Triangle => {
+                let base = stroke_weight_pt.max(2.0);
+                Some(ArrowDimensions {
+                    length: 3.0 * base,
+                    width: 2.8 * base,
+                })
+            }
+        }
+    }
+}
+
 /// Canonical 4-side edge insets in PostScript points (`pt`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -382,6 +421,10 @@ pub struct RuleSpec {
     pub color: String,
     #[serde(default)]
     pub style: StrokeStyle,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub start_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub end_arrow: ArrowHead,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }

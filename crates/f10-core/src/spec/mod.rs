@@ -36,10 +36,10 @@ pub(crate) use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextSty
 #[cfg(test)]
 pub(crate) use node::LayerItemSpec;
 pub(crate) use node::{
-    Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
-    GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerSpec,
-    ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec, SlotSizeSpec,
-    SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+    Align, ArrowDimensions, ArrowHead, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec,
+    GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec,
+    Justify, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
 };
 pub(crate) use table::{
     CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableRowKind, TableSpec,
@@ -117,12 +117,12 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AssetKey, AxisLimitsSpec, BarColorMode, BarSeriesSpec, BoxSpec, BoxStrokeSpec,
-        BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
-        ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
-        ChartTypographyScaleSpec, ChartTypographySpec, ColorId, Direction, DocumentMetadata,
-        DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
-        FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
+        Align, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec, BarColorMode, BarSeriesSpec,
+        BoxSpec, BoxStrokeSpec, BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec,
+        ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
+        ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, ColorId,
+        Direction, DocumentMetadata, DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec,
+        FontRoleId, FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
         GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
         GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
         LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
@@ -4304,5 +4304,119 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn rule_arrowheads_canonical_round_trip_and_strict_deserialization() {
+        // Omitted arrows default to `ArrowHead::None` and are omitted on re-serialization.
+        let omitted: RuleSpec = serde_json::from_value(json!({
+            "direction": "horizontal",
+            "weight": 1.5,
+            "color": "ink"
+        }))
+        .unwrap();
+        assert_eq!(omitted.start_arrow, ArrowHead::None);
+        assert_eq!(omitted.end_arrow, ArrowHead::None);
+        let omitted_val = serde_json::to_value(&omitted).unwrap();
+        assert!(omitted_val.get("startArrow").is_none());
+        assert!(omitted_val.get("endArrow").is_none());
+
+        // Explicit `"none"` resolves to `ArrowHead::None` and is omitted on re-serialization.
+        let explicit_none: RuleSpec = serde_json::from_value(json!({
+            "direction": "vertical",
+            "weight": 1.0,
+            "color": "ink",
+            "startArrow": "none",
+            "endArrow": "none"
+        }))
+        .unwrap();
+        assert_eq!(explicit_none.start_arrow, ArrowHead::None);
+        assert_eq!(explicit_none.end_arrow, ArrowHead::None);
+        let explicit_none_val = serde_json::to_value(&explicit_none).unwrap();
+        assert!(explicit_none_val.get("startArrow").is_none());
+        assert!(explicit_none_val.get("endArrow").is_none());
+
+        // `"triangle"` round-trips under camelCase `startArrow`/`endArrow`.
+        let both: RuleSpec = serde_json::from_value(json!({
+            "direction": "horizontal",
+            "weight": 2.0,
+            "color": "ink",
+            "style": "dashed",
+            "startArrow": "triangle",
+            "endArrow": "triangle",
+            "label": "flow"
+        }))
+        .unwrap();
+        assert_eq!(both.start_arrow, ArrowHead::Triangle);
+        assert_eq!(both.end_arrow, ArrowHead::Triangle);
+        let both_val = serde_json::to_value(&both).unwrap();
+        assert_eq!(both_val["startArrow"], json!("triangle"));
+        assert_eq!(both_val["endArrow"], json!("triangle"));
+        let reparsed: RuleSpec = serde_json::from_value(both_val).unwrap();
+        assert_eq!(reparsed, both);
+
+        // Single-ended arrow omits the inactive side only.
+        let end_only: RuleSpec = serde_json::from_value(json!({
+            "direction": "horizontal",
+            "weight": 1.5,
+            "color": "ink",
+            "endArrow": "triangle"
+        }))
+        .unwrap();
+        assert_eq!(end_only.start_arrow, ArrowHead::None);
+        assert_eq!(end_only.end_arrow, ArrowHead::Triangle);
+        let end_only_val = serde_json::to_value(&end_only).unwrap();
+        assert!(end_only_val.get("startArrow").is_none());
+        assert_eq!(end_only_val["endArrow"], json!("triangle"));
+
+        // Invalid enum values and unknown keys fail strict deserialization.
+        for bad in [
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "endArrow": "open" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "Triangle" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "end_arrow": "triangle" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "start_arrow": "triangle" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "arrow": "triangle" }),
+        ] {
+            assert!(
+                serde_json::from_value::<RuleSpec>(bad.clone()).is_err(),
+                "expected RuleSpec deserialization error for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn arrowhead_dimensions_curve_matches_powerpoint_med_scaling() {
+        assert!(ArrowHead::None.is_none());
+        assert!(!ArrowHead::Triangle.is_none());
+
+        for (weight, expected_len, expected_width) in [
+            (0.75_f64, 6.0_f64, 5.6_f64),
+            (1.5_f64, 6.0_f64, 5.6_f64),
+            (2.0_f64, 6.0_f64, 5.6_f64),
+            (3.0_f64, 9.0_f64, 8.4_f64),
+            (5.0_f64, 15.0_f64, 14.0_f64),
+        ] {
+            assert_eq!(ArrowHead::None.dimensions(weight), None);
+            let dims = ArrowHead::Triangle.dimensions(weight).unwrap();
+            let base = weight.max(2.0);
+            assert_eq!(
+                dims,
+                ArrowDimensions {
+                    length: 3.0 * base,
+                    width: 2.8 * base,
+                },
+                "unexpected ArrowDimensions for weight {weight}"
+            );
+            assert!(
+                (dims.length - expected_len).abs() < 1e-12,
+                "length mismatch for weight {weight}: got {}, expected {expected_len}",
+                dims.length
+            );
+            assert!(
+                (dims.width - expected_width).abs() < 1e-12,
+                "width mismatch for weight {weight}: got {}, expected {expected_width}",
+                dims.width
+            );
+        }
     }
 }

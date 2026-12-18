@@ -69,7 +69,7 @@ Every layout call passes horizontal and vertical constraints of `Tight(pt)` (`mi
 - Both axes must be bounded: `chart`, `layer`.
   - Recovery: Unbounded axes resolve to `0pt`. `chart` skips body rendering (suppressing `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`, and chart `MISSING_GLYPH`); `layer` passes `Unbounded` only on the unbounded axis.
 - Main or track axis must be bounded: `rule` (except a direct cross-axis `rule` under single-pass cross-axis stretch), `stack`/`row` with any `flex` child or `justify != "start"`, `grid` with any `fr` track on that axis, and `table` with any `fr` column.
-  - Recovery: `stack`/`row` treat `flex` as `auto` (`Unbounded`) with `justify: "start"`; `rule` sets main axis to `0pt` (cross stays `weight`); `grid` sets `fr` tracks to `0pt` while checking child `OVERFLOW`; `table` sets `fr` columns to `0pt` and suppresses horizontal `OVERFLOW` only for cells spanning `fr`.
+  - Recovery: `stack`/`row` treat `flex` as `auto` (`Unbounded`) with `justify: "start"`; `rule` sets main axis to `0pt` (cross stays `max(weight, arrowWidth)`); `grid` sets `fr` tracks to `0pt` while checking child `OVERFLOW`; `table` sets `fr` columns to `0pt` and suppresses horizontal `OVERFLOW` only for cells spanning `fr`.
 - At least one axis must be bounded: `image`, and `box({ aspect })` when `width`, `height`, and `maxWidth` are all omitted.
   - Recovery: `image` resolves to `0x0`; `box({ aspect })` drops `aspect` and resolves to intrinsic padding, stroke, and child size.
 - Works unbounded on both axes: `text`, `list`, explicit or intrinsic `box`, all-`auto` `stack`/`row` with `justify: "start"`, `pt`-column `grid` (with `pt`/`auto`/omitted `rows`), and `pt`/`auto`-only `table`.
@@ -189,13 +189,17 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 ### `rule` / `hRule` / `vRule`
 
 ```ts
-rule(direction: "horizontal" | "vertical", { weight, color, style?, label? }): RuleSpec;
+rule(
+  direction: "horizontal" | "vertical",
+  { weight, color, style?, startArrow?, endArrow?, label? },
+): RuleSpec;
 hRule(options: RuleOptions): RuleSpec;
 vRule(options: RuleOptions): RuleSpec;
 ```
 
-- Requires `weight > 0` and `style: "solid" | "dashed" | "dotted"` (default `"solid"`).
-- Fills its bounded main axis (`UNBOUNDED_SIZE` if unbounded, except a direct cross-axis `rule` under single-pass cross-axis stretch) and takes `weight` on the cross axis (emitting cross-axis `OVERFLOW` if exceeding bounds). Wrap in `box({ width })` or `box({ height })` for fixed-length rules.
+- Requires `weight > 0`, `style: "solid" | "dashed" | "dotted"` (default `"solid"`), and optional `startArrow` / `endArrow: ArrowHead` (`"none" | "triangle"`, default `"none"`).
+- Direction & arrowheads: `horizontal` rules run left (`startArrow`) to right (`endArrow`); `vertical` rules run top (`startArrow`) to bottom (`endArrow`). Active `"triangle"` caps scale as `base = max(weight, 2.0)` with `length = 3.0 * base` and `width = 2.8 * base` (`6.0pt x 5.6pt` for `weight <= 2.0pt`), matching PowerPoint desktop `w="med" len="med"` arrowheads on unglued `straightConnector1` shapes.
+- Sizing: Fills its bounded main axis (`UNBOUNDED_SIZE` if unbounded, except a direct cross-axis `rule` under single-pass cross-axis stretch) and takes `max(weight, arrowWidth)` on the cross axis (`weight` when arrowless, `2.8 * max(weight, 2.0)` when either arrow is active; emits cross-axis `OVERFLOW` if exceeding bounds). Wrap in `box({ width })` or `box({ height })` for fixed-length rules.
 
 ## 6. Pass 1 Numeric & Hygiene Rules
 

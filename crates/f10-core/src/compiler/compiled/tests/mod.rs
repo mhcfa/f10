@@ -3181,4 +3181,121 @@ fn painted_single_child_boxes_stay_visible_under_collapsed_wrappers() {
     assert!(col3_text.contains("| slack: +130pt v | \"Plain\""));
 }
 
+#[test]
+fn to_markdown_layout_renders_rule_arrow_cues_before_diagnostic_suffixes() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "Rule Arrows Audit" },
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "align": "stretch",
+                "children": [
+                    {
+                        "node": {
+                            "type": "rule",
+                            "label": "plain",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "style": "dashed"
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "rule",
+                            "label": "start-only",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "startArrow": "triangle"
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "rule",
+                            "label": "end-only",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "style": "dashed",
+                            "endArrow": "triangle"
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 20.0,
+                            "height": 40.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "both-arrows",
+                                "direction": "vertical",
+                                "weight": 2.0,
+                                "color": "ink",
+                                "style": "dotted",
+                                "startArrow": "triangle",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 4.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "overflow-arrow",
+                                "direction": "horizontal",
+                                "weight": 1.5,
+                                "color": "ink",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let line_for = |label: &str| -> &str {
+        md.lines()
+            .find(|l| l.contains(&format!("`rule` (`{label}`)")))
+            .unwrap_or_else(|| panic!("missing rule line for `{label}` in:\n{md}"))
+    };
+
+    assert_eq!(
+        line_for("plain"),
+        "  - `rule` (`plain`) [0,0 200x1.5pt] | horizontal 1.5pt dashed"
+    );
+    assert_eq!(
+        line_for("start-only"),
+        "  - `rule` (`start-only`) [0,1.5 200x5.6pt] | horizontal 1.5pt | arrows: start=triangle"
+    );
+    assert_eq!(
+        line_for("end-only"),
+        "  - `rule` (`end-only`) [0,7.1 200x5.6pt] | horizontal 1.5pt dashed | arrows: end=triangle"
+    );
+    assert_eq!(
+        line_for("both-arrows"),
+        "  - `rule` (`both-arrows`) [0,12.7 5.6x40pt] | vertical 2pt dotted | arrows: start=triangle, end=triangle"
+    );
+    assert_eq!(
+        line_for("overflow-arrow"),
+        "  - `rule` (`overflow-arrow`) [0,52.7 80x5.6pt] | horizontal 1.5pt | arrows: end=triangle | !OVERFLOW"
+    );
+}
+
 mod charts;
