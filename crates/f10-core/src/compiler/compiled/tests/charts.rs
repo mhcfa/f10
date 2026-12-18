@@ -3697,6 +3697,7 @@ fn scenarios_1_2_4_5_stacked_area_percent_float_roundtrip_tick_collision_and_xti
         s12_compiled.diagnostics()
     );
     assert!(!s12_compiled.emit_pdf().unwrap().is_empty());
+    #[cfg(feature = "pptx")]
     assert!(
         !s12_compiled
             .emit_pptx(&crate::PptxOptions::default())
@@ -3789,6 +3790,7 @@ fn scenarios_1_2_4_5_stacked_area_percent_float_roundtrip_tick_collision_and_xti
         s4_compiled.emit_pdf().unwrap_err().code(),
         ErrorCode::EmitBlocked
     );
+    #[cfg(feature = "pptx")]
     assert_eq!(
         s4_compiled
             .emit_pptx(&crate::PptxOptions::default())
@@ -3917,6 +3919,7 @@ fn scenarios_1_2_4_5_stacked_area_percent_float_roundtrip_tick_collision_and_xti
         s5_compiled.diagnostics()
     );
     assert!(!s5_compiled.emit_pdf().unwrap().is_empty());
+    #[cfg(feature = "pptx")]
     assert!(
         !s5_compiled
             .emit_pptx(&crate::PptxOptions::default())
