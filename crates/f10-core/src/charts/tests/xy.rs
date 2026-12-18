@@ -714,7 +714,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
             marks: Vec::new(),
         };
 
-    // Default (Bottom) + Bottom series legend -> size legend sits outermost below series legend.
+    // Default (Bottom) + Bottom series legend -> merges onto ONE shared row when both fit horizontally.
     let both_bot = render_bubble(
         &make_bubble(None, Some(ChartLegendLoc::Bottom)),
         vp,
@@ -727,21 +727,25 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         "{:?}",
         both_bot.diagnostics
     );
-    let series_y = both_bot
+    let (series_x, series_y) = both_bot
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "EMEA" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "EMEA" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
-    let size_title_y = both_bot
+    let (size_title_x, size_title_y) = both_bot
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "Revenue" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
@@ -754,7 +758,10 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
             _ => None,
         })
         .unwrap();
-    assert!(x_label_y < series_y && series_y < size_title_y);
+    assert!(
+        x_label_y < series_y && (series_y - size_title_y).abs() < 0.01 && series_x < size_title_x,
+        "expected shared bottom row: x_label_y={x_label_y}, series=({series_x},{series_y}), size=({size_title_x},{size_title_y})"
+    );
 
     // 1:1 true-scale hollow circle radii match bubble_radius(sample, 100.0, false).
     let clip_idx = both_bot
@@ -780,7 +787,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         assert!((actual - bubble_radius(sample_val, 100.0, false)).abs() < 1e-4);
     }
 
-    // Both Top -> series legend outermost, size legend below it, yAxisLabel below size legend.
+    // Both Top -> merges onto ONE shared row above yAxisLabel when both fit horizontally.
     let both_top = render_bubble(
         &make_bubble(Some(BubbleSizeLegendLoc::Top), Some(ChartLegendLoc::Top)),
         vp,
@@ -788,21 +795,30 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         &shaper,
     )
     .unwrap();
-    let top_series_y = both_top
+    assert!(
+        both_top.diagnostics.is_empty(),
+        "{:?}",
+        both_top.diagnostics
+    );
+    let (top_series_x, top_series_y) = both_top
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "EMEA" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "EMEA" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
-    let top_size_y = both_top
+    let (top_size_x, top_size_y) = both_top
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "Revenue" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
@@ -815,7 +831,128 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
             _ => None,
         })
         .unwrap();
-    assert!(top_series_y < top_size_y && top_size_y < top_y_label_y);
+    assert!(
+        (top_series_y - top_size_y).abs() < 0.01
+            && top_series_x < top_size_x
+            && top_series_y < top_y_label_y,
+        "expected shared top row: series=({top_series_x},{top_series_y}), size=({top_size_x},{top_size_y}), y_label_y={top_y_label_y}"
+    );
+
+    // Wide series list exceeding combined single-row width -> falls back to stacked bands cleanly
+    // on both Bottom+Bottom and Top+Top.
+    let mut wide_legend = make_bubble(None, Some(ChartLegendLoc::Bottom));
+    wide_legend.series = vec![
+        BubbleSeriesInput {
+            name: "North America Core".to_owned(),
+            points: vec![BubblePointInput {
+                x: 10.0,
+                y: 20.0,
+                size: 25.0,
+                label: None,
+            }],
+            color: None,
+        },
+        BubbleSeriesInput {
+            name: "Europe & UK Grid".to_owned(),
+            points: vec![BubblePointInput {
+                x: 20.0,
+                y: 40.0,
+                size: 50.0,
+                label: None,
+            }],
+            color: None,
+        },
+        BubbleSeriesInput {
+            name: "Asia-Pacific Utility".to_owned(),
+            points: vec![BubblePointInput {
+                x: 30.0,
+                y: 60.0,
+                size: 100.0,
+                label: None,
+            }],
+            color: None,
+        },
+    ];
+    let stacked_bot = render_bubble(&wide_legend, vp, &theme, &shaper).unwrap();
+    assert!(
+        stacked_bot.diagnostics.is_empty(),
+        "{:?}",
+        stacked_bot.diagnostics
+    );
+    let sb_series_y = stacked_bot
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "North America Core" => {
+                Some(t.position.y.get())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let sb_size_y = stacked_bot
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    let sb_x_label_y = stacked_bot
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Growth" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(sb_x_label_y < sb_series_y && sb_series_y < sb_size_y);
+    assert!(
+        both_bot.scene.plot_box.height().get() > stacked_bot.scene.plot_box.height().get(),
+        "shared single-row legend must preserve strictly taller plotBox than stacked fallback"
+    );
+
+    let mut wide_top = wide_legend;
+    wide_top.legend_loc = Some(ChartLegendLoc::Top);
+    wide_top.size_legend_loc = Some(BubbleSizeLegendLoc::Top);
+    let stacked_top = render_bubble(&wide_top, vp, &theme, &shaper).unwrap();
+    assert!(
+        stacked_top.diagnostics.is_empty(),
+        "{:?}",
+        stacked_top.diagnostics
+    );
+    let st_series_y = stacked_top
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "North America Core" => {
+                Some(t.position.y.get())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let st_size_y = stacked_top
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    let st_y_label_y = stacked_top
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Margin" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(st_series_y < st_size_y && st_size_y < st_y_label_y);
 
     // Constant size -> single sample circle.
     let mut constant_spec = make_bubble(Some(BubbleSizeLegendLoc::Bottom), None);

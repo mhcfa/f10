@@ -3368,3 +3368,93 @@ fn line_overlay_relocation_rejects_candidate_b_overlapping_adjacent_taller_bars(
         out_wide.diagnostics
     );
 }
+
+#[test]
+fn line_overlay_value_label_prefers_clearance_margin_over_near_kiss_bar_label() {
+    use crate::charts::marks::expand_label_backdrop;
+    use crate::charts::tests::measure_chart_text_aabb;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(433.5), pt(264.0)).unwrap();
+
+    // Mirrors Meridian Grid Slide 7 Exhibit 4: groupedBars (`Gross Profit` vs `Adj. EBITDA`) +
+    // primary `lineOverlay` (`Free Cash Flow`) with `showValues: true`. At FY24 (`$204` / `$74` /
+    // `$18`), the `NE` slot kisses `$74` at <0.5pt while `NW` sits cleanly over the `$204` bar.
+    let input = GroupedBarsInput {
+        categories: ["FY24", "FY25", "FY26E", "FY27E", "FY28E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Gross Profit".to_owned(),
+                values: vec![204.0, 290.0, 432.0, 567.0, 742.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Adj. EBITDA".to_owned(),
+                values: vec![74.0, 128.0, 220.0, 315.0, 420.0],
+                color: None,
+            },
+        ],
+        axis_label: Some("USD Millions".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![
+                Some(18.0),
+                Some(58.0),
+                Some(126.0),
+                Some(205.0),
+                Some(288.0),
+            ],
+            axis: LineOverlayAxis::Primary,
+            label: Some("Free Cash Flow".to_owned()),
+            color: Some(rgb(23, 120, 108)),
+            line_style: Some(StrokeStyle::Dashed),
+            marker: SeriesMarker::Diamond,
+            show_values: true,
+        })],
+    };
+
+    let out = render_grouped_bars(&input, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics, got {:?}",
+        out.diagnostics
+    );
+
+    let find_text = |content: &str| {
+        out.scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == content => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text `{content}`"))
+    };
+    let bar_74 = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        find_text("$74"),
+    ));
+    let fcf_18_raw = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        find_text("$18"),
+    ));
+    let fcf_18_pill = expand_label_backdrop(fcf_18_raw, false);
+
+    // Must maintain >= 2.0pt clearance (expanded pill does not overlap `$74`).
+    assert!(
+        !fcf_18_pill.expand(2.0, 2.0).overlaps(bar_74),
+        "$18 pill {fcf_18_pill:?} must maintain >= 2.0pt clearance from $74 {bar_74:?}"
+    );
+}

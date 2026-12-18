@@ -230,6 +230,7 @@ pub(crate) struct PrimaryOverlayContext<'a> {
 pub(super) struct OverlayMarksOutcome {
     pub mark_label_boxes: Vec<LabeledRect>,
     pub primary_overlay_marker_overlaps: CollisionDetailList,
+    pub primary_point_marker_overlaps: CollisionDetailList,
     pub callout_overlaps: CollisionDetailList,
     pub callout_out_of_bounds: CollisionDetailList,
     pub callout_leader_or_anchor_overlaps: CollisionDetailList,

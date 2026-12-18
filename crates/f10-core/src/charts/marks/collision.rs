@@ -158,6 +158,14 @@ pub(super) fn detect_chart_label_collisions<'a>(
             marks_outcome.primary_overlay_marker_overlaps.suffix()
         ));
     }
+    if marks_outcome.primary_point_marker_overlaps.count() > 0 {
+        let n = marks_outcome.primary_point_marker_overlaps.count();
+        let unit = if n == 1 { "label" } else { "labels" };
+        reasons.push(format!(
+            "{n} {unit} overlapping pointMarker shapes{}",
+            marks_outcome.primary_point_marker_overlaps.suffix()
+        ));
+    }
     if out_of_bounds.count() > 0 {
         let n = out_of_bounds.count();
         let unit = if n == 1 { "label" } else { "labels" };

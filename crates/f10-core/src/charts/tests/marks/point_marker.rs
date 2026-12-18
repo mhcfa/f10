@@ -346,3 +346,240 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     let shape_out = render_timeline_bars(&shape_tb, regular_vp, &theme, &shaper).unwrap();
     assert!(shape_out.diagnostics.is_empty());
 }
+
+#[test]
+fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
+    use super::super::measure_chart_text_aabb;
+    use crate::charts::marks::POINT_MARKER_HALO_STROKE_PT;
+    use crate::charts::{BarColorMode, ChartMarkerShape, MarkLabelPlacement, PointMarkerMark};
+    use crate::diagnostic::{DiagnosticCode, Severity};
+    use crate::format::ValueFormatSpec;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(433.5), pt(275.0)).unwrap();
+
+    // 1. Vertical timelineBars: short bar ($18) with diamond pointMarker at the bar top (Slide 6 Ex. 2).
+    //    Bar is too short for crown placement, so `$18` must shift outward above the diamond halo.
+    let marker_color = rgb(23, 120, 108);
+    let tb = TimelineBarsInput {
+        categories: ["FY22", "FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![-84.0, -42.0, 18.0, 68.0, 126.0, 205.0, 308.0],
+        forecast_start: Some(4),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: Some("Actual".to_owned()),
+        forecast_label: Some("Forecast".to_owned()),
+        axis_label: Some("USD Millions".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::PointMarker(PointMarkerMark {
+            category_index: 2,
+            value: 18.0,
+            shape: Some(ChartMarkerShape::Diamond),
+            label: Some("FCF breakeven".to_owned()),
+            label_placement: Some(MarkLabelPlacement::Legend),
+            color: Some(marker_color),
+        })],
+    };
+    let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+    let diamond_pts = clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Polygon { points, fill, .. } if *fill == Some(marker_color) => {
+                Some(points)
+            }
+            _ => None,
+        })
+        .expect("expected diamond pointMarker polygon");
+    let half_halo = 0.5 * POINT_MARKER_HALO_STROKE_PT;
+    let d_left = diamond_pts
+        .iter()
+        .map(|p| f64::from(p.x.get()))
+        .fold(f64::INFINITY, f64::min)
+        - half_halo;
+    let d_right = diamond_pts
+        .iter()
+        .map(|p| f64::from(p.x.get()))
+        .fold(f64::NEG_INFINITY, f64::max)
+        + half_halo;
+    let d_top = diamond_pts
+        .iter()
+        .map(|p| f64::from(p.y.get()))
+        .fold(f64::INFINITY, f64::min)
+        - half_halo;
+    let d_bottom = diamond_pts
+        .iter()
+        .map(|p| f64::from(p.y.get()))
+        .fold(f64::NEG_INFINITY, f64::max)
+        + half_halo;
+    let diamond_aabb = Aabb::from_ltrb(d_left, d_top, d_right, d_bottom);
+
+    let val18 = out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$18" => Some(t),
+            _ => None,
+        })
+        .expect("expected $18 bar value label");
+    let val18_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        val18,
+    ));
+    assert!(
+        !val18_aabb.overlaps(diamond_aabb),
+        "$18 label {val18_aabb:?} must clear diamond pointMarker {diamond_aabb:?}"
+    );
+    assert!(
+        val18_aabb.bottom <= diamond_aabb.top,
+        "$18 label {val18_aabb:?} should shift above diamond {diamond_aabb:?}"
+    );
+
+    // 2. Horizontal horizontalBars: pointMarker right at the bar tip shifts value label clear.
+    let hb = HorizontalBarsInput {
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        values: vec![40.0, 60.0, 25.0],
+        color_mode: BarColorMode::Uniform,
+        highlight_index: None,
+        bar_color: None,
+        positive_color: None,
+        negative_color: None,
+        highlight_color: None,
+        bar_label: None,
+        positive_label: None,
+        negative_label: None,
+        highlight_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        show_values: true,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::PointMarker(PointMarkerMark {
+            category_index: 1,
+            value: 60.0,
+            shape: Some(ChartMarkerShape::Diamond),
+            label: None,
+            label_placement: None,
+            color: Some(marker_color),
+        })],
+    };
+    let h_out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
+    assert!(h_out.diagnostics.is_empty(), "{:?}", h_out.diagnostics);
+    let h_clipped = clipped_children_for_plot(&h_out.scene.primitives, h_out.scene.plot_box);
+    let h_pts = h_clipped
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Polygon { points, fill, .. } if *fill == Some(marker_color) => {
+                Some(points)
+            }
+            _ => None,
+        })
+        .expect("expected horizontal diamond pointMarker");
+    let h_diamond = Aabb::from_ltrb(
+        h_pts
+            .iter()
+            .map(|p| f64::from(p.x.get()))
+            .fold(f64::INFINITY, f64::min)
+            - half_halo,
+        h_pts
+            .iter()
+            .map(|p| f64::from(p.y.get()))
+            .fold(f64::INFINITY, f64::min)
+            - half_halo,
+        h_pts
+            .iter()
+            .map(|p| f64::from(p.x.get()))
+            .fold(f64::NEG_INFINITY, f64::max)
+            + half_halo,
+        h_pts
+            .iter()
+            .map(|p| f64::from(p.y.get()))
+            .fold(f64::NEG_INFINITY, f64::max)
+            + half_halo,
+    );
+    let val60 = h_out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "60" => Some(t),
+            _ => None,
+        })
+        .expect("expected 60 horizontal bar label");
+    let val60_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        val60,
+    ));
+    assert!(
+        !val60_aabb.overlaps(h_diamond),
+        "horizontal 60 label {val60_aabb:?} must clear diamond pointMarker {h_diamond:?}"
+    );
+
+    // 3. Unresolvable overlap on a narrow groupedBars cluster (short narrow bar where crown fails
+    //    and outward shift past the pointMarker overlaps the taller adjacent bar in the same
+    //    cluster) must emit CHART_LABEL_COLLISION naming `overlapping pointMarker shapes`.
+    use crate::charts::{BarSeriesInput, ChartLegendLoc, GroupedBarsInput, render_grouped_bars};
+    let blocked_grouped = GroupedBarsInput {
+        categories: ["FY21", "FY22", "FY23", "FY24", "FY25"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Short".to_owned(),
+                values: vec![980.0, 1094.0, 1181.0, 1320.0, 1450.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Tall".to_owned(),
+                values: vec![1850.0, 1900.0, 1950.0, 1950.0, 1950.0],
+                color: None,
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
+        y_lim: Some((0.0, 2000.0)),
+        show_values: true,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::PointMarker(PointMarkerMark {
+            category_index: 1,
+            value: 1190.0,
+            shape: Some(ChartMarkerShape::Diamond),
+            label: None,
+            label_placement: None,
+            color: Some(marker_color),
+        })],
+    };
+    let tight_vp = ChartViewport::new(pt(255.0), pt(185.0)).unwrap();
+    let tight_out = render_grouped_bars(&blocked_grouped, tight_vp, &theme, &shaper).unwrap();
+    let diag = tight_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION for unresolvable pointMarker overlap");
+    assert_eq!(diag.severity, Severity::Error);
+    assert!(
+        diag.message
+            .contains("1 label overlapping pointMarker shapes"),
+        "expected pointMarker overlap reason, got: {}",
+        diag.message
+    );
+}

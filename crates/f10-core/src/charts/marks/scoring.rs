@@ -14,6 +14,9 @@ const LABEL_BACKDROP_PAD_Y_REGULAR_PT: f64 = 0.75;
 const LABEL_BACKDROP_PAD_Y_COMPACT_PT: f64 = 0.5;
 const LABEL_BACKDROP_RADIUS_PT: f64 = 1.5;
 
+const HARD_OBSTACLE_CLEARANCE_REGULAR_PT: f64 = 2.0;
+const HARD_OBSTACLE_CLEARANCE_COMPACT_PT: f64 = 1.5;
+
 const SERIES_SEGMENT_OVERLAP_WEIGHT: f64 = 2.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +24,8 @@ pub(crate) struct LabelSlotScore {
     pub viewport_overflow_area: f64,
     pub plot_outside_area: f64,
     pub hard_overlap_area: f64,
+    pub needs_backdrop: bool,
+    pub hard_clearance_overlap_area: f64,
     pub series_overlap_score: f64,
     pub slot_idx: usize,
 }
@@ -36,6 +41,11 @@ impl LabelSlotScore {
             .then_with(|| {
                 normalize_f64_zero(self.hard_overlap_area)
                     .total_cmp(&normalize_f64_zero(other.hard_overlap_area))
+            })
+            .then_with(|| self.needs_backdrop.cmp(&other.needs_backdrop))
+            .then_with(|| {
+                normalize_f64_zero(self.hard_clearance_overlap_area)
+                    .total_cmp(&normalize_f64_zero(other.hard_clearance_overlap_area))
             })
             .then_with(|| {
                 normalize_f64_zero(self.series_overlap_score)
@@ -120,10 +130,20 @@ pub(crate) fn score_label_slot(
     } else {
         cand
     };
+    let clearance = if is_compact {
+        HARD_OBSTACLE_CLEARANCE_COMPACT_PT
+    } else {
+        HARD_OBSTACLE_CLEARANCE_REGULAR_PT
+    };
     let score = LabelSlotScore {
         viewport_overflow_area: effective.outside_area(viewport_aabb),
         plot_outside_area: effective.outside_area(plot_aabb),
         hard_overlap_area: compute_hard_overlap_area(effective, hard_obstacles),
+        needs_backdrop,
+        hard_clearance_overlap_area: compute_hard_overlap_area(
+            effective.expand(clearance, clearance),
+            hard_obstacles,
+        ),
         series_overlap_score,
         slot_idx,
     };
@@ -143,4 +163,43 @@ pub(crate) fn emit_label_backdrop(
         stroke: None,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::score_label_slot;
+    use crate::charts::marks::geom::{Aabb, SeriesObstacles};
+    use std::cmp::Ordering;
+
+    #[test]
+    fn score_label_slot_prefers_clear_hard_obstacle_margin_over_near_kiss() {
+        let vp = Aabb::from_ltrb(0.0, 0.0, 400.0, 250.0);
+        let plot = Aabb::from_ltrb(30.0, 20.0, 380.0, 220.0);
+        // Existing hard bar label `$74` at y=100..110.
+        let hard = [Aabb::from_ltrb(150.0, 100.0, 170.0, 110.0)];
+        // Both candidate slots sit over a bar (needing backdrop pill), with near-kiss slot
+        // having slightly less bar overlap area than the clear slot.
+        let series = SeriesObstacles {
+            rects: vec![
+                Aabb::from_ltrb(145.0, 111.5, 175.0, 130.0), // short bar under near-kiss slot
+                Aabb::from_ltrb(110.0, 80.0, 140.0, 130.0),  // tall bar under clear slot
+            ],
+            segments: Vec::new(),
+            areas: Vec::new(),
+        };
+
+        // Slot 0 (near-kiss): text y=111.05..120.3 -> pill top = 110.30 (0.30pt below hard bottom 110.0).
+        let near_kiss = Aabb::from_ltrb(152.0, 111.05, 166.0, 120.3);
+        let (_, _, near_score) = score_label_slot(near_kiss, vp, plot, &hard, &series, false, 0);
+        // Slot 1 (clear): far to the left over the taller bar (slightly more series overlap, >=10pt clear of hard).
+        let clear = Aabb::from_ltrb(118.0, 111.05, 132.0, 120.3);
+        let (_, _, clear_score) = score_label_slot(clear, vp, plot, &hard, &series, false, 1);
+
+        assert_eq!(near_score.hard_overlap_area, 0.0);
+        assert_eq!(clear_score.hard_overlap_area, 0.0);
+        assert!(
+            clear_score.cmp_lex(&near_score) == Ordering::Less,
+            "clear slot ({clear_score:?}) must beat 0.30pt near-kiss slot ({near_score:?})"
+        );
+    }
 }
