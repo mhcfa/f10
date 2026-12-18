@@ -696,7 +696,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     }
   }, 30_000);
 
-  it("triggers all 7 DiagnosticCodes on broken-xray.ts, blocks strict PDF/PPTX render, and emits debug X-ray PDF", () => {
+  it("triggers all 7 hard-error DiagnosticCodes on broken-xray.ts, blocks strict PDF/PPTX render, and emits debug X-ray PDF", () => {
     const input = resolve(EXAMPLE_DIR, "broken-xray.ts");
     const check = runCli(["check", input, "-f", "json"]);
     expect(check.status, check.stderr).toBe(1);
@@ -709,8 +709,9 @@ describe("examples/meridian-grid E2E showcase", () => {
     );
     expect(summary.canEmitPdf).toBe(false);
     expect(summary.errorCount).toBe(13);
+    expect(summary.warningCount).toBe(0);
     expect(Object.keys(diagnosticsByCode).toSorted()).toStrictEqual(
-      [...DIAGNOSTIC_CODES].toSorted(),
+      DIAGNOSTIC_CODES.filter((code) => code !== "CONNECTOR_COLLISION").toSorted(),
     );
 
     const outDir = makeTempDir();

@@ -1,5 +1,6 @@
 //! Deterministic `MarkdownView::Layout` renderer for `CompiledDocument::to_markdown`.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use indexmap::IndexSet;
@@ -12,26 +13,30 @@ use crate::charts::{
 use crate::compiler::bind::table::BoundTableRowKind;
 use crate::compiler::bind::{BoundConnector, BoundDocument, BoundFill, BoundListMarker, BoundNode};
 use crate::compiler::compiled::{CompiledDocument, MarkdownOptions};
-use crate::compiler::ingest::{ValidatedGridItems, ValidatedSlotSize};
+use crate::compiler::ingest::{
+    ValidatedEdgeRoute, ValidatedElbowBend, ValidatedGridItems, ValidatedPort, ValidatedSlotSize,
+};
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT, SelectedPages,
-    WrapperDisplay, bound_node_kind_str, collect_node_diag_codes, format_positive_delta,
-    laid_out_box_inner_rect, laid_out_chart_scene, laid_out_grid_payload, normalize_inline,
+    WrapperDisplay, collect_node_diag_codes, format_positive_delta, laid_out_box_inner_rect,
+    laid_out_chart_scene, laid_out_diagram_payload, laid_out_grid_payload, normalize_inline,
     resolve_box_inner_avail, resolve_collapsed_node, resolve_selected_pages,
 };
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
-    LaidOutDocument, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutList, LaidOutNodeKind,
+    LaidOutConnector, LaidOutConnectorCollision, LaidOutDocument, LaidOutGridItemPlacement,
+    LaidOutGridRows, LaidOutList, LaidOutNodeKind,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
 use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
-use crate::spec::{Align, ArrowHead, Direction, ImageFit, Justify, StrokeStyle, ThemeId};
+use crate::spec::{Align, ArrowHead, Direction, ImageFit, Justify, PortSide, StrokeStyle, ThemeId};
 use crate::text::ShapedParagraph;
 
 const MAX_PREVIEW_CHARS: usize = 48;
+const MAX_BUS_BRANCH_PREVIEW: usize = 6;
 const IMAGE_CUE_EPS_PT: f64 = 0.05;
 const DOMAIN_SCIENTIFIC_MAX_ABS: f64 = 1e15;
 const DOMAIN_SCIENTIFIC_MIN_ABS: f64 = 1e-6;
@@ -290,7 +295,7 @@ impl<'a> RenderContext<'a> {
             out.push_str(tag);
             out.push(' ');
         }
-        let _ = write!(out, "`{}`", bound_node_kind_str(&node.kind));
+        let _ = write!(out, "`{}`", node.kind.kind_str());
         if let Some(label) = &node.label {
             let normalized = normalize_inline(label);
             let _ = write!(out, " (`{normalized}`)");
@@ -399,6 +404,12 @@ impl<'a> RenderContext<'a> {
             }
             BoundNode::Diagram(diagram) => {
                 let _ = write!(out, " | connectors: {}", diagram.connectors.len());
+                if let Some(laid_out_diagram) = laid_out_diagram_payload(&laid_out.kind) {
+                    let _ = write!(out, " | anchors: {}", laid_out_diagram.anchor_count);
+                    if !laid_out_diagram.collisions.is_empty() {
+                        let _ = write!(out, " | collisions: {}", laid_out_diagram.collisions.len());
+                    }
+                }
             }
             BoundNode::Text(bound_text) => {
                 let _ = write!(out, " | {}", bound_text.text_style);
@@ -671,7 +682,7 @@ impl<'a> RenderContext<'a> {
                     StrokeStyle::Dashed => out.push_str(" dashed"),
                     StrokeStyle::Dotted => out.push_str(" dotted"),
                 }
-                write_rule_arrows_segment(out, bound_rule.start_arrow, bound_rule.end_arrow);
+                write_arrows_segment(out, bound_rule.start_arrow, bound_rule.end_arrow);
             }
         }
 
@@ -811,16 +822,90 @@ impl<'a> RenderContext<'a> {
                         enclosing_avail,
                     },
                 );
+                let laid_out_diagram = laid_out_diagram_payload(&laid_out.kind);
+                let mut colliding_connectors: BTreeSet<usize> = BTreeSet::new();
+                if let Some(laid_diag) = laid_out_diagram {
+                    for collision in &laid_diag.collisions {
+                        match collision {
+                            LaidOutConnectorCollision::SegmentObstacle {
+                                connector_index, ..
+                            } => {
+                                colliding_connectors.insert(*connector_index);
+                            }
+                            LaidOutConnectorCollision::LabelObstacle { .. }
+                            | LaidOutConnectorCollision::LabelLabel { .. } => {}
+                        }
+                    }
+                }
+                let label_depth = child_depth + 1;
                 for (conn_idx, connector) in diagram.connectors.iter().enumerate() {
+                    let laid_conn = laid_out_diagram.and_then(|d| d.connectors.get(conn_idx));
+                    let has_seg_collision = colliding_connectors.contains(&conn_idx);
+                    for _ in 0..(child_depth * 2) {
+                        out.push(' ');
+                    }
                     match connector {
                         BoundConnector::Edge(edge) => {
+                            let _ = write!(out, "- [conn {conn_idx}] `edge` ");
+                            write_port(out, &edge.from);
+                            out.push_str(" -> ");
+                            write_port(out, &edge.to);
+                            out.push_str(" | ");
+                            write_edge_route(out, edge.route);
+                            if let Some(LaidOutConnector::Edge {
+                                from_point,
+                                to_point,
+                                projected,
+                                render_points,
+                                label_nodes: _,
+                            }) = laid_conn
+                            {
+                                if *projected {
+                                    out.push_str(" (projected)");
+                                }
+                                let _ = write!(
+                                    out,
+                                    " | ({},{}) -> ({},{}) | ",
+                                    format_pt(from_point.x),
+                                    format_pt(from_point.y),
+                                    format_pt(to_point.x),
+                                    format_pt(to_point.y),
+                                );
+                                if render_points.len() < 2 {
+                                    out.push_str("collapsed");
+                                } else if render_points.len() == 2 {
+                                    out.push_str("1 seg");
+                                } else {
+                                    let seg_count = render_points.len() - 1;
+                                    let _ = write!(out, "{seg_count} segs via ");
+                                    for (idx, pt) in
+                                        render_points[1..render_points.len() - 1].iter().enumerate()
+                                    {
+                                        if idx > 0 {
+                                            out.push_str(", ");
+                                        }
+                                        let _ = write!(
+                                            out,
+                                            "({},{})",
+                                            format_pt(pt.x),
+                                            format_pt(pt.y),
+                                        );
+                                    }
+                                }
+                            }
+                            write_arrows_segment(out, edge.start_arrow, edge.end_arrow);
+                            if has_seg_collision {
+                                out.push_str(" | !CONNECTOR_COLLISION");
+                            }
+                            out.push('\n');
+
                             for (label_idx, label) in edge.labels.iter().enumerate() {
                                 let tag = format!("[conn {conn_idx} label {label_idx}]");
                                 self.render_node(
                                     out,
                                     NodeRenderArgs {
                                         node_id: label.node,
-                                        depth: child_depth,
+                                        depth: label_depth,
                                         slot_tag: Some(&tag),
                                         parent_theme: &node.active_theme,
                                         enclosing_avail: None,
@@ -829,13 +914,75 @@ impl<'a> RenderContext<'a> {
                             }
                         }
                         BoundConnector::Bus(bus) => {
+                            let _ = write!(out, "- [conn {conn_idx}] `bus` ");
+                            write_port(out, &bus.from);
+                            out.push_str(" -> [");
+                            for (b_idx, branch) in
+                                bus.branches.iter().take(MAX_BUS_BRANCH_PREVIEW).enumerate()
+                            {
+                                if b_idx > 0 {
+                                    out.push_str(", ");
+                                }
+                                write_port(out, &branch.to);
+                            }
+                            if bus.branches.len() > MAX_BUS_BRANCH_PREVIEW {
+                                let rest = bus.branches.len() - MAX_BUS_BRANCH_PREVIEW;
+                                let _ = write!(out, ", +{rest} more");
+                            }
+                            out.push_str("] | ");
+                            write_elbow_bend(out, bus.bend);
+                            if let Some(LaidOutConnector::Bus {
+                                from_point,
+                                branch_points: _,
+                                bar_coord,
+                                trunk,
+                                crossbar,
+                                drops,
+                                trunk_label_nodes: _,
+                                branch_label_nodes: _,
+                            }) = laid_conn
+                            {
+                                let bar_axis = match bus.from.side {
+                                    PortSide::Top | PortSide::Bottom => 'y',
+                                    PortSide::Left | PortSide::Right => 'x',
+                                };
+                                let _ = write!(
+                                    out,
+                                    " | ({},{}) bar {bar_axis}={}pt",
+                                    format_pt(from_point.x),
+                                    format_pt(from_point.y),
+                                    format_pt(*bar_coord),
+                                );
+                                if let Some((ca, cb)) = *crossbar {
+                                    let (lo, hi) = match bus.from.side {
+                                        PortSide::Top | PortSide::Bottom => {
+                                            (ca.x.min(cb.x), ca.x.max(cb.x))
+                                        }
+                                        PortSide::Left | PortSide::Right => {
+                                            (ca.y.min(cb.y), ca.y.max(cb.y))
+                                        }
+                                    };
+                                    let _ = write!(out, " [{}..{}]", format_pt(lo), format_pt(hi));
+                                }
+                                let total = 2 + bus.branches.len();
+                                let drawn = usize::from(trunk.is_some())
+                                    + usize::from(crossbar.is_some())
+                                    + drops.iter().filter(|d| d.is_some()).count();
+                                let _ = write!(out, " | {drawn}/{total} segs");
+                            }
+                            write_arrows_segment(out, bus.start_arrow, bus.end_arrow);
+                            if has_seg_collision {
+                                out.push_str(" | !CONNECTOR_COLLISION");
+                            }
+                            out.push('\n');
+
                             for (label_idx, label) in bus.labels.iter().enumerate() {
                                 let tag = format!("[conn {conn_idx} label {label_idx}]");
                                 self.render_node(
                                     out,
                                     NodeRenderArgs {
                                         node_id: label.node,
-                                        depth: child_depth,
+                                        depth: label_depth,
                                         slot_tag: Some(&tag),
                                         parent_theme: &node.active_theme,
                                         enclosing_avail: None,
@@ -851,7 +998,7 @@ impl<'a> RenderContext<'a> {
                                         out,
                                         NodeRenderArgs {
                                             node_id: label.node,
-                                            depth: child_depth,
+                                            depth: label_depth,
                                             slot_tag: Some(&tag),
                                             parent_theme: &node.active_theme,
                                             enclosing_avail: None,
@@ -1197,7 +1344,53 @@ const fn arrow_head_str(arrow: ArrowHead) -> Option<&'static str> {
     }
 }
 
-fn write_rule_arrows_segment(out: &mut String, start: ArrowHead, end: ArrowHead) {
+const fn port_side_str(side: PortSide) -> &'static str {
+    match side {
+        PortSide::Top => "top",
+        PortSide::Right => "right",
+        PortSide::Bottom => "bottom",
+        PortSide::Left => "left",
+    }
+}
+
+fn normalize_f32_zero(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+fn write_port(out: &mut String, port: &ValidatedPort) {
+    let _ = write!(out, "{}.{}", port.anchor, port_side_str(port.side));
+    if let Some(at) = port.at {
+        let _ = write!(out, "@{}", normalize_f32_zero(at));
+    }
+}
+
+fn write_elbow_bend(out: &mut String, bend: ValidatedElbowBend) {
+    match bend {
+        ValidatedElbowBend::Ratio(r) => {
+            let _ = write!(out, "ratio={}", normalize_f32_zero(r));
+        }
+        ValidatedElbowBend::Offset(d) => {
+            let _ = write!(out, "offset={}pt", format_pt(d));
+        }
+    }
+}
+
+fn write_edge_route(out: &mut String, route: ValidatedEdgeRoute) {
+    match route {
+        ValidatedEdgeRoute::Straight => out.push_str("straight"),
+        ValidatedEdgeRoute::ElbowPerpendicular => out.push_str("elbow"),
+        ValidatedEdgeRoute::ElbowOpposite(bend) => {
+            out.push_str("elbow(");
+            write_elbow_bend(out, bend);
+            out.push(')');
+        }
+        ValidatedEdgeRoute::Corridor { clearance } => {
+            let _ = write!(out, "corridor({}pt)", format_pt(clearance));
+        }
+    }
+}
+
+fn write_arrows_segment(out: &mut String, start: ArrowHead, end: ArrowHead) {
     match (arrow_head_str(start), arrow_head_str(end)) {
         (None, None) => {}
         (Some(s), None) => {

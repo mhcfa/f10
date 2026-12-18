@@ -280,6 +280,26 @@ pub(crate) enum BoundNode {
     Rule(BoundRule),
 }
 
+impl BoundNode {
+    /// Returns the canonical lowercase IR kind name for this bound node.
+    pub(crate) const fn kind_str(&self) -> &'static str {
+        match self {
+            Self::Box(_) => "box",
+            Self::Stack(_) => "stack",
+            Self::Row(_) => "row",
+            Self::Grid(_) => "grid",
+            Self::Layer(_) => "layer",
+            Self::Diagram(_) => "diagram",
+            Self::Text(_) => "text",
+            Self::List(_) => "list",
+            Self::Table(_) => "table",
+            Self::Image(_) => "image",
+            Self::Chart(_) => "chart",
+            Self::Rule(_) => "rule",
+        }
+    }
+}
+
 /// Bound 1-to-1 edge connector with concrete `Rgba` stroke color.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundEdgeConnector {

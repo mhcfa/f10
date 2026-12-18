@@ -186,10 +186,16 @@ pub(crate) struct LaidOutGrid {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaidOutConnector {
     Edge {
+        from_point: Point,
+        to_point: Point,
+        projected: bool,
         render_points: Vec<Point>,
         label_nodes: Vec<NodeId>,
     },
     Bus {
+        from_point: Point,
+        branch_points: Vec<Point>,
+        bar_coord: Pt,
         trunk: Option<(Point, Point)>,
         crossbar: Option<(Point, Point)>,
         drops: Vec<Option<(Point, Point)>>,
@@ -198,10 +204,39 @@ pub(crate) enum LaidOutConnector {
     },
 }
 
-/// Resolved `diagram` container payload populated during Pass 3b.
+/// Structured advisory collision event computed once in Pass 3b and shared by diagnostics, Markdown, and debug X-Ray PDFs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaidOutConnectorCollision {
+    SegmentObstacle {
+        connector_index: usize,
+        segments: Vec<(Point, Point)>,
+        obstacle_node: NodeId,
+        obstacle_rect: Rect,
+    },
+    LabelObstacle {
+        connector_index: usize,
+        label_node: NodeId,
+        obstacle_node: NodeId,
+        obstacle_rect: Rect,
+        overlap_rect: Rect,
+    },
+    LabelLabel {
+        connector_a: usize,
+        label_a: NodeId,
+        rect_a: Rect,
+        connector_b: usize,
+        label_b: NodeId,
+        rect_b: Rect,
+        overlap_rect: Rect,
+    },
+}
+
+/// Resolved `diagram` container payload populated during Pass 3b.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LaidOutDiagram {
+    pub anchor_count: usize,
     pub connectors: Vec<LaidOutConnector>,
+    pub collisions: Vec<LaidOutConnectorCollision>,
 }
 
 /// Node-kind-specific layout payload (semantic AST properties remain in `BoundDocument`).

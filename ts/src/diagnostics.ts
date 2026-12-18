@@ -9,6 +9,7 @@ export const DIAGNOSTIC_CODES = [
   "MISSING_GLYPH",
   "CHART_TOO_SMALL",
   "CHART_LABEL_COLLISION",
+  "CONNECTOR_COLLISION",
 ] as const;
 
 export type DiagnosticCode = (typeof DIAGNOSTIC_CODES)[number];

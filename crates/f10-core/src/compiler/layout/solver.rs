@@ -374,6 +374,10 @@ fn layout_page(
 }
 
 impl<'a> PageSolver<'a> {
+    pub(super) const fn has_fatal_error(&self) -> bool {
+        self.fatal_error.is_some()
+    }
+
     fn ancestor_label(&self, node: &BoundIndexedNode) -> Option<&'a str> {
         if node.label.is_some() {
             None
@@ -397,6 +401,49 @@ impl<'a> PageSolver<'a> {
             node_id: Some(node.id),
             ast_path: Some(node.ast_path.clone()),
             label: node.label.clone(),
+            ancestor_label,
+            message,
+        });
+    }
+
+    pub(super) fn emit_warning(
+        &mut self,
+        node: &BoundIndexedNode,
+        code: DiagnosticCode,
+        message: String,
+    ) {
+        let ancestor_label = self.ancestor_label(node).map(str::to_owned);
+        self.diagnostics.push(Diagnostic {
+            code,
+            severity: Severity::Warning,
+            page: self.page_number,
+            page_id: self.page_id.map(str::to_owned),
+            node_id: Some(node.id),
+            ast_path: Some(node.ast_path.clone()),
+            label: node.label.clone(),
+            ancestor_label,
+            message,
+        });
+    }
+
+    pub(super) fn emit_connector_collision(
+        &mut self,
+        diagram_node: &BoundIndexedNode,
+        connector_index: usize,
+        message: String,
+    ) {
+        let ancestor_label = self.ancestor_label(diagram_node).map(str::to_owned);
+        self.diagnostics.push(Diagnostic {
+            code: DiagnosticCode::ConnectorCollision,
+            severity: Severity::Warning,
+            page: self.page_number,
+            page_id: self.page_id.map(str::to_owned),
+            node_id: Some(diagram_node.id),
+            ast_path: Some(format!(
+                "{}.connectors[{connector_index}]",
+                diagram_node.ast_path
+            )),
+            label: diagram_node.label.clone(),
             ancestor_label,
             message,
         });
@@ -1587,9 +1634,7 @@ pub(super) fn place_node(
         }
         MeasuredNodeKind::Diagram { child } => {
             place_node(*child, origin, placed);
-            LaidOutNodeKind::Diagram(LaidOutDiagram {
-                connectors: Vec::new(),
-            })
+            LaidOutNodeKind::Diagram(LaidOutDiagram::default())
         }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
         MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),

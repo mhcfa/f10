@@ -90,7 +90,8 @@ pub(crate) use scene::{
     ChartAxisBounds, ChartClipState, ChartCompactMode, ChartCornerLegendLoc, ChartError,
     ChartExternalLegendLoc, ChartLegendStats, ChartOutput, ChartPrimitive, ChartResolvedDomains,
     ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTreemapLabelBreakdown, ChartViewport,
-    MAX_COLLISION_TEXT_CHARS, PathCommand, resolve_baseline_y, truncate_inline_text,
+    CollisionDetailList, MAX_COLLISION_TEXT_CHARS, PathCommand, quote_collision_text,
+    resolve_baseline_y, truncate_inline_text,
 };
 #[cfg(test)]
 pub(crate) use scene::{

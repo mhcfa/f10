@@ -35,6 +35,7 @@ pub enum DiagnosticCode {
     MissingGlyph,
     ChartTooSmall,
     ChartLabelCollision,
+    ConnectorCollision,
 }
 
 impl DiagnosticCode {
@@ -48,6 +49,7 @@ impl DiagnosticCode {
             Self::MissingGlyph => "MISSING_GLYPH",
             Self::ChartTooSmall => "CHART_TOO_SMALL",
             Self::ChartLabelCollision => "CHART_LABEL_COLLISION",
+            Self::ConnectorCollision => "CONNECTOR_COLLISION",
         }
     }
 }
@@ -215,6 +217,7 @@ mod tests {
             (DiagnosticCode::MissingGlyph, "MISSING_GLYPH"),
             (DiagnosticCode::ChartTooSmall, "CHART_TOO_SMALL"),
             (DiagnosticCode::ChartLabelCollision, "CHART_LABEL_COLLISION"),
+            (DiagnosticCode::ConnectorCollision, "CONNECTOR_COLLISION"),
         ];
         for (code, expected) in all_codes {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(expected));
@@ -482,8 +485,9 @@ mod tests {
             DiagnosticCode::MissingGlyph,
             DiagnosticCode::ChartTooSmall,
             DiagnosticCode::ChartLabelCollision,
+            DiagnosticCode::ConnectorCollision,
         ];
-        assert_eq!(all_codes.len(), 7);
+        assert_eq!(all_codes.len(), 8);
         for code in all_codes {
             let expected = match serde_json::to_value(code) {
                 Ok(serde_json::Value::String(s)) => s,

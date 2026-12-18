@@ -265,7 +265,7 @@ describe("errors contract", () => {
 });
 
 describe("diagnostics & audit wire contracts", () => {
-  it("enumerates all 7 closed Pass 3 diagnostic codes matching f10-core 1:1", () => {
+  it("enumerates all 8 closed Pass 3 diagnostic codes matching f10-core 1:1", () => {
     expect(DIAGNOSTIC_CODES).toEqual([
       "OVERFLOW",
       "UNBOUNDED_SIZE",
@@ -274,6 +274,7 @@ describe("diagnostics & audit wire contracts", () => {
       "MISSING_GLYPH",
       "CHART_TOO_SMALL",
       "CHART_LABEL_COLLISION",
+      "CONNECTOR_COLLISION",
     ]);
 
     for (const code of DIAGNOSTIC_CODES) {

@@ -2069,7 +2069,7 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
                     busBranch(
                       port("leaf-a", "top"),
                       connectorLabel(
-                        { at: 0, offset: { y: -10 } },
+                        { at: 0.5 },
                         box({ padding: [2, 5], fill: "surface" }, text("body", "NA")),
                       ),
                     ),
@@ -2133,8 +2133,15 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
     expect(compiled.hasErrors()).toBe(false);
 
     const md = compiled.toMarkdown("layout");
-    expect(md).toContain("`diagram` (`delivery-bus`)");
-    expect(md).toContain("| connectors: 2");
+    const deliveryBusLine = md
+      .split("\n")
+      .find((line) => line.includes("`diagram` (`delivery-bus`)"));
+    expect(deliveryBusLine).toBeDefined();
+    expect(deliveryBusLine).toContain("| connectors: 2 | anchors: 5");
+    expect(deliveryBusLine).not.toContain("| collisions:");
+    expect(deliveryBusLine).not.toContain("!CONNECTOR_COLLISION");
+    expect(md).toContain("- [conn 0] `bus` hub.bottom -> [leaf-a.top, leaf-b.top, leaf-c.top]");
+    expect(md).toContain("- [conn 1] `bus` hub.right -> [side-leaf.left]");
     expect(md).toContain("[conn 0 label 0]");
     expect(md).toContain("[conn 0 branch 0 label 0]");
     expect(md).toContain("[conn 0 branch 2 label 0]");
@@ -2220,5 +2227,185 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
       "pages[0].root.connectors[0].branches[1].to",
       { expectCause: true },
     );
+  });
+
+  it("Scenario 12: audits advisory CONNECTOR_COLLISION warnings across WASM/TS SDK, Markdown telemetry, and non-blocking PDF/PPTX/debug emission", () => {
+    const warningSpec = document({
+      metadata: { title: "Advisory Collision Deck" },
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "warn-diag" },
+          diagram(
+            {
+              label: "cramped-flow",
+              connectors: [
+                // conn 0: straight edge piercing painted `mid` card
+                edge({
+                  from: port("src", "right"),
+                  to: port("dst", "left"),
+                  route: "straight",
+                  stroke: { weight: 1.5, color: "ink" },
+                  endArrow: "triangle",
+                }),
+                // conn 1: bus whose trunk pierces painted `mid` card
+                bus({
+                  from: port("top-hub", "bottom"),
+                  branches: [port("bot-a", "top"), port("bot-b", "top")],
+                  bend: ratioBend(0.5),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box(
+              { padding: 16 },
+              stack({ gap: 24 }, [
+                row({ gap: 20 }, [
+                  box({ width: 90, height: 28 }),
+                  box(
+                    { anchor: "top-hub", width: 80, height: 28, fill: "surface" },
+                    text("body", "Hub"),
+                  ),
+                ]),
+                row({ gap: 30 }, [
+                  box(
+                    { anchor: "src", width: 60, height: 32, fill: "surface" },
+                    text("body", "Src"),
+                  ),
+                  box(
+                    { anchor: "mid", width: 80, height: 32, fill: "surface" },
+                    text("body", "Mid"),
+                  ),
+                  box(
+                    { anchor: "dst", width: 60, height: 32, fill: "surface" },
+                    text("body", "Dst"),
+                  ),
+                ]),
+                row({ gap: 80 }, [
+                  box(
+                    { anchor: "bot-a", width: 70, height: 28, fill: "surface" },
+                    text("body", "A"),
+                  ),
+                  box(
+                    { anchor: "bot-b", width: 70, height: 28, fill: "surface" },
+                    text("body", "B"),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(warningSpec);
+    const diags = compiled.diagnostics();
+    expect(diags.length).toBe(2);
+    for (const d of diags) {
+      expect(d.code).toBe("CONNECTOR_COLLISION");
+      expect(d.severity).toBe("warning");
+      expect(d.page).toBe(1);
+      expect(d.pageId).toBe("warn-diag");
+      expect(d.label).toBe("cramped-flow");
+      expect(d.ancestorLabel).toBeUndefined();
+    }
+    expect(diags[0]?.astPath).toBe("pages[0].root.connectors[0]");
+    expect(diags[0]?.message).toContain('anchor "mid"');
+    expect(diags[1]?.astPath).toBe("pages[0].root.connectors[1]");
+    expect(diags[1]?.message).toContain('anchor "src"');
+    expect(diags[1]?.message).toContain('anchor "mid"');
+
+    expect(compiled.hasErrors()).toBe(false);
+    const summary = compiled.summary();
+    expect(summary.errorCount).toBe(0);
+    expect(summary.warningCount).toBe(2);
+    expect(summary.canEmitPdf).toBe(true);
+    expect(summary.diagnosticsByCode).toEqual({ CONNECTOR_COLLISION: 2 });
+
+    const mdA = compiled.toMarkdown("layout");
+    const mdB = compiled.toMarkdown("layout");
+    expect(mdA).toBe(mdB);
+    const mdLines = mdA.split("\n");
+    const crampedLine = mdLines.find((line) => line.includes("`diagram` (`cramped-flow`)"));
+    expect(crampedLine).toBeDefined();
+    expect(crampedLine).toContain(
+      "| connectors: 2 | anchors: 6 | collisions: 3 | !CONNECTOR_COLLISION",
+    );
+    const conn0Line = mdLines.find((line) =>
+      line.includes("- [conn 0] `edge` src.right -> dst.left | straight"),
+    );
+    expect(conn0Line).toBeDefined();
+    expect(conn0Line?.endsWith("| !CONNECTOR_COLLISION")).toBe(true);
+    const conn1Line = mdLines.find((line) =>
+      line.includes("- [conn 1] `bus` top-hub.bottom -> [bot-a.top, bot-b.top]"),
+    );
+    expect(conn1Line).toBeDefined();
+    expect(conn1Line?.endsWith("| !CONNECTOR_COLLISION")).toBe(true);
+
+    // Warning-only documents emit strict PDF, PPTX, and debug PDF without EMIT_BLOCKED.
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    expect(parseZip(pptxA).entryNames()).toContain("ppt/slides/slide1.xml");
+
+    const debugA = compiled.emitDebugPdf();
+    const debugB = compiled.emitDebugPdf();
+    expect(pdfHeaderOf(debugA)).toBe(PDF_HEADER);
+    expect(debugA).toEqual(debugB);
+
+    // Pairing CONNECTOR_COLLISION with a hard OVERFLOW error keeps canonical code order and blocks emit.
+    const mixedSpec = document({
+      defaultPageSize: { width: 320, height: 120 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              label: "mixed-flow",
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                  labels: connectorLabel(
+                    { offset: { y: -180 } },
+                    box({ width: 30, height: 18 }, text("body", "OOB")),
+                  ),
+                }),
+              ],
+            },
+            box(
+              { padding: 12 },
+              row({ gap: 24 }, [
+                box({ anchor: "a", width: 50, height: 30, fill: "surface" }),
+                box({ anchor: "mid", width: 50, height: 30, fill: "surface" }),
+                box({ anchor: "b", width: 50, height: 30, fill: "surface" }),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+    using mixed = compile(mixedSpec);
+    expect(mixed.hasErrors()).toBe(true);
+    const mixedSummary = mixed.summary();
+    expect(mixedSummary.errorCount).toBe(1);
+    expect(mixedSummary.warningCount).toBe(1);
+    expect(mixedSummary.canEmitPdf).toBe(false);
+    expect(Object.keys(mixedSummary.diagnosticsByCode)).toStrictEqual([
+      "OVERFLOW",
+      "CONNECTOR_COLLISION",
+    ]);
+    expectF10Error(() => mixed.emitPdf(), "EMIT_BLOCKED", undefined, { expectCause: true });
+    expectF10Error(() => mixed.emitPptx(), "EMIT_BLOCKED", undefined, { expectCause: true });
   });
 });

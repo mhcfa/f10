@@ -3583,4 +3583,498 @@ fn bus_scenario_8_markdown_and_debug_pdf_cover_edge_and_bus_trunk_branch_labels(
     assert_eq!(debug_pdf, debug_pdf_2, "debug PDF must be deterministic");
 }
 
+#[test]
+fn diagram_collision_scenario_1_advisory_contract_and_emit_non_blocking() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Warnings-only colliding diagram (segment pierces `blocker`).
+    let warn_only_spec = json!({
+        "metadata": { "title": "Advisory Collision" },
+        "defaultPageSize": { "width": 320.0, "height": 140.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p-warn",
+            "root": {
+                "type": "diagram",
+                "label": "warn-diag",
+                "child": {
+                    "type": "box",
+                    "width": 320.0,
+                    "height": 140.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            { "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 20.0 }, "node": { "type": "box", "anchor": "a", "width": 50.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 130.0 }, "node": { "type": "box", "anchor": "blocker", "width": 50.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 240.0 }, "node": { "type": "box", "anchor": "b", "width": 50.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } }
+                        ]
+                    }
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&warn_only_spec, &fonts, &images);
+    assert_eq!(compiled.diagnostics().len(), 1);
+    let diag = &compiled.diagnostics()[0];
+    assert_eq!(diag.code, DiagnosticCode::ConnectorCollision);
+    assert_eq!(diag.code.as_str(), "CONNECTOR_COLLISION");
+    assert_eq!(diag.severity, Severity::Warning);
+    assert!(!diag.is_error());
+    assert!(!compiled.has_errors());
+
+    let summary = compiled.summary();
+    assert_eq!(summary.error_count, 0);
+    assert_eq!(summary.warning_count, 1);
+    assert!(summary.can_emit_pdf);
+    assert_eq!(
+        summary
+            .diagnostics_by_code
+            .get(&DiagnosticCode::ConnectorCollision),
+        Some(&1)
+    );
+    assert_eq!(summary.pages[0].error_count, 0);
+    assert_eq!(summary.pages[0].warning_count, 1);
+
+    let pdf = compiled
+        .emit_pdf()
+        .expect("warning-only emit_pdf must succeed");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    #[cfg(feature = "pptx")]
+    {
+        let pptx = compiled
+            .emit_pptx(&crate::PptxOptions::default())
+            .expect("warning-only emit_pptx must succeed");
+        assert!(pptx.starts_with(b"PK"));
+    }
+
+    // Pairing with a hard OVERFLOW error preserves canonical diagnosticsByCode order
+    // (OVERFLOW before CONNECTOR_COLLISION) and blocks strict PDF/PPTX emission.
+    let mut paired_spec = warn_only_spec;
+    paired_spec["pages"][0]["root"]["connectors"][0]["labels"] = json!([{
+        "at": 0.5,
+        "offset": { "x": 0.0, "y": -200.0 },
+        "node": { "type": "box", "label": "oob-lbl", "width": 30.0, "height": 12.0 }
+    }]);
+    let paired = compile_value(&paired_spec, &fonts, &images);
+    assert!(paired.has_errors());
+    let paired_summary = paired.summary();
+    assert_eq!(paired_summary.error_count, 1);
+    assert_eq!(paired_summary.warning_count, 1);
+    assert!(!paired_summary.can_emit_pdf);
+    let keys: Vec<DiagnosticCode> = paired_summary.diagnostics_by_code.keys().copied().collect();
+    assert_eq!(
+        keys,
+        vec![DiagnosticCode::Overflow, DiagnosticCode::ConnectorCollision]
+    );
+    assert_eq!(
+        paired.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        paired
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::EmitBlocked
+    );
+}
+
+#[test]
+fn diagram_collision_scenario_8_markdown_telemetry_and_determinism() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let layer_item = |x: f64, y: f64, node: Value| -> Value {
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": node
+        })
+    };
+    let card = |anchor: &str, w: f64, h: f64| -> Value {
+        json!({
+            "type": "box",
+            "anchor": anchor,
+            "width": w,
+            "height": h,
+            "fill": { "type": "solid", "color": "surface" }
+        })
+    };
+
+    // Page 1: rich edge + bus telemetry (straight, projected, elbow, elbow(ratio), elbow(offset),
+    // corridor, collapsed, 1-branch collinear bus without crossbar, multi-branch bus with crossbar,
+    // > 6-branch bus preview cap, collapsed trunk/drop, arrows, colliding edge, indented labels).
+    // Page 2: LabelObstacle-only diagram verifying `| collisions: 1` without `!CONNECTOR_COLLISION`
+    // on diagram, while the unpainted/unlabeled label root stays uncollapsed with `!CONNECTOR_COLLISION`.
+    let page1 = json!({
+        "type": "page",
+        "id": "telemetry",
+        "root": {
+            "type": "diagram",
+            "label": "full-telemetry",
+            "child": {
+                "type": "box",
+                "width": 600.0,
+                "height": 420.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // Edge anchors
+                        layer_item(10.0, 20.0, card("e1", 40.0, 60.0)),
+                        layer_item(120.0, 20.0, card("e2", 40.0, 20.0)),
+                        layer_item(220.0, 20.0, card("e3", 40.0, 20.0)),
+                        layer_item(320.0, 60.0, card("e4", 40.0, 20.0)),
+                        layer_item(420.0, 20.0, card("e5", 40.0, 20.0)),
+                        layer_item(460.0, 20.0, card("e6", 40.0, 20.0)),
+                        // Obstacle for colliding straight edge e7 -> e8
+                        layer_item(10.0, 120.0, card("e7", 40.0, 20.0)),
+                        layer_item(90.0, 120.0, card("mid-hit", 40.0, 20.0)),
+                        layer_item(170.0, 120.0, card("e8", 40.0, 20.0)),
+                        // 1-branch collinear bus (no crossbar)
+                        layer_item(260.0, 110.0, card("b1-hub", 40.0, 20.0)),
+                        layer_item(260.0, 170.0, card("b1-dst", 40.0, 20.0)),
+                        // Horizontal bus (bar x=...)
+                        layer_item(360.0, 120.0, card("bh-hub", 30.0, 20.0)),
+                        layer_item(460.0, 100.0, card("bh-a", 30.0, 20.0)),
+                        layer_item(460.0, 140.0, card("bh-b", 30.0, 20.0)),
+                        // Colliding bus cb-hub -> [cb-dst] piercing cb-mid
+                        layer_item(10.0, 170.0, card("cb-hub", 30.0, 20.0)),
+                        layer_item(80.0, 170.0, card("cb-mid", 30.0, 20.0)),
+                        layer_item(150.0, 170.0, card("cb-dst", 30.0, 20.0)),
+                        // 8-branch bus (preview cap at 6 + `+2 more`) + Ratio(0.0) collapsed trunk
+                        layer_item(260.0, 230.0, card("fan-hub", 60.0, 20.0)),
+                        layer_item(10.0, 320.0, card("f0", 30.0, 20.0)),
+                        layer_item(80.0, 320.0, card("f1", 30.0, 20.0)),
+                        layer_item(150.0, 320.0, card("f2", 30.0, 20.0)),
+                        layer_item(220.0, 320.0, card("f3", 30.0, 20.0)),
+                        layer_item(290.0, 320.0, card("f4", 30.0, 20.0)),
+                        layer_item(360.0, 320.0, card("f5", 30.0, 20.0)),
+                        layer_item(430.0, 320.0, card("f6", 30.0, 20.0)),
+                        layer_item(500.0, 320.0, card("f7", 30.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [
+                // conn 0: overlap-projected straight edge (e1 height=60, e2 height=20 -> y=30, projected!)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e1", "side": "right" },
+                    "to": { "anchor": "e2", "side": "left" },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "endArrow": "triangle",
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "text", "label": "edge0-lbl", "textStyle": "body", "runs": [{ "type": "text", "text": "P" }] }
+                    }]
+                },
+                // conn 1: elbow perpendicular (2 segs via corner) with explicit @0.25
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e3", "side": "right", "at": 0.25 },
+                    "to": { "anchor": "e4", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 2: elbow(ratio=0.5) (3 segs via 2 corners)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e3", "side": "right", "at": 0.75 },
+                    "to": { "anchor": "e4", "side": "left" },
+                    "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.5 } },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 3: elbow(offset=15pt)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e1", "side": "right", "at": 0.75 },
+                    "to": { "anchor": "e4", "side": "left", "at": 0.75 },
+                    "route": { "type": "elbow", "bend": { "type": "offset", "value": 15.0 } },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 4: corridor(12pt) with start+end arrows
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e2", "side": "top" },
+                    "to": { "anchor": "e3", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 12.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "startArrow": "triangle",
+                    "endArrow": "triangle"
+                },
+                // conn 5: collapsed zero-length edge (e5.right == e6.left at x=460)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e5", "side": "right" },
+                    "to": { "anchor": "e6", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 6: colliding straight edge (pierces mid-hit)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e7", "side": "right" },
+                    "to": { "anchor": "e8", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 7: 1-branch collinear bus (no crossbar -> 2/3 segs)
+                {
+                    "type": "bus",
+                    "from": { "anchor": "b1-hub", "side": "bottom" },
+                    "branches": [{ "to": { "anchor": "b1-dst", "side": "top" } }],
+                    "bend": { "type": "ratio", "value": 0.5 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 8: horizontal multi-branch bus (bar x=... [lo..hi], 4/4 segs, trunk + branch labels)
+                {
+                    "type": "bus",
+                    "from": { "anchor": "bh-hub", "side": "right" },
+                    "branches": [
+                        {
+                            "to": { "anchor": "bh-a", "side": "left" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": { "type": "text", "label": "bh-a-lbl", "textStyle": "body", "runs": [{ "type": "text", "text": "A" }] }
+                            }]
+                        },
+                        { "to": { "anchor": "bh-b", "side": "left" } }
+                    ],
+                    "bend": { "type": "offset", "value": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "endArrow": "triangle",
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "text", "label": "bh-tr-lbl", "textStyle": "body", "runs": [{ "type": "text", "text": "T" }] }
+                    }]
+                },
+                // conn 9: 8-branch bus (capped at 6 + `+2 more`) with Ratio(0.0) collapsed trunk (9/10 segs)
+                {
+                    "type": "bus",
+                    "from": { "anchor": "fan-hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "f0", "side": "top" } },
+                        { "to": { "anchor": "f1", "side": "top" } },
+                        { "to": { "anchor": "f2", "side": "top" } },
+                        { "to": { "anchor": "f3", "side": "top" } },
+                        { "to": { "anchor": "f4", "side": "top" } },
+                        { "to": { "anchor": "f5", "side": "top" } },
+                        { "to": { "anchor": "f6", "side": "top" } },
+                        { "to": { "anchor": "f7", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 10: colliding bus piercing cb-mid
+                {
+                    "type": "bus",
+                    "from": { "anchor": "cb-hub", "side": "right" },
+                    "branches": [{ "to": { "anchor": "cb-dst", "side": "left" } }],
+                    "bend": { "type": "ratio", "value": 0.5 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }
+    });
+    let page2 = json!({
+        "type": "page",
+        "id": "lbl-obs-only",
+        "root": {
+            "type": "diagram",
+            "label": "lbl-only-diag",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 140.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        layer_item(10.0, 20.0, card("lo-a", 40.0, 20.0)),
+                        layer_item(210.0, 20.0, card("lo-b", 40.0, 20.0)),
+                        layer_item(100.0, 70.0, card("lo-card", 60.0, 30.0))
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "lo-a", "side": "right" },
+                "to": { "anchor": "lo-b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "at": 0.5,
+                    "offset": { "x": 0.0, "y": 55.0 },
+                    "node": {
+                        "type": "box",
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "HitCard" }]
+                        }
+                    }
+                }]
+            }]
+        }
+    });
+    let page3 = json!({
+        "type": "page",
+        "id": "clean-diag",
+        "root": {
+            "type": "diagram",
+            "label": "clean-telemetry",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 100.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        layer_item(10.0, 20.0, card("ca", 40.0, 20.0)),
+                        layer_item(140.0, 20.0, card("cb", 40.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "ca", "side": "right" },
+                "to": { "anchor": "cb", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }
+    });
+    let spec = json!({
+        "metadata": { "title": "Diagram Telemetry" },
+        "defaultPageSize": { "width": 600.0, "height": 420.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [page1, page2, page3]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md_a = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_b = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md_a, md_b, "to_markdown(\"layout\") must be deterministic");
+
+    // Page 1 diagram header: connectors (11), anchors (26), collisions (2), and !CONNECTOR_COLLISION.
+    let diag1_line = md_a
+        .lines()
+        .find(|l| l.contains("`diagram` (`full-telemetry`)"))
+        .unwrap_or_else(|| panic!("missing full-telemetry diagram line in:\n{md_a}"));
+    assert!(
+        diag1_line
+            .contains("| connectors: 11 | anchors: 26 | collisions: 2 | !CONNECTOR_COLLISION"),
+        "unexpected diagram 1 telemetry line: {diag1_line}"
+    );
+
+    // Edge lines & indented label under [conn 0].
+    assert!(
+        md_a.contains(
+            "  - [conn 0] `edge` e1.right -> e2.left | straight (projected) | (50,30) -> (120,30) | 1 seg | arrows: end=triangle\n    - [conn 0 label 0] `text` (`edge0-lbl`)"
+        ),
+        "missing expected conn 0 projected edge + indented label in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 1] `edge` e3.right@0.25 -> e4.top | elbow | (260,25) -> (340,60) | 2 segs via (340,25)\n"),
+        "missing conn 1 elbow line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 2] `edge` e3.right@0.75 -> e4.left | elbow(ratio=0.5) | (260,35) -> (320,70) | 3 segs via (290,35), (290,70)\n"),
+        "missing conn 2 elbow(ratio) line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 3] `edge` e1.right@0.75 -> e4.left@0.75 | elbow(offset=15pt) | (50,65) -> (320,75) | 3 segs via (65,65), (65,75)\n"),
+        "missing conn 3 elbow(offset) line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 4] `edge` e2.top -> e3.top | corridor(12pt) | (140,20) -> (240,20) | 3 segs via (140,8), (240,8) | arrows: start=triangle, end=triangle\n"),
+        "missing conn 4 corridor line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 5] `edge` e5.right -> e6.left | straight | (460,30) -> (460,30) | collapsed\n"),
+        "missing conn 5 collapsed edge line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 6] `edge` e7.right -> e8.left | straight | (50,130) -> (170,130) | 1 seg | !CONNECTOR_COLLISION\n"),
+        "missing conn 6 colliding edge line in:\n{md_a}"
+    );
+
+    // Bus lines: collinear (no crossbar span), horizontal bar x= + indented trunk/branch labels, >6 preview cap + collapsed trunk.
+    assert!(
+        md_a.contains("  - [conn 7] `bus` b1-hub.bottom -> [b1-dst.top] | ratio=0.5 | (280,130) bar y=150pt | 2/3 segs\n"),
+        "missing conn 7 collinear 1-branch bus line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains(
+            "  - [conn 8] `bus` bh-hub.right -> [bh-a.left, bh-b.left] | offset=20pt | (390,130) bar x=410pt [110..150] | 4/4 segs | arrows: end=triangle\n    - [conn 8 label 0] `text` (`bh-tr-lbl`)"
+        ),
+        "missing conn 8 horizontal bus + indented trunk label in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("    - [conn 8 branch 0 label 0] `text` (`bh-a-lbl`)"),
+        "missing conn 8 indented branch label in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 9] `bus` fan-hub.bottom -> [f0.top, f1.top, f2.top, f3.top, f4.top, f5.top, +2 more] | ratio=0 | (290,250) bar y=250pt [25..515] | 9/10 segs\n"),
+        "missing conn 9 8-branch capped bus line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 10] `bus` cb-hub.right -> [cb-dst.left] | ratio=0.5 | (40,180) bar x=95pt | 2/3 segs | !CONNECTOR_COLLISION\n"),
+        "missing conn 10 colliding bus line with !CONNECTOR_COLLISION in:\n{md_a}"
+    );
+
+    // Page 2: LabelObstacle-only diagram shows `| collisions: 1` WITHOUT `!CONNECTOR_COLLISION` on diagram,
+    // while unpainted/unlabeled label root box stays uncollapsed with `!CONNECTOR_COLLISION`.
+    let diag2_line = md_a
+        .lines()
+        .find(|l| l.contains("`diagram` (`lbl-only-diag`)"))
+        .unwrap_or_else(|| panic!("missing lbl-only-diag line in:\n{md_a}"));
+    assert!(
+        diag2_line.contains("| connectors: 1 | anchors: 3 | collisions: 1"),
+        "expected collisions: 1 on LabelObstacle-only diagram: {diag2_line}"
+    );
+    assert!(
+        !diag2_line.contains("!CONNECTOR_COLLISION"),
+        "LabelObstacle attaches to label root, not diagram node: {diag2_line}"
+    );
+    let lbl_root_line = md_a
+        .lines()
+        .find(|l| l.contains("    - [conn 0 label 0] `box` ["))
+        .unwrap_or_else(|| {
+            panic!("expected uncollapsed unpainted/unlabeled label root in:\n{md_a}")
+        });
+    assert!(
+        lbl_root_line.contains("| !CONNECTOR_COLLISION"),
+        "expected !CONNECTOR_COLLISION on offending label root: {lbl_root_line}"
+    );
+
+    // Page 3: Clean diagram omits `| collisions:` and `!CONNECTOR_COLLISION`.
+    let diag3_line = md_a
+        .lines()
+        .find(|l| l.contains("`diagram` (`clean-telemetry`)"))
+        .unwrap_or_else(|| panic!("missing clean-telemetry line in:\n{md_a}"));
+    assert!(
+        diag3_line.contains("| connectors: 1 | anchors: 2"),
+        "expected connectors: 1 | anchors: 2 on clean diagram: {diag3_line}"
+    );
+    assert!(
+        !diag3_line.contains("| collisions:"),
+        "clean diagram must omit `| collisions:` when 0: {diag3_line}"
+    );
+    assert!(
+        !diag3_line.contains("!CONNECTOR_COLLISION"),
+        "clean diagram must omit `!CONNECTOR_COLLISION`: {diag3_line}"
+    );
+}
+
 mod charts;

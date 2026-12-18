@@ -27,11 +27,16 @@ import {
   assetFile,
   box,
   builtDocument,
+  connectorLabel,
+  diagram,
   document,
+  edge,
   image,
   isF10Error,
   page,
   pageSize,
+  port,
+  row,
   stack,
   text,
   theme,
@@ -3908,5 +3913,154 @@ describe("PPTX render CLI: format resolution, --font-map, conflicts, stdout stre
       fontDisposeSpy.mockRestore();
       docDisposeSpy.mockRestore();
     }
+  });
+});
+
+describe("Scenario 13: Advisory CONNECTOR_COLLISION warnings in f10 check and f10 render", () => {
+  it("exits 0 on warning-only check/render (PDF, PPTX, --debug) and exits 1 when paired with OVERFLOW", async () => {
+    const warnTheme = theme({
+      colors: { ink: "#111827", surface: "#f3f4f6" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+    });
+    const warnOnlySpec = document({
+      metadata: { title: "CLI Warning Diagram" },
+      defaultPageSize: { width: 360, height: 140 },
+      themes: { light: warnTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "diag-warn" },
+          diagram(
+            {
+              label: "cli-diag",
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box(
+              { padding: 20 },
+              row({ gap: 30 }, [
+                box({ anchor: "a", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "blocker", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "b", width: 60, height: 30, fill: "surface" }),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+    const pairedSpec = document({
+      metadata: { title: "CLI Mixed Diagram" },
+      defaultPageSize: { width: 360, height: 140 },
+      themes: { light: warnTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "diag-mixed" },
+          diagram(
+            {
+              label: "cli-mixed",
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                  labels: connectorLabel(
+                    { offset: { y: -200 } },
+                    box({ width: 30, height: 16 }, text("body", "OOB")),
+                  ),
+                }),
+              ],
+            },
+            box(
+              { padding: 20 },
+              row({ gap: 30 }, [
+                box({ anchor: "a", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "blocker", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "b", width: 60, height: 30, fill: "surface" }),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    const warnFile = join(fixtureDir, "diagram-warn.json");
+    const pairedFile = join(fixtureDir, "diagram-mixed.json");
+    writeFileSync(warnFile, JSON.stringify(warnOnlySpec), "utf8");
+    writeFileSync(pairedFile, JSON.stringify(pairedSpec), "utf8");
+
+    // 1. Warning-only `f10 check` across layout, summary, and json formats all exit 0.
+    const checkLayout = await captureCli(["check", "diagram-warn.json", "-f", "layout"]);
+    expect(checkLayout.exitCode, checkLayout.stderr).toBe(0);
+    expect(checkLayout.stdout).toContain("CONNECTOR_COLLISION");
+    expect(checkLayout.stdout).toContain("| connectors: 1 | anchors: 3 | collisions: 1");
+
+    const checkSummary = await captureCli(["check", "diagram-warn.json", "-f", "summary"]);
+    expect(checkSummary.exitCode, checkSummary.stderr).toBe(0);
+    expect(checkSummary.stdout).toContain("Errors: 0 | Warnings: 1 | Emit PDF: ok");
+    expect(checkSummary.stdout).toContain("Codes: CONNECTOR_COLLISION=1");
+
+    const checkJson = await captureCli(["check", "diagram-warn.json", "-f", "json"]);
+    expect(checkJson.exitCode, checkJson.stderr).toBe(0);
+    const parsedCheck = parseCheckJsonOutput(checkJson.stdout);
+    expect(parsedCheck.summary.errorCount).toBe(0);
+    expect(parsedCheck.summary.warningCount).toBe(1);
+    expect(parsedCheck.summary.canEmitPdf).toBe(true);
+    expect(parsedCheck.summary.diagnosticsByCode).toEqual({ CONNECTOR_COLLISION: 1 });
+    expect(parsedCheck.diagnostics).toHaveLength(1);
+    expect(parsedCheck.diagnostics[0]?.code).toBe("CONNECTOR_COLLISION");
+    expect(parsedCheck.diagnostics[0]?.severity).toBe("warning");
+
+    // 2. Warning-only `f10 render` writes valid PDF, PPTX, and --debug PDF with exit 0.
+    const outPdf = join(fixtureDir, "warn-out/doc.pdf");
+    const outPptx = join(fixtureDir, "warn-out/doc.pptx");
+    const outDebug = join(fixtureDir, "warn-out/debug.pdf");
+    const renderPdf = await captureCli(["render", "diagram-warn.json", "-o", "warn-out/doc.pdf"]);
+    expect(renderPdf.exitCode, renderPdf.stderr).toBe(0);
+    expect(readFileSync(outPdf).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+
+    const renderPptx = await captureCli(["render", "diagram-warn.json", "-o", "warn-out/doc.pptx"]);
+    expect(renderPptx.exitCode, renderPptx.stderr).toBe(0);
+    expect(parseZip(new Uint8Array(readFileSync(outPptx))).entryNames()).toContain(
+      "ppt/slides/slide1.xml",
+    );
+
+    const renderDebug = await captureCli([
+      "render",
+      "diagram-warn.json",
+      "--debug",
+      "-o",
+      "warn-out/debug.pdf",
+    ]);
+    expect(renderDebug.exitCode, renderDebug.stderr).toBe(0);
+    expect(renderDebug.stdout).toContain("0 errors, 1 warning");
+    expect(readFileSync(outDebug).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+
+    // 3. Paired CONNECTOR_COLLISION + OVERFLOW exits 1 on check and fails strict render with EMIT_BLOCKED.
+    const mixedCheck = await captureCli(["check", "diagram-mixed.json", "-f", "json"]);
+    expect(mixedCheck.exitCode).toBe(1);
+    const mixedParsed = parseCheckJsonOutput(mixedCheck.stdout);
+    expect(mixedParsed.summary.errorCount).toBe(1);
+    expect(mixedParsed.summary.warningCount).toBe(1);
+    expect(mixedParsed.summary.canEmitPdf).toBe(false);
+
+    const blockedPdf = join(fixtureDir, "warn-out/blocked.pdf");
+    const mixedRender = await captureCli([
+      "render",
+      "diagram-mixed.json",
+      "-o",
+      "warn-out/blocked.pdf",
+    ]);
+    expect(mixedRender.exitCode).toBe(1);
+    expect(mixedRender.stderr).toContain("error[EMIT_BLOCKED]:");
+    expect(existsSync(blockedPdf)).toBe(false);
   });
 });
