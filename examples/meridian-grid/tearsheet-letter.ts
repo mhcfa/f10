@@ -39,6 +39,7 @@ import {
   sankeyNode,
   sankeyStage,
   solidBorder,
+  span,
   spring,
   squareMarker,
   stack,
@@ -567,7 +568,17 @@ const runningFooter = (noteText: InlinesInput): NodeSpec =>
     hRule({ weight: 0.55, color: "ruleDark" }),
     row({ justify: "space-between", valign: "center", gap: 12 }, [
       flex(1, text("caption", noteText)),
-      text("pageNum", ["Page ", pageNumber(), " of ", totalPages()], { align: "end" }),
+      text(
+        "pageNum",
+        [
+          span({ color: "muted", weight: 400 }, `${COMPANY.analyst}  ·  `),
+          "Page ",
+          pageNumber(),
+          " of ",
+          totalPages(),
+        ],
+        { align: "end" },
+      ),
     ]),
   ]);
 
@@ -661,7 +672,7 @@ const page1 = page(
             text("mastheadPub", COMPANY.author.toUpperCase(), { align: "end" }),
             text(
               "meta",
-              `${COMPANY.ticker}  ·  EQUITY RESEARCH TEARSHEET  ·  ${COMPANY.date.toUpperCase()}  ·  ${COMPANY.memoId}`,
+              `ILLUSTRATIVE EXAMPLE  ·  ${COMPANY.ticker}  ·  EQUITY RESEARCH TEARSHEET  ·  ${COMPANY.date.toUpperCase()}  ·  ${COMPANY.memoId}`,
               { align: "end" },
             ),
           ]),
@@ -685,7 +696,7 @@ const page1 = page(
             ),
             vSpacer(1),
             row({ gap: 14, valign: "center" }, [
-              text("meta", `PUBLISHED: ${COMPANY.date.toUpperCase()}`),
+              text("meta", `ANALYST: ${COMPANY.analyst.toUpperCase()}`),
               text(
                 "meta",
                 `SITES: ${COMPANY.deployedSites} (${fmtPct(COMPANY.availabilityPct)} UPTIME)`,
@@ -989,7 +1000,7 @@ const page1 = page(
 
       runningFooter([
         sup("1"),
-        ` Utility backlog includes signed multi-year GridOS & O&M attachments. Continued on Pages 2–5 (Valuation, Earnings Flow, Allocation & Platform Architecture).`,
+        " Utility backlog includes signed GridOS & O&M contracts. Illustrative example: all companies and figures are fictional (see Page 5 disclosures).",
       ]),
     ]),
   ),
@@ -1528,7 +1539,7 @@ const page3 = page(
         ),
         source: text(
           "caption",
-          `Reconciles 100% to Table 1 & Table 3. Percentages express each line as share of FY\u00A02026E consolidated revenue ($1,130M).`,
+          `Source: ${COMPANY.author} FY\u00A02026E model. Percentages express each line as share of consolidated revenue ($1,130M).`,
         ),
         gap: 4.5,
         headerGap: 1.5,
@@ -1773,7 +1784,7 @@ const page3 = page(
       ),
 
       runningFooter(
-        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  Continued on Page 4 (Capital Allocation) and Page 5 (Platform Architecture & Disclosures).`,
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  Continued on Pages 4–5 (Capital Allocation, Architecture & Disclosures).`,
       ),
     ]),
   ),
@@ -1862,7 +1873,7 @@ const page4 = page(
         ),
         source: text(
           "caption",
-          `Reconciles 100% to Tables 1 & 3 and Exhibit 4. Group and tile shares express % of consolidated FY\u00A02026E revenue (${fmtDollarM(revFy26)}).`,
+          `Source: ${COMPANY.author} FY\u00A02026E model. Group and tile shares express % of consolidated revenue (${fmtDollarM(revFy26)}).`,
         ),
         gap: 4.5,
         headerGap: 1.5,
@@ -1919,7 +1930,7 @@ const page4 = page(
               ),
               source: text(
                 "caption",
-                `Reconciles to Table 4 (${totalRegGwh.toFixed(1)} GWh total contracted backlog across seven ISOs).`,
+                `Source: Company regional model (${totalRegGwh.toFixed(1)} GWh total contracted backlog across seven ISOs).`,
               ),
               gap: 3.5,
               headerGap: 1.5,
@@ -2199,7 +2210,7 @@ const page5 = page(
         ),
         source: text(
           "caption",
-          `Source: ${COMPANY.name} technical briefings and ${COMPANY.author} FY\u00A02026E model. All segment revenue, gross margin, backlog (${COMPANY.backlogGwh.toFixed(1)} GWh), EBITDA (${fmtDollarM(ebitdaFy26)}), and FCF (${fmtDollarM(fcfFy26)}) figures reconcile strictly to Tables 1–4 and Exhibits 4–8.`,
+          `Source: ${COMPANY.name} technical briefings and ${COMPANY.author} FY\u00A02026E model.`,
         ),
         label: "p5-exhibit-architecture",
       }),
@@ -2252,7 +2263,7 @@ const page5 = page(
 const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — Equity Research Tearsheet`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
     keywords: ["Meridian Grid Systems", "MGS", "Grid Storage", "Equity Research"],
   },

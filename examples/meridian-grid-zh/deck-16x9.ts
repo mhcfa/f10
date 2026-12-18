@@ -529,6 +529,7 @@ const deckFooter = (cite: string, note?: string) => ({
   kind: "footer" as const,
   ...(note !== undefined ? { note } : {}),
   cite,
+  credit: COMPANY.analyst,
   pageNumber: "pageOfTotal" as const,
 });
 
@@ -653,7 +654,7 @@ const coverPage = page(
       ]),
     ),
     layerItem(
-      { align: "stretch", valign: "end", inset: [0, 36, 30, 36] },
+      { align: "stretch", valign: "end", inset: [0, 36, 18, 36] },
       stack({ gap: 14, align: "stretch", label: "cover-copy-stack" }, [
         box(
           { maxWidth: 660, label: "cover-headline-box" },
@@ -668,53 +669,60 @@ const coverPage = page(
           ]),
         ),
         vSpacer(8),
-        box(
-          {
-            fill: "#061321D9",
-            stroke: {
-              top: { weight: 0.9, color: "#3FB6A8" },
-              right: { weight: 0.4, color: "#7CB7EE40" },
-              bottom: { weight: 0.4, color: "#7CB7EE40" },
-              left: { weight: 0.4, color: "#7CB7EE40" },
+        stack({ gap: 8, align: "stretch" }, [
+          box(
+            {
+              fill: "#061321D9",
+              stroke: {
+                top: { weight: 0.9, color: "#3FB6A8" },
+                right: { weight: 0.4, color: "#7CB7EE40" },
+                bottom: { weight: 0.4, color: "#7CB7EE40" },
+                left: { weight: 0.4, color: "#7CB7EE40" },
+              },
+              padding: [11, 18],
+              label: "cover-meta-strip",
             },
-            padding: [11, 18],
-            label: "cover-meta-strip",
-          },
-          row({ justify: "space-between", valign: "stretch", gap: 18 }, [
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "股票代码"),
-              text("coverMetaValue", COMPANY.ticker),
+            row({ justify: "space-between", valign: "stretch", gap: 18 }, [
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "股票代码"),
+                text("coverMetaValue", COMPANY.ticker),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "评级 / 现价"),
+                text("coverMetaValue", `${COMPANY.rating} (${fmtPrice(COMPANY.spotPrice)})`),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "12个月目标价 / 空间"),
+                text(
+                  "coverMetaValue",
+                  `${fmtPrice(COMPANY.targetPrice12m)} (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
+                ),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "报告日期"),
+                text("coverMetaValue", COMPANY.date),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "备忘录编号"),
+                text("coverMetaValue", COMPANY.memoId),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "分析师"),
+                text("coverMetaValue", COMPANY.analyst),
+              ]),
             ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "评级 / 现价"),
-              text("coverMetaValue", `${COMPANY.rating} (${fmtPrice(COMPANY.spotPrice)})`),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "12个月目标价 / 空间"),
-              text(
-                "coverMetaValue",
-                `${fmtPrice(COMPANY.targetPrice12m)} (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
-              ),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "报告日期"),
-              text("coverMetaValue", COMPANY.date),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "备忘录编号"),
-              text("coverMetaValue", COMPANY.memoId),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "研究机构"),
-              text("coverMetaValue", COMPANY.author),
-            ]),
-          ]),
-        ),
+          ),
+          text(
+            "metaSmall",
+            `虚构示例（${COMPANY.analyst}） · 子午电网系统、北桥机构研究及本文件所载全部财务数据均为虚构，仅供演示参考。`,
+            { color: "#9EB7D0" },
+          ),
+        ]),
       ]),
     ),
   ]),
@@ -735,6 +743,7 @@ const tocPage = slidePage(
       kind: "footer",
       note: `财务预测口径截至 ${COMPANY.date}，除另有说明外均以美元计价。`,
       cite: COMPANY.author,
+      credit: COMPANY.analyst,
       pageNumber: "page",
     },
     title: "投委会汇报框架与标的估值速览",
@@ -1683,7 +1692,7 @@ const mixMarginsPage = slidePage(
                 }),
                 { label: "chart-stacked-segments" },
               ),
-              source: `合计与第 2 章分部表严格勾稽（FY24 ${fmtDollarM(revFy24)} → FY28E ${fmtDollarM(revFy28)}）。`,
+              source: `合计：FY24 ${fmtDollarM(revFy24)} → FY28E ${fmtDollarM(revFy28)}。`,
               label: "exhibit-stacked-segments",
             }),
           ),
@@ -1925,7 +1934,7 @@ const bridgesPage = slidePage(
     bookmark: "06 EBITDA 与现金流桥梁",
     top: deckTop("06 EBITDA 与现金流桥梁  |  盈利拆解与现金转化"),
     bottom: deckFooter(
-      `${COMPANY.author}预测；与损益明细表严格勾稽`,
+      `${COMPANY.author}预测`,
       `FY26E 税费、利息及营运资金（${fmtDollarM(FY26E_TAX_AND_WC_M)}）调节经调整 EBITDA（${fmtDollarM(ebitdaFy26)}）至经营现金流（${fmtDollarM(ANNUAL_CASH_FLOW.operatingCashFlow[idxFy26] ?? 0)}）。`,
     ),
     title: `营收扩张推动 FY26E EBITDA 增长 +$${fmtInt(ebitdaDeltaFy26M)}M，OCF 充分覆盖开支`,
@@ -2142,7 +2151,7 @@ const marginMixPage = slidePage(
                 }),
                 { label: "chart-margin-decomp-hstacked" },
               ),
-              source: `净合计与第 2 章损益表 EBITDA 利润率严格勾稽（FY24 ${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} → FY28E ${fmtPct(ebitdaMarginFy28Pct)}）。`,
+              source: `净合计（经调整 EBITDA 利润率）：FY24 ${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} → FY28E ${fmtPct(ebitdaMarginFy28Pct)}。`,
               label: "exhibit-margin-decomp-hstacked",
             }),
           ),
@@ -2259,7 +2268,7 @@ const marginFlowPage = slidePage(
     bookmark: "09 分部毛利流向",
     top: deckTop("09 分部毛利流向  |  业务线盈利转化与现金流"),
     bottom: deckFooter(
-      `${COMPANY.author} FY26E 分部与损益模型；与表 1、表 2 严格勾稽`,
+      `${COMPANY.author} FY26E 分部与损益模型`,
       "百分比为占 FY26E 合并总营收（$1,130M）比重；各业务线直接拆分为毛利与营业成本。",
     ),
     title: `GridOS 软件 ${fmtPct(SEGMENTS[2].grossMarginFy26e, 0)} 收入转化为毛利，LFP 硬件为 ${fmtPct(SEGMENTS[0].grossMarginFy26e, 1)}`,
@@ -2427,8 +2436,8 @@ const pnlFlowPage = slidePage(
     bookmark: "10 FY26E 损益至现金流",
     top: deckTop("10 FY26E 损益至现金流  |  合并盈利转化路径"),
     bottom: deckFooter(
-      `${COMPANY.author} FY26E 财务模型；全部流向与表 1、表 2 严格勾稽`,
-      "百分比为占 FY26E 合并总营收（$1,130M）比重；全部金额与附表损益及现金流口径完全一致。",
+      `${COMPANY.author} FY26E 财务模型`,
+      "百分比为占 FY26E 合并总营收（$1,130M）比重；按合并损益与现金流口径列示。",
     ),
     title: `${fmtDollarM(revFy26)} 合并营收转化为 ${fmtDollarM(ebitdaFy26)} EBITDA 与 ${fmtDollarM(fcfFy26)} FCF`,
     lead: `五阶段 FY26E 盈利流向全景呈现四大业务线汇入总营收后，经由 ${fmtPct(gmFy26Pct)} 毛利率与 ${fmtPct(ebitdaMarginFy26Pct)} EBITDA 率转化为 ${fmtPct(fcfMarginFy26Pct)} 自由现金流。`,
@@ -2517,7 +2526,7 @@ const pnlFlowPage = slidePage(
             tag: "单位经济性",
             title: "每 $100 营收转化拆解",
             subtitle: "FY26E 合并损益与现金流拆解",
-            footer: "与表 2（$1,130M）完全一致。",
+            footer: "基准：FY26E 合并总营收（$1,130M）。",
             label: "pnl-unit-econ-mod",
           },
           stack({ gap: 3.4, align: "stretch" }, [
@@ -2578,7 +2587,7 @@ const allocationMapPage = slidePage(
     bookmark: "11 成本分配与订单版图",
     top: deckTop("11 成本分配与订单版图  |  损益结构与区域电网"),
     bottom: deckFooter(
-      `${COMPANY.author} FY26E 财务与区域模型；与表 1、表 2 及在手订单严格勾稽`,
+      `${COMPANY.author} FY26E 财务与区域模型`,
       "左图按 FY26E 合并总营收（$1,130M）拆分成本与现金池；右图展示 14.8 GWh 在手订单的主要电网分布。",
     ),
     title: `直接成本占 ${fmtPct((totalCogsFy26M / revFy26) * 100)}，北美三大电网承载 ${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100, 0)} 在手订单`,
@@ -2664,7 +2673,7 @@ const allocationMapPage = slidePage(
                 }),
                 { label: "chart-backlog-treemap" },
               ),
-              source: `与 $${COMPANY.backlogB.toFixed(1)}B 在手订单一致：北美 ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh（${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100)}）· 欧洲及英国 ${REGIONAL_MIX_FY26E[1].backlogGwh.toFixed(1)} GWh · 亚太及澳洲 ${REGIONAL_MIX_FY26E[2].backlogGwh.toFixed(1)} GWh。`,
+              source: `在手签约订单（$${COMPANY.backlogB.toFixed(1)}B / ${COMPANY.backlogGwh.toFixed(1)} GWh）：北美 ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh（${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100)}）· 欧洲及英国 ${REGIONAL_MIX_FY26E[1].backlogGwh.toFixed(1)} GWh · 亚太及澳洲 ${REGIONAL_MIX_FY26E[2].backlogGwh.toFixed(1)} GWh。`,
               label: "exhibit-backlog-treemap",
             }),
           ),
@@ -3426,7 +3435,7 @@ const architecturePage = slidePage(
     top: deckTop("16 平台架构  |  垂直整合价值链与控制回路"),
     bottom: deckFooter(
       `${COMPANY.name}技术简报；${COMPANY.author} FY26E 财务与区域模型`,
-      "全部营收、毛利、订单与现金流数据均与表 1–2 及图表 14 严格勾稽。",
+      "全部财务数据均为 FY26E 模型基准（除另有说明外单位为百万美元）；场站与并网数据截至 2026 年第四季度。",
     ),
     title: "垂直整合技术栈贯通电芯供应至内生现金流",
     lead: `端到端全景示意呈现 LFP/SiC 制造、<8\u00A0ms 构网型逆变器与 92% 搭载率 GridOS 遥测，覆盖 ${COMPANY.deployedSites} 座公用事业场站。`,
@@ -3486,6 +3495,10 @@ const closingPage = slidePage(
         subtitle: `如需获取 ${COMPANY.ticker} 底层财务预测模型与并网队列数据集，\n或预约分析师路演，请联系电力基础设施研究团队。`,
         meta: [
           {
+            label: "分析师",
+            value: COMPANY.analyst,
+          },
+          {
             label: "研究门户",
             value: link(COMPANY.contactUrl, "northbridge.example/research/mgs-fy26"),
           },
@@ -3523,7 +3536,7 @@ const closingPage = slidePage(
 const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — 投资委员会演示文稿`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
     keywords: ["子午电网系统", "MGS", "电网储能", "股票研究"],
   },

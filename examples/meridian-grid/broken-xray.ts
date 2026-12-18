@@ -69,6 +69,7 @@ const page1 = slidePage(
       kind: "footer",
       note: "Strict f10 render must exit 1 (EMIT_BLOCKED) and write no file; --debug renders pasteboard overlays.",
       cite: COMPANY.author,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     eyebrow: "Diagnostic X-Ray  |  Page 1 of 2",
@@ -421,7 +422,7 @@ const xrayTheme = extendTheme(DECK_LIGHT_THEME, {
 const spec = document({
   metadata: {
     title: `${COMPANY.name} — Broken X-Ray Diagnostic Stress Document`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: "All 7 Pass 3 DiagnosticCodes",
   },
   defaultPageSize: FORMAT_METRICS["16:9"].pageSize,

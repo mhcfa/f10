@@ -225,7 +225,7 @@ const coverPage = page(
       ]),
     ),
     layerItem(
-      { align: "stretch", valign: "stretch", inset: [86, 36, 54, 36] },
+      { align: "stretch", valign: "stretch", inset: [86, 36, 66, 36] },
       heroBlock("4:5", {
         align: "start",
         valign: "optical",
@@ -252,7 +252,7 @@ const coverPage = page(
           },
         ],
         byline: {
-          author: COMPANY.author,
+          author: `${COMPANY.analyst}  ·  ${COMPANY.author}`,
           date: COMPANY.date,
         },
         note: `Swipe / page through: KPIs · Trajectory · Mix & Margins · Scale & Flow · Regions & Peers · Bridge & Range · Scenarios.`,
@@ -260,8 +260,8 @@ const coverPage = page(
       }),
     ),
     layerItem(
-      { align: "stretch", valign: "end", inset: [0, 36, 22, 36] },
-      stack({ gap: 6, align: "stretch" }, [
+      { align: "stretch", valign: "end", inset: [0, 36, 16, 36] },
+      stack({ gap: 5, align: "stretch" }, [
         hRule({ weight: 0.6, color: "#7CB7EE55" }),
         row({ justify: "space-between", valign: "center" }, [
           text("coverMemo", COMPANY.sector.toUpperCase()),
@@ -269,6 +269,11 @@ const coverPage = page(
             align: "end",
           }),
         ]),
+        text(
+          "disclaimer",
+          `Illustrative example authored by ${COMPANY.analyst} — all companies and financial figures are fictional.`,
+          { color: "#9EB7D0" },
+        ),
       ]),
     ),
   ]),
@@ -287,6 +292,7 @@ const thesisPage = slidePage(
     bottom: {
       kind: "footer",
       cite: `${COMPANY.author}; company estimates`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "Four Key Metrics & Three Core Pillars",
@@ -425,6 +431,7 @@ const chartsPage = slidePage(
       kind: "footer",
       note: "Shaded regions denote forecast periods (FY\u00A02026E–FY\u00A02028E).",
       cite: `${COMPANY.author} estimates`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "Revenue Crosses $1B as FCF Inflects",
@@ -550,6 +557,7 @@ const mixMarginPage = slidePage(
       kind: "footer",
       note: "Recurring revenue includes GridOS Software and Lifecycle O&M; right-hand labels show net Adj. EBITDA margin.",
       cite: `${COMPANY.author} estimates`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "Recurring Mix Crosses 20% as Margin Doubles",
@@ -658,6 +666,7 @@ const scaleFlowPage = slidePage(
       kind: "footer",
       note: "FY\u00A02026E segment revenues split directly into gross profit and COGS before funding OpEx, Capex, and FCF.",
       cite: `${COMPANY.author} estimates`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "Segment Scale Feeds High-Margin Cash Flow",
@@ -826,8 +835,9 @@ const regionsPeersPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "Regional tiles reconcile strictly to FY\u00A02026E revenue ($1,130M); peer market cap reflects 6-name sector pool ($32.7B).",
+      note: "Regional tiles sum to FY\u00A02026E revenue ($1,130M); peer market cap reflects 6-name sector pool ($32.7B).",
       cite: `${COMPANY.author} estimates`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "Regional Scale & Sector Market Cap Pool",
@@ -918,8 +928,9 @@ const bridgeRangePage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "FY\u00A02026E cash conversion reconciles to P&L schedule; valuation reflects 44.0M diluted shares and $185M net cash.",
+      note: "Valuation ranges reflect 44.0M diluted shares and $185M net cash (FY\u00A02026E model basis).",
       cite: `${COMPANY.author} estimates`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "Revenue-to-FCF Walk & Fair Value Range",
@@ -1152,7 +1163,7 @@ const valuationPage = slidePage(
 const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — 4:5 Executive Brief`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
     keywords: ["Meridian Grid Systems", "MGS", "Grid Storage", "Executive Brief"],
   },

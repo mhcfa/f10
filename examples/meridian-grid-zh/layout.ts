@@ -189,6 +189,7 @@ export type BottomChrome =
       readonly kind: "footer";
       readonly cite: InlinesInput;
       readonly note?: InlinesInput;
+      readonly credit?: InlinesInput;
       readonly pageNumber?: "page" | "pageOfTotal";
     }
   | { readonly kind: "disclaimer"; readonly runs: InlinesInput };
@@ -293,6 +294,12 @@ function renderBottomBand(bottom: BottomChrome | undefined, m: FormatMetrics): N
       : bottom.pageNumber === "pageOfTotal"
         ? text("pageNumber", [pageNumber(), textRun(" / "), totalPages()], { align: "end" })
         : undefined;
+  const creditNode =
+    bottom.credit !== undefined ? text("source", bottom.credit, { align: "end" }) : undefined;
+  const rightNode =
+    pageNode !== undefined && creditNode !== undefined
+      ? stack({ gap: 1, align: "end" }, [pageNode, creditNode])
+      : (pageNode ?? creditNode);
   return box(
     {
       height: m.botBand,
@@ -302,8 +309,8 @@ function renderBottomBand(bottom: BottomChrome | undefined, m: FormatMetrics): N
       valign: "start",
       label: "chrome-footer",
     },
-    pageNode !== undefined
-      ? row({ gap: 12, valign: "start" }, [flex(1, sourceNode), pageNode])
+    rightNode !== undefined
+      ? row({ gap: 12, valign: "start" }, [flex(1, sourceNode), rightNode])
       : sourceNode,
   );
 }

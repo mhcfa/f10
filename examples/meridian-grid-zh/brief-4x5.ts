@@ -225,7 +225,7 @@ const coverPage = page(
       ]),
     ),
     layerItem(
-      { align: "stretch", valign: "stretch", inset: [86, 36, 54, 36] },
+      { align: "stretch", valign: "stretch", inset: [86, 36, 66, 36] },
       heroBlock("4:5", {
         align: "start",
         valign: "optical",
@@ -252,7 +252,7 @@ const coverPage = page(
           },
         ],
         byline: {
-          author: COMPANY.author,
+          author: `${COMPANY.analyst}  ·  ${COMPANY.author}`,
           date: COMPANY.date,
         },
         note: "阅读导览：核心指标与论点 · 营收与现金流 · 结构与利润率 · 规模与流向 · 区域与同业规模 · 损益转化与估值 · 情景与同业。",
@@ -260,8 +260,8 @@ const coverPage = page(
       }),
     ),
     layerItem(
-      { align: "stretch", valign: "end", inset: [0, 36, 22, 36] },
-      stack({ gap: 6, align: "stretch" }, [
+      { align: "stretch", valign: "end", inset: [0, 36, 16, 36] },
+      stack({ gap: 5, align: "stretch" }, [
         hRule({ weight: 0.6, color: "#7CB7EE55" }),
         row({ justify: "space-between", valign: "center" }, [
           text("coverMemo", COMPANY.sector),
@@ -269,6 +269,11 @@ const coverPage = page(
             align: "end",
           }),
         ]),
+        text(
+          "disclaimer",
+          `虚构示例（${COMPANY.analyst}） · 本文件所载公司、研究机构及全部财务数据均为虚构。`,
+          { color: "#9EB7D0" },
+        ),
       ]),
     ),
   ]),
@@ -287,6 +292,7 @@ const thesisPage = slidePage(
     bottom: {
       kind: "footer",
       cite: `${COMPANY.author}；公司模型预测`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "四大核心指标与三大看多支柱",
@@ -425,6 +431,7 @@ const chartsPage = slidePage(
       kind: "footer",
       note: "阴影区域表示预测期（FY26E–FY28E）。",
       cite: `${COMPANY.author}预测`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "营收跨越十亿美元，FCF 迎来拐点",
@@ -555,6 +562,7 @@ const mixMarginPage = slidePage(
       kind: "footer",
       note: "经常性收入包含 GridOS 软件与运维服务；右侧数值为净经调整 EBITDA 利润率。",
       cite: `${COMPANY.author}预测`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "经常性占比跨越 20%，EBITDA 率翻倍",
@@ -663,6 +671,7 @@ const scaleFlowPage = slidePage(
       kind: "footer",
       note: "FY26E 各业务线直接拆分为毛利与营业成本，进而覆盖费用与资本开支并留存自由现金流。",
       cite: `${COMPANY.author}预测`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "业务规模扩张驱动高毛利现金转化",
@@ -831,8 +840,9 @@ const regionsPeersPage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "区域色块与 FY26E 总营收（$1,130M）严格勾稽；同业市值池覆盖 6 家行业核心标的（$32.7B）。",
+      note: "区域色块合计 FY26E 总营收（$1,130M）；同业市值池覆盖 6 家行业核心标的（$32.7B）。",
       cite: `${COMPANY.author}预测`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "北美锚定营收体量，MGS 市值占比仍低",
@@ -923,8 +933,9 @@ const bridgeRangePage = slidePage(
     },
     bottom: {
       kind: "footer",
-      note: "FY26E 现金转化与损益表严格勾稽；估值对应 44.0M 摊薄股本与 $185M 净现金。",
+      note: "估值对应 44.0M 摊薄股本与 $185M 净现金（FY26E 模型基准）。",
       cite: `${COMPANY.author}预测`,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     title: "营收至 FCF 转化路径与公允价值区间",
@@ -1170,7 +1181,7 @@ const valuationPage = slidePage(
 const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — 4:5 执行摘要简报`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
     keywords: ["子午电网系统", "MGS", "电网储能", "执行简报"],
   },

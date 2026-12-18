@@ -41,6 +41,7 @@ export const COMPANY = {
   date: "2026年12月",
   memoId: "IC-2026-4Q-18",
   author: "北桥机构研究",
+  analyst: "Michael Hu, CFA",
   contactEmail: "research@northbridge.example",
   contactUrl: "https://northbridge.example/research/mgs-fy26",
   spotPrice: 84.5,
@@ -549,4 +550,4 @@ export const VALUATION_RANGES: readonly ValuationRange[] = [
 ] as const;
 
 export const DISCLAIMER_TEXT =
-  "仅供机构投资委员会内部审阅与交流参考。本文件所载预测与分析均基于研究模型假设，不构成任何证券的出售要约、认购邀请或投资建议。过往业绩不代表未来表现。";
+  "虚构示例（Michael Hu, CFA）：子午电网系统（MGS）、北桥机构研究、可比公司及全部财务数据均为虚构，仅供演示参考，不构成任何证券的出售要约、认购邀请或投资建议。";

@@ -938,7 +938,7 @@ export function buildMeridianPortraitDiagramSvg(): string {
       textColor: C.slate,
       fontSize: 9.2,
     }),
-    svgText(14, 488, "FY26E 价值链与内生自由现金流转化阶梯（与表 1 及表 3 严格勾稽）", {
+    svgText(14, 488, "FY26E 价值链与内生自由现金流转化阶梯", {
       size: 10.6,
       weight: 700,
       fill: C.navy,

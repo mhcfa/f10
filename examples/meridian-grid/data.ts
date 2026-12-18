@@ -41,6 +41,7 @@ export const COMPANY = {
   date: "December 2026",
   memoId: "IC-2026-4Q-18",
   author: "Northbridge Institutional Research",
+  analyst: "Michael Hu, CFA",
   contactEmail: "research@northbridge.example",
   contactUrl: "https://northbridge.example/research/mgs-fy26",
   spotPrice: 84.5,
@@ -543,4 +544,4 @@ export const VALUATION_RANGES: readonly ValuationRange[] = [
 ] as const;
 
 export const DISCLAIMER_TEXT =
-  "For institutional investment committee review only. Prepared for internal discussion and underwriting review. Does not constitute an offer to sell, solicitation of an offer to buy, or investment recommendation regarding any security. Past performance does not guarantee future results.";
+  "Illustrative example authored by Michael Hu, CFA: Meridian Grid Systems (MGS), Northbridge Institutional Research, all peer companies, and all financial figures are entirely fictional. Prepared solely as a sample document; does not constitute an offer to sell, solicitation of an offer to buy, or investment advice.";

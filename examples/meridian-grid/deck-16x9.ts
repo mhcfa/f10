@@ -543,6 +543,7 @@ const deckFooter = (cite: string, note?: string) => ({
   kind: "footer" as const,
   ...(note !== undefined ? { note } : {}),
   cite,
+  credit: COMPANY.analyst,
   pageNumber: "pageOfTotal" as const,
 });
 
@@ -664,7 +665,7 @@ const coverPage = page(
       ]),
     ),
     layerItem(
-      { align: "stretch", valign: "end", inset: [0, 36, 30, 36] },
+      { align: "stretch", valign: "end", inset: [0, 36, 18, 36] },
       stack({ gap: 14, align: "stretch", label: "cover-copy-stack" }, [
         box(
           { maxWidth: 640, label: "cover-headline-box" },
@@ -679,53 +680,60 @@ const coverPage = page(
           ]),
         ),
         vSpacer(8),
-        box(
-          {
-            fill: "#061321D9",
-            stroke: {
-              top: { weight: 0.9, color: "#3FB6A8" },
-              right: { weight: 0.4, color: "#7CB7EE40" },
-              bottom: { weight: 0.4, color: "#7CB7EE40" },
-              left: { weight: 0.4, color: "#7CB7EE40" },
+        stack({ gap: 8, align: "stretch" }, [
+          box(
+            {
+              fill: "#061321D9",
+              stroke: {
+                top: { weight: 0.9, color: "#3FB6A8" },
+                right: { weight: 0.4, color: "#7CB7EE40" },
+                bottom: { weight: 0.4, color: "#7CB7EE40" },
+                left: { weight: 0.4, color: "#7CB7EE40" },
+              },
+              padding: [11, 18],
+              label: "cover-meta-strip",
             },
-            padding: [11, 18],
-            label: "cover-meta-strip",
-          },
-          row({ justify: "space-between", valign: "stretch", gap: 18 }, [
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "TICKER"),
-              text("coverMetaValue", COMPANY.ticker),
+            row({ justify: "space-between", valign: "stretch", gap: 18 }, [
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "TICKER"),
+                text("coverMetaValue", COMPANY.ticker),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "RATING / SPOT"),
+                text("coverMetaValue", `${COMPANY.rating} (${fmtPrice(COMPANY.spotPrice)})`),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "12M TARGET / UPSIDE"),
+                text(
+                  "coverMetaValue",
+                  `${fmtPrice(COMPANY.targetPrice12m)} (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
+                ),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "DATE"),
+                text("coverMetaValue", COMPANY.date),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "MEMO ID"),
+                text("coverMetaValue", COMPANY.memoId),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "LEAD ANALYST"),
+                text("coverMetaValue", COMPANY.analyst),
+              ]),
             ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "RATING / SPOT"),
-              text("coverMetaValue", `${COMPANY.rating} (${fmtPrice(COMPANY.spotPrice)})`),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "12M TARGET / UPSIDE"),
-              text(
-                "coverMetaValue",
-                `${fmtPrice(COMPANY.targetPrice12m)} (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
-              ),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "DATE"),
-              text("coverMetaValue", COMPANY.date),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "MEMO ID"),
-              text("coverMetaValue", COMPANY.memoId),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "AUTHOR"),
-              text("coverMetaValue", COMPANY.author),
-            ]),
-          ]),
-        ),
+          ),
+          text(
+            "metaSmall",
+            `Illustrative example authored by ${COMPANY.analyst} — Meridian Grid Systems, Northbridge Institutional Research, and all figures presented herein are fictional.`,
+            { color: "#9EB7D0" },
+          ),
+        ]),
       ]),
     ),
   ]),
@@ -746,6 +754,7 @@ const tocPage = slidePage(
       kind: "footer",
       note: `Figures reflect ${COMPANY.author} estimates as of ${COMPANY.date}.`,
       cite: COMPANY.author,
+      credit: COMPANY.analyst,
       pageNumber: "page",
     },
     title: "Committee Briefing Structure & Valuation Snapshot",
@@ -1705,7 +1714,7 @@ const mixMarginsPage = slidePage(
                 }),
                 { label: "chart-stacked-segments" },
               ),
-              source: `Totals reconcile to Table 1 (${fmtDollarM(revFy24)} FY24 → ${fmtDollarM(revFy28)} FY28E).`,
+              source: `Annual totals: FY24 ${fmtDollarM(revFy24)} → FY28E ${fmtDollarM(revFy28)}.`,
               label: "exhibit-stacked-segments",
             }),
           ),
@@ -1949,7 +1958,7 @@ const bridgesPage = slidePage(
     bookmark: "06 EBITDA & Cash Bridges",
     top: deckTop("06 EBITDA & Cash Flow Bridges  |  Earnings & Cash Conversion"),
     bottom: deckFooter(
-      `${COMPANY.author} estimates; reconciled strictly to P&L schedule`,
+      `${COMPANY.author} estimates`,
       `FY\u00A02026E tax, interest & working capital (${fmtDollarM(FY26E_TAX_AND_WC_M)}) bridges Adj. EBITDA (${fmtDollarM(ebitdaFy26)}) to Operating CF (${fmtDollarM(ANNUAL_CASH_FLOW.operatingCashFlow[idxFy26] ?? 0)}).`,
     ),
     title: `Top-Line Scale Lifts FY26E EBITDA +$${fmtInt(ebitdaDeltaFy26M)}M as OCF Funds Capex`,
@@ -2170,7 +2179,7 @@ const marginMixPage = slidePage(
                 }),
                 { label: "chart-margin-decomp-hstacked" },
               ),
-              source: `Net totals reconcile to Table 2 EBITDA Margin (${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} FY24 → ${fmtPct(ebitdaMarginFy28Pct)} FY28E).`,
+              source: `Net Adj. EBITDA margin: FY24 ${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} → FY28E ${fmtPct(ebitdaMarginFy28Pct)}.`,
               label: "exhibit-margin-decomp-hstacked",
             }),
           ),
@@ -2289,7 +2298,7 @@ const marginFlowPage = slidePage(
     bookmark: "09 Segment Margin Capture",
     top: deckTop("09 Segment Margin Capture  |  Unit Economics & Profit Flow"),
     bottom: deckFooter(
-      `${COMPANY.author} FY\u00A02026E segment & P&L model; reconciled strictly to Tables 1 & 2`,
+      `${COMPANY.author} FY\u00A02026E segment & P&L model`,
       "Percentages denote share of FY\u00A02026E total revenue ($1,130M); segment ribbons split directly into gross profit and COGS.",
     ),
     title: `GridOS Routes ${fmtPct(SEGMENTS[2].grossMarginFy26e, 0)} of Revenue to Gross Profit vs. ${fmtPct(SEGMENTS[0].grossMarginFy26e, 1)} for LFP`,
@@ -2457,7 +2466,7 @@ const pnlFlowPage = slidePage(
     bookmark: "10 FY26E P&L-to-FCF Flow",
     top: deckTop("10 FY26E P&L-to-FCF Flow  |  Consolidated Earnings Conversion"),
     bottom: deckFooter(
-      `${COMPANY.author} FY\u00A02026E financial model; all flows reconcile strictly to Tables 1 & 2`,
+      `${COMPANY.author} FY\u00A02026E financial model`,
       "Percentages reflect share of FY\u00A02026E consolidated revenue ($1,130M); green bands denote profit/cash retention, warm/red bands denote costs & outflows.",
     ),
     title: `Consolidated ${fmtDollarM(revFy26)} Revenue Converts to ${fmtDollarM(ebitdaFy26)} EBITDA & ${fmtDollarM(fcfFy26)} FCF`,
@@ -2547,7 +2556,7 @@ const pnlFlowPage = slidePage(
             tag: "Unit Economics",
             title: "Per-$100 Revenue Walk",
             subtitle: "FY 2026E dollar conversion",
-            footer: `Reconciles 100% to Table 2 ($1,130M).`,
+            footer: `Basis: FY 2026E consolidated revenue ($1,130M).`,
             label: "pnl-unit-econ-mod",
           },
           stack({ gap: 3.4, align: "stretch" }, [
@@ -2608,7 +2617,7 @@ const allocationMapPage = slidePage(
     bookmark: "11 Cost Allocation & Backlog",
     top: deckTop("11 Cost Allocation & Backlog Map  |  P&L Pool & Power Markets"),
     bottom: deckFooter(
-      `${COMPANY.author} FY\u00A02026E financial & regional model; reconciled strictly to Tables 1 & 2 and backlog`,
+      `${COMPANY.author} FY\u00A02026E financial & regional model`,
       "Left exhibit tiles all $1,130M of FY\u00A02026E revenue by P&L & cash tier; right exhibit maps 14.8 GWh backlog across seven power markets.",
     ),
     title: `Direct COGS Takes ${fmtPct((totalCogsFy26M / revFy26) * 100)} While North America Anchors ${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100, 0)} of Backlog`,
@@ -2696,7 +2705,7 @@ const allocationMapPage = slidePage(
                 }),
                 { label: "chart-backlog-treemap" },
               ),
-              source: `Reconciles to $${COMPANY.backlogB.toFixed(1)}B backlog: NA ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh (${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100)}) · EU/UK ${REGIONAL_MIX_FY26E[1].backlogGwh.toFixed(1)} GWh · APAC ${REGIONAL_MIX_FY26E[2].backlogGwh.toFixed(1)} GWh.`,
+              source: `Contracted backlog ($${COMPANY.backlogB.toFixed(1)}B / ${COMPANY.backlogGwh.toFixed(1)} GWh): NA ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh (${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100)}) · EU/UK ${REGIONAL_MIX_FY26E[1].backlogGwh.toFixed(1)} GWh · APAC ${REGIONAL_MIX_FY26E[2].backlogGwh.toFixed(1)} GWh.`,
               label: "exhibit-backlog-treemap",
             }),
           ),
@@ -3464,7 +3473,7 @@ const architecturePage = slidePage(
     top: deckTop("16 Platform Architecture  |  Integrated Value Chain & Control Loop"),
     bottom: deckFooter(
       `${COMPANY.name} technical briefings; ${COMPANY.author} FY\u00A02026E financial & regional model`,
-      "All revenue, gross margin, backlog, and cash conversion figures reconcile strictly to Tables 1–2 and Exhibit 14.",
+      "All financial figures are on an FY\u00A02026E model basis (USD millions unless noted); site and interconnection metrics as of Q4 2026.",
     ),
     title: "Vertically Integrated Stack Links Cell Supply to Self-Funded Cash Flow",
     lead: `End-to-end schematic connecting LFP/SiC manufacturing, <8\u00A0ms grid-forming inverters, and 92%-attach GridOS telemetry across ${COMPANY.deployedSites} utility sites.`,
@@ -3528,6 +3537,10 @@ const closingPage = slidePage(
         subtitle: `For underlying model spreadsheets, utility interconnection datasets, or analyst briefings on ${COMPANY.ticker}, contact the power infrastructure research desk.`,
         meta: [
           {
+            label: "Lead Analyst",
+            value: COMPANY.analyst,
+          },
+          {
             label: "Research Portal",
             value: link(COMPANY.contactUrl, "northbridge.example/research/mgs-fy26"),
           },
@@ -3565,7 +3578,7 @@ const closingPage = slidePage(
 const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — Investment Committee Deck`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
     keywords: ["Meridian Grid Systems", "MGS", "Grid Storage", "Equity Research"],
   },

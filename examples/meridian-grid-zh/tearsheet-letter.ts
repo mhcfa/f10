@@ -38,6 +38,7 @@ import {
   sankeyNode,
   sankeyStage,
   solidBorder,
+  span,
   spring,
   squareMarker,
   stack,
@@ -554,9 +555,18 @@ const runningFooter = (noteText: InlinesInput): NodeSpec =>
     hRule({ weight: 0.55, color: "ruleDark" }),
     row({ justify: "space-between", valign: "center", gap: 12 }, [
       flex(1, text("caption", noteText)),
-      text("pageNum", ["第 ", pageNumber(), " 页 / 共 ", totalPages(), " 页"], {
-        align: "end",
-      }),
+      text(
+        "pageNum",
+        [
+          span({ color: "muted", weight: 400 }, `${COMPANY.analyst}  ·  `),
+          "第 ",
+          pageNumber(),
+          " 页 / 共 ",
+          totalPages(),
+          " 页",
+        ],
+        { align: "end" },
+      ),
     ]),
   ]);
 
@@ -650,7 +660,7 @@ const page1 = page(
             text("mastheadPub", COMPANY.author, { align: "end" }),
             text(
               "meta",
-              `${COMPANY.ticker}  ·  股票研究深度简报  ·  ${COMPANY.date}  ·  ${COMPANY.memoId}`,
+              `虚构示例  ·  ${COMPANY.ticker}  ·  股票研究深度简报  ·  ${COMPANY.date}  ·  ${COMPANY.memoId}`,
               { align: "end" },
             ),
           ]),
@@ -671,7 +681,7 @@ const page1 = page(
             ),
             vSpacer(1),
             row({ gap: 12, valign: "center" }, [
-              text("meta", `发布日期：${COMPANY.date}`),
+              text("meta", `分析师：${COMPANY.analyst}`),
               text(
                 "meta",
                 `场站规模：${COMPANY.deployedSites} 座（${fmtPct(COMPANY.availabilityPct)} 可用率）`,
@@ -970,7 +980,7 @@ const page1 = page(
 
       runningFooter([
         sup("1"),
-        " 公用事业在手订单包含已签署的多年期 GridOS 软件及运维附带合同。接第 2–5 页（估值、盈利流向、结构分配与平台架构）。",
+        " 公用事业在手订单包含已签署的多年期 GridOS 软件及运维合同。本文件所载公司与数据均为虚构示例（见第 5 页披露）。",
       ]),
     ]),
   ),
@@ -1502,7 +1512,7 @@ const page3 = page(
         ),
         source: text(
           "caption",
-          "与表 1、表 3 严格勾稽；括号内百分比为占 FY26E 合并总营收（$1,130M）比重。",
+          `来源：${COMPANY.author} FY26E 模型；括号内百分比为占合并总营收（$1,130M）比重。`,
         ),
         gap: 4.5,
         headerGap: 1.5,
@@ -1834,7 +1844,7 @@ const page4 = page(
         ),
         source: text(
           "caption",
-          `与表 1、表 3 及图表 4 严格勾稽；全部百分比均对应 FY26E 合并总营收（${fmtDollarM(revFy26)}）。`,
+          `来源：${COMPANY.author} FY26E 模型；全部百分比均对应合并总营收（${fmtDollarM(revFy26)}）。`,
         ),
         gap: 4.5,
         headerGap: 1.5,
@@ -1891,7 +1901,7 @@ const page4 = page(
               ),
               source: text(
                 "caption",
-                `与表 4 完全一致（对应全球主要电网合计 ${totalRegGwh.toFixed(1)} GWh 在手订单）。`,
+                `来源：公司区域模型（覆盖全球主要电网合计 ${totalRegGwh.toFixed(1)} GWh 在手订单）。`,
               ),
               gap: 3.5,
               headerGap: 1.5,
@@ -2159,10 +2169,7 @@ const page5 = page(
           },
           image("architecturePortrait", { fit: "contain", label: "p5-arch-svg" }),
         ),
-        source: text(
-          "caption",
-          `来源：${COMPANY.name}技术简报与${COMPANY.author} FY26E 模型。全部分部营收、毛利、在手订单（${COMPANY.backlogGwh.toFixed(1)} GWh）、EBITDA（${fmtDollarM(ebitdaFy26)}）及 FCF（${fmtDollarM(fcfFy26)}）均与表 1–4 及图表 4–8 严格勾稽。`,
-        ),
+        source: text("caption", `来源：${COMPANY.name}技术简报与${COMPANY.author} FY26E 模型。`),
         label: "p5-exhibit-architecture",
       }),
 
@@ -2214,7 +2221,7 @@ const page5 = page(
 const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — 股票研究简报`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
     keywords: ["子午电网系统", "MGS", "电网储能", "研究简报"],
   },

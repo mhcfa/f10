@@ -1050,12 +1050,11 @@ export function buildMeridianPortraitDiagramSvg(): string {
       textColor: C.slate,
       fontSize: 9.2,
     }),
-    svgText(
-      14,
-      488,
-      "FY 2026E Economic Value Chain & Cash Conversion Ladder (Reconciles 100% to Tables 1 & 3)",
-      { size: 10.6, weight: 700, fill: C.navy },
-    ),
+    svgText(14, 488, "FY 2026E Economic Value Chain & Cash Conversion Ladder", {
+      size: 10.6,
+      weight: 700,
+      fill: C.navy,
+    }),
   );
 
   interface TierCard {
