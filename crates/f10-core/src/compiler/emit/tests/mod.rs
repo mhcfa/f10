@@ -7329,4 +7329,159 @@ fn pptx_options_serde_contract() {
     assert!(snake_err.to_string().contains("unknown field"));
 }
 
+#[test]
+fn painted_single_child_boxes_emit_debug_outlines_under_collapsed_wrappers() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let filled_cell = json!({
+        "col": 0,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "fill": { "type": "solid", "color": "surface" },
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "stack",
+                "gap": 4.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "KPI" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "heading",
+                            "runs": [{ "type": "text", "text": "$4.2M" }]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    let uniform_stroke_cell = json!({
+        "col": 1,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "top": { "weight": 1.0, "color": "ink" },
+                "right": { "weight": 1.0, "color": "ink" },
+                "bottom": { "weight": 1.0, "color": "ink" },
+                "left": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Uniform" }]
+            }
+        }
+    });
+    let per_side_stroke_cell = json!({
+        "col": 2,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "bottom": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "PerSide" }]
+            }
+        }
+    });
+    let unpainted_cell = json!({
+        "col": 3,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Plain wrapper" }]
+            }
+        }
+    });
+    let spec = json!({
+        "metadata": { "title": "Painted Wrappers Debug" },
+        "defaultPageSize": { "width": 600.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "painted-debug",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "grid",
+                    "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 4],
+                    "rows": [json!({ "type": "fr", "weight": 1.0 })],
+                    "align": "start",
+                    "valign": "start",
+                    "children": [filled_cell, uniform_stroke_cell, per_side_stroke_cell, unpainted_cell]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+
+    let collapsed_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let expanded_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        })
+        .unwrap();
+
+    let collapsed_pdf = ParsedPdf::parse(&collapsed_bytes);
+    let expanded_pdf = ParsedPdf::parse(&expanded_bytes);
+    let c_page = collapsed_pdf.page_ids()[0];
+    let e_page = expanded_pdf.page_ids()[0];
+
+    let c_tokens = tokenize_content_stream(collapsed_pdf.page_content_stream(c_page).as_bytes());
+    let e_tokens = tokenize_content_stream(expanded_pdf.page_content_stream(e_page).as_bytes());
+
+    // `#6366F1` (COLOR_BOX_INNER) is emitted exclusively for visible boxes whose inner rect != outer rect.
+    // Collapsed must render all 3 painted boxes (filled, uniform-stroked, per-side-stroked) while
+    // skipping the 2 unpainted padding boxes (root + col 3); Expanded renders all 5.
+    assert_eq!(
+        count_rgb_op(&c_tokens, 0x63, 0x66, 0xF1, "RG"),
+        3,
+        "Collapsed debug PDF must outline inner rects for all 3 painted boxes only"
+    );
+    assert_eq!(
+        count_rgb_op(&e_tokens, 0x63, 0x66, 0xF1, "RG"),
+        5,
+        "Expanded debug PDF must outline inner rects for all 5 boxes"
+    );
+
+    // Every cell emits exactly one cyan slack band (no double-reported slack inside painted boxes).
+    let c_slack_rects = extract_cyan_fill_rects(&collapsed_pdf, c_page);
+    let e_slack_rects = extract_cyan_fill_rects(&expanded_pdf, e_page);
+    assert_eq!(c_slack_rects.len(), 4, "got: {c_slack_rects:?}");
+    assert_eq!(e_slack_rects.len(), 4, "got: {e_slack_rects:?}");
+
+    let c_text = collapsed_pdf.extract_page_text(c_page);
+    assert!(c_text.contains("slack +106pt"), "got: {c_text}");
+    assert!(c_text.contains("slack +132pt"), "got: {c_text}");
+    assert!(c_text.contains("slack +133pt"), "got: {c_text}");
+    assert!(c_text.contains("slack +130pt"), "got: {c_text}");
+}
+
 mod charts;

@@ -167,7 +167,12 @@ import type {
   XyReferenceLineMarkSpec,
   YBandSpanSpec,
 } from "../src/index.js";
-import { assertNoUndefinedOwnProperties, expectF10Error } from "./helpers/assertions.js";
+import {
+  assertNoUndefinedOwnProperties,
+  expectF10Error,
+  expectInvalidValueAt,
+  invoke,
+} from "./helpers/assertions.js";
 
 function forwardChart(spec: ChartSpec, options?: ChartOptions) {
   return chart(spec, options);
@@ -3125,5 +3130,218 @@ describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => 
     }
 
     expectTypeOf<StackMode>().toEqualTypeOf<"absolute" | "percent">();
+  });
+});
+
+describe("Strict unknown-key and plain-object/array validation across all chart builders and sub-specs", () => {
+  it("rejects unknown keys (including type and undefined-valued keys) across all 17 chart presets, chart(), exhibit(), marks, and series/item builders", () => {
+    const bs = barSeries("S", [1, 2]);
+    const as0 = areaSeries("S", [1, 2]);
+    const ls = lineSeries("S", [1, 2]);
+    const ss = scatterSeries("S", [{ x: 1, y: 2 }]);
+    const bbs = bubbleSeries("S", [{ x: 1, y: 2, size: 3 }]);
+    const ff = footballFieldRange("DCF", 10, 20);
+    const sl = pieSlice("A", 50);
+    const sn1 = sankeyNode("a", "A");
+    const sn2 = sankeyNode("b", "B");
+    const st1 = sankeyStage([sn1]);
+    const st2 = sankeyStage([sn2]);
+    const slk = sankeyLink("a", "b", 10);
+    const ti = treemapItem("A", 10);
+    const tg = treemapGroup("G", [ti]);
+
+    // All 17 preset builders forbid `type` and unknown keys (including undefined-valued unknown keys).
+    const presetCalls: readonly (readonly [() => unknown, string])[] = [
+      [invoke(timelineBars, { categories: ["A"], values: [1], type: "timelineBars" }), "type"],
+      [invoke(timelineBars, { categories: ["A"], values: [1], bogus: 1 }), "bogus"],
+      [
+        invoke(stackedTimelineBars, {
+          categories: ["A", "B"],
+          series: [bs],
+          type: "stackedTimelineBars",
+        }),
+        "type",
+      ],
+      [invoke(groupedBars, { categories: ["A", "B"], series: [bs], bogus: undefined }), "bogus"],
+      [invoke(varianceBridge, { steps: [bridgeTotal("T", 10)], type: "varianceBridge" }), "type"],
+      [
+        invoke(multiScenarioLines, { categories: ["A", "B"], series: [ls], smooth: true }),
+        "smooth",
+      ],
+      [
+        invoke(stackedArea, {
+          categories: ["A", "B"],
+          series: [as0],
+          curve: "smooth",
+          normalize: true,
+        }),
+        "curve",
+      ],
+      [invoke(stackedArea, { categories: ["A", "B"], series: [as0], type: "stackedArea" }), "type"],
+      [invoke(horizontalBars, { categories: ["A"], values: [1], yLim: [0, 10] }), "yLim"],
+      [invoke(groupedHorizontalBars, { categories: ["A", "B"], series: [bs], extra: 1 }), "extra"],
+      [invoke(stackedHorizontalBars, { categories: ["A", "B"], series: [bs], extra: 1 }), "extra"],
+      [invoke(footballField, { ranges: [ff], type: "footballField" }), "type"],
+      [invoke(scatter, { series: [ss], extra: 1 }), "extra"],
+      [invoke(bubble, { series: [bbs], type: "bubble" }), "type"],
+      [invoke(pie, { slices: [sl], marks: [] }), "marks"],
+      [invoke(donut, { slices: [sl], type: "donut" }), "type"],
+      [invoke(treemap, { items: [ti], marks: [] }), "marks"],
+      [invoke(groupedTreemap, { groups: [tg], items: [] }), "items"],
+      [invoke(sankey, { stages: [st1, st2], links: [slk], type: "sankey" }), "type"],
+    ];
+    for (const [fn, expectedPath] of presetCalls) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+
+    // chart() canonical tagged ChartSpec and ChartOptions / exhibit() options.
+    const chartCases: readonly (readonly [() => unknown, string])[] = [
+      [invoke(chart, { type: "treemap", items: [ti], marks: [] }), "spec.marks"],
+      [
+        invoke(chart, { type: "pie", slices: [sl], innerRadiusRatio: 0.5 }),
+        "spec.innerRadiusRatio",
+      ],
+      [
+        invoke(chart, { type: "sankey", stages: [st1, st2], links: [slk], legendLoc: "top" }),
+        "spec.legendLoc",
+      ],
+      [
+        invoke(chart, {
+          type: "stackedArea",
+          categories: ["A", "B"],
+          series: [as0],
+          curve: "smooth",
+        }),
+        "spec.curve",
+      ],
+      [invoke(chart, treemap({ items: [ti] }), { margin: 8 }), "margin"],
+      [invoke(exhibit, { body: box(), margin: 8 }), "margin"],
+    ];
+    for (const [fn, expectedPath] of chartCases) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+
+    // All 14 categorical/XY mark builders + nested AxisLimitsSpec & LineOverlayAxisSpec.
+    const markAndSubSpecCases: readonly (readonly [() => unknown, string])[] = [
+      [invoke(referenceLine, 10, { value: 20 }), "value"],
+      [invoke(categoryLine, 0, { type: "categoryLine" }), "type"],
+      [invoke(valueBand, 0, 10, { span: {} }), "span"],
+      [invoke(categoryBand, 0, 1, { extra: 1 }), "extra"],
+      [invoke(pointMarker, { categoryIndex: 0, value: 1, type: "pointMarker" }), "type"],
+      [invoke(callout, { categoryIndex: 0, value: 1, text: "hi", extra: 1 }), "extra"],
+      [
+        invoke(growthArrow, {
+          startIndex: 0,
+          endIndex: 1,
+          startValue: 1,
+          endValue: 2,
+          label: "+100%",
+          extra: 1,
+        }),
+        "extra",
+      ],
+      [
+        invoke(lineOverlay, {
+          type: "lineOverlay",
+          values: [1, 2],
+          axis: { type: "primary" },
+        }),
+        "type",
+      ],
+      [
+        invoke(lineOverlay, {
+          values: [1, 2],
+          axis: { type: "primary", yLim: [0, 1] },
+        }),
+        "axis.yLim",
+      ],
+      [
+        invoke(lineOverlay, {
+          values: [1, 2],
+          axis: { type: "secondary", extra: 1 },
+        }),
+        "axis.extra",
+      ],
+      [invoke(xReferenceLine, 1, { axis: "y" }), "axis"],
+      [invoke(yReferenceLine, 1, { value: 2 }), "value"],
+      [invoke(xBand, 0, 1, { extra: 1 }), "extra"],
+      [invoke(yBand, 0, 1, { extra: undefined }), "extra"],
+      [invoke(xyPointMarker, { x: 1, y: 2, type: "pointMarker" }), "type"],
+      [invoke(xyCallout, { x: 1, y: 2, text: "hi", extra: 1 }), "extra"],
+      [
+        invoke(timelineBars, {
+          categories: ["A"],
+          values: [1],
+          yLim: { min: 0, max: 10, extra: 1 },
+        }),
+        "yLim.extra",
+      ],
+      // Pre-spread positional options & nested item/point keys
+      [invoke(barSeries, "S", [1], { name: "dup" }), "name"],
+      [invoke(areaSeries, "S", [1], { values: [2] }), "values"],
+      [invoke(lineSeries, "S", [1], { extra: 1 }), "extra"],
+      [invoke(scatterSeries, "S", [{ x: 1, y: 2 }], { points: [] }), "points"],
+      [invoke(scatterSeries, "S", [{ x: 1, y: 2, extra: 1 }]), "points[0].extra"],
+      [invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3 }], { shape: "circle" }), "shape"],
+      [invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3, extra: 1 }]), "points[0].extra"],
+      [invoke(footballFieldRange, "A", 1, 2, { low: 0 }), "low"],
+      [invoke(pieSlice, "A", 1, { value: 2 }), "value"],
+      [invoke(sankeyNode, "a", "A", { id: "dup" }), "id"],
+      [invoke(sankeyStage, [sn1], { nodes: [] }), "nodes"],
+      [invoke(sankeyLink, "a", "b", 1, { source: "dup" }), "source"],
+      [invoke(treemapItem, "A", 1, { label: "dup" }), "label"],
+      [invoke(treemapGroup, "G", [ti], { items: [] }), "items"],
+    ];
+    for (const [fn, expectedPath] of markAndSubSpecCases) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+  });
+
+  it("rejects null and non-object top-level chart/mark/series inputs with F10Error INVALID_VALUE omitting astPath", () => {
+    const validSpec = treemap({ items: [treemapItem("A", 1)] });
+    const topLevelNullCalls: readonly (() => unknown)[] = [
+      invoke(chart, validSpec, null),
+      invoke(exhibit, null),
+      invoke(stackedArea, undefined),
+      invoke(timelineBars, null),
+      invoke(pie, null),
+      invoke(donut, null),
+      invoke(treemap, null),
+      invoke(groupedTreemap, null),
+      invoke(sankey, null),
+      invoke(lineOverlay, null),
+      invoke(referenceLine, 1, null),
+      invoke(categoryLine, 0, null),
+      invoke(valueBand, 0, 1, null),
+      invoke(categoryBand, 0, 1, null),
+      invoke(pointMarker, null),
+      invoke(callout, null),
+      invoke(growthArrow, null),
+      invoke(xReferenceLine, 1, null),
+      invoke(yReferenceLine, 1, null),
+      invoke(xBand, 0, 1, null),
+      invoke(yBand, 0, 1, null),
+      invoke(xyPointMarker, null),
+      invoke(xyCallout, null),
+      invoke(barSeries, "S", [1], null),
+      invoke(areaSeries, "S", [1], null),
+      invoke(lineSeries, "S", [1], null),
+      invoke(scatterSeries, "S", [{ x: 1, y: 2 }], null),
+      invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3 }], null),
+      invoke(footballFieldRange, "A", 1, 2, null),
+      invoke(pieSlice, "A", 1, null),
+      invoke(sankeyNode, "a", "A", null),
+      invoke(sankeyStage, [sankeyNode("a", "A")], null),
+      invoke(sankeyLink, "a", "b", 1, null),
+      invoke(treemapItem, "A", 1, null),
+      invoke(treemapGroup, "G", [treemapItem("A", 1)], null),
+    ];
+    for (const call of topLevelNullCalls) {
+      const err = expectF10Error(call, "INVALID_VALUE");
+      expect(Object.hasOwn(err, "astPath")).toBe(false);
+    }
   });
 });

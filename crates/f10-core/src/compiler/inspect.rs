@@ -28,7 +28,7 @@ const _: fn() = || {
     assert_send_sync::<DebugPdfOptions>();
 };
 
-/// Controls whether unlabeled single-child diagnostic-free wrapper `box`es collapse in layout inspection and debug X-Ray PDFs.
+/// Controls whether unpainted unlabeled single-child diagnostic-free wrapper `box`es collapse in layout inspection and debug X-Ray PDFs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WrapperDisplay {
@@ -224,7 +224,7 @@ pub(crate) fn resolve_box_inner_bounds(
     (avail, (origin_x, origin_y))
 }
 
-/// Transitively collapses unlabeled single-child diagnostic-free wrapper `box`es when `WrapperDisplay::Collapsed` is active.
+/// Transitively collapses unpainted unlabeled single-child diagnostic-free wrapper `box`es when `WrapperDisplay::Collapsed` is active.
 pub(crate) fn resolve_collapsed_node<'a>(
     doc: &'a BoundDocument,
     layout: &'a LaidOutDocument,
@@ -258,6 +258,7 @@ pub(crate) fn resolve_collapsed_node<'a>(
         if can_collapse
             && steps < max_steps
             && let BoundNode::Box(bound_box) = &bound_node.kind
+            && !bound_box.is_painted()
             && let Some(child_id) = bound_box.child
             && child_id != current_id
             && let Some(inner_rect) = laid_out_box_inner_rect(&laid_out.kind)

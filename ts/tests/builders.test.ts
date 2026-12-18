@@ -68,7 +68,12 @@ import type {
   ImageOptions,
   ImageSpec,
 } from "../src/index.js";
-import { assertNoUndefinedOwnProperties, expectF10Error } from "./helpers/assertions.js";
+import {
+  assertNoUndefinedOwnProperties,
+  expectF10Error,
+  expectInvalidValueAt,
+  invoke,
+} from "./helpers/assertions.js";
 
 function forwardPhoto(key: string, options?: ImageOptions) {
   return image(key, options);
@@ -1205,7 +1210,7 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
     expect(rowErr.message).not.toContain("[object Object]");
   });
 
-  it("projects strictly width/height/label in spacer() even when given a wider BoxOptions object", () => {
+  it("rejects extra BoxOptions keys on spacer() with F10Error INVALID_VALUE and expected-keys list", () => {
     const widerOpts = {
       width: 10,
       height: 20,
@@ -1214,16 +1219,15 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
       fill: "surface",
       child: box(),
     };
-    const result = spacer(widerOpts);
-    expect(result).toEqual({
-      type: "box",
-      width: 10,
-      height: 20,
-      label: "gap",
-    });
-    expect(Object.hasOwn(result, "padding")).toBe(false);
-    expect(Object.hasOwn(result, "fill")).toBe(false);
-    expect(Object.hasOwn(result, "child")).toBe(false);
+    const err = expectInvalidValueAt(() => spacer(widerOpts), "padding");
+    expect(err.message).toContain('unknown property "padding" in spacer');
+    expect(err.message).toContain("(expected one of: width, height, label)");
+
+    const fillErr = expectInvalidValueAt(
+      () => Reflect.apply(spacer, undefined, [{ width: 10, fill: "surface" }]),
+      "fill",
+    );
+    expect(fillErr.message).toContain("(expected one of: width, height, label)");
   });
 
   it("rejects duplicate child/root/items arguments and empty spacer({})", () => {
@@ -1390,6 +1394,348 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
     expect(tbl.columns[2]).toEqual({ width: { type: "auto" } });
     expect(Object.hasOwn(tbl.columns[2] ?? {}, "color")).toBe(false);
     expect(Object.hasOwn(tbl.columns[2] ?? {}, "textStyle")).toBe(false);
+  });
+
+  it("rejects unknown keys (including undefined-valued) across all core builders and nested sub-specs while keeping INVALID_BOX_STROKE and raw theme passthrough", () => {
+    const validTheme = theme({
+      colors: { ink: "#111827" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: { body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" } },
+    });
+    const validDocInput = {
+      defaultPageSize: { width: 100, height: 100 },
+      themes: { light: validTheme },
+      defaultTheme: "light",
+      pages: [],
+    };
+
+    const cases: readonly (readonly [() => unknown, string])[] = [
+      // Top-level & nested document/page/box/spacer
+      [invoke(document, { ...validDocInput, extra: 1 }), "extra"],
+      [invoke(document, { ...validDocInput, extra: undefined }), "extra"],
+      [
+        invoke(document, {
+          ...validDocInput,
+          defaultPageSize: { width: 100, height: 100, unit: "pt" },
+        }),
+        "defaultPageSize.unit",
+      ],
+      [
+        invoke(document, { ...validDocInput, metadata: { title: "T", extra: 1 } }),
+        "metadata.extra",
+      ],
+      [invoke(page, { margin: 12 }), "margin"],
+      [invoke(page, { size: { width: 100, height: 100, dpi: 72 } }), "size.dpi"],
+      [invoke(box, { margin: 12 }), "margin"],
+      [invoke(box, { margin: undefined }), "margin"],
+      [invoke(box, { "bad key": 1 }), '["bad key"]'],
+      [invoke(spacer, { width: 10, fill: "surface" }), "fill"],
+
+      // Containers, wrapper items, and tracks/slots
+      [invoke(stack, { valign: "center" }, []), "valign"],
+      [invoke(stack, [{ size: { type: "auto" }, node: box(), extra: 1 }]), "children[0].extra"],
+      [
+        invoke(stack, [{ size: { type: "auto", extra: 1 }, node: box() }]),
+        "children[0].size.extra",
+      ],
+      [
+        invoke(stack, [{ size: { type: "flex", weight: 1, extra: 1 }, node: box() }]),
+        "children[0].size.extra",
+      ],
+      [invoke(row, { align: "center" }, []), "align"],
+      [invoke(grid, { cols: 2, margin: 4 }), "margin"],
+      [invoke(grid, { columns: [{ type: "pt", value: 50, extra: 1 }] }), "columns[0].extra"],
+      [invoke(grid, { columns: [{ type: "fr", weight: 1, extra: 1 }] }), "columns[0].extra"],
+      [invoke(grid, { cols: 2, rows: [{ type: "auto", extra: 1 }] }), "rows[0].extra"],
+      [invoke(gridItem, { col: 0, row: 0, node: box() }, box()), "node"],
+      [invoke(grid, { cols: 2 }, [{ col: 0, row: 0, node: box(), extra: 1 }]), "children[0].extra"],
+      [invoke(layer, { gap: 4 }, []), "gap"],
+      [invoke(layerItem, { align: "center", node: box() }, box()), "node"],
+      [invoke(layer, [{ align: "center", node: box(), extra: 1 }]), "children[0].extra"],
+
+      // Fills & linearGradient type split
+      [
+        invoke(linearGradient, {
+          type: "linearGradient",
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          stops: [
+            { offset: 0, color: "ink" },
+            { offset: 1, color: "ink" },
+          ],
+        }),
+        "type",
+      ],
+      [
+        invoke(linearGradient, {
+          start: { x: 0, y: 0, z: 0 },
+          end: { x: 1, y: 1 },
+          stops: [
+            { offset: 0, color: "ink" },
+            { offset: 1, color: "ink" },
+          ],
+        }),
+        "start.z",
+      ],
+      [
+        invoke(linearGradient, {
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          stops: [{ offset: 0, color: "ink", alpha: 1 }],
+        }),
+        "stops[0].alpha",
+      ],
+      [invoke(box, { fill: { type: "solid", color: "ink", extra: 1 } }), "fill.extra"],
+      [
+        invoke(box, {
+          fill: {
+            type: "linearGradient",
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 1 },
+            stops: [],
+            extra: 1,
+          },
+        }),
+        "fill.extra",
+      ],
+
+      // Text, span, and all 9 InlineSpec variants
+      [invoke(text, "body", "hi", { textStyle: "dup" }), "textStyle"],
+      [invoke(span, { color: "ink", leading: 14 }, "hi"), "style.leading"],
+      [invoke(text, "body", { type: "text", text: "hi", extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "strong", runs: [], extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "emph", runs: [], extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "sup", runs: [], extra: 1 }), "runs[0].extra"],
+      [
+        invoke(text, "body", { type: "link", href: "https://x.test", runs: [], extra: 1 }),
+        "runs[0].extra",
+      ],
+      [invoke(text, "body", { type: "span", style: {}, runs: [], extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "pageNumber", extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "totalPages", extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "pageRef", targetId: "p1", extra: 1 }), "runs[0].extra"],
+
+      // List, markers, and numberMarker type split
+      [invoke(numberMarker, { type: "number", start: 1 }), "type"],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "disc", size: 4, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "square", size: 4, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "dash", width: 6, thickness: 1, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "number", start: 1, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: discMarker(4),
+          indent: 12,
+          subIndent: 12,
+          extra: 1,
+        }),
+        "extra",
+      ],
+      [
+        invoke(list, { textStyle: "body", marker: discMarker(4), indent: 12, subIndent: 12 }, [
+          { runs: "hi", extra: 1 },
+        ]),
+        "items[0].extra",
+      ],
+
+      // Table & pre-spread positional options
+      [invoke(tableColumn, pt(50), { width: pt(60) }), "width"],
+      [invoke(tableColumn, { type: "auto", extra: 1 }), "column.width.extra"],
+      [invoke(tableCell, "hi", { runs: "dup" }), "runs"],
+      [invoke(tableCell, "hi", { fill: { type: "none", extra: 1 } }), "cell.fill.extra"],
+      [invoke(tableHeaderRow, ["A"], { cells: [] }), "cells"],
+      [invoke(tableRow, ["A"], { cells: [] }), "cells"],
+      [
+        invoke(table, { tableStyle: "basic", columns: [tableColumn(autoTrack())], extra: 1 }),
+        "extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [{ width: autoTrack(), extra: 1 }],
+        }),
+        "columns[0].extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [tableColumn(autoTrack())],
+          headers: [{ cells: ["A"], extra: 1 }],
+        }),
+        "headers[0].extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [tableColumn(autoTrack())],
+          rows: [{ cells: ["A"], extra: 1 }],
+        }),
+        "rows[0].extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [tableColumn(autoTrack())],
+          rows: [[{ runs: "A", extra: 1 }]],
+        }),
+        "rows[0].cells[0].extra",
+      ],
+
+      // Image & rules
+      [invoke(image, "hero", { key: "dup" }), "key"],
+      [invoke(rule, "horizontal", { weight: 1, color: "ink", direction: "vertical" }), "direction"],
+      [invoke(hRule, { weight: 1, color: "ink", extra: 1 }), "extra"],
+      [invoke(vRule, { weight: 1, color: "ink", extra: 1 }), "extra"],
+    ];
+
+    for (const [fn, expectedPath] of cases) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+
+    // Known optional keys set to undefined remain valid no-ops.
+    expect(box({ width: undefined, padding: undefined, fill: undefined })).toEqual({ type: "box" });
+
+    // BoxStrokeInput continues throwing INVALID_BOX_STROKE.
+    expectF10Error(
+      invoke(box, { stroke: { weight: 1, color: "ink", extra: 1 } }),
+      "INVALID_BOX_STROKE",
+    );
+
+    // document().themes[*] preserves unknown keys for Rust Pass 1 `deny_unknown_fields`.
+    const rawThemeWithExtra = { ...validTheme, extraRawThemeKey: 123 };
+    const docWithRawTheme = document({
+      ...validDocInput,
+      themes: { light: rawThemeWithExtra },
+    });
+    expect(serializeDocumentSpec(docWithRawTheme)).toContain('"extraRawThemeKey":123');
+  });
+
+  it("throws structured F10Error INVALID_VALUE (never raw TypeError or silent coercion) on missing or malformed objects and arrays", () => {
+    // Nested invalid fields set exact field astPath.
+    expectInvalidValueAt(
+      invoke(document, { defaultTheme: "t", themes: {}, pages: [] }),
+      "defaultPageSize",
+    );
+    expectInvalidValueAt(
+      invoke(document, {
+        defaultPageSize: { width: 100, height: 100 },
+        defaultTheme: "t",
+        themes: {},
+        pages: [],
+        metadata: 42,
+      }),
+      "metadata",
+    );
+    expectInvalidValueAt(
+      invoke(document, {
+        defaultPageSize: { width: 100, height: 100 },
+        defaultTheme: "t",
+        themes: null,
+        pages: [],
+      }),
+      "themes",
+    );
+    expectInvalidValueAt(
+      invoke(document, {
+        defaultPageSize: { width: 100, height: 100 },
+        defaultTheme: "t",
+        themes: {},
+        pages: null,
+      }),
+      "pages",
+    );
+    expectInvalidValueAt(invoke(page, { size: null }), "size");
+    expectInvalidValueAt(invoke(grid, { columns: null }), "columns");
+    expectInvalidValueAt(invoke(grid, { cols: 2, rows: null }), "rows");
+    expectInvalidValueAt(invoke(grid, { cols: 2 }, null), "children");
+    expectInvalidValueAt(invoke(stack, {}, null), "children");
+    expectInvalidValueAt(invoke(row, {}, null), "children");
+    expectInvalidValueAt(invoke(layer, {}, null), "children");
+    expectInvalidValueAt(invoke(stack, [42]), "children[0]");
+    expectInvalidValueAt(invoke(listItem, "a", null), "children");
+    expectInvalidValueAt(
+      invoke(list, {
+        textStyle: "body",
+        marker: discMarker(4),
+        indent: 12,
+        subIndent: 12,
+        items: null,
+      }),
+      "items",
+    );
+    expectInvalidValueAt(
+      invoke(list, { textStyle: "body", marker: discMarker(4), indent: 12, subIndent: 12 }, null),
+      "items",
+    );
+    expectInvalidValueAt(invoke(table, { tableStyle: "t", columns: null }), "columns");
+    expectInvalidValueAt(invoke(table, { tableStyle: "t", columns: [], headers: null }), "headers");
+    expectInvalidValueAt(invoke(table, { tableStyle: "t", columns: [], rows: null }), "rows");
+    expectInvalidValueAt(invoke(tableHeaderRow, null), "cells");
+    expectInvalidValueAt(invoke(tableRow, null), "cells");
+
+    // Top-level non-object calls omit astPath (`undefined`) and never silently return `{}`.
+    const topLevelNonObjectCalls: readonly (() => unknown)[] = [
+      invoke(document, null),
+      invoke(page, null),
+      invoke(box, null),
+      invoke(spacer, null),
+      invoke(stack, null),
+      invoke(row, null),
+      invoke(grid, null),
+      invoke(gridItem, null, box()),
+      invoke(layer, null),
+      invoke(layerItem, null, box()),
+      invoke(text, "body", "hi", null),
+      invoke(list, null),
+      invoke(table, null),
+      invoke(tableColumn, pt(50), null),
+      invoke(tableCell, "hi", null),
+      invoke(tableHeaderRow, ["a"], null),
+      invoke(tableRow, ["a"], null),
+      invoke(image, "k", null),
+      invoke(rule, "horizontal", null),
+      invoke(hRule, null),
+      invoke(vRule, null),
+      invoke(linearGradient, null),
+      invoke(numberMarker, null),
+    ];
+    for (const call of topLevelNonObjectCalls) {
+      const err = expectF10Error(call, "INVALID_VALUE");
+      expect(Object.hasOwn(err, "astPath")).toBe(false);
+    }
   });
 });
 

@@ -556,9 +556,14 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
       "marks[0].type",
     );
     expectInvalidValueAt(
-      () => Reflect.apply(normalizeChartMark, undefined, [{ type: "band", value: 1 }, "marks[0]"]),
+      () => Reflect.apply(normalizeChartMark, undefined, [{ type: "band" }, "marks[0]"]),
       "marks[0].span",
     );
+    const badBandKeyErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartMark, undefined, [{ type: "band", value: 1 }, "marks[0]"]),
+      "marks[0].value",
+    );
+    expect(badBandKeyErr.message).toContain("(expected one of:");
 
     const normalizedBars = normalizeChartSpec(
       {

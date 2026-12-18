@@ -8,9 +8,9 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 
 `Maybe<T> = T | null | undefined | false` omits falsy placeholders in TS builders while keeping other falsy values such as `""` in inline arrays:
 
-- Compacts builder arrays: `document.pages`, container `children` (`stack`, `row`, `grid`, `layer`), `list.items`, `listItem.children`, `table` `columns`/`headers`/`rows`/`cells`, inline `runs`, and chart preset `series`/`steps`/`ranges`/`slices`/`marks`.
+- Compacts builder arrays: `document.pages`, container `children` (`stack`, `row`, `grid`, `layer`), `list.items`, `listItem.children`, `table` `columns`/`headers`/`rows`/`cells`, inline `runs`, and chart preset `series`/`steps`/`ranges`/`slices`/`marks`, plus `treemap.items`, `treemapGroup.items`, `groupedTreemap.groups`, `sankey.stages`, `sankeyStage.nodes`, and `sankey.links`.
 - Compacts optional single-node slots: `page.root`, `box.child`, and `exhibit.{title,subtitle,source}`.
-- Does not compact (exact entries required): `grid.columns`, `grid.rows`, `linearGradient.stops`, `metadata.keywords`, `theme.fonts[role]`, `theme.chart.series`, `appendFallbackFonts` `fallbacks[role]`, nested `.runs` inside raw `InlineSpec`, raw `ChartSpec` arrays (`series`, `steps`, `ranges`, `slices`, `marks`) passed to `chart(spec)`, chart `categories`/`values`, `barSeries.values`, `scatterSeries.points`, `bubbleSeries.points`, and sparse `lineSeries.values`/`lineOverlay.values` (`null` marks a data gap).
+- Does not compact (exact entries required): `grid.columns`, `grid.rows`, `linearGradient.stops`, `metadata.keywords`, `theme.fonts[role]`, `theme.chart.series`, `appendFallbackFonts` `fallbacks[role]`, nested `.runs` inside raw `InlineSpec`, raw `ChartSpec` arrays (`series`, `steps`, `ranges`, `slices`, `items`, `groups`, `stages`, `nodes`, `links`, `marks`) passed to `chart(spec)`, chart `categories`/`values`, `barSeries.values`, `areaSeries.values`, `scatterSeries.points`, `bubbleSeries.points`, and sparse `lineSeries.values`/`lineOverlay.values` (`null` marks a data gap).
 
 ### Canonical JSON Unions & Defaults
 

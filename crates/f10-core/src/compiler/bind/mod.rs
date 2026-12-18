@@ -351,9 +351,14 @@ impl BoundBox {
         self.height.is_some() || self.aspect.is_some()
     }
 
+    /// Returns `true` when this box paints a fill or stroke surface.
+    pub(crate) const fn is_painted(&self) -> bool {
+        self.fill.is_some() || self.stroke.is_some()
+    }
+
     /// Returns `true` when this childless box paints a fill or stroke surface (visual leaf).
     pub(crate) const fn is_painted_leaf(&self) -> bool {
-        self.child.is_none() && (self.fill.is_some() || self.stroke.is_some())
+        self.child.is_none() && self.is_painted()
     }
 }
 

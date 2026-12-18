@@ -15,6 +15,7 @@ import type {
   LineOverlayAxisSpec,
   ListMarkerSpec,
   SlotSizeSpec,
+  SolidFillSpec,
   SpanStyleSpec,
   TableBorderSpec,
   TableColumnWidthSpec,
@@ -234,15 +235,19 @@ export function assertAllowedKeys(
 ): void {
   for (const key of Object.keys(record)) {
     if (!allowedKeys.has(key)) {
+      const expected = [...allowedKeys].join(", ");
       if (astPath !== undefined) {
         const keyPath = formatPropertyPath(astPath, key);
         throw new F10Error(
           "INVALID_VALUE",
-          `unknown property "${key}" in ${context} at \`${keyPath}\``,
+          `unknown property "${key}" in ${context} at \`${keyPath}\` (expected one of: ${expected})`,
           { astPath: keyPath },
         );
       }
-      throw new F10Error("INVALID_VALUE", `unknown property "${key}" in ${context}`);
+      throw new F10Error(
+        "INVALID_VALUE",
+        `unknown property "${key}" in ${context} (expected one of: ${expected})`,
+      );
     }
   }
 }
@@ -304,14 +309,40 @@ export function assertObjectInput(value: unknown, astPath: string): asserts valu
   }
 }
 
+export function assertObjectWithKeys(
+  value: unknown,
+  allowedKeys: ReadonlySet<string>,
+  context: string,
+  astPath: string,
+): asserts value is object {
+  assertObjectInput(value, astPath);
+  assertAllowedKeys(value, allowedKeys, context, astPath);
+}
+
+export function assertOptionalObjectWithKeys(
+  value: unknown,
+  allowedKeys: ReadonlySet<string>,
+  context: string,
+  astPath: string,
+): asserts value is object | undefined {
+  if (value === undefined) {
+    return;
+  }
+  assertObjectWithKeys(value, allowedKeys, context, astPath);
+}
+
 export function assertArrayInput(
   value: unknown,
   astPath: string,
 ): asserts value is readonly unknown[] {
   if (!Array.isArray(value)) {
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected array`, {
-      astPath,
-    });
+    throw new F10Error(
+      "INVALID_VALUE",
+      astPath.length > 0
+        ? `invalid value at \`${astPath}\`: expected array`
+        : "invalid value: expected array",
+      astPath.length > 0 ? { astPath } : undefined,
+    );
   }
 }
 
@@ -967,34 +998,148 @@ export function joinAstPath(parent: string, segment: string): string {
   return parent.length === 0 ? segment : `${parent}.${segment}`;
 }
 
+const GRADIENT_POINT_KEYS = keysOf<GradientPointSpec>({ x: true, y: true });
+const GRADIENT_STOP_KEYS = keysOf<GradientStopSpec>({ offset: true, color: true });
+const LINEAR_GRADIENT_OPTIONS_KEYS = keysOf<Omit<LinearGradientFillSpec, "type">>({
+  start: true,
+  end: true,
+  stops: true,
+});
+const LINEAR_GRADIENT_FILL_KEYS = keysOf<LinearGradientFillSpec>({
+  type: true,
+  start: true,
+  end: true,
+  stops: true,
+});
+const SOLID_FILL_KEYS = keysOf<SolidFillSpec>({ type: true, color: true });
+const NONE_FILL_KEYS = keysOf<Extract<CellFillSpec, { readonly type: "none" }>>({ type: true });
+const SINGLE_TABLE_BORDER_KEYS = keysOf<Extract<TableBorderSpec, { readonly type: "solid" }>>({
+  type: true,
+  weight: true,
+  color: true,
+});
+const DOUBLE_TABLE_BORDER_KEYS = keysOf<Extract<TableBorderSpec, { readonly type: "double" }>>({
+  type: true,
+  weight: true,
+  gap: true,
+  color: true,
+});
+const AUTO_SLOT_SIZE_KEYS = keysOf<Extract<SlotSizeSpec, { readonly type: "auto" }>>({
+  type: true,
+});
+const FLEX_SLOT_SIZE_KEYS = keysOf<Extract<SlotSizeSpec, { readonly type: "flex" }>>({
+  type: true,
+  weight: true,
+});
+const PT_TRACK_KEYS = keysOf<Extract<GridColumnTrackSpec, { readonly type: "pt" }>>({
+  type: true,
+  value: true,
+});
+const FR_TRACK_KEYS = keysOf<Extract<GridColumnTrackSpec, { readonly type: "fr" }>>({
+  type: true,
+  weight: true,
+});
+const AUTO_TRACK_KEYS = keysOf<Extract<GridRowTrackSpec, { readonly type: "auto" }>>({
+  type: true,
+});
+const SPAN_STYLE_KEYS = keysOf<SpanStyleSpec>({
+  textStyle: true,
+  fontRole: true,
+  size: true,
+  weight: true,
+  italic: true,
+  letterSpacing: true,
+  color: true,
+  tnum: true,
+});
+const TEXT_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "text" }>>({
+  type: true,
+  text: true,
+});
+const RUNS_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "strong" }>>({
+  type: true,
+  runs: true,
+});
+const LINK_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "link" }>>({
+  type: true,
+  href: true,
+  runs: true,
+});
+const SPAN_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "span" }>>({
+  type: true,
+  style: true,
+  runs: true,
+});
+const TOKEN_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "pageNumber" }>>({
+  type: true,
+});
+const PAGE_REF_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "pageRef" }>>({
+  type: true,
+  targetId: true,
+});
+const SIZE_MARKER_KEYS = keysOf<Extract<ListMarkerSpec, { readonly type: "disc" }>>({
+  type: true,
+  size: true,
+});
+const DASH_MARKER_KEYS = keysOf<Extract<ListMarkerSpec, { readonly type: "dash" }>>({
+  type: true,
+  width: true,
+  thickness: true,
+});
+const NUMBER_MARKER_KEYS = keysOf<Extract<ListMarkerSpec, { readonly type: "number" }>>({
+  type: true,
+  start: true,
+  suffix: true,
+});
+
 function normalizeGradientPoint(
   point: GradientPointSpec,
   astPath: string,
   seen: Set<object>,
 ): GradientPointSpec {
-  return withObjectCycleGuard(point, astPath, seen, () => ({
-    x: normalizeFiniteNumber(point.x, `${astPath}.x`),
-    y: normalizeFiniteNumber(point.y, `${astPath}.y`),
-  }));
+  return withObjectCycleGuard(point, astPath, seen, () => {
+    assertAllowedKeys(point, GRADIENT_POINT_KEYS, "gradient point", astPath);
+    return {
+      x: normalizeFiniteNumber(point.x, `${astPath}.x`),
+      y: normalizeFiniteNumber(point.y, `${astPath}.y`),
+    };
+  });
 }
 
 export function normalizeLinearGradient(
   fill: Omit<LinearGradientFillSpec, "type">,
   astPath: string,
   seen: Set<object> = new Set(),
+  mode: "options" | "spec" = "options",
 ): LinearGradientFillSpec {
   return withObjectCycleGuard(fill, astPath, seen, () => {
+    assertAllowedKeys(
+      fill,
+      mode === "spec" ? LINEAR_GRADIENT_FILL_KEYS : LINEAR_GRADIENT_OPTIONS_KEYS,
+      "linearGradient",
+      astPath,
+    );
     const start = normalizeGradientPoint(fill.start, joinAstPath(astPath, "start"), seen);
     const end = normalizeGradientPoint(fill.end, joinAstPath(astPath, "end"), seen);
     const stopsPath = joinAstPath(astPath, "stops");
     assertArrayInput(fill.stops, stopsPath);
-    const stops: GradientStopSpec[] = fill.stops.map((stop, idx) => {
-      const stopPath = `${stopsPath}[${idx}]`;
-      return withObjectCycleGuard(stop, stopPath, seen, () => ({
-        offset: normalizeFiniteNumber(stop.offset, `${stopPath}.offset`),
-        color: stop.color,
-      }));
-    });
+    const stops: GradientStopSpec[] = withCycleGuard(fill.stops, stopsPath, seen, () =>
+      mapDense(fill.stops, (stop, idx) => {
+        const stopPath = `${stopsPath}[${idx}]`;
+        if (stop === undefined) {
+          throw new F10Error("INVALID_VALUE", `invalid value at \`${stopPath}\`: expected object`, {
+            astPath: stopPath,
+          });
+        }
+        return withObjectCycleGuard(stop, stopPath, seen, () => {
+          assertAllowedKeys(stop, GRADIENT_STOP_KEYS, "gradient stop", stopPath);
+          return {
+            offset: normalizeFiniteNumber(stop.offset, `${stopPath}.offset`),
+            color: stop.color,
+          };
+        });
+      }),
+    );
     return {
       type: "linearGradient",
       start,
@@ -1012,12 +1157,15 @@ export function normalizeFillSpec(
   assertObjectInput(fill, astPath);
   switch (fill.type) {
     case "solid":
-      return withObjectCycleGuard(fill, astPath, seen, () => ({
-        type: "solid",
-        color: fill.color,
-      }));
+      return withObjectCycleGuard(fill, astPath, seen, () => {
+        assertAllowedKeys(fill, SOLID_FILL_KEYS, "solid fill", astPath);
+        return {
+          type: "solid",
+          color: fill.color,
+        };
+      });
     case "linearGradient":
-      return normalizeLinearGradient(fill, astPath, seen);
+      return normalizeLinearGradient(fill, astPath, seen, "spec");
     default:
       return assertNeverTag(fill, astPath);
   }
@@ -1031,14 +1179,20 @@ export function normalizeCellFillSpec(
   assertObjectInput(fill, astPath);
   switch (fill.type) {
     case "none":
-      return withObjectCycleGuard(fill, astPath, seen, () => ({ type: "none" }));
+      return withObjectCycleGuard(fill, astPath, seen, () => {
+        assertAllowedKeys(fill, NONE_FILL_KEYS, "none fill", astPath);
+        return { type: "none" };
+      });
     case "solid":
-      return withObjectCycleGuard(fill, astPath, seen, () => ({
-        type: "solid",
-        color: fill.color,
-      }));
+      return withObjectCycleGuard(fill, astPath, seen, () => {
+        assertAllowedKeys(fill, SOLID_FILL_KEYS, "solid fill", astPath);
+        return {
+          type: "solid",
+          color: fill.color,
+        };
+      });
     case "linearGradient":
-      return normalizeLinearGradient(fill, astPath, seen);
+      return normalizeLinearGradient(fill, astPath, seen, "spec");
     default:
       return assertNeverTag(fill, astPath);
   }
@@ -1052,30 +1206,42 @@ export function normalizeTableBorderSpec(
   assertObjectInput(border, astPath);
   switch (border.type) {
     case "solid":
-      return withObjectCycleGuard(border, astPath, seen, () => ({
-        type: "solid",
-        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
-        color: border.color,
-      }));
+      return withObjectCycleGuard(border, astPath, seen, () => {
+        assertAllowedKeys(border, SINGLE_TABLE_BORDER_KEYS, "solid border", astPath);
+        return {
+          type: "solid",
+          weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
+          color: border.color,
+        };
+      });
     case "dashed":
-      return withObjectCycleGuard(border, astPath, seen, () => ({
-        type: "dashed",
-        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
-        color: border.color,
-      }));
+      return withObjectCycleGuard(border, astPath, seen, () => {
+        assertAllowedKeys(border, SINGLE_TABLE_BORDER_KEYS, "dashed border", astPath);
+        return {
+          type: "dashed",
+          weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
+          color: border.color,
+        };
+      });
     case "dotted":
-      return withObjectCycleGuard(border, astPath, seen, () => ({
-        type: "dotted",
-        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
-        color: border.color,
-      }));
+      return withObjectCycleGuard(border, astPath, seen, () => {
+        assertAllowedKeys(border, SINGLE_TABLE_BORDER_KEYS, "dotted border", astPath);
+        return {
+          type: "dotted",
+          weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
+          color: border.color,
+        };
+      });
     case "double":
-      return withObjectCycleGuard(border, astPath, seen, () => ({
-        type: "double",
-        weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
-        gap: normalizeFiniteNumber(border.gap, joinAstPath(astPath, "gap")),
-        color: border.color,
-      }));
+      return withObjectCycleGuard(border, astPath, seen, () => {
+        assertAllowedKeys(border, DOUBLE_TABLE_BORDER_KEYS, "double border", astPath);
+        return {
+          type: "double",
+          weight: normalizeFiniteNumber(border.weight, joinAstPath(astPath, "weight")),
+          gap: normalizeFiniteNumber(border.gap, joinAstPath(astPath, "gap")),
+          color: border.color,
+        };
+      });
     default:
       return assertNeverTag(border, astPath);
   }
@@ -1089,12 +1255,18 @@ export function normalizeSlotSize(
   assertObjectInput(size, astPath);
   switch (size.type) {
     case "auto":
-      return withObjectCycleGuard(size, astPath, seen, () => ({ type: "auto" }));
+      return withObjectCycleGuard(size, astPath, seen, () => {
+        assertAllowedKeys(size, AUTO_SLOT_SIZE_KEYS, "auto slot size", astPath);
+        return { type: "auto" };
+      });
     case "flex":
-      return withObjectCycleGuard(size, astPath, seen, () => ({
-        type: "flex",
-        weight: normalizeFiniteNumber(size.weight, joinAstPath(astPath, "weight")),
-      }));
+      return withObjectCycleGuard(size, astPath, seen, () => {
+        assertAllowedKeys(size, FLEX_SLOT_SIZE_KEYS, "flex slot size", astPath);
+        return {
+          type: "flex",
+          weight: normalizeFiniteNumber(size.weight, joinAstPath(astPath, "weight")),
+        };
+      });
     default:
       return assertNeverTag(size, astPath);
   }
@@ -1108,15 +1280,21 @@ export function normalizeGridColumnTrack(
   assertObjectInput(track, astPath);
   switch (track.type) {
     case "pt":
-      return withObjectCycleGuard(track, astPath, seen, () => ({
-        type: "pt",
-        value: normalizeFiniteNumber(track.value, joinAstPath(astPath, "value")),
-      }));
+      return withObjectCycleGuard(track, astPath, seen, () => {
+        assertAllowedKeys(track, PT_TRACK_KEYS, "pt track", astPath);
+        return {
+          type: "pt",
+          value: normalizeFiniteNumber(track.value, joinAstPath(astPath, "value")),
+        };
+      });
     case "fr":
-      return withObjectCycleGuard(track, astPath, seen, () => ({
-        type: "fr",
-        weight: normalizeFiniteNumber(track.weight, joinAstPath(astPath, "weight")),
-      }));
+      return withObjectCycleGuard(track, astPath, seen, () => {
+        assertAllowedKeys(track, FR_TRACK_KEYS, "fr track", astPath);
+        return {
+          type: "fr",
+          weight: normalizeFiniteNumber(track.weight, joinAstPath(astPath, "weight")),
+        };
+      });
     default:
       return assertNeverTag(track, astPath);
   }
@@ -1130,17 +1308,26 @@ export function normalizeGridRowTrack(
   assertObjectInput(track, astPath);
   switch (track.type) {
     case "pt":
-      return withObjectCycleGuard(track, astPath, seen, () => ({
-        type: "pt",
-        value: normalizeFiniteNumber(track.value, joinAstPath(astPath, "value")),
-      }));
+      return withObjectCycleGuard(track, astPath, seen, () => {
+        assertAllowedKeys(track, PT_TRACK_KEYS, "pt track", astPath);
+        return {
+          type: "pt",
+          value: normalizeFiniteNumber(track.value, joinAstPath(astPath, "value")),
+        };
+      });
     case "fr":
-      return withObjectCycleGuard(track, astPath, seen, () => ({
-        type: "fr",
-        weight: normalizeFiniteNumber(track.weight, joinAstPath(astPath, "weight")),
-      }));
+      return withObjectCycleGuard(track, astPath, seen, () => {
+        assertAllowedKeys(track, FR_TRACK_KEYS, "fr track", astPath);
+        return {
+          type: "fr",
+          weight: normalizeFiniteNumber(track.weight, joinAstPath(astPath, "weight")),
+        };
+      });
     case "auto":
-      return withObjectCycleGuard(track, astPath, seen, () => ({ type: "auto" }));
+      return withObjectCycleGuard(track, astPath, seen, () => {
+        assertAllowedKeys(track, AUTO_TRACK_KEYS, "auto track", astPath);
+        return { type: "auto" };
+      });
     default:
       return assertNeverTag(track, astPath);
   }
@@ -1152,6 +1339,7 @@ export function normalizeSpanStyle(
   seen: Set<object> = new Set(),
 ): SpanStyleSpec {
   return withObjectCycleGuard(style, astPath, seen, () => {
+    assertAllowedKeys(style, SPAN_STYLE_KEYS, "span style", astPath);
     const out: {
       textStyle?: string;
       fontRole?: string;
@@ -1189,7 +1377,17 @@ function normalizeInlines(
   seen: Set<object>,
 ): readonly InlineSpec[] {
   assertArrayInput(runs, runsPath);
-  return runs.map((run, idx) => normalizeInline(run, `${runsPath}[${idx}]`, seen));
+  return withCycleGuard(runs, runsPath, seen, () =>
+    mapDense(runs, (run, idx) => {
+      const entryPath = `${runsPath}[${idx}]`;
+      if (run === undefined) {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${entryPath}\`: expected object`, {
+          astPath: entryPath,
+        });
+      }
+      return normalizeInline(run, entryPath, seen);
+    }),
+  );
 }
 
 export function normalizeInline(
@@ -1200,46 +1398,73 @@ export function normalizeInline(
   assertObjectInput(run, runPath);
   switch (run.type) {
     case "text":
-      return withObjectCycleGuard(run, runPath, seen, () => ({
-        type: "text",
-        text: run.text,
-      }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, TEXT_INLINE_KEYS, "text inline", runPath);
+        return {
+          type: "text",
+          text: run.text,
+        };
+      });
     case "strong":
-      return withObjectCycleGuard(run, runPath, seen, () => ({
-        type: "strong",
-        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
-      }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, RUNS_INLINE_KEYS, "strong inline", runPath);
+        return {
+          type: "strong",
+          runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
+        };
+      });
     case "emph":
-      return withObjectCycleGuard(run, runPath, seen, () => ({
-        type: "emph",
-        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
-      }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, RUNS_INLINE_KEYS, "emph inline", runPath);
+        return {
+          type: "emph",
+          runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
+        };
+      });
     case "sup":
-      return withObjectCycleGuard(run, runPath, seen, () => ({
-        type: "sup",
-        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
-      }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, RUNS_INLINE_KEYS, "sup inline", runPath);
+        return {
+          type: "sup",
+          runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
+        };
+      });
     case "link":
-      return withObjectCycleGuard(run, runPath, seen, () => ({
-        type: "link",
-        href: run.href,
-        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
-      }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, LINK_INLINE_KEYS, "link inline", runPath);
+        return {
+          type: "link",
+          href: run.href,
+          runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
+        };
+      });
     case "span":
-      return withObjectCycleGuard(run, runPath, seen, () => ({
-        type: "span",
-        style: normalizeSpanStyle(run.style, joinAstPath(runPath, "style"), seen),
-        runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
-      }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, SPAN_INLINE_KEYS, "span inline", runPath);
+        return {
+          type: "span",
+          style: normalizeSpanStyle(run.style, joinAstPath(runPath, "style"), seen),
+          runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
+        };
+      });
     case "pageNumber":
-      return withObjectCycleGuard(run, runPath, seen, () => ({ type: "pageNumber" }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, TOKEN_INLINE_KEYS, "pageNumber inline", runPath);
+        return { type: "pageNumber" };
+      });
     case "totalPages":
-      return withObjectCycleGuard(run, runPath, seen, () => ({ type: "totalPages" }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, TOKEN_INLINE_KEYS, "totalPages inline", runPath);
+        return { type: "totalPages" };
+      });
     case "pageRef":
-      return withObjectCycleGuard(run, runPath, seen, () => ({
-        type: "pageRef",
-        targetId: run.targetId,
-      }));
+      return withObjectCycleGuard(run, runPath, seen, () => {
+        assertAllowedKeys(run, PAGE_REF_INLINE_KEYS, "pageRef inline", runPath);
+        return {
+          type: "pageRef",
+          targetId: run.targetId,
+        };
+      });
     default:
       return assertNeverTag(run, runPath);
   }
@@ -1253,23 +1478,33 @@ export function normalizeListMarker(
   assertObjectInput(marker, astPath);
   switch (marker.type) {
     case "disc":
-      return withObjectCycleGuard(marker, astPath, seen, () => ({
-        type: "disc",
-        size: normalizeFiniteNumber(marker.size, joinAstPath(astPath, "size")),
-      }));
+      return withObjectCycleGuard(marker, astPath, seen, () => {
+        assertAllowedKeys(marker, SIZE_MARKER_KEYS, "disc marker", astPath);
+        return {
+          type: "disc",
+          size: normalizeFiniteNumber(marker.size, joinAstPath(astPath, "size")),
+        };
+      });
     case "square":
-      return withObjectCycleGuard(marker, astPath, seen, () => ({
-        type: "square",
-        size: normalizeFiniteNumber(marker.size, joinAstPath(astPath, "size")),
-      }));
+      return withObjectCycleGuard(marker, astPath, seen, () => {
+        assertAllowedKeys(marker, SIZE_MARKER_KEYS, "square marker", astPath);
+        return {
+          type: "square",
+          size: normalizeFiniteNumber(marker.size, joinAstPath(astPath, "size")),
+        };
+      });
     case "dash":
-      return withObjectCycleGuard(marker, astPath, seen, () => ({
-        type: "dash",
-        width: normalizeFiniteNumber(marker.width, joinAstPath(astPath, "width")),
-        thickness: normalizeFiniteNumber(marker.thickness, joinAstPath(astPath, "thickness")),
-      }));
+      return withObjectCycleGuard(marker, astPath, seen, () => {
+        assertAllowedKeys(marker, DASH_MARKER_KEYS, "dash marker", astPath);
+        return {
+          type: "dash",
+          width: normalizeFiniteNumber(marker.width, joinAstPath(astPath, "width")),
+          thickness: normalizeFiniteNumber(marker.thickness, joinAstPath(astPath, "thickness")),
+        };
+      });
     case "number":
       return withObjectCycleGuard(marker, astPath, seen, () => {
+        assertAllowedKeys(marker, NUMBER_MARKER_KEYS, "number marker", astPath);
         const out: { type: "number"; start?: number; suffix?: string } = { type: "number" };
         if (marker.start !== undefined) {
           out.start = normalizeFiniteNumber(marker.start, joinAstPath(astPath, "start"));
@@ -1290,17 +1525,26 @@ export function normalizeTableColumnWidth(
   assertObjectInput(width, astPath);
   switch (width.type) {
     case "auto":
-      return withObjectCycleGuard(width, astPath, seen, () => ({ type: "auto" }));
+      return withObjectCycleGuard(width, astPath, seen, () => {
+        assertAllowedKeys(width, AUTO_TRACK_KEYS, "auto column width", astPath);
+        return { type: "auto" };
+      });
     case "pt":
-      return withObjectCycleGuard(width, astPath, seen, () => ({
-        type: "pt",
-        value: normalizeFiniteNumber(width.value, joinAstPath(astPath, "value")),
-      }));
+      return withObjectCycleGuard(width, astPath, seen, () => {
+        assertAllowedKeys(width, PT_TRACK_KEYS, "pt column width", astPath);
+        return {
+          type: "pt",
+          value: normalizeFiniteNumber(width.value, joinAstPath(astPath, "value")),
+        };
+      });
     case "fr":
-      return withObjectCycleGuard(width, astPath, seen, () => ({
-        type: "fr",
-        weight: normalizeFiniteNumber(width.weight, joinAstPath(astPath, "weight")),
-      }));
+      return withObjectCycleGuard(width, astPath, seen, () => {
+        assertAllowedKeys(width, FR_TRACK_KEYS, "fr column width", astPath);
+        return {
+          type: "fr",
+          weight: normalizeFiniteNumber(width.weight, joinAstPath(astPath, "weight")),
+        };
+      });
     default:
       return assertNeverTag(width, astPath);
   }

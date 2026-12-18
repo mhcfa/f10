@@ -536,8 +536,9 @@ fn scenario_2_consulting_12x6_hairline_slide_collapsed_and_expanded() {
         .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
         .unwrap();
 
-    // Unlabeled wrapper boxes collapse; grid sits directly at root depth 0.
-    assert!(!collapsed.contains("`box`"));
+    // Unpainted root wrapper collapses so grid sits directly at root depth 0; stroked cell boxes
+    // stay visible with `inner:` and slack (without double-reporting on children), while the
+    // unpainted right cell wrapper still collapses cleanly.
     assert!(collapsed.contains("# Q4 Operating Review\n"));
     assert!(collapsed.contains("Pages: 1 | Nodes: 8 | Errors: 0 | Warnings: 0 | Emit PDF: ok\n"));
     assert!(collapsed.contains("## Page 1 (`consulting-slide`)\n"));
@@ -545,26 +546,51 @@ fn scenario_2_consulting_12x6_hairline_slide_collapsed_and_expanded() {
     assert!(collapsed.contains(
         "- `grid` [36,36 888x468pt] | cols: 12x74pt | rows: 6x78pt | align: stretch | valign: stretch\n"
     ));
+    assert!(!collapsed.contains("- `box` [0,0 960x540pt]"));
 
-    // Promoted text children retain grid slot tags, exact coordinates, line counts, previews, and carried slack.
     let lines: Vec<&str> = collapsed.lines().collect();
-    let header_line = lines
+    let header_box_line = lines
         .iter()
         .copied()
         .find(|line| line.contains("[0,0 12x1]"))
         .expect("expected header slot line");
-    assert!(header_line.starts_with("  - [0,0 12x1] `text` [44,44 "));
-    assert!(header_line.contains(
-        "x20pt] | heading | 1L | slack: +41.5pt v | \"Q4 Operating Performance Across Regions\""
-    ));
+    assert_eq!(
+        header_box_line,
+        "  - [0,0 12x1] `box` [36,36 888x78pt] | inner: 872x61.5pt | slack: +41.5pt v"
+    );
+    let header_text_line = lines
+        .iter()
+        .copied()
+        .find(|line| line.contains("\"Q4 Operating Performance Across Regions\""))
+        .expect("expected header text line");
+    assert!(header_text_line.starts_with("    - `text` [44,44 "));
+    assert!(
+        header_text_line
+            .contains("x20pt] | heading | 1L | \"Q4 Operating Performance Across Regions\"")
+    );
+    assert!(!header_text_line.contains("slack:"));
 
-    let left_line = lines
+    let left_box_line = lines
         .iter()
         .copied()
         .find(|line| line.contains("[0,1 6x5]"))
         .expect("expected left panel slot line");
-    assert!(left_line.starts_with("  - [0,1 6x5] `text` [44,124 "));
-    assert!(left_line.contains("x28pt] | body | 2L | slack: +342pt v | \"Left exhibit panel: North America enterprise sof...\""));
+    assert_eq!(
+        left_box_line,
+        "  - [0,1 6x5] `box` [36,114 444x390pt] | inner: 423.5x370pt | slack: +342pt v"
+    );
+    let left_text_line = lines
+        .iter()
+        .copied()
+        .find(|line| line.contains("\"Left exhibit panel: North America enterprise sof...\""))
+        .expect("expected left panel text line");
+    assert!(left_text_line.starts_with("    - `text` [44,124 "));
+    assert!(
+        left_text_line.contains(
+            "x28pt] | body | 2L | \"Left exhibit panel: North America enterprise sof...\""
+        )
+    );
+    assert!(!left_text_line.contains("slack:"));
 
     let right_line = lines
         .iter()
@@ -616,8 +642,20 @@ fn scenario_2_consulting_12x6_hairline_slide_collapsed_and_expanded() {
     let md_start = compiled_start
         .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
         .unwrap();
-    assert!(md_start.contains("[0,1 6x5] `text`"));
-    assert!(md_start.contains("| slack: +342pt v |"));
+    let start_collapsed_left = md_start
+        .lines()
+        .find(|l| l.contains("[0,1 6x5] `box`"))
+        .expect("expected painted [0,1 6x5] box to stay visible under start alignment");
+    assert!(
+        start_collapsed_left.contains("| slack: +342pt v"),
+        "expected +342pt v on painted start-aligned box, got: {start_collapsed_left}"
+    );
+    let start_collapsed_left_text = md_start
+        .lines()
+        .find(|l| l.contains("Left exhibit panel:"))
+        .expect("expected left panel text under painted box");
+    assert!(!start_collapsed_left_text.contains("slack:"));
+    assert!(md_start.contains("[6,1 6x5] `text`"));
     assert!(md_start.contains("| slack: +356pt v |"));
 
     let md_start_expanded = compiled_start
@@ -2956,6 +2994,191 @@ fn blank_metadata_title_normalizes_to_none_in_summary_and_defaults_markdown_head
         .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
         .unwrap();
     assert!(md.starts_with("#   Q4 Brief  \n"));
+}
+
+#[test]
+fn painted_single_child_boxes_stay_visible_under_collapsed_wrappers() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let filled_cell = json!({
+        "col": 0,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "fill": { "type": "solid", "color": "surface" },
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "stack",
+                "gap": 4.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "KPI" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "heading",
+                            "runs": [{ "type": "text", "text": "$4.2M" }]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    let uniform_stroke_cell = json!({
+        "col": 1,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "top": { "weight": 1.0, "color": "ink" },
+                "right": { "weight": 1.0, "color": "ink" },
+                "bottom": { "weight": 1.0, "color": "ink" },
+                "left": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Uniform" }]
+            }
+        }
+    });
+    let per_side_stroke_cell = json!({
+        "col": 2,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "bottom": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "PerSide" }]
+            }
+        }
+    });
+    let unpainted_cell = json!({
+        "col": 3,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Plain" }]
+            }
+        }
+    });
+    let spec = json!({
+        "metadata": { "title": "Painted Wrappers" },
+        "defaultPageSize": { "width": 600.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "cards",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "grid",
+                    "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 4],
+                    "rows": [json!({ "type": "fr", "weight": 1.0 })],
+                    "align": "start",
+                    "valign": "start",
+                    "children": [filled_cell, uniform_stroke_cell, per_side_stroke_cell, unpainted_cell]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(compiled.diagnostics().is_empty());
+
+    let collapsed = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    // Unpainted root padding box collapses; grid sits directly at root depth 0.
+    assert!(collapsed.contains("- `grid` [20,20 560x160pt] | cols: 4x140pt | rows: 160pt\n"));
+    assert!(!collapsed.contains("- `box` [0,0 600x200pt]"));
+
+    let lines: Vec<&str> = collapsed.lines().collect();
+
+    // Col 0: filled shrink-wrapped KPI box stays visible with outer/inner dims and vertical slack; child stack does not double-report slack.
+    let col0_box = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[0,0] `box`"))
+        .expect("filled single-child box must stay visible in Collapsed");
+    assert!(col0_box.starts_with("  - [0,0] `box` [20,20 "));
+    assert!(col0_box.contains("x54pt] | inner: "));
+    assert!(col0_box.contains("x38pt | slack: +106pt v"));
+    let col0_stack = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("`stack` [28,28 "))
+        .expect("expected child stack under filled box");
+    assert!(col0_stack.starts_with("    - `stack` [28,28 "));
+    assert!(!col0_stack.contains("slack:"));
+
+    // Col 1: uniform-stroked single-child box stays visible; child text does not double-report slack.
+    let col1_box = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[1,0] `box`"))
+        .expect("uniform-stroked single-child box must stay visible in Collapsed");
+    assert!(col1_box.starts_with("  - [1,0] `box` [160,20 "));
+    assert!(col1_box.contains("x28pt] | inner: "));
+    assert!(col1_box.contains("x14pt | slack: +132pt v"));
+    let col1_text = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("\"Uniform\""))
+        .expect("expected Uniform text under uniform-stroked box");
+    assert!(col1_text.starts_with("    - `text` [167,27 "));
+    assert!(!col1_text.contains("slack:"));
+
+    // Col 2: per-side-stroked single-child box stays visible; child text does not double-report slack.
+    let col2_box = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[2,0] `box`"))
+        .expect("per-side-stroked single-child box must stay visible in Collapsed");
+    assert!(col2_box.starts_with("  - [2,0] `box` [300,20 "));
+    assert!(col2_box.contains("x27pt] | inner: "));
+    assert!(col2_box.contains("x14pt | slack: +133pt v"));
+    let col2_text = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("\"PerSide\""))
+        .expect("expected PerSide text under per-side-stroked box");
+    assert!(col2_text.starts_with("    - `text` [306,26 "));
+    assert!(!col2_text.contains("slack:"));
+
+    // Col 3: unpainted padding-only wrapper still collapses directly to `[3,0] `text`` with carried slack.
+    assert!(
+        !collapsed.contains("[3,0] `box`"),
+        "unpainted wrapper must collapse in Collapsed mode:\n{collapsed}"
+    );
+    let col3_text = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[3,0] `text`"))
+        .expect("unpainted wrapper child must be promoted to [3,0] text");
+    assert!(col3_text.starts_with("  - [3,0] `text` [448,28 "));
+    assert!(col3_text.contains("| slack: +130pt v | \"Plain\""));
 }
 
 mod charts;

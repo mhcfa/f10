@@ -16,10 +16,14 @@ import type {
   ThemeSpec,
 } from "./spec.js";
 import {
+  assertAllowedKeys,
   assertArrayInput,
+  assertObjectInput,
+  assertObjectWithKeys,
   defineDataProperty,
   formatMapKey,
   isPlainRecord,
+  keysOf,
   normalizeFiniteNumber,
   normalizeTableBorderSpec,
 } from "./validate.js";
@@ -177,6 +181,155 @@ type CheckedDraft<Spec extends object, Draft extends object> = [keyof Spec] exte
   : never;
 
 type NullFieldPolicy = "clear" | "forbid";
+
+const THEME_INPUT_KEYS = keysOf<ThemeInput>({
+  colors: true,
+  fonts: true,
+  textStyles: true,
+  tableStyles: true,
+  chart: true,
+});
+const THEME_PATCH_KEYS = keysOf<ThemePatch>({
+  colors: true,
+  fonts: true,
+  textStyles: true,
+  tableStyles: true,
+  chart: true,
+});
+const TEXT_STYLE_SPEC_KEYS = keysOf<TextStyleSpec>({
+  fontRole: true,
+  size: true,
+  weight: true,
+  italic: true,
+  leading: true,
+  letterSpacing: true,
+  color: true,
+  strongWeight: true,
+  strongColor: true,
+  linkColor: true,
+  linkUnderline: true,
+  tnum: true,
+});
+const TEXT_STYLE_PATCH_KEYS = keysOf<TextStylePatch>({
+  extends: true,
+  fontRole: true,
+  size: true,
+  weight: true,
+  italic: true,
+  leading: true,
+  letterSpacing: true,
+  color: true,
+  strongWeight: true,
+  strongColor: true,
+  linkColor: true,
+  linkUnderline: true,
+  tnum: true,
+});
+const TABLE_STYLE_SPEC_KEYS = keysOf<TableStyleSpec>({
+  cellPadding: true,
+  headerPadding: true,
+  valign: true,
+  headerValign: true,
+  sectionValign: true,
+  subtotalValign: true,
+  totalValign: true,
+  textStyle: true,
+  headerTextStyle: true,
+  sectionTextStyle: true,
+  subtotalTextStyle: true,
+  totalTextStyle: true,
+  baseFill: true,
+  headerFill: true,
+  stripeFill: true,
+  sectionFill: true,
+  subtotalFill: true,
+  totalFill: true,
+  topRule: true,
+  bottomRule: true,
+  headerRowRule: true,
+  headerBottom: true,
+  rowRule: true,
+  sectionTop: true,
+  sectionBottom: true,
+  subtotalTop: true,
+  subtotalBottom: true,
+  totalTop: true,
+  totalBottom: true,
+  colRule: true,
+});
+const TABLE_STYLE_PATCH_KEYS = keysOf<TableStylePatch>({
+  extends: true,
+  cellPadding: true,
+  headerPadding: true,
+  valign: true,
+  headerValign: true,
+  sectionValign: true,
+  subtotalValign: true,
+  totalValign: true,
+  textStyle: true,
+  headerTextStyle: true,
+  sectionTextStyle: true,
+  subtotalTextStyle: true,
+  totalTextStyle: true,
+  baseFill: true,
+  headerFill: true,
+  stripeFill: true,
+  sectionFill: true,
+  subtotalFill: true,
+  totalFill: true,
+  topRule: true,
+  bottomRule: true,
+  headerRowRule: true,
+  headerBottom: true,
+  rowRule: true,
+  sectionTop: true,
+  sectionBottom: true,
+  subtotalTop: true,
+  subtotalBottom: true,
+  totalTop: true,
+  totalBottom: true,
+  colRule: true,
+});
+const CHART_THEME_KEYS = keysOf<ChartThemeSpec>({
+  fontRole: true,
+  series: true,
+  actualColor: true,
+  forecastColor: true,
+  positiveColor: true,
+  negativeColor: true,
+  mutedBarColor: true,
+  axisColor: true,
+  gridColor: true,
+  labelColor: true,
+  mutedLabelColor: true,
+  forecastZoneFill: true,
+  legendCardFill: true,
+  legendCardBorder: true,
+  calloutFill: true,
+  referenceLineColor: true,
+  markerHaloColor: true,
+  compactThresholds: true,
+  minPlotSize: true,
+  typography: true,
+});
+const CHART_COMPACT_THRESHOLDS_KEYS = keysOf<ChartCompactThresholdsSpec>({
+  narrowWidth: true,
+  shortHeight: true,
+});
+const CHART_MIN_PLOT_SIZE_KEYS = keysOf<ChartMinPlotSizeSpec>({
+  width: true,
+  height: true,
+});
+const CHART_TYPOGRAPHY_KEYS = keysOf<ChartTypographySpec>({
+  regular: true,
+  compact: true,
+});
+const CHART_TYPOGRAPHY_SCALE_KEYS = keysOf<ChartTypographyScaleSpec>({
+  tickSize: true,
+  axisLabelSize: true,
+  valueSize: true,
+  legendSize: true,
+});
 
 const VALIGN_KEYS = [
   "valign",
@@ -386,14 +539,6 @@ function mergeOptionalValue<T>(
   return baseValue;
 }
 
-function assertPlainStyleRecord(value: unknown, astPath: string): void {
-  if (!isPlainRecord(value)) {
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected object`, {
-      astPath,
-    });
-  }
-}
-
 function buildTextStyle(
   base: TextStyleSpec | undefined,
   patch: TextStylePatch,
@@ -401,7 +546,12 @@ function buildTextStyle(
   astPath: string,
   nullPolicy: NullFieldPolicy,
 ): TextStyleSpec {
-  assertPlainStyleRecord(patch, astPath);
+  assertObjectWithKeys(
+    patch,
+    nullPolicy === "clear" ? TEXT_STYLE_PATCH_KEYS : TEXT_STYLE_SPEC_KEYS,
+    "textStyle",
+    astPath,
+  );
 
   const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
   const size = resolveRequiredField(base?.size, patch.size, "size", astPath);
@@ -570,7 +720,12 @@ function buildTableStyle(
   astPath: string,
   nullPolicy: NullFieldPolicy,
 ): TableStyleSpec {
-  assertPlainStyleRecord(patch, astPath);
+  assertObjectWithKeys(
+    patch,
+    nullPolicy === "clear" ? TABLE_STYLE_PATCH_KEYS : TABLE_STYLE_SPEC_KEYS,
+    "tableStyle",
+    astPath,
+  );
 
   const cellPaddingInput = resolveRequiredField<EdgesInput>(
     base?.cellPadding,
@@ -733,12 +888,7 @@ function buildChartTheme(
   patch: ChartThemePatch,
   astPath: string,
 ): ChartThemeSpec {
-  const rawPatch: unknown = patch;
-  if (!isPlainRecord(rawPatch)) {
-    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected object`, {
-      astPath,
-    });
-  }
+  assertObjectWithKeys(patch, CHART_THEME_KEYS, "chart theme", astPath);
 
   const fontRole = resolveRequiredField(base?.fontRole, patch.fontRole, "fontRole", astPath);
   const series = resolveRequiredField(base?.series, patch.series, "series", astPath);
@@ -837,6 +987,14 @@ function buildChartTheme(
     astPath,
   );
   const compactPath = `${astPath}.compactThresholds`;
+  if (compactPatch !== undefined) {
+    assertAllowedKeys(
+      compactPatch,
+      CHART_COMPACT_THRESHOLDS_KEYS,
+      "compactThresholds",
+      compactPath,
+    );
+  }
   const narrowWidth = resolveRequiredField(
     base?.compactThresholds.narrowWidth,
     compactPatch?.narrowWidth,
@@ -852,6 +1010,9 @@ function buildChartTheme(
 
   const minPlotPatch = assertOptionalPatchRecord(patch.minPlotSize, "minPlotSize", astPath);
   const minPlotPath = `${astPath}.minPlotSize`;
+  if (minPlotPatch !== undefined) {
+    assertAllowedKeys(minPlotPatch, CHART_MIN_PLOT_SIZE_KEYS, "minPlotSize", minPlotPath);
+  }
   const minPlotWidth = resolveRequiredField(
     base?.minPlotSize.width,
     minPlotPatch?.width,
@@ -867,6 +1028,9 @@ function buildChartTheme(
 
   const typographyPatch = assertOptionalPatchRecord(patch.typography, "typography", astPath);
   const typographyPath = `${astPath}.typography`;
+  if (typographyPatch !== undefined) {
+    assertAllowedKeys(typographyPatch, CHART_TYPOGRAPHY_KEYS, "typography", typographyPath);
+  }
   const regularPatch = assertOptionalPatchRecord(
     typographyPatch?.regular,
     "regular",
@@ -879,6 +1043,17 @@ function buildChartTheme(
   );
   const regularPath = `${typographyPath}.regular`;
   const compactScalePath = `${typographyPath}.compact`;
+  if (regularPatch !== undefined) {
+    assertAllowedKeys(regularPatch, CHART_TYPOGRAPHY_SCALE_KEYS, "typography.regular", regularPath);
+  }
+  if (compactScalePatch !== undefined) {
+    assertAllowedKeys(
+      compactScalePatch,
+      CHART_TYPOGRAPHY_SCALE_KEYS,
+      "typography.compact",
+      compactScalePath,
+    );
+  }
   const regularDraft = resolveTypographyScaleDraft(
     base?.typography.regular,
     regularPatch,
@@ -1024,6 +1199,14 @@ function buildChartTheme(
 }
 
 function buildMutableTheme(input: ThemeInput): MutableTheme {
+  assertObjectWithKeys(input, THEME_INPUT_KEYS, "theme", "");
+  assertObjectInput(input.colors, "colors");
+  assertObjectInput(input.fonts, "fonts");
+  assertObjectInput(input.textStyles, "textStyles");
+  if (input.tableStyles !== undefined) {
+    assertObjectInput(input.tableStyles, "tableStyles");
+  }
+
   const colors: Record<string, string> = {};
   for (const [key, value] of Object.entries(input.colors)) {
     if (value === undefined) continue;
@@ -1085,6 +1268,7 @@ function applyStylePatches<TSpec extends object, TPatch extends { readonly exten
   mapName: "textStyles" | "tableStyles",
   kindLabel: "textStyle" | "tableStyle",
   unknownCode: "UNKNOWN_TEXT_STYLE" | "UNKNOWN_TABLE_STYLE",
+  allowedPatchKeys: ReadonlySet<string>,
   buildStyle: (
     base: TSpec | undefined,
     patch: TPatch,
@@ -1117,7 +1301,7 @@ function applyStylePatches<TSpec extends object, TPatch extends { readonly exten
         astPath,
       });
     }
-    assertPlainStyleRecord(stylePatch, astPath);
+    assertObjectWithKeys(stylePatch, allowedPatchKeys, kindLabel, astPath);
 
     const rawExtends: unknown = Object.hasOwn(stylePatch, "extends")
       ? Reflect.get(stylePatch, "extends")
@@ -1190,8 +1374,10 @@ function applyStylePatches<TSpec extends object, TPatch extends { readonly exten
  */
 export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   const next = buildMutableTheme(base);
+  assertObjectWithKeys(patch, THEME_PATCH_KEYS, "theme patch", "");
 
   if (patch.colors !== undefined) {
+    assertObjectInput(patch.colors, "colors");
     for (const [key, value] of Object.entries(patch.colors)) {
       if (value === undefined) continue;
       defineDataProperty(next.colors, key, value);
@@ -1199,6 +1385,7 @@ export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   }
 
   if (patch.fonts !== undefined) {
+    assertObjectInput(patch.fonts, "fonts");
     for (const [role, stack] of Object.entries(patch.fonts)) {
       if (stack === undefined) continue;
       assertArrayInput(stack, formatMapKey("fonts", role));
@@ -1207,23 +1394,27 @@ export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   }
 
   if (patch.textStyles !== undefined) {
+    assertObjectInput(patch.textStyles, "textStyles");
     applyStylePatches(
       next.textStyles,
       patch.textStyles,
       "textStyles",
       "textStyle",
       "UNKNOWN_TEXT_STYLE",
+      TEXT_STYLE_PATCH_KEYS,
       buildTextStyle,
     );
   }
 
   if (patch.tableStyles !== undefined) {
+    assertObjectInput(patch.tableStyles, "tableStyles");
     applyStylePatches(
       next.tableStyles,
       patch.tableStyles,
       "tableStyles",
       "tableStyle",
       "UNKNOWN_TABLE_STYLE",
+      TABLE_STYLE_PATCH_KEYS,
       buildTableStyle,
     );
   }
@@ -1247,6 +1438,7 @@ export function appendFallbackFonts(
   fallbacks: Readonly<Record<string, readonly string[]>>,
 ): ThemeSpec {
   const next = buildMutableTheme(base);
+  assertObjectInput(fallbacks, "");
 
   for (const [role, extras] of Object.entries(fallbacks)) {
     if (extras === undefined) continue;

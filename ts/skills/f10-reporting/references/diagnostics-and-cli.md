@@ -20,7 +20,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `options`: `{ pages?: readonly PageSelector[], wrappers?: "collapsed" | "expanded" }`. Unknown keys or invalid `wrappers` throw `INVALID_JSON`; unsupported `view` throws `INVALID_VALUE`.
   - `PageSelector`: 1-based integer (`1..=4294967295`) or `Page.id` string, deduplicated in ascending page order. Out-of-range integers, `""`, or unknown IDs throw `INVALID_PAGE_SELECTOR`; malformed numbers (`0`, `-1`, `1.5`, `> 4294967295`, `NaN`/`Infinity`) throw `INVALID_JSON`.
   - Explicit `pages: []` returns only the 2-line document header with whole-document totals.
-  - `wrappers: "collapsed"` (default) transitively collapses unlabeled, diagnostic-free single-child wrapper `box`es while preserving slot tags and `maxWidth`-capped inner bounds (empty `box`es never collapse). Pass `"expanded"` to show every wrapper.
+  - `wrappers: "collapsed"` (default) transitively collapses **unpainted** (no `fill` or `stroke`), unlabeled, diagnostic-free single-child wrapper `box`es while preserving slot tags and `maxWidth`-capped inner bounds across both `toMarkdown("layout")` and `emitDebugPdf()`. Painted single-child `box`es (carrying any `fill` or `stroke`, including per-side hairlines) and childless `box`es stay visible with their outer/inner bounds and debug outlines (without double-reporting slack on their child). Pass `"expanded"` to show every wrapper.
 - `emitPdf(): Uint8Array`: Emits deterministic PDF 1.7 bytes. Zero-arg and repeatable; throws `EMIT_BLOCKED` on any `"error"` diagnostic (advisory `"warning"` allowed) and `PDF_EMIT_FAILED` on coordinate/emitter failure.
 - `emitDebugPdf(options?: DebugPdfOptions): Uint8Array`: Emits a permissive pasteboard-framed X-ray PDF (`(pageW + 48pt) x (pageH + 60pt)`, `24pt` side/bottom bleed, `36pt` top band with `22pt` status bar) even when Pass 3 errors exist.
   - Accepts `{ pages?, wrappers? }`; unknown keys or malformed selectors throw `INVALID_JSON`, and empty `pages: []` throws `INVALID_PAGE_SELECTOR`.
@@ -60,7 +60,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
 
 ### X-Ray Debug Overlays (`emitDebugPdf`)
 
-- Guides & slack: Cyan hatched fills mark partitioned slack regions; guide lines mark containers, padding, `grid` tracks (including sparse implicit rows), and dashed chart `plotBox`es (`wrappers: "expanded"` also outlines unlabeled leaves).
+- Guides & slack: Cyan hatched fills mark partitioned slack regions; guide lines mark containers, padding, `grid` tracks (including sparse implicit rows), and dashed chart `plotBox`es. Default `wrappers: "collapsed"` keeps painted (`fill` or `stroke`) single-child `box`es outlined while collapsing unpainted layout-only wrappers (`wrappers: "expanded"` also outlines unpainted wrappers and unlabeled leaves).
 - Diagnostic markers: Red hatches + solid red border (`OVERFLOW`), dashed amber outlines or `0pt`/off-bounds crosshairs (`UNBOUNDED_SIZE`), translucent crimson fills + solid border (`GRID_COLLISION`), dashed crimson outlines or crosshairs (`GRID_OUT_OF_BOUNDS`), amber outlines (`MISSING_GLYPH`, `CHART_LABEL_COLLISION`), and red outlines (`CHART_TOO_SMALL`).
 - Pill badges: Nudge up to 6 vertical steps per direction; diagnostic/label pills fall back to base position while slack pills omit when crowded (`ancestorLabel` does not duplicate badges inside labeled ancestors). Without a single registered font covering ASCII `0x20..=0x7E`, status text and all pills omit while vector overlays remain.
 

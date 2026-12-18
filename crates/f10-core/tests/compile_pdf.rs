@@ -3281,8 +3281,10 @@ fn audit_facade_end_to_end_summary_layout_markdown_filtering_and_determinism() {
         "# Board Briefing\nPages: 3 | Nodes: 11 | Errors: 0 | Warnings: 0 | Emit PDF: ok\n"
     ));
     assert!(md_collapsed_1.contains("| cols: 12x74pt | rows: 6x78pt |"));
-    assert!(md_collapsed_1.contains("[0,1 6x5] `text` [44,124 "));
-    assert!(md_collapsed_1.contains("| slack: +342pt v |"));
+    assert!(md_collapsed_1.contains(
+        "  - [0,1 6x5] `box` [36,114 444x390pt] | inner: 423.5x370pt | slack: +342pt v\n"
+    ));
+    assert!(md_collapsed_1.contains("    - `text` [44,124 "));
     assert!(md_collapsed_1.contains("[6,1 6x5] `table` [492,124 "));
     assert!(md_collapsed_1.contains("| compact | 3c x 2r (1h+1b) | cols: 160pt, 2x132pt"));
     assert!(md_collapsed_1.contains("## Page 2 (`cover-hero`, number=\"A-1\")\n"));
