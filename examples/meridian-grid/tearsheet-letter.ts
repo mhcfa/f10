@@ -244,13 +244,13 @@ const editorialTheme = theme({
       leading: 12.2,
       color: "muted",
       italic: true,
-      strongWeight: 700,
+      strongWeight: 600,
       tnum: true,
     },
     sectionHeading: {
       fontRole: "serif",
       size: 10.6,
-      weight: 700,
+      weight: 600,
       leading: 13,
       color: "navy",
       letterSpacing: -0.1,
@@ -261,7 +261,7 @@ const editorialTheme = theme({
       weight: 400,
       leading: 10.7,
       color: "body",
-      strongWeight: 700,
+      strongWeight: 600,
       strongColor: "ink",
       linkColor: "navy",
       linkUnderline: true,
@@ -273,7 +273,7 @@ const editorialTheme = theme({
       weight: 400,
       leading: 9.2,
       color: "body",
-      strongWeight: 700,
+      strongWeight: 600,
       strongColor: "ink",
       tnum: true,
     },
@@ -284,7 +284,7 @@ const editorialTheme = theme({
       leading: 11.8,
       color: "navy",
       italic: true,
-      strongWeight: 700,
+      strongWeight: 600,
     },
     // Crisp sans-serif kickers & UI labels (Instrument Sans)
     mastheadPub: {
@@ -1267,16 +1267,16 @@ const page2 = page(
 
       // Middle full-width Peer Comps table
       stack({ gap: 3.5, align: "stretch", label: "p2-peer-section" }, [
-        row({ justify: "space-between", valign: "end" }, [
-          stack({ gap: 1 }, [
-            text("kickerNavy", "TABLE 2  ·  COMPARABLE COMPANY ANALYSIS"),
+        stack({ gap: 1, align: "stretch" }, [
+          text("kickerNavy", "TABLE 2  ·  COMPARABLE COMPANY ANALYSIS"),
+          row({ justify: "space-between", valign: "center" }, [
             text("sectionHeading", "Grid Storage & Power Controls Peer Valuation (FY 2026E)"),
+            text(
+              "monoCaption",
+              `Subject company (${subjectPeer.ticker}) highlighted · EV/EBITDA discount: ${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
+              { align: "end" },
+            ),
           ]),
-          text(
-            "monoCaption",
-            `Subject company (${subjectPeer.ticker}) highlighted · EV/EBITDA discount: ${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
-            { align: "end" },
-          ),
         ]),
         table({
           tableStyle: "peerEditorial",

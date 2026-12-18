@@ -227,7 +227,7 @@ const editorialTheme = theme({
     mono: ["JetBrains Mono", ...ZH_FONT_FALLBACKS.mono],
   },
   textStyles: {
-    // 衬线体排版（Newsreader + Noto Serif CJK SC，字重 400 / 700）
+    // 衬线体排版（Newsreader + Noto Serif CJK SC，字重 400 / 600 / 700）
     displayHeadline: {
       fontRole: "serif",
       size: 17.5,
@@ -243,13 +243,13 @@ const editorialTheme = theme({
       weight: 400,
       leading: 13.0,
       color: "muted",
-      strongWeight: 700,
+      strongWeight: 600,
       tnum: true,
     },
     sectionHeading: {
       fontRole: "serif",
       size: 11.2,
-      weight: 700,
+      weight: 600,
       leading: 14.8,
       color: "navy",
       letterSpacing: 0,
@@ -260,7 +260,7 @@ const editorialTheme = theme({
       weight: 400,
       leading: 12.2,
       color: "body",
-      strongWeight: 700,
+      strongWeight: 600,
       strongColor: "ink",
       linkColor: "navy",
       linkUnderline: true,
@@ -272,7 +272,7 @@ const editorialTheme = theme({
       weight: 400,
       leading: 10.6,
       color: "body",
-      strongWeight: 700,
+      strongWeight: 600,
       strongColor: "ink",
       tnum: true,
     },
@@ -282,7 +282,7 @@ const editorialTheme = theme({
       weight: 400,
       leading: 13.0,
       color: "navy",
-      strongWeight: 700,
+      strongWeight: 600,
     },
     // 无衬线体栏眉与 UI 标签（Instrument Sans + Noto Sans CJK SC）
     mastheadPub: {
@@ -1261,16 +1261,16 @@ const page2 = page(
 
       // 中部通栏可比公司表
       stack({ gap: 3.5, align: "stretch", label: "p2-peer-section" }, [
-        row({ justify: "space-between", valign: "end" }, [
-          stack({ gap: 1 }, [
-            text("kickerNavy", "表 2  ·  可比公司估值分析"),
+        stack({ gap: 1, align: "stretch" }, [
+          text("kickerNavy", "表 2  ·  可比公司估值分析"),
+          row({ justify: "space-between", valign: "center" }, [
             text("sectionHeading", "电网储能与电力控制同业估值对比（FY26E）"),
+            text(
+              "monoCaption",
+              `标的公司 (${subjectPeer.ticker}) 高亮 · EV/EBITDA 折价：${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
+              { align: "end" },
+            ),
           ]),
-          text(
-            "monoCaption",
-            `标的公司 (${subjectPeer.ticker}) 高亮 · EV/EBITDA 折价：${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
-            { align: "end" },
-          ),
         ]),
         table({
           tableStyle: "peerEditorial",
