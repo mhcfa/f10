@@ -4,6 +4,7 @@ import {
   callout,
   chart,
   document,
+  extendTheme,
   flex,
   fr,
   grid,
@@ -410,6 +411,13 @@ const page2 = slidePage(
   ]),
 );
 
+const xrayTheme = extendTheme(DECK_LIGHT_THEME, {
+  fonts: { mono: ["JetBrains Mono"] },
+  textStyles: {
+    mono: { fontRole: "mono", size: 9, weight: 400, leading: 13.5, color: "body", tnum: true },
+  },
+});
+
 const spec = document({
   metadata: {
     title: `${COMPANY.name} — Broken X-Ray Diagnostic Stress Document`,
@@ -417,7 +425,7 @@ const spec = document({
     subject: "All 7 Pass 3 DiagnosticCodes",
   },
   defaultPageSize: FORMAT_METRICS["16:9"].pageSize,
-  themes: { light: DECK_LIGHT_THEME },
+  themes: { light: xrayTheme },
   defaultTheme: "light",
   pages: [page1, page2],
 });

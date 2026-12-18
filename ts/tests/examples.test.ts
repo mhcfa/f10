@@ -95,8 +95,7 @@ function extractPdfFontNames(pdfBytes: Uint8Array): {
   return { descriptors, cidFonts };
 }
 
-function compileStandaloneSvgPdf(svgPath: string, extraFontDir?: string): Uint8Array {
-  const svgBytes = new Uint8Array(readFileSync(svgPath));
+function compileStandaloneSvgBytesPdf(svgBytes: Uint8Array, extraFontDir?: string): Uint8Array {
   const extraPaths = extraFontDir === undefined ? [] : listFontDirFiles(extraFontDir, REPO_ROOT);
   using fonts = loadFonts(extraPaths, { baseDir: REPO_ROOT });
   const doc = builtDocument({
@@ -119,6 +118,18 @@ function compileStandaloneSvgPdf(svgPath: string, extraFontDir?: string): Uint8A
   using compiled = compile(doc, { fonts });
   expect(compiled.diagnostics()).toEqual([]);
   return compiled.emitPdf();
+}
+
+function compileStandaloneSvgPdf(svgPath: string, extraFontDir?: string): Uint8Array {
+  return compileStandaloneSvgBytesPdf(new Uint8Array(readFileSync(svgPath)), extraFontDir);
+}
+
+function extractInlineAssetBytes(doc: BuiltDocument, assetKey: string): Uint8Array {
+  const entry = doc.assets?.[assetKey];
+  if (entry === undefined || entry.type !== "bytes") {
+    throw new Error(`expected inline bytes asset "${assetKey}"`);
+  }
+  return entry.bytes;
 }
 
 function countMatches(haystack: string, pattern: RegExp): number {
@@ -353,7 +364,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     );
     expect(layout.stdout).toMatch(
       new RegExp(
-        `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 1\\/13 \\(max ${PT_RE}pt\\)$`,
+        `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt$`,
         "m",
       ),
     );
@@ -391,9 +402,11 @@ describe("examples/meridian-grid E2E showcase", () => {
 
     const deckFonts = extractPdfFontNames(bytesA);
     expect(deckFonts.descriptors.some((name) => name.includes("InstrumentSans"))).toBe(true);
-    expect(deckFonts.descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(true);
+    expect(deckFonts.descriptors.some((name) => name.includes("Newsreader"))).toBe(true);
+    expect(deckFonts.descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
     expect(deckFonts.cidFonts.some((name) => name.includes("InstrumentSans"))).toBe(true);
-    expect(deckFonts.cidFonts.some((name) => name.includes("JetBrainsMono"))).toBe(true);
+    expect(deckFonts.cidFonts.some((name) => name.includes("Newsreader"))).toBe(true);
+    expect(deckFonts.cidFonts.some((name) => name.includes("JetBrainsMono"))).toBe(false);
 
     const pptxA = join(outDir, "deck-a.pptx");
     const pptxB = join(outDir, "deck-b.pptx");
@@ -427,7 +440,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(unmappedThemeXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('typeface="Instrument Sans"');
     expect(unmappedSlidesXml).toContain('typeface="Newsreader"');
-    expect(unmappedSlidesXml).toContain('typeface="JetBrains Mono"');
+    expect(unmappedSlidesXml).not.toContain('typeface="JetBrains Mono"');
     expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(23);
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
     expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(42);
@@ -439,7 +452,6 @@ describe("examples/meridian-grid E2E showcase", () => {
     const fontMap = {
       "Instrument Sans": "Calibri",
       Newsreader: "Georgia",
-      "JetBrains Mono": "Consolas",
     } as const;
     const mappedBytes = compiled.emitPptx({ fontMap });
     const outDir = makeTempDir();
@@ -458,34 +470,60 @@ describe("examples/meridian-grid E2E showcase", () => {
 
     expect(mappedSlidesXml).toContain('typeface="Calibri"');
     expect(mappedSlidesXml).toContain('typeface="Georgia"');
-    expect(mappedSlidesXml).toContain('typeface="Consolas"');
     expect(mappedSlidesXml).not.toContain('typeface="Instrument Sans"');
     expect(mappedSlidesXml).not.toContain('typeface="Newsreader"');
     expect(mappedSlidesXml).not.toContain('typeface="JetBrains Mono"');
   }, 30_000);
 
-  it("embeds Instrument Sans and JetBrains Mono CIDFont subsets for showcase SVG assets", () => {
-    for (const fileName of [
-      "grid-architecture.svg",
-      "meridian-mark-light.svg",
-      "meridian-mark-dark.svg",
-    ]) {
-      const pdfBytes = compileStandaloneSvgPdf(resolve(EXAMPLE_DIR, "assets", fileName));
+  it("embeds Instrument Sans CIDFont subsets (zero monospace) for showcase logos and programmatic architecture SVGs", async () => {
+    const { doc: deckDoc } = await loadExampleBuiltDocument(resolve(EXAMPLE_DIR, "deck-16x9.ts"));
+    const { doc: tearsheetDoc } = await loadExampleBuiltDocument(
+      resolve(EXAMPLE_DIR, "tearsheet-letter.ts"),
+    );
+
+    const svgCases: readonly { readonly label: string; readonly pdfBytes: Uint8Array }[] = [
+      {
+        label: "meridian-mark-light.svg",
+        pdfBytes: compileStandaloneSvgPdf(
+          resolve(EXAMPLE_DIR, "assets", "meridian-mark-light.svg"),
+        ),
+      },
+      {
+        label: "meridian-mark-dark.svg",
+        pdfBytes: compileStandaloneSvgPdf(resolve(EXAMPLE_DIR, "assets", "meridian-mark-dark.svg")),
+      },
+      {
+        label: "deck-16x9/gridArchitecture",
+        pdfBytes: compileStandaloneSvgBytesPdf(
+          extractInlineAssetBytes(deckDoc, "gridArchitecture"),
+        ),
+      },
+      {
+        label: "tearsheet-letter/architecturePortrait",
+        pdfBytes: compileStandaloneSvgBytesPdf(
+          extractInlineAssetBytes(tearsheetDoc, "architecturePortrait"),
+        ),
+      },
+    ];
+
+    for (const { label, pdfBytes } of svgCases) {
       const { descriptors, cidFonts } = extractPdfFontNames(pdfBytes);
-      for (const expectedFamily of ["InstrumentSans", "JetBrainsMono"]) {
-        expect(
-          descriptors.some((name) => name.includes(expectedFamily)),
-          `${fileName}: expected FontDescriptor for ${expectedFamily}, got ${JSON.stringify(descriptors)}`,
-        ).toBe(true);
-        expect(
-          cidFonts.some((name) => name.includes(expectedFamily)),
-          `${fileName}: expected CIDFontType2 BaseFont for ${expectedFamily}, got ${JSON.stringify(cidFonts)}`,
-        ).toBe(true);
-      }
+      expect(
+        descriptors.some((name) => name.includes("InstrumentSans")),
+        `${label}: expected FontDescriptor for InstrumentSans, got ${JSON.stringify(descriptors)}`,
+      ).toBe(true);
+      expect(
+        cidFonts.some((name) => name.includes("InstrumentSans")),
+        `${label}: expected CIDFontType2 BaseFont for InstrumentSans, got ${JSON.stringify(cidFonts)}`,
+      ).toBe(true);
+      expect(
+        descriptors.some((name) => name.includes("JetBrainsMono")),
+        `${label}: unexpected JetBrainsMono descriptor ${JSON.stringify(descriptors)}`,
+      ).toBe(false);
     }
   });
 
-  it("renders brief-4x5.ts (8 pages) and tearsheet-letter.ts (4 pages) cleanly to PDF and PPTX", () => {
+  it("renders brief-4x5.ts (8 pages) and tearsheet-letter.ts (5 pages) cleanly to PDF and PPTX", () => {
     const outDir = makeTempDir();
     for (const entry of [
       {
@@ -498,11 +536,11 @@ describe("examples/meridian-grid E2E showcase", () => {
       },
       {
         file: "tearsheet-letter.ts",
-        pages: 4,
+        pages: 5,
         size: { width: 612, height: 792 },
         charts: 9,
-        tables: 4,
-        media: 2,
+        tables: 5,
+        media: 3,
       },
     ]) {
       const input = resolve(EXAMPLE_DIR, entry.file);
@@ -525,18 +563,18 @@ describe("examples/meridian-grid E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| stackedArea \\| ${PLOT_BOX_RE} \\| y: \\[[^\\]]+\\] \\| legend: top \\(1r\\) \\| endLabels: 4 \\(1 displaced, max ${PT_RE}pt\\) \\| minBand: ${PT_RE}pt`,
+            `\\| stackedArea \\| ${PLOT_BOX_RE} \\| y: \\[[^\\]]+\\] \\| legend: top \\(1r\\) \\| endLabels: 4 \\(2 displaced, max ${PT_RE}pt\\) \\| minBand: ${PT_RE}pt`,
           ),
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 5\\/12 \\(max ${PT_RE}pt\\)$`,
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 4\\/12 \\(max ${PT_RE}pt\\)$`,
             "m",
           ),
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\(2 full, 1 name-only\\) \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| legend: top \\(1r\\) \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
             "m",
           ),
         );
@@ -557,7 +595,7 @@ describe("examples/meridian-grid E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 1\\/13 \\(max ${PT_RE}pt\\)$`,
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 5 \\| nodes: 13 \\| links: 12 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt$`,
             "m",
           ),
         );
@@ -569,7 +607,7 @@ describe("examples/meridian-grid E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt \\| compact\\(narrow\\)$`,
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
             "m",
           ),
         );
@@ -615,16 +653,18 @@ describe("examples/meridian-grid E2E showcase", () => {
 
       if (entry.file === "tearsheet-letter.ts") {
         const { descriptors, cidFonts } = extractPdfFontNames(bytesA);
-        for (const expectedFamily of ["Newsreader", "InstrumentSans", "JetBrainsMono"]) {
+        for (const expectedFamily of ["Newsreader", "InstrumentSans"]) {
           expect(descriptors.some((name) => name.includes(expectedFamily))).toBe(true);
           expect(cidFonts.some((name) => name.includes(expectedFamily))).toBe(true);
         }
+        expect(descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
+        expect(cidFonts.some((name) => name.includes("JetBrainsMono"))).toBe(false);
 
         expect(themeXml).toContain('typeface="Instrument Sans"');
         expect(themeXml).toContain('typeface="Newsreader"');
         expect(slidesXml).toContain('typeface="Instrument Sans"');
         expect(slidesXml).toContain('typeface="Newsreader"');
-        expect(slidesXml).toContain('typeface="JetBrains Mono"');
+        expect(slidesXml).not.toContain('typeface="JetBrains Mono"');
 
         const mappedPptx = join(outDir, "tearsheet-mapped.pptx");
         const mappedRender = runCli([
@@ -636,8 +676,6 @@ describe("examples/meridian-grid E2E showcase", () => {
           "Instrument Sans=Calibri",
           "--font-map",
           "Newsreader=Georgia",
-          "--font-map",
-          "JetBrains Mono=Consolas",
         ]);
         expect(mappedRender.status, mappedRender.stderr).toBe(0);
         const mappedZip = assertValidPptxArchive(readFileSync(mappedPptx), entry.pages, entry.size);
@@ -651,7 +689,6 @@ describe("examples/meridian-grid E2E showcase", () => {
 
         expect(mappedSlidesXml).toContain('typeface="Calibri"');
         expect(mappedSlidesXml).toContain('typeface="Georgia"');
-        expect(mappedSlidesXml).toContain('typeface="Consolas"');
         expect(mappedSlidesXml).not.toContain('typeface="Instrument Sans"');
         expect(mappedSlidesXml).not.toContain('typeface="Newsreader"');
         expect(mappedSlidesXml).not.toContain('typeface="JetBrains Mono"');
@@ -738,7 +775,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     ]);
   });
 
-  it("checks deck-16x9.ts, brief-4x5.ts, and tearsheet-letter.ts cleanly via --font-dir with zero preset or cross-example imports", () => {
+  it("checks deck-16x9.ts, brief-4x5.ts, and tearsheet-letter.ts cleanly via --font-dir with zero preset or cross-example imports", async () => {
     assertSelfContainedRawExampleDir(EXAMPLE_ZH_DIR);
 
     const outDir = makeTempDir();
@@ -761,11 +798,11 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       },
       {
         file: "tearsheet-letter.ts",
-        pages: 4,
+        pages: 5,
         size: { width: 612, height: 792 },
         charts: 9,
-        tables: 4,
-        media: 2,
+        tables: 5,
+        media: 3,
       },
     ]) {
       const input = resolve(EXAMPLE_ZH_DIR, entry.file);
@@ -839,7 +876,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(layout.stdout).toContain("| stackedArea | plotBox:");
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 4\\/12 \\(max ${PT_RE}pt\\)$`,
+            `\\| sankey \\| ${PLOT_BOX_RE} \\| stages: 4 \\| nodes: 12 \\| links: 14 \\| colGap: ${PT_RE}pt \\| minNode: ${PT_RE}pt \\| minLabelGap: ${PT_RE}pt \\| displaced: 3\\/12 \\(max ${PT_RE}pt\\)$`,
             "m",
           ),
         );
@@ -874,7 +911,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         );
         expect(layout.stdout).toMatch(
           new RegExp(
-            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt \\| compact\\(narrow\\)$`,
+            `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| groups: 3 \\| tiles: 7 \\| groupLabels: 3\\/3 \\| tileLabels: 7\\/7 \\| minTile: ${PT_RE}pt$`,
             "m",
           ),
         );
@@ -938,28 +975,24 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         for (const expectedFamily of [
           "Newsreader",
           "InstrumentSans",
-          "JetBrainsMono",
           "NotoSansCJK",
           "NotoSerifCJK",
-          "NotoSansMonoCJK",
         ]) {
           expect(descriptors.some((name) => name.includes(expectedFamily))).toBe(true);
           expect(cidFonts.some((name) => name.includes(expectedFamily))).toBe(true);
         }
+        expect(descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
+        expect(descriptors.some((name) => name.includes("NotoSansMonoCJK"))).toBe(false);
       }
     }
 
-    for (const fileName of [
-      "grid-architecture.svg",
-      "meridian-mark-light.svg",
-      "meridian-mark-dark.svg",
-    ]) {
+    for (const fileName of ["meridian-mark-light.svg", "meridian-mark-dark.svg"]) {
       const pdfBytes = compileStandaloneSvgPdf(
         resolve(EXAMPLE_ZH_DIR, "assets", fileName),
         EXAMPLE_ZH_FONTS_DIR,
       );
       const { descriptors, cidFonts } = extractPdfFontNames(pdfBytes);
-      for (const expectedFamily of ["JetBrainsMono", "NotoSansCJK"]) {
+      for (const expectedFamily of ["InstrumentSans", "NotoSansCJK"]) {
         expect(
           descriptors.some((name) => name.includes(expectedFamily)),
           `zh/${fileName}: expected FontDescriptor for ${expectedFamily}, got ${JSON.stringify(descriptors)}`,
@@ -969,13 +1002,43 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
           `zh/${fileName}: expected CIDFontType2 BaseFont for ${expectedFamily}, got ${JSON.stringify(cidFonts)}`,
         ).toBe(true);
       }
-      if (fileName === "grid-architecture.svg") {
-        const notoSansSubsets = new Set(descriptors.filter((name) => name.includes("NotoSansCJK")));
-        expect(
-          notoSansSubsets.size,
-          `zh/${fileName}: expected distinct regular and bold variable instances, got ${JSON.stringify([...notoSansSubsets])}`,
-        ).toBeGreaterThanOrEqual(2);
-      }
+      expect(descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
+      expect(descriptors.some((name) => name.includes("NotoSansMonoCJK"))).toBe(false);
+    }
+
+    const { doc: zhDeckDoc } = await loadExampleBuiltDocument(
+      resolve(EXAMPLE_ZH_DIR, "deck-16x9.ts"),
+    );
+    const { doc: zhTearsheetDoc } = await loadExampleBuiltDocument(
+      resolve(EXAMPLE_ZH_DIR, "tearsheet-letter.ts"),
+    );
+    for (const { label, bytes } of [
+      {
+        label: "zh/deck-16x9/gridArchitecture",
+        bytes: extractInlineAssetBytes(zhDeckDoc, "gridArchitecture"),
+      },
+      {
+        label: "zh/tearsheet-letter/architecturePortrait",
+        bytes: extractInlineAssetBytes(zhTearsheetDoc, "architecturePortrait"),
+      },
+    ]) {
+      const pdfBytes = compileStandaloneSvgBytesPdf(bytes, EXAMPLE_ZH_FONTS_DIR);
+      const { descriptors, cidFonts } = extractPdfFontNames(pdfBytes);
+      expect(
+        descriptors.some((name) => name.includes("NotoSansCJK")),
+        `${label}: expected NotoSansCJK descriptor, got ${JSON.stringify(descriptors)}`,
+      ).toBe(true);
+      expect(
+        cidFonts.some((name) => name.includes("NotoSansCJK")),
+        `${label}: expected NotoSansCJK CIDFontType2, got ${JSON.stringify(cidFonts)}`,
+      ).toBe(true);
+      const notoSansSubsets = new Set(descriptors.filter((name) => name.includes("NotoSansCJK")));
+      expect(
+        notoSansSubsets.size,
+        `${label}: expected distinct regular and bold variable instances, got ${JSON.stringify([...notoSansSubsets])}`,
+      ).toBeGreaterThanOrEqual(2);
+      expect(descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
+      expect(descriptors.some((name) => name.includes("NotoSansMonoCJK"))).toBe(false);
     }
   }, 30_000);
 
@@ -1000,7 +1063,8 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     expect(unmappedThemeXml).toContain('typeface="Newsreader"');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Sans CJK SC"/>');
     expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Serif CJK SC"/>');
-    expect(unmappedSlidesXml).toContain('<a:ea typeface="Noto Sans Mono CJK SC"/>');
+    expect(unmappedSlidesXml).not.toContain('typeface="JetBrains Mono"');
+    expect(unmappedSlidesXml).not.toContain('typeface="Noto Sans Mono CJK SC"');
     expect(countMatches(unmappedSlidesXml, /<p:grpSp>/g)).toBe(23);
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
     expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(42);
@@ -1015,7 +1079,6 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         Newsreader: "Georgia",
         "Noto Sans CJK SC": "Microsoft YaHei",
         "Noto Serif CJK SC": "SimSun",
-        "Noto Sans Mono CJK SC": "Microsoft YaHei",
       },
     });
     const mappedZip = assertValidPptxArchive(mappedBytes, 20, { width: 960, height: 540 });

@@ -79,7 +79,7 @@ import {
   slidePage,
   takeawayBox,
 } from "./layout.ts";
-import { BRIEF_DARK_THEME, BRIEF_LIGHT_THEME } from "./themes.ts";
+import { BRIEF_LIGHT_THEME } from "./themes.ts";
 
 // ── 派生指标（单一数据源：data.ts） ──────────────────────────────────────────
 const idxFy22 = 0;
@@ -190,7 +190,6 @@ const fmtSignedPct = (n: number, d = 1): string => `${n >= 0 ? "+" : ""}${n.toFi
 const coverPage = page(
   {
     id: "cover",
-    theme: "dark",
     bookmark: "封面",
     fill: "#061422",
   },
@@ -220,7 +219,7 @@ const coverPage = page(
       row({ justify: "space-between", valign: "center" }, [
         image("markLight", { height: 32, label: "brief-cover-logo" }),
         box(
-          { fill: "#3FB6A8", radius: 2, padding: [4, 9] },
+          { fill: "#3FB6A8", padding: [4, 9] },
           text("coverPill", `${COMPANY.rating}  |  目标价 ${fmtPrice(COMPANY.targetPrice12m, 0)}`),
         ),
       ]),
@@ -290,7 +289,6 @@ const thesisPage = slidePage(
       cite: `${COMPANY.author}；公司模型预测`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "01  |  投资逻辑",
     title: "四大核心指标与三大看多支柱",
     lead: `高搭载率 GridOS 推动收入向经常性业务倾斜（FY26E 占 ${fmtPct(recShareFy26Pct)}），实现内生现金流。`,
     titleBand: "auto",
@@ -429,12 +427,11 @@ const chartsPage = slidePage(
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "02  |  增长与现金流",
     title: "营收跨越十亿美元，FCF 迎来拐点",
     lead: `FY22–FY28E 历史与预测显示，度过扩产高峰（${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)}）后 FCF 强劲转正。`,
     titleBand: "auto",
   },
-  stack({ gap: 11, align: "stretch", label: "brief-charts-stack" }, [
+  stack({ gap: 10, align: "stretch", label: "brief-charts-stack" }, [
     flex(
       1,
       exhibitCard("4:5", {
@@ -460,13 +457,10 @@ const chartsPage = slidePage(
           }),
           { label: "brief-chart-rev" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-rev",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderLight" }),
     flex(
       1,
       exhibitCard("4:5", {
@@ -494,37 +488,50 @@ const chartsPage = slidePage(
           }),
           { label: "brief-chart-fcf" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-fcf",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderLight" }),
     grid({ cols: 4, gap: 8, align: "stretch", valign: "stretch" }, [
       box(
-        { fill: "accentTint", padding: [6, 8], radius: 3 },
+        {
+          fill: "accentTint",
+          stroke: { top: { weight: 1.5, color: "primary" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "营收 CAGR 22-28E"),
           text("ribbonVal", fmtPct(revCagr22to28Pct)),
         ]),
       ),
       box(
-        { fill: "surface", padding: [6, 8], radius: 3 },
+        {
+          fill: "surface",
+          stroke: { top: { weight: 1.5, color: "secondary" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "FY26E 毛利率"),
           text("ribbonVal", fmtPct(gmFy26Pct)),
         ]),
       ),
       box(
-        { fill: "surface", padding: [6, 8], radius: 3 },
+        {
+          fill: "surface",
+          stroke: { top: { weight: 1.5, color: "secondary" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "FY26E EBITDA 率"),
           text("ribbonVal", fmtPct(ebitdaMarginFy26Pct)),
         ]),
       ),
       box(
-        { fill: "forecastTint", padding: [6, 8], radius: 3 },
+        {
+          fill: "forecastTint",
+          stroke: { top: { weight: 1.5, color: "positive" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "FY28E FCF 利润率"),
           text("ribbonVal", fmtPct(fcfMarginFy28Pct), { color: "positive" }),
@@ -550,12 +557,11 @@ const mixMarginPage = slidePage(
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "03  |  收入结构与利润率拆解",
     title: "经常性占比跨越 20%，EBITDA 率翻倍",
     lead: `GridOS 与运维占比于 FY28E 达 ${fmtPct(recShareFy28Pct)}，毛利率 +${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp 叠加费用杠杆推升 EBITDA 率至 ${fmtPct(ebitdaMarginFy28Pct)}。`,
     titleBand: "auto",
   },
-  stack({ gap: 11, align: "stretch", label: "brief-mix-margin-stack" }, [
+  stack({ gap: 10, align: "stretch", label: "brief-mix-margin-stack" }, [
     flex(
       1,
       exhibitCard("4:5", {
@@ -594,13 +600,10 @@ const mixMarginPage = slidePage(
           }),
           { label: "brief-chart-mix-hstacked" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-mix-hstacked",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderLight" }),
     flex(
       1.05,
       exhibitCard("4:5", {
@@ -640,10 +643,6 @@ const mixMarginPage = slidePage(
           }),
           { label: "brief-chart-margin-hstacked" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-margin-hstacked",
       }),
     ),
@@ -666,12 +665,11 @@ const scaleFlowPage = slidePage(
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "04  |  营收规模与盈利流向",
     title: "业务规模扩张驱动高毛利现金转化",
     lead: `FY24–FY28E 营收复合增速 +${fmtPct(revCagr24to28Pct)}，GridOS（毛利率 ${fmtPct(SEGMENTS[2].grossMarginFy26e, 0)}）成为 FY26E 利润转化核心引擎。`,
     titleBand: "auto",
   },
-  stack({ gap: 11, align: "stretch", label: "brief-scale-flow-stack" }, [
+  stack({ gap: 10, align: "stretch", label: "brief-scale-flow-stack" }, [
     flex(
       1,
       exhibitCard("4:5", {
@@ -747,13 +745,10 @@ const scaleFlowPage = slidePage(
           }),
           { label: "brief-chart-stacked-area" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-stacked-area",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderLight" }),
     flex(
       1.12,
       exhibitCard("4:5", {
@@ -818,22 +813,17 @@ const scaleFlowPage = slidePage(
           }),
           { label: "brief-chart-sankey" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-sankey",
       }),
     ),
   ]),
 );
 
-// ── 第 6 页：深色区域电网 groupedTreemap + 同业市值池 treemap ────────────────
+// ── 第 6 页：浅色区域电网 groupedTreemap + 同业市值池 treemap ──────────────────
 const regionsPeersPage = slidePage(
   "4:5",
   {
     id: "allocation-footprint",
-    theme: "dark",
     bookmark: "区域与同业规模",
     top: {
       left: { kind: "tracker", text: "05  |  区域与同业规模" },
@@ -845,12 +835,11 @@ const regionsPeersPage = slidePage(
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "05  |  区域与同业规模",
     title: "北美锚定营收体量，MGS 市值占比仍低",
     lead: `北美三大电网贡献 FY26E ${fmtPct(REGIONAL_MIX_FY26E[0].sharePct)} 营收（${fmtDollarM(REGIONAL_MIX_FY26E[0].revM)}），而 MGS 仅占 $${totalPeerMktCapB.toFixed(1)}B 同业市值池的 ${fmtPct(mgsMktCapSharePct)}。`,
     titleBand: "auto",
   },
-  stack({ gap: 11, align: "stretch", label: "brief-treemaps-stack" }, [
+  stack({ gap: 10, align: "stretch", label: "brief-treemaps-stack" }, [
     flex(
       1.08,
       exhibitCard("4:5", {
@@ -886,13 +875,10 @@ const regionsPeersPage = slidePage(
           }),
           { label: "brief-chart-regional-treemap" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-regional-treemap",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderLight" }),
     flex(
       1,
       exhibitCard("4:5", {
@@ -912,10 +898,6 @@ const regionsPeersPage = slidePage(
           }),
           { label: "brief-chart-peer-treemap" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-peer-treemap",
       }),
     ),
@@ -945,12 +927,11 @@ const bridgeRangePage = slidePage(
       cite: `${COMPANY.author}预测`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "06  |  损益转化与估值",
     title: "营收至 FCF 转化路径与公允价值区间",
     lead: `FY26E 将 ${fmtDollarM(revFy26)} 营收转化为 ${fmtDollarM(fcfFy26)} 自由现金流（${fmtPct(fcfMarginFy26Pct)}）；多维估值中枢锚定 ${fmtPrice(COMPANY.targetPrice12m, 0)}/股。`,
     titleBand: "auto",
   },
-  stack({ gap: 11, align: "stretch", label: "brief-bridge-range-stack" }, [
+  stack({ gap: 10, align: "stretch", label: "brief-bridge-range-stack" }, [
     flex(
       1,
       exhibitCard("4:5", {
@@ -985,13 +966,10 @@ const bridgeRangePage = slidePage(
           }),
           { label: "brief-chart-bridge" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-bridge",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderLight" }),
     flex(
       1.15,
       exhibitCard("4:5", {
@@ -1033,10 +1011,6 @@ const bridgeRangePage = slidePage(
           }),
           { label: "brief-chart-football" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-football",
       }),
     ),
@@ -1079,19 +1053,17 @@ const valuationPage = slidePage(
   "4:5",
   {
     id: "valuation",
-    theme: "dark",
     bookmark: "情景路径与同业",
     top: {
       left: { kind: "tracker", text: "07  |  估值与可比公司" },
       right: [`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()],
     },
     bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
-    eyebrow: "07  |  情景估值与同业",
     title: `风险收益比显著偏正（${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)}）`,
     lead: `FY28E 基准情景（${fmtPrice(baseFy28, 0)}）与乐观情景（${fmtPrice(bullFy28, 0)}）均反映向软件赋能型同业倍数的估值重估。`,
     titleBand: "auto",
   },
-  stack({ gap: 11, align: "stretch", label: "brief-val-stack" }, [
+  stack({ gap: 10, align: "stretch", label: "brief-val-stack" }, [
     flex(
       1,
       exhibitCard("4:5", {
@@ -1133,13 +1105,10 @@ const valuationPage = slidePage(
           }),
           { label: "brief-chart-scenarios" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-scenarios",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderLight" }),
     stack({ gap: 4, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "FY26E 可比公司估值倍数速览"),
@@ -1172,8 +1141,10 @@ const valuationPage = slidePage(
     box(
       {
         fill: "surface",
-        stroke: { weight: 0.55, color: "borderStrong" },
-        radius: 3,
+        stroke: {
+          top: { weight: 1.0, color: "primary" },
+          bottom: { weight: 0.5, color: "borderStrong" },
+        },
         padding: [7, 10],
         label: "brief-links-bar",
       },
@@ -1206,7 +1177,6 @@ const spec = document({
   defaultPageSize: FORMAT_METRICS["4:5"].pageSize,
   themes: {
     light: BRIEF_LIGHT_THEME,
-    dark: BRIEF_DARK_THEME,
   },
   defaultTheme: "light",
   pages: [

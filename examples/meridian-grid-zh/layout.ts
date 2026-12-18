@@ -91,15 +91,15 @@ export const FORMAT_METRICS: Readonly<Record<PageFormat, FormatMetrics>> = {
   "16:9": {
     pageSize: { width: 960, height: 540 },
     padX: 30,
-    topBand: 25.5,
+    topBand: 35,
     botBand: 42,
-    titleBand: 85.5,
-    chromeTopBottom: 6.75,
+    titleBand: 74,
+    chromeTopBottom: 7.5,
     chromeBotTop: 4.5,
     brandRuleLen: 8.25,
-    headerTop: 10.5,
+    headerTop: 10,
     eyebrowGap: 3,
-    leadGap: 7.5,
+    leadGap: 6.5,
     headerBottomGap: 7.5,
     disclaimerTop: 6,
     disclaimerMaxWidth: 680,
@@ -198,7 +198,6 @@ export interface SlidePageOptions {
   readonly size?: PageSizeSpec;
   readonly pageNumber?: string;
   readonly bookmark?: string;
-  readonly theme?: string;
   readonly top?: { readonly left?: TopLeftChrome; readonly right?: InlinesInput };
   readonly bottom?: BottomChrome;
   readonly eyebrow?: string;
@@ -350,7 +349,6 @@ export function slidePage(format: PageFormat, options: SlidePageOptions, body: N
       fill: "canvas",
       ...(options.pageNumber !== undefined ? { pageNumber: options.pageNumber } : {}),
       ...(options.bookmark !== undefined ? { bookmark: options.bookmark } : {}),
-      ...(options.theme !== undefined ? { theme: options.theme } : {}),
     },
     box(
       {
@@ -383,12 +381,12 @@ export type PanelOptions =
   | (PanelBaseOptions & {
       readonly dividers?: readonly PanelSide[];
       readonly fill?: undefined;
-      readonly theme?: undefined;
+      readonly stroke?: undefined;
     })
   | (PanelBaseOptions & {
       readonly dividers?: undefined;
       readonly fill: FillInput;
-      readonly theme?: string;
+      readonly stroke?: BoxStrokeInput;
     });
 
 export function panel(options: PanelOptions, body: FlexChildInput): NodeSpec {
@@ -432,8 +430,8 @@ export function panel(options: PanelOptions, body: FlexChildInput): NodeSpec {
   if (options.fill !== undefined) {
     return box(
       {
-        ...(options.theme !== undefined ? { theme: options.theme } : {}),
         fill: options.fill,
+        ...(options.stroke !== undefined ? { stroke: options.stroke } : {}),
         padding: 12,
         align: "stretch",
         valign: "stretch",
@@ -498,7 +496,6 @@ export interface ExhibitCardOptions {
   readonly fill?: FillInput;
   readonly stroke?: BoxStrokeInput;
   readonly padding?: EdgesInput;
-  readonly radius?: number;
   readonly label?: string;
 }
 
@@ -516,10 +513,7 @@ export function exhibitCard(format: PageFormat, options: ExhibitCardOptions): No
           ? text("tracker", options.tag.toUpperCase())
           : undefined;
   const hasBox =
-    options.fill !== undefined ||
-    options.stroke !== undefined ||
-    options.padding !== undefined ||
-    options.radius !== undefined;
+    options.fill !== undefined || options.stroke !== undefined || options.padding !== undefined;
 
   return exhibit({
     body: options.body,
@@ -531,7 +525,6 @@ export function exhibitCard(format: PageFormat, options: ExhibitCardOptions): No
     ...(options.fill !== undefined ? { fill: options.fill } : {}),
     ...(options.stroke !== undefined ? { stroke: options.stroke } : {}),
     ...(options.padding !== undefined ? { padding: options.padding } : {}),
-    ...(options.radius !== undefined ? { radius: options.radius } : {}),
     ...(hasBox ? { align: "stretch", valign: "stretch" } : {}),
     ...(options.label !== undefined ? { label: options.label } : {}),
   });

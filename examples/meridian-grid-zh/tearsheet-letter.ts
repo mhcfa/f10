@@ -1,5 +1,6 @@
 import {
   areaSeries,
+  assetBytes,
   assetFile,
   box,
   bridgeDelta,
@@ -19,7 +20,6 @@ import {
   growthArrow,
   hRule,
   image,
-  linearGradient,
   lineOverlay,
   lineSeries,
   link,
@@ -60,7 +60,8 @@ import {
   vRule,
   vSpacer,
 } from "f10-engine";
-import type { BuiltDocument, NodeSpec, TableRowSpec } from "f10-engine";
+import type { BuiltDocument, InlinesInput, NodeSpec, TableRowSpec } from "f10-engine";
+import { buildMeridianPortraitDiagramSvg, encodeUtf8 } from "./architecture-diagram.ts";
 import {
   ANNUAL,
   COMPANY,
@@ -218,13 +219,10 @@ const editorialTheme = theme({
     ruleLight: "#DED8CC",
     forecastTint: "#ECF4F2",
     subjectTint: "#E7EFF6",
-    gradStart: "#DFECF5",
-    gradEnd: "#E6F3F0",
   },
   fonts: {
     serif: ["Newsreader", ...ZH_FONT_FALLBACKS.serif],
     sans: ["Instrument Sans", ...ZH_FONT_FALLBACKS.sans],
-    mono: ["JetBrains Mono", ...ZH_FONT_FALLBACKS.mono],
   },
   textStyles: {
     // 衬线体排版（Newsreader + Noto Serif CJK SC，字重 400 / 600 / 700）
@@ -348,25 +346,25 @@ const editorialTheme = theme({
       color: "navy",
       tnum: true,
     },
-    // 等宽体元信息、代码与脚注（JetBrains Mono + Noto Sans Mono CJK SC）
-    monoMeta: {
-      fontRole: "mono",
-      size: 6.6,
+    // 等宽数字无衬线元信息、标签与脚注（Instrument Sans + Noto Sans CJK SC，tnum: true）
+    meta: {
+      fontRole: "sans",
+      size: 6.7,
       weight: 400,
       leading: 9.2,
       color: "muted",
       letterSpacing: 0.15,
       tnum: true,
     },
-    monoMetaBold: {
-      fontRole: "mono",
-      size: 6.8,
+    metaBold: {
+      fontRole: "sans",
+      size: 6.9,
       weight: 700,
       leading: 9.4,
       color: "ink",
       tnum: true,
     },
-    monoCaption: {
+    caption: {
       fontRole: "sans",
       size: 6.3,
       weight: 400,
@@ -378,9 +376,9 @@ const editorialTheme = theme({
       linkColor: "navy",
       linkUnderline: true,
     },
-    monoPageNum: {
-      fontRole: "mono",
-      size: 6.8,
+    pageNum: {
+      fontRole: "sans",
+      size: 6.9,
       weight: 700,
       leading: 9.2,
       color: "navy",
@@ -405,8 +403,8 @@ const editorialTheme = theme({
       tnum: true,
     },
     tblCell: {
-      fontRole: "mono",
-      size: 6.6,
+      fontRole: "sans",
+      size: 6.7,
       weight: 400,
       leading: 9.0,
       color: "ink",
@@ -414,16 +412,16 @@ const editorialTheme = theme({
       tnum: true,
     },
     tblCellSub: {
-      fontRole: "mono",
-      size: 6.6,
+      fontRole: "sans",
+      size: 6.7,
       weight: 700,
       leading: 9.0,
       color: "ink",
       tnum: true,
     },
     tblCellTot: {
-      fontRole: "mono",
-      size: 6.8,
+      fontRole: "sans",
+      size: 6.9,
       weight: 700,
       leading: 9.2,
       color: "navy",
@@ -447,8 +445,8 @@ const editorialTheme = theme({
       tnum: true,
     },
     tblPeerCell: {
-      fontRole: "mono",
-      size: 7.1,
+      fontRole: "sans",
+      size: 7.2,
       weight: 400,
       leading: 9.6,
       color: "ink",
@@ -456,8 +454,8 @@ const editorialTheme = theme({
       tnum: true,
     },
     tblPeerSub: {
-      fontRole: "mono",
-      size: 7.1,
+      fontRole: "sans",
+      size: 7.2,
       weight: 700,
       leading: 9.6,
       color: "navy",
@@ -484,7 +482,6 @@ const editorialTheme = theme({
       valign: "center",
       baseFill: "paper",
       headerFill: "parchment",
-      stripeFill: "white",
       sectionFill: "parchment",
       subtotalFill: "parchment",
       totalFill: "subjectTint",
@@ -509,7 +506,6 @@ const editorialTheme = theme({
       valign: "center",
       baseFill: "paper",
       headerFill: "parchment",
-      stripeFill: "white",
       subtotalFill: "parchmentDeep",
       topRule: solidBorder(1.2, "navy"),
       bottomRule: doubleBorder(0.65, 1.3, "navy"),
@@ -547,27 +543,18 @@ const editorialTheme = theme({
   },
 });
 
-const gradHighlight = linearGradient({
-  start: { x: 0, y: 0 },
-  end: { x: 1, y: 1 },
-  stops: [
-    { offset: 0, color: "gradStart" },
-    { offset: 1, color: "gradEnd" },
-  ],
-});
-
 const kvLine = (label: string, value: string, valColor = "ink"): NodeSpec =>
   row({ justify: "space-between", valign: "center", gap: 4 }, [
-    text("monoMeta", label),
-    text("monoMetaBold", value, { color: valColor, align: "end" }),
+    text("meta", label),
+    text("metaBold", value, { color: valColor, align: "end" }),
   ]);
 
-const runningFooter = (noteText: string): NodeSpec =>
+const runningFooter = (noteText: InlinesInput): NodeSpec =>
   stack({ gap: 4, align: "stretch" }, [
     hRule({ weight: 0.55, color: "ruleDark" }),
     row({ justify: "space-between", valign: "center", gap: 12 }, [
-      flex(1, text("monoCaption", noteText)),
-      text("monoPageNum", ["第 ", pageNumber(), " 页 / 共 ", totalPages(), " 页"], {
+      flex(1, text("caption", noteText)),
+      text("pageNum", ["第 ", pageNumber(), " 页 / 共 ", totalPages(), " 页"], {
         align: "end",
       }),
     ]),
@@ -594,7 +581,7 @@ const pnlRows: TableRowSpec[] = [
         formatScheduleCell(line.fy24, line.format),
         formatScheduleCell(line.fy25, line.format),
         tableCell(formatScheduleCell(line.fy26e, line.format), {
-          fill: shortLabel === "经调整 EBITDA" ? gradHighlight : undefined,
+          fill: shortLabel === "经调整 EBITDA" ? "subjectTint" : undefined,
           color: kind !== "data" ? "navy" : undefined,
         }),
         formatScheduleCell(line.fy27e, line.format),
@@ -627,7 +614,7 @@ const pnlRows: TableRowSpec[] = [
         formatScheduleCell(line.fy24, line.format),
         formatScheduleCell(line.fy25, line.format),
         tableCell(formatScheduleCell(line.fy26e, line.format), {
-          fill: kind === "total" ? gradHighlight : undefined,
+          fill: kind === "total" ? "subjectTint" : undefined,
           color: kind !== "data" ? "navy" : undefined,
         }),
         formatScheduleCell(line.fy27e, line.format),
@@ -662,8 +649,8 @@ const page1 = page(
           stack({ gap: 1, align: "end" }, [
             text("mastheadPub", COMPANY.author, { align: "end" }),
             text(
-              "monoMeta",
-              `${COMPANY.ticker}  ·  股票研究双页简报  ·  ${COMPANY.date}  ·  ${COMPANY.memoId}`,
+              "meta",
+              `${COMPANY.ticker}  ·  股票研究深度简报  ·  ${COMPANY.date}  ·  ${COMPANY.memoId}`,
               { align: "end" },
             ),
           ]),
@@ -684,13 +671,13 @@ const page1 = page(
             ),
             vSpacer(1),
             row({ gap: 12, valign: "center" }, [
-              text("monoMeta", `发布日期：${COMPANY.date}`),
+              text("meta", `发布日期：${COMPANY.date}`),
               text(
-                "monoMeta",
+                "meta",
                 `场站规模：${COMPANY.deployedSites} 座（${fmtPct(COMPANY.availabilityPct)} 可用率）`,
               ),
               text(
-                "monoMeta",
+                "meta",
                 `在手订单：$${COMPANY.backlogB.toFixed(1)}B（${COMPANY.backlogGwh.toFixed(1)} GWh）`,
               ),
             ]),
@@ -702,30 +689,25 @@ const page1 = page(
             fill: "parchment",
             stroke: {
               top: { weight: 2.0, color: "navy" },
-              right: { weight: 0.5, color: "ruleMid" },
               bottom: { weight: 0.75, color: "navy" },
-              left: { weight: 0.5, color: "ruleMid" },
             },
             padding: [5.5, 9],
             label: "p1-rating-box",
           },
           stack({ gap: 2.2, align: "stretch" }, [
             row({ justify: "space-between", valign: "center" }, [
-              box(
-                { fill: "teal", padding: [2.5, 6], radius: 1.5 },
-                text("ratingBadge", COMPANY.rating),
-              ),
-              text("monoMetaBold", COMPANY.ticker, { color: "navy", align: "end" }),
+              box({ fill: "teal", padding: [2.5, 6] }, text("ratingBadge", COMPANY.rating)),
+              text("metaBold", COMPANY.ticker, { color: "navy", align: "end" }),
             ]),
             row({ justify: "space-between", valign: "end" }, [
               stack({ gap: 0.5 }, [
-                text("monoMeta", "12个月目标价"),
+                text("meta", "12个月目标价"),
                 text("targetBig", fmtPrice(COMPANY.targetPrice12m)),
               ]),
               stack({ gap: 0.5, align: "end" }, [
-                text("monoMeta", "隐含上行空间", { align: "end" }),
+                text("meta", "隐含上行空间", { align: "end" }),
                 text(
-                  "monoMetaBold",
+                  "metaBold",
                   `+\u2060$${COMPANY.targetUpsideDollar.toFixed(2)}/股 (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
                   { color: "teal", align: "end" },
                 ),
@@ -789,7 +771,7 @@ const page1 = page(
                     "pullQuote",
                     `「尽管营收增速领先同业 +${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp、经常性收入占比高出 +${(subjectPeer.recurringSharePct - PEER_MEDIAN.recurringSharePct).toFixed(1)}pp，MGS 当前 EV/EBITDA 仍较同业中位数折价 ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x。」`,
                   ),
-                  text("monoCaption", `—— ${COMPANY.author}，${COMPANY.date}`),
+                  text("caption", `—— ${COMPANY.author}，${COMPANY.date}`),
                 ]),
               ),
               // 三大核心支柱
@@ -826,7 +808,7 @@ const page1 = page(
                   image("inverterModule", { fit: "cover", label: "p1-inverter-img" }),
                 ),
                 text(
-                  "monoCaption",
+                  "caption",
                   `图 1 — 模块化 SiC 构网型逆变器机柜。已部署 ${COMPANY.deployedSites} 座场站，平均可用率 ${fmtPct(COMPANY.availabilityPct)}；FY26E 分部毛利率 ${fmtPct(SEGMENTS[1].grossMarginFy26e)}。`,
                 ),
               ]),
@@ -890,15 +872,12 @@ const page1 = page(
                   { label: "p1-chart-rev" },
                 ),
                 source: text(
-                  "monoCaption",
+                  "caption",
                   `来源：公司公告（FY22–FY25）；${COMPANY.author}预测（FY26E–FY28E）。`,
                 ),
                 gap: 4,
                 headerGap: 1.5,
                 height: 212,
-                fill: "white",
-                stroke: { weight: 0.5, color: "ruleLight" },
-                padding: [6, 8],
                 label: "p1-exhibit-rev",
               }),
 
@@ -907,7 +886,7 @@ const page1 = page(
                 text("kickerNavy", "表 1  ·  损益及现金流摘要 ($M)"),
                 row({ justify: "space-between", valign: "center" }, [
                   text("exhibitTitle", "简明财务预测表（FY24–FY28E）"),
-                  text("monoCaption", "Non-GAAP 口径", { align: "end" }),
+                  text("caption", "Non-GAAP 口径", { align: "end" }),
                 ]),
                 table({
                   tableStyle: "pnlCompact",
@@ -938,7 +917,7 @@ const page1 = page(
                   rows: pnlRows,
                 }),
                 text(
-                  "monoCaption",
+                  "caption",
                   `括号内数值表示现金流出或费用。FY24–FY28E 营收 CAGR：${fmtPct(revCagr24to28Pct)}；FY28E 毛利率：${fmtPct(gmFy28Pct)}。`,
                 ),
               ]),
@@ -954,9 +933,9 @@ const page1 = page(
                     padding: [5, 7],
                   },
                   stack({ gap: 1 }, [
-                    text("monoCaption", "FY26E 自由现金流"),
+                    text("caption", "FY26E 自由现金流"),
                     text("tileValue", fmtDollarM(fcfFy26), { color: "teal" }),
-                    text("monoCaption", `同比 ${fmtSignedPct(fcfYoyFy26Pct)}`),
+                    text("caption", `同比 ${fmtSignedPct(fcfYoyFy26Pct)}`),
                   ]),
                 ),
                 box(
@@ -966,9 +945,9 @@ const page1 = page(
                     padding: [5, 7],
                   },
                   stack({ gap: 1 }, [
-                    text("monoCaption", "GridOS ARR"),
+                    text("caption", "GridOS ARR"),
                     text("tileValue", fmtDollarM(COMPANY.gridOsArrM)),
-                    text("monoCaption", `${COMPANY.gridOsNdrPct}% 净留存率`),
+                    text("caption", `${COMPANY.gridOsNdrPct}% 净留存率`),
                   ]),
                 ),
                 box(
@@ -978,9 +957,9 @@ const page1 = page(
                     padding: [5, 7],
                   },
                   stack({ gap: 1 }, [
-                    text("monoCaption", "同业均值重估"),
+                    text("caption", "同业均值重估"),
                     text("tileValue", fmtPrice(peerMedianImpliedPrice, 0)),
-                    text("monoCaption", `按 ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x EBITDA`),
+                    text("caption", `按 ${PEER_MEDIAN.evEbitdaFy26e.toFixed(1)}x EBITDA`),
                   ]),
                 ),
               ]),
@@ -989,9 +968,10 @@ const page1 = page(
         ]),
       ),
 
-      runningFooter(
-        "¹ 公用事业在手订单包含已签署的多年期 GridOS 软件及运维附带合同。接第 2–4 页（估值、盈利流向与结构分配）。",
-      ),
+      runningFooter([
+        sup("1"),
+        " 公用事业在手订单包含已签署的多年期 GridOS 软件及运维附带合同。接第 2–5 页（估值、盈利流向、结构分配与平台架构）。",
+      ]),
     ]),
   ),
 );
@@ -1061,7 +1041,7 @@ const segRowsCompact: TableRowSpec[] = [
       tableCell(s.name, { indent: 5 }),
       fmtInt(s.fy24),
       tableCell(fmtInt(s.fy26e), {
-        fill: s.name.startsWith("GridOS") ? gradHighlight : undefined,
+        fill: s.name.startsWith("GridOS") ? "subjectTint" : undefined,
         color: "navy",
       }),
       fmtInt(s.fy28e),
@@ -1084,7 +1064,7 @@ const segRowsCompact: TableRowSpec[] = [
     [
       tableCell(strong("营业总收入 ($M)"), { color: "navy" }),
       `$${fmtInt(revFy24)}`,
-      tableCell(`$${fmtInt(revFy26)}`, { fill: gradHighlight, color: "navy" }),
+      tableCell(`$${fmtInt(revFy26)}`, { fill: "subjectTint", color: "navy" }),
       `$${fmtInt(revFy28)}`,
       fmtPct(gmFy26Pct),
     ],
@@ -1133,7 +1113,7 @@ const page2 = page(
       stack({ gap: 4, align: "stretch", label: "p2-header" }, [
         row({ justify: "space-between", valign: "center" }, [
           text("mastheadPub", `${COMPANY.name}  (${COMPANY.ticker})`),
-          text("monoMeta", `情景估值、可比公司与风险  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`, {
+          text("meta", `情景估值、可比公司与风险  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`, {
             align: "end",
           }),
         ]),
@@ -1199,14 +1179,11 @@ const page2 = page(
                 { label: "p2-chart-scenarios" },
               ),
               source: text(
-                "monoCaption",
+                "caption",
                 `FY28E 区间：悲观 ${fmtPrice(bearFy28, 0)} | 基准 ${fmtPrice(baseFy28, 0)} | 政策+ ${fmtPrice(policyFy28, 0)} | 乐观 ${fmtPrice(bullFy28, 0)}。`,
               ),
               gap: 4,
               headerGap: 1.5,
-              fill: "white",
-              stroke: { weight: 0.5, color: "ruleLight" },
-              padding: [6, 8],
               label: "p2-exhibit-scenarios",
             }),
           ),
@@ -1242,9 +1219,6 @@ const page2 = page(
                   ),
                   gap: 3.5,
                   headerGap: 1.5,
-                  fill: "white",
-                  stroke: { weight: 0.5, color: "ruleLight" },
-                  padding: [6, 8],
                   label: "p2-exhibit-ebitda-bridge",
                 }),
               ),
@@ -1266,7 +1240,7 @@ const page2 = page(
           row({ justify: "space-between", valign: "center" }, [
             text("sectionHeading", "电网储能与电力控制同业估值对比（FY26E）"),
             text(
-              "monoCaption",
+              "caption",
               `标的公司 (${subjectPeer.ticker}) 高亮 · EV/EBITDA 折价：${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x`,
               { align: "end" },
             ),
@@ -1411,7 +1385,7 @@ const page2 = page(
                   stroke: { left: { weight: 2.0, color: "navy" } },
                   padding: [6, 9],
                 },
-                text("monoCaption", [
+                text("caption", [
                   strong("重估逻辑："),
                   `FY28E EBITDA 达 ${fmtDollarM(ebitdaFy28)}（利润率 ${fmtPct(ebitdaMarginFy28Pct)}），FCF 达 ${fmtDollarM(fcfFy28)}（转化率 ${fmtPct((fcfFy28 / ebitdaFy28) * 100)}），支撑持续复利增长。`,
                 ]),
@@ -1422,7 +1396,7 @@ const page2 = page(
       ),
 
       runningFooter(
-        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 3 页（FY26E 盈利流向与结构）及第 4 页（成本分配、区域版图与披露）。`,
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 3 页（FY26E 盈利流向）、第 4 页（市场版图）及第 5 页（平台架构与披露）。`,
       ),
     ]),
   ),
@@ -1448,7 +1422,7 @@ const page3 = page(
       stack({ gap: 4, align: "stretch", label: "p3-header" }, [
         row({ justify: "space-between", valign: "center" }, [
           text("mastheadPub", `${COMPANY.name}  (${COMPANY.ticker})`),
-          text("monoMeta", `盈利流向与收入结构演变  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`, {
+          text("meta", `盈利流向与收入结构演变  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`, {
             align: "end",
           }),
         ]),
@@ -1527,15 +1501,12 @@ const page3 = page(
           { label: "p3-chart-pnl-sankey" },
         ),
         source: text(
-          "monoCaption",
+          "caption",
           "与表 1、表 3 严格勾稽；括号内百分比为占 FY26E 合并总营收（$1,130M）比重。",
         ),
         gap: 4.5,
         headerGap: 1.5,
         height: 292,
-        fill: "white",
-        stroke: { weight: 0.5, color: "ruleLight" },
-        padding: [7, 9],
         label: "p3-exhibit-pnl-sankey",
       }),
 
@@ -1627,14 +1598,11 @@ const page3 = page(
                 { label: "p3-chart-area-scale" },
               ),
               source: text(
-                "monoCaption",
+                "caption",
                 `右侧标注为 FY28E 各业务线收入，合计达 ${fmtDollarM(revFy28)}。`,
               ),
               gap: 3.5,
               headerGap: 1.5,
-              fill: "white",
-              stroke: { weight: 0.5, color: "ruleLight" },
-              padding: [6, 8],
               label: "p3-exhibit-area-scale",
             }),
           ),
@@ -1675,14 +1643,11 @@ const page3 = page(
                 { label: "p3-chart-area-mix" },
               ),
               source: text(
-                "monoCaption",
+                "caption",
                 `GridOS 与运维合计于 FY26E 跨越 20% 关键门槛（${fmtPct(recShareFy26Pct)}）。`,
               ),
               gap: 3.5,
               headerGap: 1.5,
-              fill: "white",
-              stroke: { weight: 0.5, color: "ruleLight" },
-              padding: [6, 8],
               label: "p3-exhibit-area-mix",
             }),
           ),
@@ -1703,9 +1668,9 @@ const page3 = page(
                 padding: [5, 7],
               },
               stack({ gap: 1 }, [
-                text("monoCaption", "FY26E 毛利率"),
+                text("caption", "FY26E 毛利率"),
                 text("tileValue", fmtPct(gmFy26Pct)),
-                text("monoCaption", `毛利 ${fmtDollarM(totalGpFy26M)} / ${fmtDollarM(revFy26)}`),
+                text("caption", `毛利 ${fmtDollarM(totalGpFy26M)} / ${fmtDollarM(revFy26)}`),
               ]),
             ),
             box(
@@ -1715,9 +1680,9 @@ const page3 = page(
                 padding: [5, 7],
               },
               stack({ gap: 1 }, [
-                text("monoCaption", "EBITDA 利润率"),
+                text("caption", "EBITDA 利润率"),
                 text("tileValue", fmtPct(ebitdaMarginFy26Pct), { color: "teal" }),
-                text("monoCaption", `${fmtDollarM(ebitdaFy26)}（+${ebitdaLiftBps} bps）`),
+                text("caption", `${fmtDollarM(ebitdaFy26)}（+${ebitdaLiftBps} bps）`),
               ]),
             ),
             box(
@@ -1727,12 +1692,9 @@ const page3 = page(
                 padding: [5, 7],
               },
               stack({ gap: 1 }, [
-                text("monoCaption", "EBITDA → FCF 转化"),
+                text("caption", "EBITDA → FCF 转化"),
                 text("tileValue", fmtPct((fcfFy26 / ebitdaFy26) * 100)),
-                text(
-                  "monoCaption",
-                  `扣 ${fmtDollarM(capexFy26M)} 资本开支后 ${fmtDollarM(fcfFy26)}`,
-                ),
+                text("caption", `扣 ${fmtDollarM(capexFy26M)} 资本开支后 ${fmtDollarM(fcfFy26)}`),
               ]),
             ),
             box(
@@ -1742,9 +1704,9 @@ const page3 = page(
                 padding: [5, 7],
               },
               stack({ gap: 1 }, [
-                text("monoCaption", "经常性毛利占比"),
+                text("caption", "经常性毛利占比"),
                 text("tileValue", fmtPct(recGpShareFy26Pct), { color: "teal" }),
-                text("monoCaption", `对应 ${fmtPct(recShareFy26Pct)} 营收权重`),
+                text("caption", `对应 ${fmtPct(recShareFy26Pct)} 营收权重`),
               ]),
             ),
           ]),
@@ -1785,13 +1747,13 @@ const page3 = page(
       ),
 
       runningFooter(
-        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 4 页（成本分配、区域市场版图与重要信息披露）。`,
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 4 页（成本分配与区域版图）及第 5 页（平台架构与重要披露）。`,
       ),
     ]),
   ),
 );
 
-// ── 第 4 页：成本分配、区域电网版图、同业市值池与披露 ─────────────────────────
+// ── 第 4 页：成本分配、区域电网版图与同业市值池 ──────────────────────────────
 const page4 = page(
   {
     id: "p4",
@@ -1811,11 +1773,9 @@ const page4 = page(
       stack({ gap: 4, align: "stretch", label: "p4-header" }, [
         row({ justify: "space-between", valign: "center" }, [
           text("mastheadPub", `${COMPANY.name}  (${COMPANY.ticker})`),
-          text(
-            "monoMeta",
-            `成本分配、区域版图与同业市值池  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`,
-            { align: "end" },
-          ),
+          text("meta", `成本分配、区域版图与同业市值池  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`, {
+            align: "end",
+          }),
         ]),
         hRule({ weight: 1.0, color: "navy" }),
       ]),
@@ -1873,15 +1833,12 @@ const page4 = page(
           { label: "p4-chart-pnl-treemap" },
         ),
         source: text(
-          "monoCaption",
+          "caption",
           `与表 1、表 3 及图表 4 严格勾稽；全部百分比均对应 FY26E 合并总营收（${fmtDollarM(revFy26)}）。`,
         ),
         gap: 4.5,
         headerGap: 1.5,
         height: 248,
-        fill: "white",
-        stroke: { weight: 0.5, color: "ruleLight" },
-        padding: [7, 9],
         label: "p4-exhibit-pnl-treemap",
       }),
 
@@ -1933,14 +1890,11 @@ const page4 = page(
                 { label: "p4-chart-regional-treemap" },
               ),
               source: text(
-                "monoCaption",
+                "caption",
                 `与表 4 完全一致（对应全球主要电网合计 ${totalRegGwh.toFixed(1)} GWh 在手订单）。`,
               ),
               gap: 3.5,
               headerGap: 1.5,
-              fill: "white",
-              stroke: { weight: 0.5, color: "ruleLight" },
-              padding: [6, 8],
               label: "p4-exhibit-regional-treemap",
             }),
           ),
@@ -1971,14 +1925,11 @@ const page4 = page(
                 { label: "p4-chart-peer-treemap" },
               ),
               source: text(
-                "monoCaption",
+                "caption",
                 "基于表 2 六家电网储能与电力控制可比公司市值（$2.4B–$9.1B 区间）。",
               ),
               gap: 3.5,
               headerGap: 1.5,
-              fill: "white",
-              stroke: { weight: 0.5, color: "ruleLight" },
-              padding: [6, 8],
               label: "p4-exhibit-peer-treemap",
             }),
           ),
@@ -1999,10 +1950,10 @@ const page4 = page(
                 padding: [5, 7],
               },
               stack({ gap: 1 }, [
-                text("monoCaption", "直接营业成本占比"),
+                text("caption", "直接营业成本占比"),
                 text("tileValue", fmtPct((totalCogsFy26M / revFy26) * 100)),
                 text(
-                  "monoCaption",
+                  "caption",
                   `${fmtDollarM(totalCogsFy26M)}（含 LFP ${fmtDollarM(segCogsFy26M[0] ?? 0)}）`,
                 ),
               ]),
@@ -2014,10 +1965,10 @@ const page4 = page(
                 padding: [5, 7],
               },
               stack({ gap: 1 }, [
-                text("monoCaption", "北美地区营收权重"),
+                text("caption", "北美地区营收权重"),
                 text("tileValue", fmtPct(REGIONAL_MIX_FY26E[0].sharePct), { color: "teal" }),
                 text(
-                  "monoCaption",
+                  "caption",
                   `${fmtDollarM(REGIONAL_MIX_FY26E[0].revM)} · ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh`,
                 ),
               ]),
@@ -2029,12 +1980,12 @@ const page4 = page(
                 padding: [5, 7],
               },
               stack({ gap: 1 }, [
-                text("monoCaption", "MGS 同业市值占比"),
+                text("caption", "MGS 同业市值占比"),
                 text("tileValue", fmtPct((subjectPeer.marketCapB / totalPeerMktCapB) * 100), {
                   color: "oxblood",
                 }),
                 text(
-                  "monoCaption",
+                  "caption",
                   `$${subjectPeer.marketCapB.toFixed(1)}B / 总市值池 $${totalPeerMktCapB.toFixed(1)}B`,
                 ),
               ]),
@@ -2076,34 +2027,180 @@ const page4 = page(
         ]),
       ),
 
-      // 重要披露与分析师联系方式（位于第 4 页底部）
+      runningFooter(
+        `${COMPANY.author}  ·  ${COMPANY.memoId}  ·  接第 5 页（平台架构、价值链与重要信息披露）。`,
+      ),
+    ]),
+  ),
+);
+
+// ── 第 5 页：平台架构、四维价值链全景示意图与重要披露 ────────────────────────
+const platformStackRows: TableRowSpec[] = [
+  tableRow([
+    tableCell(strong("GridOS 软件"), { color: "teal" }),
+    fmtDollarM(SEGMENTS[2].fy26e),
+    fmtPct(SEGMENTS[2].grossMarginFy26e),
+    "92% 搭载 · 128% NDR · 5 分钟 LMP 与 250 ms 同步",
+  ]),
+  tableRow([
+    tableCell(strong("电力电子 (SiC)"), { color: "navy" }),
+    fmtDollarM(SEGMENTS[1].fy26e),
+    fmtPct(SEGMENTS[1].grossMarginFy26e),
+    "峰值 98.7% · 4.2 MVA 逆变器 · <8 ms 虚拟惯量响应",
+  ]),
+  tableRow([
+    tableCell(strong("储能系统 (LFP)"), { color: "navy" }),
+    fmtDollarM(SEGMENTS[0].fy26e),
+    fmtPct(SEGMENTS[0].grossMarginFy26e),
+    "5.0 MWh 液冷电池舱 · 电芯价格传导条款锁定毛利",
+  ]),
+  tableRow([
+    tableCell(strong("全生命周期运维"), { color: "slateBlue" }),
+    fmtDollarM(SEGMENTS[3].fy26e),
+    fmtPct(SEGMENTS[3].grossMarginFy26e),
+    "平均合同期 7.4 年 · 电芯健康数字孪生与质保跟踪",
+  ]),
+];
+
+const page5 = page(
+  {
+    id: "p5",
+    size: pageSize("Letter"),
+    fill: "paper",
+    bookmark: "第 5 页 — 平台架构与披露",
+  },
+  box(
+    {
+      padding: [26, 32, 22, 32],
+      align: "stretch",
+      valign: "stretch",
+      label: "p5-frame",
+    },
+    stack({ gap: 7, align: "stretch", label: "p5-root-stack" }, [
+      // 续页页眉
+      stack({ gap: 4, align: "stretch", label: "p5-header" }, [
+        row({ justify: "space-between", valign: "center" }, [
+          text("mastheadPub", `${COMPANY.name}  (${COMPANY.ticker})`),
+          text("meta", `平台架构、价值链与重要披露  ·  ${COMPANY.memoId}  ·  ${COMPANY.date}`, {
+            align: "end",
+          }),
+        ]),
+        hRule({ weight: 1.0, color: "navy" }),
+      ]),
+
+      // 顶部双栏架构综合分析 + 平台技术栈摘要表
+      row({ gap: 12, valign: "stretch", label: "p5-top-band" }, [
+        flex(
+          1.16,
+          stack({ gap: 4.5, align: "stretch" }, [
+            text("kickerNavy", "第五部分  ·  垂直整合平台架构"),
+            text(
+              "proseCompact",
+              `子午电网垂直整合 LFP 储能舱、SiC 构网型逆变器与 GridOS 云端遥测，覆盖 ${COMPANY.deployedSites} 座公用事业场站（可用率 ${fmtPct(COMPANY.availabilityPct)}）。硬件业务支撑 $${fmtInt(ANNUAL.hardwareSubtotal[idxFy26])}M 营收规模，软件与运维驱动 FY26E 综合毛利率升至 ${fmtPct(gmFy26Pct)}。`,
+            ),
+            table({
+              tableStyle: "pnlCompact",
+              label: "p5-stack-table",
+              columns: [
+                tableColumn(fr(1.15), { align: "start", textStyle: "tblLabel" }),
+                tableColumn(pt(38), { align: "end" }),
+                tableColumn(pt(34), { align: "end" }),
+                tableColumn(fr(2.2), { align: "start", textStyle: "tblLabel" }),
+              ],
+              headers: [tableHeaderRow(["平台层级", "FY26E", "毛利率", "核心技术与商业定位"])],
+              rows: platformStackRows,
+            }),
+          ]),
+        ),
+        vRule({ weight: 0.5, color: "ruleMid" }),
+        flex(
+          0.84,
+          stack({ gap: 4.5, align: "stretch" }, [
+            text("kicker", "软件复利效应与执行风控"),
+            text(
+              "proseCompact",
+              `<8\u00A0ms 自主下垂控制满足 ERCOT 与 ENTSO-E 虚拟惯量规范，从架构层面拉动 GridOS 软件搭载（新出货搭载率 92%、NDR ${COMPANY.gridOsNdrPct}%、平均合同期 7.4 年）。250\u00A0ms 遥测回路同步支撑 5 分钟 LMP 协同竞价与电芯健康度质保预测。`,
+            ),
+            text(
+              "proseCompact",
+              `承销风控重点跟踪电芯供应与并网进度：休斯敦与鹿特丹产线利用率 84%，依托 LFP 价格传导条款锁定单 kWh 毛利；第三家本土电芯供应商预计 2027年 Q2 完成认证，分散前两大供应商 64% 集中度。基准模型假设本土税收抵免延至 FY29 后退坡，并保有 ${fmtDollarM(COMPANY.netCashM)} 净现金缓冲。`,
+            ),
+          ]),
+        ),
+      ]),
+
+      hRule({ weight: 0.5, color: "ruleMid" }),
+
+      // 核心竖版平台架构与现金流转化全景示意图
+      exhibit({
+        gap: 3.5,
+        headerGap: 1.5,
+        bodySize: { type: "auto" },
+        title: stack({ gap: 1, align: "stretch" }, [
+          text("kickerNavy", "图表 10  ·  平台架构、遥测回路与现金流转化"),
+          text(
+            "exhibitTitle",
+            `四层供应、边缘控制、GridOS 回路与 FY26E 价值转化全景（${fmtDollarM(revFy26)} → ${fmtDollarM(fcfFy26)} FCF）`,
+          ),
+        ]),
+        subtitle: text(
+          "exhibitSub",
+          "端到端矢量示意呈现电力并网链、GridOS 遥测回路、经常性搭载与供应约束（美元，FY26E 模型口径）。",
+        ),
+        body: box(
+          {
+            height: 382,
+            align: "center",
+            valign: "center",
+            stroke: { weight: 0.45, color: "ruleLight" },
+            fill: "paper",
+            padding: [2, 2],
+            label: "p5-svg-wrapper",
+          },
+          image("architecturePortrait", { fit: "contain", label: "p5-arch-svg" }),
+        ),
+        source: text(
+          "caption",
+          `来源：${COMPANY.name}技术简报与${COMPANY.author} FY26E 模型。全部分部营收、毛利、在手订单（${COMPANY.backlogGwh.toFixed(1)} GWh）、EBITDA（${fmtDollarM(ebitdaFy26)}）及 FCF（${fmtDollarM(fcfFy26)}）均与表 1–4 及图表 4–8 严格勾稽。`,
+        ),
+        label: "p5-exhibit-architecture",
+      }),
+
+      spring(1),
+
+      // 重要披露与分析师联系方式（上下双线，无侧框）
       box(
         {
           fill: "parchment",
-          stroke: { weight: 0.45, color: "ruleMid" },
+          stroke: {
+            top: { weight: 1.0, color: "navy" },
+            bottom: { weight: 0.45, color: "ruleMid" },
+          },
           padding: [6, 9],
-          label: "p4-disclosure-box",
+          label: "p5-disclosure-box",
         },
         stack({ gap: 3, align: "stretch" }, [
           row({ justify: "space-between", valign: "center" }, [
-            text("monoMetaBold", "重要信息披露与分析师联络", { color: "navy" }),
+            text("metaBold", "重要信息披露与分析师联络", { color: "navy" }),
             text(
-              "monoCaption",
+              "caption",
               [
                 link(COMPANY.contactUrl, "研究门户"),
                 "  ·  ",
                 link(`mailto:${COMPANY.contactEmail}`, COMPANY.contactEmail),
                 "  ·  ",
-                link("#p1", "返回第 1 页 ↑"),
+                link("#p1", "第 1 页 ↑"),
                 "  ·  ",
                 link("#p2", "第 2 页 ↑"),
                 "  ·  ",
                 link("#p3", "第 3 页 ↑"),
+                "  ·  ",
+                link("#p4", "第 4 页 ↑"),
               ],
               { align: "end" },
             ),
           ]),
-          text("monoCaption", DISCLAIMER_TEXT),
+          text("caption", DISCLAIMER_TEXT),
         ]),
       ),
 
@@ -2126,7 +2223,7 @@ const spec = document({
     editorial: editorialTheme,
   },
   defaultTheme: "editorial",
-  pages: [page1, page2, page3, page4],
+  pages: [page1, page2, page3, page4, page5],
 });
 
 const doc: BuiltDocument = builtDocument({
@@ -2134,6 +2231,7 @@ const doc: BuiltDocument = builtDocument({
   assets: {
     markDark: assetFile("assets/meridian-mark-dark.svg"),
     inverterModule: assetFile("assets/inverter-module.jpg"),
+    architecturePortrait: assetBytes(encodeUtf8(buildMeridianPortraitDiagramSvg())),
   },
 });
 

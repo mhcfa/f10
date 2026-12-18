@@ -53,16 +53,16 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
 <table>
   <tr>
     <td align="center" colspan="2">
-      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/01-slide-light-16x9.png" alt="Meridian Grid 16:9 presentation slide in light theme with scatter and bubble charts" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/01-slide-light-16x9.png" alt="Meridian Grid 16:9 consulting presentation slide with scatter and bubble charts" width="100%" />
       <br />
-      <sub><strong>16:9 Presentation Slide — Light Theme</strong> — <code>examples/meridian-grid/deck-16x9.ts</code></sub>
+      <sub><strong>16:9 Consulting Presentation — Peer Positioning Matrix</strong> — <code>examples/meridian-grid/deck-16x9.ts</code></sub>
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/02-slide-dark-16x9.png" alt="Meridian Grid 16:9 presentation slide in dark theme with valuation football field and methodology matrix" width="100%" />
+      <img src="https://raw.githubusercontent.com/mhcfa/f10/main/assets/showcase/02-slide-architecture-16x9.png" alt="Meridian Grid 16:9 consulting presentation slide with four-layer platform architecture and cash-conversion vector schematic" width="100%" />
       <br />
-      <sub><strong>16:9 Presentation Slide — Dark Theme</strong> — <code>examples/meridian-grid/deck-16x9.ts</code></sub>
+      <sub><strong>16:9 Consulting Presentation — Platform Architecture &amp; Cash-Conversion Schematic</strong> — <code>examples/meridian-grid/deck-16x9.ts</code></sub>
     </td>
   </tr>
   <tr>

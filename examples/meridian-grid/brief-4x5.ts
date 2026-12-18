@@ -79,7 +79,7 @@ import {
   slidePage,
   takeawayBox,
 } from "./layout.ts";
-import { BRIEF_DARK_THEME, BRIEF_LIGHT_THEME } from "./themes.ts";
+import { BRIEF_LIGHT_THEME } from "./themes.ts";
 
 // ── Derived metrics from data.ts ──────────────────────────────────────────────
 const idxFy22 = 0;
@@ -190,7 +190,6 @@ const fmtSignedPct = (n: number, d = 1): string => `${n >= 0 ? "+" : ""}${n.toFi
 const coverPage = page(
   {
     id: "cover",
-    theme: "dark",
     bookmark: "Cover",
     fill: "#061422",
   },
@@ -220,7 +219,7 @@ const coverPage = page(
       row({ justify: "space-between", valign: "center" }, [
         image("markLight", { height: 32, label: "brief-cover-logo" }),
         box(
-          { fill: "#3FB6A8", radius: 2, padding: [4, 9] },
+          { fill: "#3FB6A8", padding: [4, 9] },
           text("coverPill", `${COMPANY.rating}  |  ${fmtPrice(COMPANY.targetPrice12m, 0)}`),
         ),
       ]),
@@ -290,7 +289,6 @@ const thesisPage = slidePage(
       cite: `${COMPANY.author}; company estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "01  |  Investment Thesis",
     title: "Four Key Metrics & Three Core Pillars",
     lead: `High-attach GridOS software shifts mix toward recurring revenue (${fmtPct(recShareFy26Pct)} in FY\u00A02026E) and self-funded cash flow.`,
     titleBand: "auto",
@@ -429,7 +427,6 @@ const chartsPage = slidePage(
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "02  |  Growth & Cash Flow",
     title: "Revenue Crosses $1B as FCF Inflects",
     lead: `Six-year FY\u00A02022–FY\u00A02028E history & forecast showing negative peak-capex years (${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)}) turning sharply positive.`,
     titleBand: "auto",
@@ -458,13 +455,10 @@ const chartsPage = slidePage(
           }),
           { label: "brief-chart-rev" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-rev",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderStrong" }),
     flex(
       1,
       exhibitCard("4:5", {
@@ -490,37 +484,49 @@ const chartsPage = slidePage(
           }),
           { label: "brief-chart-fcf" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-fcf",
       }),
     ),
     grid({ cols: 4, gap: 8, align: "stretch", valign: "stretch" }, [
       box(
-        { fill: "accentTint", padding: [6, 8], radius: 3 },
+        {
+          fill: "accentTint",
+          stroke: { top: { weight: 1.5, color: "primary" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "REV CAGR 22-28E"),
           text("ribbonVal", fmtPct(revCagr22to28Pct)),
         ]),
       ),
       box(
-        { fill: "surface", padding: [6, 8], radius: 3 },
+        {
+          fill: "surface",
+          stroke: { top: { weight: 1.5, color: "secondary" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "FY26E GROSS MGN"),
           text("ribbonVal", fmtPct(gmFy26Pct)),
         ]),
       ),
       box(
-        { fill: "surface", padding: [6, 8], radius: 3 },
+        {
+          fill: "surface",
+          stroke: { top: { weight: 1.5, color: "secondary" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "FY26E EBITDA MGN"),
           text("ribbonVal", fmtPct(ebitdaMarginFy26Pct)),
         ]),
       ),
       box(
-        { fill: "forecastTint", padding: [6, 8], radius: 3 },
+        {
+          fill: "forecastTint",
+          stroke: { top: { weight: 1.5, color: "positive" } },
+          padding: [6, 8],
+        },
         stack({ gap: 1.5 }, [
           text("ribbonKicker", "FY28E FCF MGN"),
           text("ribbonVal", fmtPct(fcfMarginFy28Pct), { color: "positive" }),
@@ -546,7 +552,6 @@ const mixMarginPage = slidePage(
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "03  |  Mix & Margin Structure",
     title: "Recurring Mix Crosses 20% as Margin Doubles",
     lead: `GridOS & O&M reach ${fmtPct(recShareFy28Pct)} of revenue by FY\u00A02028E while gross margin (+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp) and OpEx discipline lift EBITDA margin to ${fmtPct(ebitdaMarginFy28Pct)}.`,
     titleBand: "auto",
@@ -590,13 +595,10 @@ const mixMarginPage = slidePage(
           }),
           { label: "brief-chart-mix-hstacked" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-mix-hstacked",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderStrong" }),
     flex(
       1.05,
       exhibitCard("4:5", {
@@ -636,10 +638,6 @@ const mixMarginPage = slidePage(
           }),
           { label: "brief-chart-margin-hstacked" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-margin-hstacked",
       }),
     ),
@@ -662,7 +660,6 @@ const scaleFlowPage = slidePage(
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "04  |  Revenue Scale & Profit Flow",
     title: "Segment Scale Feeds High-Margin Cash Flow",
     lead: `Revenue compounds +${fmtPct(revCagr24to28Pct)} (FY\u00A02024–FY\u00A02028E) while GridOS (${fmtPct(SEGMENTS[2].grossMarginFy26e, 0)} GM) anchors FY\u00A02026E profit conversion.`,
     titleBand: "auto",
@@ -743,13 +740,10 @@ const scaleFlowPage = slidePage(
           }),
           { label: "brief-chart-stacked-area" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-stacked-area",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderStrong" }),
     flex(
       1.12,
       exhibitCard("4:5", {
@@ -760,7 +754,7 @@ const scaleFlowPage = slidePage(
             valueFmt: "${:,.0f}M",
             nodeLabels: "nameAndValue",
             linkColorMode: "source",
-            fillOpacity: 0.38,
+            fillOpacity: 0.36,
             stages: [
               sankeyStage(
                 [
@@ -814,22 +808,17 @@ const scaleFlowPage = slidePage(
           }),
           { label: "brief-chart-sankey" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-sankey",
       }),
     ),
   ]),
 );
 
-// ── Page 6: Dark Regional Footprint groupedTreemap + Peer Market Cap treemap ─
+// ── Page 6: Light Regional Footprint groupedTreemap + Peer Market Cap treemap ─
 const regionsPeersPage = slidePage(
   "4:5",
   {
     id: "allocation-footprint",
-    theme: "dark",
     bookmark: "Regions & Peer Scale",
     top: {
       left: { kind: "tracker", text: "05  |  Regions & Peer Scale" },
@@ -841,7 +830,6 @@ const regionsPeersPage = slidePage(
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "05  |  Regions & Peer Scale",
     title: "Regional Scale & Sector Market Cap Pool",
     lead: `North America drives ${fmtPct(REGIONAL_MIX_FY26E[0].sharePct)} of revenue (${fmtDollarM(REGIONAL_MIX_FY26E[0].revM)}); MGS is ${fmtPct(mgsMktCapSharePct)} of peer cap.`,
     titleBand: "auto",
@@ -882,13 +870,10 @@ const regionsPeersPage = slidePage(
           }),
           { label: "brief-chart-regional-treemap" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-regional-treemap",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderStrong" }),
     flex(
       1,
       exhibitCard("4:5", {
@@ -908,10 +893,6 @@ const regionsPeersPage = slidePage(
           }),
           { label: "brief-chart-peer-treemap" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-peer-treemap",
       }),
     ),
@@ -941,7 +922,6 @@ const bridgeRangePage = slidePage(
       cite: `${COMPANY.author} estimates`,
       pageNumber: "pageOfTotal",
     },
-    eyebrow: "06  |  P&L Conversion & Valuation",
     title: "Revenue-to-FCF Walk & Fair Value Range",
     lead: `FY\u00A02026E converts ${fmtDollarM(revFy26)} revenue into ${fmtDollarM(fcfFy26)} FCF (${fmtPct(fcfMarginFy26Pct)}); triangulation centers around ${fmtPrice(COMPANY.targetPrice12m, 0)}\u2060/\u2060sh.`,
     titleBand: "auto",
@@ -978,13 +958,10 @@ const bridgeRangePage = slidePage(
           }),
           { label: "brief-chart-bridge" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-bridge",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderStrong" }),
     flex(
       1.15,
       exhibitCard("4:5", {
@@ -1026,10 +1003,6 @@ const bridgeRangePage = slidePage(
           }),
           { label: "brief-chart-football" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-football",
       }),
     ),
@@ -1072,14 +1045,12 @@ const valuationPage = slidePage(
   "4:5",
   {
     id: "valuation",
-    theme: "dark",
     bookmark: "Scenarios & Peers",
     top: {
       left: { kind: "tracker", text: "07  |  Valuation & Comps" },
       right: [`${COMPANY.rating} · `, pageNumber(), " / ", totalPages()],
     },
     bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
-    eyebrow: "07  |  Scenario Valuation & Peers",
     title: `Risk / Reward Skews Positive (${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)})`,
     lead: `Base FY\u00A02028E (${fmtPrice(baseFy28, 0)}) and Bull (${fmtPrice(bullFy28, 0)}) reflect re-rating toward software-enabled peer multiples.`,
     titleBand: "auto",
@@ -1126,13 +1097,10 @@ const valuationPage = slidePage(
           }),
           { label: "brief-chart-scenarios" },
         ),
-        fill: "cardFill",
-        stroke: { weight: 0.55, color: "borderLight" },
-        padding: [8, 10],
-        radius: 4,
         label: "brief-exhibit-scenarios",
       }),
     ),
+    hRule({ weight: 0.5, color: "borderStrong" }),
     stack({ gap: 4, align: "stretch" }, [
       row({ justify: "space-between", valign: "center" }, [
         text("moduleTitle", "FY 2026E Peer Multiples Snapshot"),
@@ -1158,8 +1126,7 @@ const valuationPage = slidePage(
     box(
       {
         fill: "surface",
-        stroke: { weight: 0.55, color: "borderStrong" },
-        radius: 3,
+        stroke: { top: { weight: 1, color: "primary" } },
         padding: [7, 10],
         label: "brief-links-bar",
       },
@@ -1192,7 +1159,6 @@ const spec = document({
   defaultPageSize: FORMAT_METRICS["4:5"].pageSize,
   themes: {
     light: BRIEF_LIGHT_THEME,
-    dark: BRIEF_DARK_THEME,
   },
   defaultTheme: "light",
   pages: [
