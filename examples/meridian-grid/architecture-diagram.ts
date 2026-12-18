@@ -1,4 +1,29 @@
 import {
+  box,
+  bus,
+  busBranch,
+  connectorLabel,
+  corridorRoute,
+  diagram,
+  edge,
+  elbowRoute,
+  extendTheme,
+  flex,
+  fr,
+  grid,
+  hRule,
+  hSpacer,
+  offsetBend,
+  port,
+  ratioBend,
+  row,
+  spring,
+  stack,
+  text,
+  vSpacer,
+} from "f10-engine";
+import type { BoxStrokeSpec, FlexChildInput, NodeSpec, StrokeStyle, ThemeSpec } from "f10-engine";
+import {
   ANNUAL,
   COMPANY,
   FY26E_TAX_AND_WC_M,
@@ -6,168 +31,6 @@ import {
   SCHEDULE_LINES,
   SEGMENTS,
 } from "./data.ts";
-
-const FONT = "Instrument Sans";
-
-interface DiagramPalette {
-  readonly canvas: string;
-  readonly surface: string;
-  readonly surfaceBlue: string;
-  readonly surfaceTeal: string;
-  readonly surfaceRed: string;
-  readonly surfaceAmber: string;
-  readonly ink: string;
-  readonly body: string;
-  readonly muted: string;
-  readonly navy: string;
-  readonly slate: string;
-  readonly teal: string;
-  readonly crimson: string;
-  readonly amber: string;
-  readonly ruleMid: string;
-  readonly ruleLight: string;
-}
-
-const DECK_PALETTE: DiagramPalette = {
-  canvas: "#FFFFFF",
-  surface: "#F5F7FA",
-  surfaceBlue: "#EEF4FA",
-  surfaceTeal: "#ECF6F5",
-  surfaceRed: "#FDF2F1",
-  surfaceAmber: "#FDF6EE",
-  ink: "#171717",
-  body: "#262626",
-  muted: "#646B73",
-  navy: "#00356B",
-  slate: "#0F4D92",
-  teal: "#17786C",
-  crimson: "#C0392B",
-  amber: "#C46A1B",
-  ruleMid: "#C5CBD3",
-  ruleLight: "#E2E6EC",
-};
-
-const TEARSHEET_PALETTE: DiagramPalette = {
-  canvas: "#FCFBF8",
-  surface: "#F4F0E8",
-  surfaceBlue: "#EDF3F8",
-  surfaceTeal: "#ECF5F4",
-  surfaceRed: "#FAF1F0",
-  surfaceAmber: "#FAF4E8",
-  ink: "#1A1917",
-  body: "#2B2926",
-  muted: "#6B655D",
-  navy: "#0E2A47",
-  slate: "#2A5B84",
-  teal: "#1B6B63",
-  crimson: "#8F2D2A",
-  amber: "#9C641C",
-  ruleMid: "#B8B0A2",
-  ruleLight: "#DED8CC",
-};
-
-function esc(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
-}
-
-function svgText(
-  x: number,
-  y: number,
-  content: string,
-  opts: {
-    readonly size: number;
-    readonly weight?: 400 | 500 | 600 | 700;
-    readonly fill: string;
-    readonly anchor?: "start" | "middle" | "end";
-    readonly letterSpacing?: number;
-  },
-): string {
-  const w = opts.weight ?? 400;
-  const anchor = opts.anchor ?? "start";
-  const ls = opts.letterSpacing !== undefined ? ` letter-spacing="${opts.letterSpacing}"` : "";
-  return `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${opts.size}" font-weight="${w}" fill="${opts.fill}" text-anchor="${anchor}"${ls}>${esc(content)}</text>`;
-}
-
-function arrowHead(
-  tipX: number,
-  tipY: number,
-  dir: "up" | "down" | "left" | "right",
-  fill: string,
-  size = 6,
-): string {
-  const half = size * 0.6;
-  let pts: string;
-  if (dir === "down") {
-    pts = `${tipX},${tipY} ${tipX - half},${tipY - size} ${tipX + half},${tipY - size}`;
-  } else if (dir === "up") {
-    pts = `${tipX},${tipY} ${tipX - half},${tipY + size} ${tipX + half},${tipY + size}`;
-  } else if (dir === "right") {
-    pts = `${tipX},${tipY} ${tipX - size},${tipY - half} ${tipX - size},${tipY + half}`;
-  } else {
-    pts = `${tipX},${tipY} ${tipX + size},${tipY - half} ${tipX + size},${tipY + half}`;
-  }
-  return `<polygon points="${pts}" fill="${fill}" />`;
-}
-
-function nodeBox(
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  opts: {
-    readonly fill: string;
-    readonly stroke: string;
-    readonly strokeWidth?: number;
-    readonly topBarColor?: string;
-    readonly leftBarColor?: string;
-    readonly dash?: string;
-  },
-): string {
-  const sw = opts.strokeWidth ?? 1.25;
-  const dashAttr = opts.dash !== undefined ? ` stroke-dasharray="${opts.dash}"` : "";
-  const parts = [
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${opts.fill}" stroke="${opts.stroke}" stroke-width="${sw}"${dashAttr} />`,
-  ];
-  if (opts.topBarColor !== undefined) {
-    parts.push(`<rect x="${x}" y="${y}" width="${w}" height="4" fill="${opts.topBarColor}" />`);
-  }
-  if (opts.leftBarColor !== undefined) {
-    parts.push(`<rect x="${x}" y="${y}" width="3.5" height="${h}" fill="${opts.leftBarColor}" />`);
-  }
-  return parts.join("");
-}
-
-function tagBox(
-  cx: number,
-  cy: number,
-  w: number,
-  h: number,
-  label: string,
-  opts: {
-    readonly fill: string;
-    readonly stroke: string;
-    readonly textColor: string;
-    readonly fontSize?: number;
-  },
-): string {
-  const x = cx - w / 2;
-  const y = cy - h / 2;
-  const fs = opts.fontSize ?? 8.8;
-  return [
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${opts.fill}" stroke="${opts.stroke}" stroke-width="0.9" />`,
-    svgText(cx, cy + fs * 0.35, label, {
-      size: fs,
-      weight: 600,
-      fill: opts.textColor,
-      anchor: "middle",
-    }),
-  ].join("");
-}
 
 // ── Single-source derived figures from data.ts ────────────────────────────────
 const idxFy25 = 3;
@@ -196,6 +59,7 @@ const fcfMgnPct = (fcfFy26 / revFy26) * 100;
 const fcfConvPct = (fcfFy26 / ebitdaFy26) * 100;
 const capexFy26 = Math.abs(SCHEDULE_LINES[8].fy26e);
 const opexFy26 = Math.abs(SCHEDULE_LINES[4].fy26e) + Math.abs(SCHEDULE_LINES[5].fy26e);
+const opexRevPct = (opexFy26 / revFy26) * 100;
 const taxWcFy26 = Math.abs(FY26E_TAX_AND_WC_M);
 
 const segLfp = SEGMENTS[0];
@@ -208,6 +72,8 @@ const recGpM = Math.round(
   (segGridOs.fy26e * segGridOs.grossMarginFy26e + segOm.fy26e * segOm.grossMarginFy26e) / 100,
 );
 const recGpSharePct = (recGpM / gpFy26) * 100;
+const gridOsScaleX = segGridOs.fy28e / segGridOs.fy24;
+const gridOsGpMultipleX = segGridOs.grossMarginFy26e / gmFy26Pct;
 const backlogCoverX = (COMPANY.backlogB * 1000) / revFy26;
 
 const regNa = REGIONAL_MIX_FY26E[0];
@@ -217,978 +83,1274 @@ const regApac = REGIONAL_MIX_FY26E[2];
 const fmtM = (n: number): string => `$${Math.round(n).toLocaleString("en-US")}M`;
 const fmtPct = (n: number, d = 1): string => `${n.toFixed(d)}%`;
 
-/**
- * Generates a 16:9 landscape programmatic SVG schematic (`960x340`) for Deck Page 19,
- * mapping Meridian's upstream supply/manufacturing, integrated hardware-edge core,
- * GridOS/O&M closed loop, global utility fleet, and 5-stage FY26E cash-conversion ladder.
- */
-export function buildMeridianLandscapeDiagramSvg(): string {
-  const C = DECK_PALETTE;
-  const W = 960;
-  const H = 340;
-  const parts: string[] = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
-    `<rect x="0" y="0" width="${W}" height="${H}" fill="${C.canvas}" />`,
-  ];
+// ── Shared native box-stroke helpers ─────────────────────────────────────────
+function cardStroke(
+  topColor: string,
+  sideColor = topColor,
+  sideWeight = 1.0,
+  topWeight = 3.2,
+): BoxStrokeSpec {
+  return {
+    top: { weight: topWeight, color: topColor },
+    right: { weight: sideWeight, color: sideColor },
+    bottom: { weight: sideWeight, color: sideColor },
+    left: { weight: sideWeight, color: sideColor },
+  };
+}
 
-  // ===========================================================================
-  // 0. TOP LEGEND BAR (y = 4..28)
-  // ===========================================================================
-  parts.push(
-    `<rect x="6" y="4" width="948" height="24" fill="${C.surface}" stroke="${C.ruleLight}" stroke-width="0.9" />`,
-    // 1. Power & Grid Control
-    `<line x1="20" y1="16" x2="44" y2="16" stroke="${C.navy}" stroke-width="2" />`,
-    arrowHead(48, 16, "right", C.navy, 5),
-    svgText(55, 19.5, "1. Power & Grid Control Flow", {
-      size: 9.2,
-      weight: 600,
-      fill: C.navy,
-    }),
-    // 2. GridOS Data & Telemetry
-    `<line x1="242" y1="16" x2="266" y2="16" stroke="${C.teal}" stroke-width="2" stroke-dasharray="5,3" />`,
-    arrowHead(270, 16, "right", C.teal, 5),
-    svgText(277, 19.5, "2. GridOS Software & Telemetry Loop", {
-      size: 9.2,
-      weight: 600,
-      fill: C.teal,
-    }),
-    // 3. Commercial & Cash Flow
-    `<line x1="510" y1="16" x2="534" y2="16" stroke="${C.slate}" stroke-width="2" />`,
-    arrowHead(538, 16, "right", C.slate, 5),
-    svgText(545, 19.5, "3. Recurring Attach & Cash Conversion", {
-      size: 9.2,
-      weight: 600,
-      fill: C.slate,
-    }),
-    // 4. Supply & Policy Constraints
-    `<line x1="758" y1="16" x2="782" y2="16" stroke="${C.crimson}" stroke-width="2" stroke-dasharray="3,2.5" />`,
-    arrowHead(786, 16, "right", C.crimson, 5),
-    svgText(793, 19.5, "4. Supply, Queue & Policy Risks", {
-      size: 9.2,
-      weight: 600,
-      fill: C.crimson,
-    }),
-  );
+function leftBarStroke(barColor: string, borderColor: string): BoxStrokeSpec {
+  return {
+    top: { weight: 0.75, color: borderColor },
+    right: { weight: 0.75, color: borderColor },
+    bottom: { weight: 0.75, color: borderColor },
+    left: { weight: 3.2, color: barColor },
+  };
+}
 
-  // ===========================================================================
-  // 1. UPPER FEEDBACK CORRIDOR: GridOS Cloud -> Edge Controller (y = 42)
-  // ===========================================================================
-  parts.push(
-    `<polyline points="614,56 614,42 358,42 358,52" fill="none" stroke="${C.teal}" stroke-width="1.8" stroke-dasharray="5,3" />`,
-    arrowHead(358, 56, "down", C.teal, 5.5),
-    tagBox(486, 42, 186, 15, "TLS 250 ms sync · 5-min LMP dispatch", {
-      fill: C.surfaceTeal,
-      stroke: C.teal,
-      textColor: C.teal,
-      fontSize: 8.2,
-    }),
-  );
-
-  // ===========================================================================
-  // 2. COLUMN 1: UPSTREAM SUPPLY, MANUFACTURING & POLICY (x = 6..204)
-  // ===========================================================================
-  // Node 1A: Cell & SiC Supply
-  parts.push(
-    nodeBox(6, 56, 198, 86, {
-      fill: C.surfaceRed,
-      stroke: C.crimson,
-      strokeWidth: 1.2,
-      topBarColor: C.crimson,
-    }),
-    svgText(16, 75, "LFP Cell & SiC Supply Chain", { size: 10.2, weight: 700, fill: C.crimson }),
-    svgText(16, 92, "Top-2 LFP cells: 64% of FY26E vol.", { size: 8.8, weight: 600, fill: C.ink }),
-    svgText(16, 106, "Pass-through clauses protect $/kWh", { size: 8.6, fill: C.body }),
-    svgText(16, 120, "3rd domestic qual. targeted Q2 2027", { size: 8.6, fill: C.body }),
-    svgText(16, 134, "Constraint: supplier concentration", {
-      size: 8.2,
-      weight: 600,
-      fill: C.crimson,
-    }),
-  );
-
-  // Node 1B: Manufacturing & Policy
-  parts.push(
-    nodeBox(6, 150, 198, 90, {
-      fill: C.surface,
-      stroke: C.navy,
-      strokeWidth: 1.2,
-      topBarColor: C.navy,
-    }),
-    svgText(16, 169, "Manufacturing & Policy Base", { size: 10.2, weight: 700, fill: C.navy }),
-    svgText(16, 186, "Houston & Rotterdam: 84% Q3 util.", { size: 8.8, weight: 600, fill: C.ink }),
-    svgText(16, 200, "Peak capex behind (-$84M/-$42M)", { size: 8.6, fill: C.body }),
-    svgText(16, 214, "Domestic credits modeled thru FY29", { size: 8.6, fill: C.body }),
-    svgText(16, 229, "Early repeal sensitivity: ~$18/sh", {
-      size: 8.3,
-      weight: 600,
-      fill: C.crimson,
-    }),
-  );
-
-  // Connectors Col 1 -> Col 2 (x = 204..240)
-  parts.push(
-    `<line x1="204" y1="99" x2="234" y2="99" stroke="${C.crimson}" stroke-width="1.8" stroke-dasharray="3,2.5" />`,
-    arrowHead(240, 99, "right", C.crimson, 5.5),
-    svgText(220, 92, "Cells", { size: 7.8, weight: 600, fill: C.crimson, anchor: "middle" }),
-    `<line x1="204" y1="195" x2="234" y2="195" stroke="${C.navy}" stroke-width="1.8" />`,
-    arrowHead(240, 195, "right", C.navy, 5.5),
-    svgText(220, 188, "Lines", { size: 7.8, weight: 600, fill: C.navy, anchor: "middle" }),
-  );
-
-  // ===========================================================================
-  // 3. COLUMN 2: CENTRAL HARDWARE & EDGE CORE (x = 240..476)
-  // ===========================================================================
-  parts.push(
-    nodeBox(240, 56, 236, 184, {
-      fill: C.canvas,
-      stroke: C.navy,
-      strokeWidth: 1.8,
-      topBarColor: C.navy,
-    }),
-    svgText(252, 76, "Vertically Integrated Edge Core", { size: 11, weight: 700, fill: C.navy }),
-    svgText(
-      252,
-      91,
-      `Hardware: ${fmtM(hwFy26)} (${fmtPct(hwSharePct)} rev · ${fmtPct(hwGmPct)} GM)`,
-      { size: 8.6, weight: 600, fill: C.muted },
-    ),
-    `<line x1="252" y1="98" x2="464" y2="98" stroke="${C.ruleLight}" stroke-width="0.9" />`,
-    // Sub-block A: Storage Systems (LFP)
-    nodeBox(252, 104, 212, 38, {
-      fill: C.surfaceBlue,
-      stroke: C.ruleLight,
-      strokeWidth: 0.8,
-      leftBarColor: C.navy,
-    }),
-    svgText(262, 119, `Storage Systems (LFP)  ·  ${fmtM(segLfp.fy26e)}`, {
-      size: 9.0,
-      weight: 700,
-      fill: C.ink,
-    }),
-    svgText(262, 134, `${fmtPct(segLfp.grossMarginFy26e)} GM · 5.0 MWh liquid-cooled blocks`, {
-      size: 8.2,
-      fill: C.body,
-    }),
-    // Sub-block B: Power Electronics (SiC)
-    nodeBox(252, 148, 212, 38, {
-      fill: C.surfaceBlue,
-      stroke: C.ruleLight,
-      strokeWidth: 0.8,
-      leftBarColor: C.slate,
-    }),
-    svgText(262, 163, `Power Electronics (SiC)  ·  ${fmtM(segSic.fy26e)}`, {
-      size: 9.0,
-      weight: 700,
-      fill: C.ink,
-    }),
-    svgText(262, 178, `${fmtPct(segSic.grossMarginFy26e)} GM · 98.7% peak · 4.2 MVA inverters`, {
-      size: 8.2,
-      fill: C.body,
-    }),
-    // Sub-block C: Autonomous Edge Controller
-    nodeBox(252, 192, 212, 38, {
-      fill: C.surfaceTeal,
-      stroke: C.teal,
-      strokeWidth: 0.8,
-      leftBarColor: C.teal,
-    }),
-    svgText(262, 207, "Edge Site Controller  ·  < 8 ms Inertia", {
-      size: 9.0,
-      weight: 700,
-      fill: C.teal,
-    }),
-    svgText(262, 222, "Autonomous droop for ERCOT & ENTSO-E", { size: 8.2, fill: C.body }),
-  );
-
-  // Connectors Col 2 -> Col 3 (x = 476..516)
-  parts.push(
-    `<line x1="476" y1="104" x2="510" y2="104" stroke="${C.teal}" stroke-width="1.8" stroke-dasharray="5,3" />`,
-    arrowHead(516, 104, "right", C.teal, 5.5),
-    svgText(495, 97, "92%", { size: 8.0, weight: 700, fill: C.teal, anchor: "middle" }),
-    svgText(495, 116, "attach", { size: 7.5, fill: C.muted, anchor: "middle" }),
-    `<line x1="476" y1="196" x2="510" y2="196" stroke="${C.slate}" stroke-width="1.8" />`,
-    arrowHead(516, 196, "right", C.slate, 5.5),
-    svgText(495, 189, "SoH", { size: 7.8, weight: 600, fill: C.slate, anchor: "middle" }),
-  );
-
-  // ===========================================================================
-  // 4. COLUMN 3: RECURRING SOFTWARE & O&M LAYER (x = 516..716)
-  // ===========================================================================
-  // Node 3A: GridOS Software & Telemetry
-  parts.push(
-    nodeBox(516, 56, 200, 94, {
-      fill: C.surfaceTeal,
-      stroke: C.teal,
-      strokeWidth: 1.5,
-      topBarColor: C.teal,
-    }),
-    svgText(526, 76, "GridOS Software & Telemetry", { size: 10.2, weight: 700, fill: C.teal }),
-    svgText(
-      526,
-      93,
-      `${fmtM(COMPANY.gridOsArrM)} ARR  ·  ${fmtPct(segGridOs.grossMarginFy26e)} GM`,
-      {
-        size: 9.2,
+/** Extends a 16:9 deck theme with diagram surface tints and tabular sans text styles. */
+export function withDeckDiagramTheme(base: ThemeSpec): ThemeSpec {
+  return extendTheme(base, {
+    colors: {
+      diagSurface: "#F5F7FA",
+      diagBlue: "#EEF4FA",
+      diagTeal: "#ECF6F5",
+      diagRed: "#FDF2F1",
+      diagAmber: "#FDF6EE",
+      diagRuleMid: "#C5CBD3",
+      diagRuleLight: "#E2E6EC",
+    },
+    textStyles: {
+      diagLegend: {
+        fontRole: "sans",
+        size: 8.6,
+        weight: 600,
+        leading: 11.0,
+        color: "primary",
+        tnum: true,
+      },
+      diagCardTitle: {
+        fontRole: "sans",
+        size: 9.6,
         weight: 700,
-        fill: C.ink,
+        leading: 12.2,
+        color: "primary",
+        tnum: true,
       },
-    ),
-    svgText(526, 109, `${COMPANY.gridOsNdrPct}% NDR · 92% new-unit attach`, {
-      size: 8.6,
-      fill: C.body,
-    }),
-    svgText(526, 123, "5-min LMP bidding & fleet telemetry", { size: 8.6, fill: C.body }),
-    svgText(526, 138, `Recurring: ${fmtM(recFy26)} (${fmtPct(recSharePct)} rev)`, {
-      size: 8.4,
-      weight: 600,
-      fill: C.teal,
-    }),
-  );
-
-  // Vertical telemetry bridge 3B -> 3A
-  parts.push(
-    `<line x1="616" y1="158" x2="616" y2="152" stroke="${C.teal}" stroke-width="1.5" stroke-dasharray="3,2" />`,
-  );
-
-  // Node 3B: Lifecycle O&M & Digital Twin
-  parts.push(
-    nodeBox(516, 158, 200, 82, {
-      fill: C.surface,
-      stroke: C.slate,
-      strokeWidth: 1.2,
-      topBarColor: C.slate,
-    }),
-    svgText(526, 177, "Lifecycle O&M & Digital Twin", { size: 10.1, weight: 700, fill: C.slate }),
-    svgText(526, 194, `${fmtM(segOm.fy26e)} FY26E  ·  ${fmtPct(segOm.grossMarginFy26e)} GM`, {
-      size: 9.0,
-      weight: 700,
-      fill: C.ink,
-    }),
-    svgText(526, 209, "7.4-yr avg recurring service duration", { size: 8.6, fill: C.body }),
-    svgText(526, 224, `Scales recurring to ${fmtPct(recShare28Pct)} by FY28E`, {
-      size: 8.4,
-      fill: C.muted,
-    }),
-  );
-
-  // Connectors Col 3 -> Col 4 (x = 716..752)
-  parts.push(
-    `<line x1="716" y1="104" x2="746" y2="104" stroke="${C.teal}" stroke-width="1.8" stroke-dasharray="5,3" />`,
-    arrowHead(752, 104, "right", C.teal, 5.5),
-    svgText(733, 97, "Bids", { size: 7.8, weight: 600, fill: C.teal, anchor: "middle" }),
-    `<line x1="716" y1="196" x2="746" y2="196" stroke="${C.slate}" stroke-width="1.8" />`,
-    arrowHead(752, 196, "right", C.slate, 5.5),
-    svgText(733, 189, "SLAs", { size: 7.8, weight: 600, fill: C.slate, anchor: "middle" }),
-  );
-
-  // ===========================================================================
-  // 5. COLUMN 4: GLOBAL UTILITY FLEET & ISO INTERCONNECT (x = 752..954)
-  // ===========================================================================
-  parts.push(
-    nodeBox(752, 56, 202, 184, {
-      fill: C.canvas,
-      stroke: C.navy,
-      strokeWidth: 1.6,
-      topBarColor: C.teal,
-    }),
-    svgText(762, 76, "Utility Interconnect & Fleet", { size: 10.4, weight: 700, fill: C.navy }),
-    svgText(762, 92, `${COMPANY.deployedSites} Sites · ${fmtPct(COMPANY.availabilityPct)} Uptime`, {
-      size: 9.0,
-      weight: 700,
-      fill: C.teal,
-    }),
-    svgText(
-      762,
-      107,
-      `$${COMPANY.backlogB.toFixed(1)}B Backlog (${COMPANY.backlogGwh.toFixed(1)} GWh, +${COMPANY.backlogYoyPct.toFixed(0)}%)`,
-      { size: 8.6, weight: 600, fill: C.ink },
-    ),
-    `<line x1="762" y1="115" x2="944" y2="115" stroke="${C.ruleLight}" stroke-width="0.9" />`,
-    svgText(
-      762,
-      130,
-      `NA: ${fmtM(regNa.revM)} (${fmtPct(regNa.sharePct, 0)}) · ${regNa.backlogGwh.toFixed(1)} GWh`,
-      {
-        size: 8.5,
+      diagCoreTitle: {
+        fontRole: "sans",
+        size: 10.2,
+        weight: 700,
+        leading: 13.0,
+        color: "primary",
+        tnum: true,
+      },
+      diagLead: {
+        fontRole: "sans",
+        size: 8.4,
         weight: 600,
-        fill: C.ink,
+        leading: 11.2,
+        color: "ink",
+        tnum: true,
       },
-    ),
-    svgText(762, 143, "ERCOT · CAISO · PJM", { size: 8.0, fill: C.muted }),
-    svgText(
-      762,
-      159,
-      `EU/UK: ${fmtM(regEu.revM)} (${fmtPct(regEu.sharePct, 0)}) · ${regEu.backlogGwh.toFixed(1)} GWh`,
-      {
+      diagBody: {
+        fontRole: "sans",
+        size: 8.1,
+        weight: 400,
+        leading: 10.8,
+        color: "body",
+        tnum: true,
+      },
+      diagSubTitle: {
+        fontRole: "sans",
         size: 8.5,
-        weight: 600,
-        fill: C.ink,
+        weight: 700,
+        leading: 11.0,
+        color: "ink",
+        tnum: true,
       },
-    ),
-    svgText(762, 172, "ENTSO-E · National Grid", { size: 8.0, fill: C.muted }),
-    svgText(
-      762,
-      188,
-      `APAC: ${fmtM(regApac.revM)} (${fmtPct(regApac.sharePct, 0)}) · ${regApac.backlogGwh.toFixed(1)} GWh`,
-      {
-        size: 8.5,
-        weight: 600,
-        fill: C.ink,
+      diagSubBody: {
+        fontRole: "sans",
+        size: 7.8,
+        weight: 400,
+        leading: 10.4,
+        color: "body",
+        tnum: true,
       },
+      diagNote: {
+        fontRole: "sans",
+        size: 7.9,
+        weight: 600,
+        leading: 10.5,
+        color: "muted",
+        tnum: true,
+      },
+      diagMuted: {
+        fontRole: "sans",
+        size: 7.6,
+        weight: 400,
+        leading: 10.2,
+        color: "muted",
+        tnum: true,
+      },
+      diagPill: {
+        fontRole: "sans",
+        size: 7.6,
+        weight: 600,
+        leading: 9.6,
+        color: "primary",
+        tnum: true,
+      },
+      diagEdge: {
+        fontRole: "sans",
+        size: 7.3,
+        weight: 700,
+        leading: 9.0,
+        color: "primary",
+        tnum: true,
+      },
+      diagEdgeSub: {
+        fontRole: "sans",
+        size: 7.0,
+        weight: 400,
+        leading: 8.6,
+        color: "muted",
+        tnum: true,
+      },
+      diagStageKicker: {
+        fontRole: "sans",
+        size: 7.3,
+        weight: 700,
+        leading: 9.2,
+        letterSpacing: 0.35,
+        color: "primary",
+        tnum: true,
+      },
+      diagStageMetric: {
+        fontRole: "sans",
+        size: 9.8,
+        weight: 700,
+        leading: 12.6,
+        color: "ink",
+        tnum: true,
+      },
+      diagStageDetail: {
+        fontRole: "sans",
+        size: 7.6,
+        weight: 400,
+        leading: 10.0,
+        color: "muted",
+        tnum: true,
+      },
+    },
+  });
+}
+
+/** Extends a Letter tearsheet editorial theme with diagram surface tints and tabular sans text styles. */
+export function withTearsheetDiagramTheme(base: ThemeSpec): ThemeSpec {
+  return extendTheme(base, {
+    colors: {
+      diagSurface: "#F4F0E8",
+      diagBlue: "#EDF3F8",
+      diagTeal: "#ECF5F4",
+      diagRed: "#FAF1F0",
+      diagAmber: "#FAF4E8",
+      diagRuleMid: "#B8B0A2",
+      diagRuleLight: "#DED8CC",
+    },
+    textStyles: {
+      diagLegend: {
+        fontRole: "sans",
+        size: 6.9,
+        weight: 700,
+        leading: 9.0,
+        color: "navy",
+        tnum: true,
+      },
+      diagCardTitle: {
+        fontRole: "sans",
+        size: 7.5,
+        weight: 700,
+        leading: 9.6,
+        color: "navy",
+        tnum: true,
+      },
+      diagCoreTitle: {
+        fontRole: "sans",
+        size: 8.1,
+        weight: 700,
+        leading: 10.4,
+        color: "navy",
+        tnum: true,
+      },
+      diagSideTitle: {
+        fontRole: "sans",
+        size: 7.1,
+        weight: 700,
+        leading: 9.2,
+        color: "teal",
+        tnum: true,
+      },
+      diagLead: {
+        fontRole: "sans",
+        size: 6.7,
+        weight: 600,
+        leading: 8.9,
+        color: "ink",
+        tnum: true,
+      },
+      diagBody: {
+        fontRole: "sans",
+        size: 6.5,
+        weight: 400,
+        leading: 8.6,
+        color: "body",
+        tnum: true,
+      },
+      diagMuted: {
+        fontRole: "sans",
+        size: 6.2,
+        weight: 400,
+        leading: 8.2,
+        color: "muted",
+        tnum: true,
+      },
+      diagPill: {
+        fontRole: "sans",
+        size: 6.0,
+        weight: 600,
+        leading: 7.8,
+        color: "navy",
+        tnum: true,
+      },
+      diagEdge: {
+        fontRole: "sans",
+        size: 6.1,
+        weight: 700,
+        leading: 7.8,
+        color: "oxblood",
+        tnum: true,
+      },
+      diagSection: {
+        fontRole: "sans",
+        size: 7.0,
+        weight: 700,
+        leading: 9.0,
+        color: "navy",
+        tnum: true,
+      },
+      diagStageBadge: {
+        fontRole: "sans",
+        size: 6.1,
+        weight: 700,
+        leading: 8.0,
+        color: "navy",
+        tnum: true,
+      },
+      diagStageTitle: {
+        fontRole: "sans",
+        size: 7.1,
+        weight: 700,
+        leading: 9.2,
+        color: "ink",
+        tnum: true,
+      },
+      diagStageLine: {
+        fontRole: "sans",
+        size: 6.6,
+        weight: 600,
+        leading: 8.6,
+        color: "body",
+        tnum: true,
+      },
+      diagStageFooter: {
+        fontRole: "sans",
+        size: 5.9,
+        weight: 400,
+        leading: 7.7,
+        color: "muted",
+        tnum: true,
+      },
+    },
+  });
+}
+
+function landscapeLegendItem(label: string, color: string, style: StrokeStyle): NodeSpec {
+  return row({ gap: 6, valign: "center" }, [
+    box(
+      { width: 24, valign: "center" },
+      hRule({ weight: 1.7, color, style, endArrow: "triangle" }),
     ),
-    svgText(762, 200, "NEM (AU) · JEPX (JP)", { size: 8.0, fill: C.muted }),
-    nodeBox(762, 209, 182, 22, {
-      fill: C.surfaceRed,
-      stroke: C.crimson,
-      strokeWidth: 0.8,
-      dash: "3,2",
-    }),
-    svgText(853, 223, "Queue Risk: 2–3Q deferral", {
-      size: 8.2,
-      weight: 600,
-      fill: C.crimson,
-      anchor: "middle",
-    }),
+    text("diagLegend", label, { color }),
+  ]);
+}
+
+function landscapePill(
+  label: string,
+  fill: string,
+  strokeColor: string,
+  textColor: string,
+): NodeSpec {
+  return box(
+    { fill, stroke: { weight: 0.85, color: strokeColor }, padding: [2, 7.5] },
+    text("diagPill", label, { color: textColor }),
+  );
+}
+
+/** Builds the 16:9 landscape native composable architecture & cash-conversion diagram (Deck P19). */
+export function buildMeridianLandscapeDiagram(): NodeSpec {
+  const legendBar = box(
+    {
+      fill: "diagSurface",
+      stroke: { weight: 0.8, color: "diagRuleLight" },
+      padding: [4.5, 12],
+      align: "stretch",
+    },
+    row({ justify: "space-between", valign: "center", gap: 8 }, [
+      landscapeLegendItem("1. Power & Grid Control Flow", "primary", "solid"),
+      landscapeLegendItem("2. GridOS Software & Telemetry Loop", "positive", "dashed"),
+      landscapeLegendItem("3. Recurring Attach & Cash Conversion", "secondary", "solid"),
+      landscapeLegendItem("4. Supply, Queue & Policy Risks", "negative", "dotted"),
+    ]),
   );
 
-  // ===========================================================================
-  // 6. DEDICATED POWER INTERCONNECT BUS (y = 240..264): Core -> Utility Fleet
-  // ===========================================================================
-  parts.push(
-    `<polyline points="358,240 358,255 853,255 853,245" fill="none" stroke="${C.navy}" stroke-width="2" />`,
-    arrowHead(853, 240, "up", C.navy, 5.5),
-    tagBox(616, 255, 246, 15, "345 kV Step-Up Substation & Bidirectional AC/DC Bus", {
-      fill: C.canvas,
-      stroke: C.navy,
-      textColor: C.navy,
-      fontSize: 8.2,
-    }),
+  // Column 1: Upstream supply, manufacturing & policy
+  const col1 = stack({ gap: 8, align: "stretch" }, [
+    flex(
+      1,
+      box(
+        {
+          anchor: "supply",
+          fill: "diagRed",
+          stroke: cardStroke("negative", "negative", 1.1, 3.4),
+          padding: [6, 9],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 2.8, align: "stretch" }, [
+          text("diagCardTitle", "LFP Cell & SiC Supply Chain", { color: "negative" }),
+          text("diagLead", "Top-2 LFP cells: 64% of FY26E vol."),
+          text("diagBody", "Pass-through clauses protect $/kWh"),
+          text("diagBody", "3rd domestic qual. targeted Q2 2027"),
+          text("diagNote", "Constraint: supplier concentration", { color: "negative" }),
+        ]),
+      ),
+    ),
+    flex(
+      1,
+      box(
+        {
+          anchor: "mfg",
+          fill: "diagSurface",
+          stroke: cardStroke("primary", "primary", 1.1, 3.4),
+          padding: [6, 9],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 2.8, align: "stretch" }, [
+          text("diagCardTitle", "Manufacturing & Policy Base", { color: "primary" }),
+          text("diagLead", "Houston & Rotterdam: 84% Q3 util."),
+          text("diagBody", "Peak capex behind (-$84M/-$42M)"),
+          text("diagBody", "Domestic credits modeled thru FY29"),
+          text("diagNote", "Early repeal sensitivity: ~$18/sh", { color: "negative" }),
+        ]),
+      ),
+    ),
+  ]);
+
+  // Column 2: Central vertically integrated hardware & edge core
+  const col2 = box(
+    {
+      anchor: "core",
+      fill: "canvas",
+      stroke: cardStroke("primary", "primary", 1.6, 3.6),
+      padding: [7, 10],
+      align: "stretch",
+      valign: "stretch",
+    },
+    stack({ gap: 5, align: "stretch" }, [
+      stack({ gap: 2, align: "stretch" }, [
+        text("diagCoreTitle", "Vertically Integrated Edge Core"),
+        text(
+          "diagNote",
+          `Hardware: ${fmtM(hwFy26)} (${fmtPct(hwSharePct)} rev · ${fmtPct(hwGmPct)} GM)`,
+        ),
+      ]),
+      hRule({ weight: 0.75, color: "diagRuleLight" }),
+      flex(
+        1,
+        box(
+          {
+            fill: "diagBlue",
+            stroke: leftBarStroke("primary", "diagRuleLight"),
+            padding: [4.5, 8],
+            align: "stretch",
+            valign: "center",
+          },
+          stack({ gap: 2, align: "stretch" }, [
+            text("diagSubTitle", `Storage Systems (LFP) · ${fmtM(segLfp.fy26e)}`),
+            text(
+              "diagSubBody",
+              `${fmtPct(segLfp.grossMarginFy26e)} GM · 5.0 MWh liquid-cooled blocks`,
+            ),
+          ]),
+        ),
+      ),
+      flex(
+        1,
+        box(
+          {
+            fill: "diagBlue",
+            stroke: leftBarStroke("secondary", "diagRuleLight"),
+            padding: [4.5, 8],
+            align: "stretch",
+            valign: "center",
+          },
+          stack({ gap: 2, align: "stretch" }, [
+            text("diagSubTitle", `Power Electronics (SiC) · ${fmtM(segSic.fy26e)}`),
+            text(
+              "diagSubBody",
+              `${fmtPct(segSic.grossMarginFy26e)} GM · 98.7% peak · 4.2 MVA inverters`,
+            ),
+          ]),
+        ),
+      ),
+      flex(
+        1,
+        box(
+          {
+            fill: "diagTeal",
+            stroke: leftBarStroke("positive", "positive"),
+            padding: [4.5, 8],
+            align: "stretch",
+            valign: "center",
+          },
+          stack({ gap: 2, align: "stretch" }, [
+            text("diagSubTitle", "Edge Site Controller · < 8 ms Inertia", { color: "positive" }),
+            text("diagSubBody", "Autonomous droop for ERCOT & ENTSO-E"),
+          ]),
+        ),
+      ),
+    ]),
   );
 
-  // ===========================================================================
-  // 7. BOTTOM 5-STAGE VALUE & CASH CONVERSION LADDER (y = 272..334)
-  // ===========================================================================
+  // Column 3: Recurring software & lifecycle O&M layer
+  const col3 = stack({ gap: 8, align: "stretch" }, [
+    flex(
+      1.1,
+      box(
+        {
+          anchor: "gridos",
+          fill: "diagTeal",
+          stroke: cardStroke("positive", "positive", 1.3, 3.4),
+          padding: [6, 9],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 3.0, align: "stretch" }, [
+          text("diagCardTitle", "GridOS Software & Telemetry", { color: "positive" }),
+          text(
+            "diagLead",
+            `${fmtM(COMPANY.gridOsArrM)} ARR · ${fmtPct(segGridOs.grossMarginFy26e)} GM`,
+          ),
+          text("diagBody", `${COMPANY.gridOsNdrPct}% NDR · 92% new-unit attach`),
+          text("diagBody", "5-min LMP bidding & fleet telemetry"),
+          text("diagNote", `Recurring: ${fmtM(recFy26)} (${fmtPct(recSharePct)} rev)`, {
+            color: "positive",
+          }),
+        ]),
+      ),
+    ),
+    flex(
+      0.9,
+      box(
+        {
+          anchor: "om",
+          fill: "diagSurface",
+          stroke: cardStroke("secondary", "secondary", 1.1, 3.4),
+          padding: [6, 9],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 2.8, align: "stretch" }, [
+          text("diagCardTitle", "Lifecycle O&M & Digital Twin", { color: "secondary" }),
+          text("diagLead", `${fmtM(segOm.fy26e)} FY26E · ${fmtPct(segOm.grossMarginFy26e)} GM`),
+          text("diagBody", "7.4-yr avg recurring service duration"),
+          text("diagMuted", `Scales recurring to ${fmtPct(recShare28Pct)} by FY28E`),
+        ]),
+      ),
+    ),
+  ]);
+
+  // Column 4: Global utility fleet & ISO interconnect
+  const col4 = box(
+    {
+      anchor: "fleet",
+      fill: "canvas",
+      stroke: cardStroke("positive", "primary", 1.4, 3.6),
+      padding: [7, 9],
+      align: "stretch",
+      valign: "stretch",
+    },
+    stack({ gap: 3.2, align: "stretch" }, [
+      text("diagCardTitle", "Utility Interconnect & Fleet", { color: "primary" }),
+      text(
+        "diagLead",
+        `${COMPANY.deployedSites} Sites · ${fmtPct(COMPANY.availabilityPct)} Uptime`,
+        {
+          color: "positive",
+        },
+      ),
+      text(
+        "diagLead",
+        `$${COMPANY.backlogB.toFixed(1)}B Backlog (${COMPANY.backlogGwh.toFixed(1)} GWh, +${COMPANY.backlogYoyPct.toFixed(0)}%)`,
+      ),
+      hRule({ weight: 0.75, color: "diagRuleLight" }),
+      stack({ gap: 1.0, align: "stretch" }, [
+        text(
+          "diagLead",
+          `NA: ${fmtM(regNa.revM)} (${fmtPct(regNa.sharePct, 0)}) · ${regNa.backlogGwh.toFixed(1)} GWh`,
+        ),
+        text("diagMuted", "ERCOT · CAISO · PJM"),
+      ]),
+      stack({ gap: 1.0, align: "stretch" }, [
+        text(
+          "diagLead",
+          `EU/UK: ${fmtM(regEu.revM)} (${fmtPct(regEu.sharePct, 0)}) · ${regEu.backlogGwh.toFixed(1)} GWh`,
+        ),
+        text("diagMuted", "ENTSO-E · National Grid"),
+      ]),
+      stack({ gap: 1.0, align: "stretch" }, [
+        text(
+          "diagLead",
+          `APAC: ${fmtM(regApac.revM)} (${fmtPct(regApac.sharePct, 0)}) · ${regApac.backlogGwh.toFixed(1)} GWh`,
+        ),
+        text("diagMuted", "NEM (AU) · JEPX (JP)"),
+      ]),
+      spring(1),
+      box(
+        {
+          fill: "diagRed",
+          stroke: { weight: 0.8, color: "negative", style: "dashed" },
+          padding: [3.5, 6],
+          align: "center",
+        },
+        text("diagNote", "Queue Risk: 2–3Q deferral", { color: "negative", align: "center" }),
+      ),
+    ]),
+  );
+
+  // Bottom 5-stage cash-conversion ladder
   interface LadderStage {
-    readonly x: number;
-    readonly w: number;
     readonly kicker: string;
     readonly metric: string;
     readonly detail: string;
     readonly fill: string;
-    readonly border: string;
     readonly accent: string;
+    readonly border?: string;
     readonly strongBorder?: boolean;
   }
 
   const stages: readonly LadderStage[] = [
     {
-      x: 6,
-      w: 175,
       kicker: "01 · CONTRACTED BACKLOG",
       metric: `$${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`,
       detail: `${backlogCoverX.toFixed(1)}x FY26E revenue coverage`,
-      fill: C.surfaceBlue,
-      border: C.navy,
-      accent: C.navy,
+      fill: "diagBlue",
+      accent: "primary",
     },
     {
-      x: 199,
-      w: 175,
       kicker: "02 · FY26E REVENUE",
       metric: `${fmtM(revFy26)} (+${fmtPct(revYoyPct)})`,
       detail: `HW ${fmtPct(hwSharePct)} · Recurring ${fmtPct(recSharePct)}`,
-      fill: C.surfaceBlue,
-      border: C.slate,
-      accent: C.slate,
+      fill: "diagBlue",
+      accent: "secondary",
     },
     {
-      x: 392,
-      w: 175,
       kicker: "03 · GROSS PROFIT",
       metric: `${fmtM(gpFy26)} (${fmtPct(gmFy26Pct)} GM)`,
       detail: `Recurring drives ${fmtPct(recGpSharePct)} of GP`,
-      fill: C.surfaceTeal,
-      border: C.teal,
-      accent: C.teal,
+      fill: "diagTeal",
+      accent: "positive",
     },
     {
-      x: 585,
-      w: 175,
       kicker: "04 · ADJ. EBITDA",
       metric: `${fmtM(ebitdaFy26)} (${fmtPct(ebitdaMgnFy26Pct)})`,
       detail: `+${ebitdaLiftBps} bps YoY · OpEx ${fmtM(opexFy26)}`,
-      fill: C.surface,
-      border: C.ruleMid,
-      accent: C.ink,
+      fill: "diagSurface",
+      accent: "ink",
+      border: "diagRuleMid",
     },
     {
-      x: 778,
-      w: 176,
       kicker: "05 · SELF-FUNDED FCF",
       metric: `${fmtM(fcfFy26)} (${fmtPct(fcfMgnPct)})`,
       detail: `${fmtPct(fcfConvPct)} conv. · Capex ${fmtM(capexFy26)}`,
-      fill: C.surfaceTeal,
-      border: C.teal,
-      accent: C.teal,
+      fill: "diagTeal",
+      accent: "positive",
       strongBorder: true,
     },
   ];
 
+  const ladderChildren: FlexChildInput[] = [];
   for (let i = 0; i < stages.length; i += 1) {
     const s = stages[i];
     if (s === undefined) continue;
-    parts.push(
-      nodeBox(s.x, 272, s.w, 62, {
-        fill: s.fill,
-        stroke: s.border,
-        strokeWidth: s.strongBorder === true ? 1.7 : 1.15,
-        topBarColor: s.accent,
-      }),
-      svgText(s.x + 9, 290, s.kicker, {
-        size: 7.8,
-        weight: 700,
-        fill: s.accent,
-        letterSpacing: 0.4,
-      }),
-      svgText(s.x + 9, 308, s.metric, {
-        size: 10.6,
-        weight: 700,
-        fill: C.ink,
-      }),
-      svgText(s.x + 9, 324, s.detail, {
-        size: 8.2,
-        fill: C.muted,
-      }),
+    ladderChildren.push(
+      flex(
+        1,
+        box(
+          {
+            fill: s.fill,
+            stroke: cardStroke(
+              s.accent,
+              s.border ?? s.accent,
+              s.strongBorder === true ? 1.5 : 1.0,
+              3.2,
+            ),
+            padding: [5.5, 8],
+            align: "stretch",
+          },
+          stack({ gap: 2.2, align: "stretch" }, [
+            text("diagStageKicker", s.kicker, { color: s.accent }),
+            text("diagStageMetric", s.metric),
+            text("diagStageDetail", s.detail),
+          ]),
+        ),
+      ),
     );
     if (i < stages.length - 1) {
-      const next = stages[i + 1];
-      if (next !== undefined) {
-        const ax1 = s.x + s.w + 2;
-        const ax2 = next.x - 2;
-        const midY = 303;
-        parts.push(
-          `<line x1="${ax1}" y1="${midY}" x2="${ax2 - 4}" y2="${midY}" stroke="${C.slate}" stroke-width="1.7" />`,
-          arrowHead(ax2, midY, "right", C.slate, 5.5),
-        );
-      }
+      ladderChildren.push(
+        box(
+          { width: 14, valign: "center" },
+          hRule({ weight: 1.6, color: "secondary", endArrow: "triangle" }),
+        ),
+      );
     }
   }
 
-  parts.push("</svg>");
-  return parts.join("");
+  return diagram(
+    {
+      label: "grid-architecture-diagram",
+      connectors: [
+        edge({
+          from: port("gridos", "top"),
+          to: port("core", "top"),
+          route: corridorRoute(12),
+          stroke: { weight: 1.6, color: "positive", style: "dashed" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { segment: 1, at: 0.5 },
+            landscapePill(
+              "TLS 250 ms sync · 5-min LMP dispatch",
+              "diagTeal",
+              "positive",
+              "positive",
+            ),
+          ),
+        }),
+        edge({
+          from: port("supply", "right"),
+          to: port("core", "left"),
+          route: "straight",
+          stroke: { weight: 1.6, color: "negative", style: "dotted" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.45, offset: { y: -7.5 } },
+            text("diagEdge", "Cells", { color: "negative" }),
+          ),
+        }),
+        edge({
+          from: port("mfg", "right"),
+          to: port("core", "left"),
+          route: "straight",
+          stroke: { weight: 1.6, color: "primary" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.45, offset: { y: -7.5 } },
+            text("diagEdge", "Lines", { color: "primary" }),
+          ),
+        }),
+        edge({
+          from: port("core", "right"),
+          to: port("gridos", "left"),
+          route: "straight",
+          stroke: { weight: 1.6, color: "positive", style: "dashed" },
+          endArrow: "triangle",
+          labels: [
+            connectorLabel(
+              { at: 0.45, offset: { y: -7.5 } },
+              text("diagEdge", "92%", { color: "positive" }),
+            ),
+            connectorLabel({ at: 0.45, offset: { y: 7.5 } }, text("diagEdgeSub", "attach")),
+          ],
+        }),
+        edge({
+          from: port("core", "right"),
+          to: port("om", "left"),
+          route: "straight",
+          stroke: { weight: 1.6, color: "secondary" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.45, offset: { y: -7.5 } },
+            text("diagEdge", "SoH", { color: "secondary" }),
+          ),
+        }),
+        edge({
+          from: port("om", "top"),
+          to: port("gridos", "bottom"),
+          route: "straight",
+          stroke: { weight: 1.4, color: "positive", style: "dashed" },
+        }),
+        edge({
+          from: port("gridos", "right"),
+          to: port("fleet", "left"),
+          route: "straight",
+          stroke: { weight: 1.6, color: "positive", style: "dashed" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.45, offset: { y: -7.5 } },
+            text("diagEdge", "Bids", { color: "positive" }),
+          ),
+        }),
+        edge({
+          from: port("om", "right"),
+          to: port("fleet", "left"),
+          route: "straight",
+          stroke: { weight: 1.6, color: "secondary" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.45, offset: { y: -7.5 } },
+            text("diagEdge", "SLAs", { color: "secondary" }),
+          ),
+        }),
+        edge({
+          from: port("core", "bottom"),
+          to: port("fleet", "bottom"),
+          route: corridorRoute(12),
+          stroke: { weight: 1.8, color: "primary" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { segment: 1, at: 0.5 },
+            landscapePill(
+              "345 kV Step-Up Substation & Bidirectional AC/DC Bus",
+              "canvas",
+              "primary",
+              "primary",
+            ),
+          ),
+        }),
+      ],
+    },
+    stack({ gap: 0, align: "stretch" }, [
+      legendBar,
+      flex(
+        1,
+        box(
+          { padding: [22, 0, 22, 0], align: "stretch", valign: "stretch" },
+          grid(
+            {
+              columns: [fr(1.0), fr(1.22), fr(1.02), fr(1.06)],
+              rows: [fr(1)],
+              colGap: 34,
+              align: "stretch",
+              valign: "stretch",
+            },
+            [col1, col2, col3, col4],
+          ),
+        ),
+      ),
+      row({ gap: 2, valign: "stretch" }, ladderChildren),
+    ]),
+  );
 }
 
-/**
- * Generates a US Letter portrait programmatic SVG schematic (`880x612`) for Tearsheet Page 5,
- * modeled on multi-layer institutional credit/platform schematics with four orthogonal flow tracks,
- * crossing halos, three commercial silos, and a 5-stage economic value ladder.
- */
-export function buildMeridianPortraitDiagramSvg(): string {
-  const C = TEARSHEET_PALETTE;
-  const W = 880;
-  const H = 612;
-  const parts: string[] = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
-    `<rect x="0" y="0" width="${W}" height="${H}" fill="${C.canvas}" />`,
-  ];
-
-  // ===========================================================================
-  // 0. TOP LEGEND BAR (y = 6..36)
-  // ===========================================================================
-  parts.push(
-    `<rect x="12" y="6" width="856" height="30" fill="${C.surface}" stroke="${C.ruleLight}" stroke-width="1" />`,
-    // 1. Power & Control
-    `<line x1="26" y1="21" x2="52" y2="21" stroke="${C.navy}" stroke-width="2.2" />`,
-    arrowHead(56, 21, "right", C.navy, 5.5),
-    svgText(63, 25, "1. Power & Grid Control", { size: 10.6, weight: 700, fill: C.navy }),
-    // 2. GridOS Software Loop
-    `<line x1="224" y1="21" x2="250" y2="21" stroke="${C.teal}" stroke-width="2.2" stroke-dasharray="5,3" />`,
-    arrowHead(254, 21, "right", C.teal, 5.5),
-    svgText(261, 25, "2. GridOS Telemetry Loop", { size: 10.6, weight: 700, fill: C.teal }),
-    // 3. Commercial & Cash Flow
-    `<line x1="436" y1="21" x2="462" y2="21" stroke="${C.slate}" stroke-width="2.2" />`,
-    arrowHead(466, 21, "right", C.slate, 5.5),
-    svgText(473, 25, "3. Recurring & Cash Flow", { size: 10.6, weight: 700, fill: C.slate }),
-    // 4. Risk Constraints
-    `<line x1="646" y1="21" x2="672" y2="21" stroke="${C.crimson}" stroke-width="2.2" stroke-dasharray="3,2.5" />`,
-    arrowHead(676, 21, "right", C.crimson, 5.5),
-    svgText(683, 25, "4. Supply & Queue Risks", { size: 10.6, weight: 700, fill: C.crimson }),
-  );
-
-  // ===========================================================================
-  // 1. TIER 1: SUPPLY CHAIN, MANUFACTURING & POLICY (y = 50..128)
-  // ===========================================================================
-  // Box 1A: LFP Cell & SiC Supply
-  parts.push(
-    nodeBox(12, 50, 246, 78, {
-      fill: C.surfaceRed,
-      stroke: C.crimson,
-      strokeWidth: 1.5,
-      topBarColor: C.crimson,
-    }),
-    svgText(24, 71, "LFP Cell & SiC Supply Chain", { size: 11.8, weight: 700, fill: C.crimson }),
-    svgText(24, 90, "Top-2 LFP suppliers = 64% of FY26E vol.", {
-      size: 10.2,
-      weight: 600,
-      fill: C.ink,
-    }),
-    svgText(24, 108, "Pass-through clauses · 3rd qual. Q2 2027", { size: 10.0, fill: C.body }),
-  );
-
-  // Arrow 1A -> 1B
-  parts.push(
-    `<line x1="258" y1="89" x2="292" y2="89" stroke="${C.crimson}" stroke-width="2.0" stroke-dasharray="3,2.5" />`,
-    arrowHead(298, 89, "right", C.crimson, 6),
-    svgText(276, 80, "Cells", { size: 9.2, weight: 700, fill: C.crimson, anchor: "middle" }),
-  );
-
-  // Box 1B: Manufacturing Lines
-  parts.push(
-    nodeBox(298, 50, 272, 78, {
-      fill: C.surfaceBlue,
-      stroke: C.navy,
-      strokeWidth: 1.7,
-      topBarColor: C.navy,
-    }),
-    svgText(310, 71, "Gigafactory Lines (US & EU)", { size: 11.8, weight: 700, fill: C.navy }),
-    svgText(310, 90, "Houston & Rotterdam: 84% Q3 2026 util.", {
-      size: 10.2,
-      weight: 600,
-      fill: C.ink,
-    }),
-    svgText(310, 108, "Peak capex completed · modular LFP/SiC", { size: 10.0, fill: C.body }),
-  );
-
-  // Box 1C: Policy & Grid Standards
-  parts.push(
-    nodeBox(600, 50, 268, 78, {
-      fill: C.surfaceAmber,
-      stroke: C.amber,
-      strokeWidth: 1.5,
-      topBarColor: C.amber,
-    }),
-    svgText(612, 71, "Grid Standards & Policy Credits", { size: 11.8, weight: 700, fill: C.amber }),
-    svgText(612, 90, "ERCOT / ENTSO-E < 8 ms inertia rules", {
-      size: 10.2,
-      weight: 600,
-      fill: C.ink,
-    }),
-    svgText(612, 108, "Credits thru FY29 · repeal risk ~$18/sh", {
-      size: 10.0,
-      weight: 600,
-      fill: C.crimson,
-    }),
-  );
-
-  // ===========================================================================
-  // 2. TIER 2: CENTRAL PLATFORM HUB + SIDE CALLOUTS (y = 172..276)
-  // ===========================================================================
-  // Arrow 1B -> 2A (Assembly)
-  parts.push(
-    `<line x1="426" y1="128" x2="426" y2="166" stroke="${C.navy}" stroke-width="2.2" />`,
-    arrowHead(426, 172, "down", C.navy, 6.5),
-    tagBox(426, 150, 188, 18, "Vertically integrated delivery", {
-      fill: C.canvas,
-      stroke: C.navy,
-      textColor: C.navy,
-      fontSize: 9.4,
-    }),
-  );
-
-  // Arrow 1C -> 2A (Grid standards / policy)
-  parts.push(
-    `<polyline points="680,128 680,150 582,150 582,166" fill="none" stroke="${C.crimson}" stroke-width="1.9" stroke-dasharray="3,2.5" />`,
-    arrowHead(582, 172, "down", C.crimson, 6),
-    tagBox(718, 150, 166, 18, "< 8 ms spec & credit terms", {
-      fill: C.surfaceAmber,
-      stroke: C.amber,
-      textColor: C.amber,
-      fontSize: 9.2,
-    }),
-  );
-
-  // Box 2A: Central Hardware & Edge Core (x = 216..636, y = 172..276)
-  parts.push(
-    nodeBox(216, 172, 420, 104, {
-      fill: C.canvas,
-      stroke: C.navy,
-      strokeWidth: 2.2,
-      topBarColor: C.navy,
-    }),
-    svgText(230, 196, "Meridian Vertically Integrated Hardware & Edge Core", {
-      size: 12.6,
-      weight: 700,
-      fill: C.navy,
-    }),
-    svgText(
-      230,
-      216,
-      `Hardware Subtotal: ${fmtM(hwFy26)} (${fmtPct(hwSharePct)} rev · ${fmtPct(hwGmPct)} blended GM)`,
-      { size: 10.5, weight: 600, fill: C.ink },
+function portraitLegendItem(label: string, color: string, style: StrokeStyle): NodeSpec {
+  return row({ gap: 4, valign: "center" }, [
+    box(
+      { width: 18, valign: "center" },
+      hRule({ weight: 1.4, color, style, endArrow: "triangle" }),
     ),
-    svgText(
-      230,
-      236,
-      `LFP Storage ${fmtM(segLfp.fy26e)} (${fmtPct(segLfp.grossMarginFy26e)} GM) · SiC Inverters ${fmtM(segSic.fy26e)} (${fmtPct(segSic.grossMarginFy26e)} GM)`,
-      { size: 10.3, fill: C.body },
+    text("diagLegend", label, { color }),
+  ]);
+}
+
+function portraitPill(
+  label: string,
+  fill: string,
+  strokeColor: string,
+  textColor: string,
+): NodeSpec {
+  return box(
+    { fill, stroke: { weight: 0.75, color: strokeColor }, padding: [1.8, 5.5] },
+    text("diagPill", label, { color: textColor }),
+  );
+}
+
+/** Builds the US Letter portrait native composable architecture & value-chain diagram (Tearsheet P5). */
+export function buildMeridianPortraitDiagram(): NodeSpec {
+  const legendBar = box(
+    {
+      fill: "diagSurface",
+      stroke: { weight: 0.75, color: "diagRuleLight" },
+      padding: [4, 8],
+      align: "stretch",
+    },
+    row({ justify: "space-between", valign: "center", gap: 6 }, [
+      portraitLegendItem("1. Power & Grid Control", "navy", "solid"),
+      portraitLegendItem("2. GridOS Telemetry Loop", "teal", "dashed"),
+      portraitLegendItem("3. Recurring & Cash Flow", "slateBlue", "solid"),
+      portraitLegendItem("4. Supply & Queue Risks", "oxblood", "dotted"),
+    ]),
+  );
+
+  // Tier 1: Supply chain, manufacturing & policy
+  const tier1 = row({ gap: 0, valign: "stretch" }, [
+    flex(
+      0.92,
+      box(
+        {
+          anchor: "supply",
+          fill: "diagRed",
+          stroke: cardStroke("oxblood", "oxblood", 0.9, 2.8),
+          padding: [5, 6.5],
+          align: "stretch",
+        },
+        stack({ gap: 2.2, align: "stretch" }, [
+          text("diagCardTitle", "LFP Cell & SiC Supply Chain", { color: "oxblood" }),
+          text("diagLead", "Top-2 LFP suppliers = 64% of FY26E vol."),
+          text("diagBody", "Pass-through clauses · 3rd qual. Q2 2027"),
+        ]),
+      ),
     ),
-    svgText(
-      230,
-      256,
-      `Autonomous Edge Controller (< 8 ms droop) · Backlog $${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`,
-      { size: 10.2, weight: 600, fill: C.teal },
+    hSpacer(24),
+    flex(
+      1.02,
+      box(
+        {
+          anchor: "mfg",
+          fill: "diagBlue",
+          stroke: cardStroke("navy", "navy", 1.0, 2.8),
+          padding: [5, 6.5],
+          align: "stretch",
+        },
+        stack({ gap: 2.2, align: "stretch" }, [
+          text("diagCardTitle", "Gigafactory Lines (US & EU)", { color: "navy" }),
+          text("diagLead", "Houston & Rotterdam: 84% Q3 2026 util."),
+          text("diagBody", "Peak capex completed · modular LFP/SiC"),
+        ]),
+      ),
     ),
-  );
+    hSpacer(14),
+    flex(
+      1.0,
+      box(
+        {
+          anchor: "policy",
+          fill: "diagAmber",
+          stroke: cardStroke("ochre", "ochre", 0.9, 2.8),
+          padding: [5, 6.5],
+          align: "stretch",
+        },
+        stack({ gap: 2.2, align: "stretch" }, [
+          text("diagCardTitle", "Grid Standards & Policy Credits", { color: "ochre" }),
+          text("diagLead", "ERCOT / ENTSO-E < 8 ms inertia rules"),
+          text("diagBody", "Credits thru FY29 · repeal risk ~$18/sh", { color: "oxblood" }),
+        ]),
+      ),
+    ),
+  ]);
 
-  // Left Corridor + Callout 2L: GridOS Closed-Loop Feedback (x = 12..194, y = 176..272)
-  parts.push(
-    `<polyline points="84,334 84,150 248,150 248,166" fill="none" stroke="${C.teal}" stroke-width="2.1" stroke-dasharray="5,3" />`,
-    arrowHead(248, 172, "down", C.teal, 6),
-    nodeBox(12, 176, 182, 96, {
-      fill: C.surfaceTeal,
-      stroke: C.teal,
-      strokeWidth: 1.4,
-      dash: "5,3",
-    }),
-    svgText(23, 196, "GridOS Closed-Loop Sync", { size: 11.0, weight: 700, fill: C.teal }),
-    svgText(23, 215, "TLS 250 ms edge telemetry", { size: 10.0, fill: C.ink }),
-    svgText(23, 233, "5-min LMP co-optimization", { size: 10.0, fill: C.body }),
-    svgText(23, 251, `92% attach · ${COMPANY.gridOsNdrPct}% NDR`, {
-      size: 10.2,
-      weight: 700,
-      fill: C.teal,
-    }),
-  );
-
-  // Right Callout 2R: Balance Sheet & Risk Buffer (x = 688..868, y = 176..272)
-  parts.push(
-    nodeBox(688, 176, 180, 96, {
-      fill: C.surfaceRed,
-      stroke: C.crimson,
-      strokeWidth: 1.4,
-      dash: "3,2.5",
-    }),
-    svgText(699, 196, "Underwriting Guardrails", { size: 11.0, weight: 700, fill: C.crimson }),
-    svgText(699, 215, `Net cash cushion: ${fmtM(COMPANY.netCashM)}`, {
-      size: 10.0,
-      weight: 600,
-      fill: C.ink,
-    }),
-    svgText(699, 233, "2–3Q queue deferral buffer", { size: 10.0, fill: C.body }),
-    svgText(699, 251, `Capex ${fmtM(capexFy26)} · Tax/WC ${fmtM(taxWcFy26)}`, {
-      size: 9.8,
-      fill: C.muted,
-    }),
-  );
-
-  // ===========================================================================
-  // 3. DELIVERY BUS (Core -> 3 Commercial/Operating Silos) + TELEMETRY RETURN
-  // ===========================================================================
-  // Crossing halo + SoH return corridor from O&M to HoldCo at x = 662 (enters at y = 204)
-  // Plus dotted crimson guardrail link from Right Callout 2R -> HoldCo at y = 248
-  parts.push(
-    `<line x1="426" y1="276" x2="426" y2="304" stroke="${C.navy}" stroke-width="2.1" />`,
-    `<line x1="168" y1="304" x2="736" y2="304" stroke="${C.navy}" stroke-width="2.1" />`,
-    // Branch left to GridOS (x = 168)
-    `<line x1="168" y1="304" x2="168" y2="328" stroke="${C.navy}" stroke-width="2.1" />`,
-    arrowHead(168, 334, "down", C.navy, 6.5),
-    // Branch center to Utility Fleet (x = 440)
-    `<line x1="440" y1="304" x2="440" y2="328" stroke="${C.navy}" stroke-width="2.1" />`,
-    arrowHead(440, 334, "down", C.navy, 6.5),
-    // Branch right to Lifecycle O&M (x = 736)
-    `<line x1="736" y1="304" x2="736" y2="328" stroke="${C.navy}" stroke-width="2.1" />`,
-    arrowHead(736, 334, "down", C.navy, 6.5),
-    // Crossing halo + SoH return corridor from O&M to HoldCo at x = 662
-    `<rect x="657" y="299" width="10" height="10" fill="${C.canvas}" />`,
-    `<polyline points="662,334 662,204 642,204" fill="none" stroke="${C.teal}" stroke-width="1.9" stroke-dasharray="5,3" />`,
-    arrowHead(636, 204, "left", C.teal, 6),
-    // Dotted crimson guardrail link from 2R -> HoldCo at y = 248 (with crossing halo at x = 662)
-    `<rect x="657" y="243" width="10" height="10" fill="${C.canvas}" />`,
-    `<line x1="688" y1="248" x2="642" y2="248" stroke="${C.crimson}" stroke-width="1.7" stroke-dasharray="3,2.5" />`,
-    arrowHead(636, 248, "left", C.crimson, 5.5),
-    // Branch labels on bus
-    tagBox(238, 304, 88, 17, "92% attach", {
-      fill: C.canvas,
-      stroke: C.teal,
-      textColor: C.teal,
-      fontSize: 9.2,
-    }),
-    tagBox(440, 304, 146, 17, "345 kV grid interconnect", {
-      fill: C.canvas,
-      stroke: C.navy,
-      textColor: C.navy,
-      fontSize: 9.2,
-    }),
-    tagBox(736, 304, 104, 17, "7.4-yr SLA term", {
-      fill: C.canvas,
-      stroke: C.slate,
-      textColor: C.slate,
-      fontSize: 9.2,
-    }),
-  );
-
-  // ===========================================================================
-  // 4. TIER 3: THREE COMMERCIAL & OPERATING SILOS (y = 334..462)
-  // ===========================================================================
-  // Silo 3A: GridOS Software & Telemetry (x = 12..276)
-  parts.push(
-    nodeBox(12, 334, 264, 128, {
-      fill: C.surfaceTeal,
-      stroke: C.teal,
-      strokeWidth: 1.7,
-      topBarColor: C.teal,
-    }),
-    svgText(24, 357, "GridOS Software & Telemetry", { size: 11.8, weight: 700, fill: C.teal }),
-    svgText(
-      24,
-      376,
-      `${fmtM(COMPANY.gridOsArrM)} ARR  ·  ${fmtPct(segGridOs.grossMarginFy26e)} Gross Margin`,
+  // Tier 2: Central platform hub + closed-loop sync & underwriting guardrails
+  const tier2 = row({ gap: 0, valign: "stretch" }, [
+    box(
       {
-        size: 10.4,
-        weight: 700,
-        fill: C.ink,
+        anchor: "sync",
+        width: 112,
+        fill: "diagTeal",
+        stroke: { weight: 0.95, color: "teal", style: "dashed" },
+        padding: [5.5, 6.5],
+        align: "stretch",
+        valign: "center",
       },
+      stack({ gap: 2.2, align: "stretch" }, [
+        text("diagSideTitle", "GridOS Closed-Loop Sync", { color: "teal" }),
+        text("diagBody", "TLS 250 ms edge telemetry"),
+        text("diagBody", "5-min LMP co-optimization"),
+        text("diagLead", `92% attach · ${COMPANY.gridOsNdrPct}% NDR`, { color: "teal" }),
+      ]),
     ),
-    svgText(24, 394, `${COMPANY.gridOsNdrPct}% NDR · 92% FY26E attach rate`, {
-      size: 10.2,
-      fill: C.body,
-    }),
-    svgText(24, 412, "5-min LMP co-optimization & bidding", { size: 10.2, fill: C.body }),
-    svgText(24, 430, "Scales 5.1x from $58M (FY24) to $294M", { size: 10.1, fill: C.body }),
-    svgText(24, 449, "Generates 2.1x its rev weight in GP", {
-      size: 9.8,
-      weight: 700,
-      fill: C.teal,
-    }),
-  );
-
-  // Silo 3B: Global Utility Fleet & 7 ISO Markets (x = 294..586)
-  parts.push(
-    nodeBox(294, 334, 292, 128, {
-      fill: C.canvas,
-      stroke: C.navy,
-      strokeWidth: 1.7,
-      topBarColor: C.navy,
-    }),
-    svgText(306, 357, "Global Utility Fleet & ISO Markets", {
-      size: 11.8,
-      weight: 700,
-      fill: C.navy,
-    }),
-    svgText(
-      306,
-      376,
-      `${COMPANY.deployedSites} Commissioned Sites  ·  ${fmtPct(COMPANY.availabilityPct)} Uptime`,
-      { size: 10.4, weight: 700, fill: C.teal },
+    hSpacer(14),
+    flex(
+      1,
+      box(
+        {
+          anchor: "core",
+          fill: "paper",
+          stroke: cardStroke("navy", "navy", 1.4, 3.0),
+          padding: [6, 8],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 2.6, align: "stretch" }, [
+          text("diagCoreTitle", "Meridian Vertically Integrated Hardware & Edge Core"),
+          text(
+            "diagLead",
+            `Hardware Subtotal: ${fmtM(hwFy26)} (${fmtPct(hwSharePct)} rev · ${fmtPct(hwGmPct)} blended GM)`,
+          ),
+          text(
+            "diagBody",
+            `LFP Storage ${fmtM(segLfp.fy26e)} (${fmtPct(segLfp.grossMarginFy26e)} GM) · SiC Inverters ${fmtM(segSic.fy26e)} (${fmtPct(segSic.grossMarginFy26e)} GM)`,
+          ),
+          text(
+            "diagLead",
+            `Autonomous Edge Controller (< 8 ms droop) · Backlog $${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`,
+            { color: "teal" },
+          ),
+        ]),
+      ),
     ),
-    svgText(
-      306,
-      394,
-      `North America: ${fmtM(regNa.revM)} (${fmtPct(regNa.sharePct, 0)}) · ${regNa.backlogGwh.toFixed(1)} GWh`,
-      { size: 10.2, fill: C.ink },
-    ),
-    svgText(
-      306,
-      412,
-      `Europe & UK: ${fmtM(regEu.revM)} (${fmtPct(regEu.sharePct, 0)}) · ${regEu.backlogGwh.toFixed(1)} GWh`,
-      { size: 10.2, fill: C.body },
-    ),
-    svgText(
-      306,
-      430,
-      `APAC: ${fmtM(regApac.revM)} (${fmtPct(regApac.sharePct, 0)}) · ${regApac.backlogGwh.toFixed(1)} GWh`,
-      { size: 10.2, fill: C.body },
-    ),
-    svgText(306, 449, "ERCOT · CAISO · PJM · ENTSO-E · NG · NEM · JEPX", {
-      size: 9.4,
-      weight: 600,
-      fill: C.muted,
-    }),
-  );
-
-  // Silo 3C: Lifecycle O&M & Cell Digital Twin (x = 604..868)
-  parts.push(
-    nodeBox(604, 334, 264, 128, {
-      fill: C.surface,
-      stroke: C.slate,
-      strokeWidth: 1.6,
-      topBarColor: C.slate,
-    }),
-    svgText(616, 357, "Lifecycle O&M & Digital Twin", { size: 11.8, weight: 700, fill: C.slate }),
-    svgText(
-      616,
-      376,
-      `${fmtM(segOm.fy26e)} FY26E  ·  ${fmtPct(segOm.grossMarginFy26e)} Gross Margin`,
+    hSpacer(26),
+    box(
       {
-        size: 10.4,
-        weight: 700,
-        fill: C.ink,
+        anchor: "guardrails",
+        width: 118,
+        fill: "diagRed",
+        stroke: { weight: 0.95, color: "oxblood", style: "dotted" },
+        padding: [5.5, 6.5],
+        align: "stretch",
+        valign: "center",
       },
+      stack({ gap: 2.2, align: "stretch" }, [
+        text("diagSideTitle", "Underwriting Guardrails", { color: "oxblood" }),
+        text("diagLead", `Net cash cushion: ${fmtM(COMPANY.netCashM)}`),
+        text("diagBody", "2–3Q queue deferral buffer"),
+        text("diagMuted", `Capex ${fmtM(capexFy26)} · Tax/WC ${fmtM(taxWcFy26)}`),
+      ]),
     ),
-    svgText(616, 394, "7.4-yr avg multi-year SLA duration", { size: 10.2, fill: C.body }),
-    svgText(616, 412, "Cell SoH digital twin & warranty lock", { size: 10.2, fill: C.body }),
-    svgText(616, 430, `Combined recurring: ${fmtM(recFy26)} (${fmtPct(recSharePct)})`, {
-      size: 10.2,
-      weight: 600,
-      fill: C.slate,
-    }),
-    svgText(616, 449, `Expands to ${fmtM(recFy28)} (${fmtPct(recShare28Pct)}) by FY28E`, {
-      size: 9.8,
-      fill: C.muted,
-    }),
+  ]);
+
+  // Tier 3: Three commercial & operating silos
+  const tier3 = grid(
+    {
+      columns: [fr(1.0), fr(1.1), fr(1.0)],
+      rows: [fr(1)],
+      colGap: 12,
+      align: "stretch",
+      valign: "stretch",
+    },
+    [
+      box(
+        {
+          anchor: "gridos",
+          fill: "diagTeal",
+          stroke: cardStroke("teal", "teal", 1.1, 2.8),
+          padding: [5.5, 7],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 2.2, align: "stretch" }, [
+          text("diagCardTitle", "GridOS Software & Telemetry", { color: "teal" }),
+          text(
+            "diagLead",
+            `${fmtM(COMPANY.gridOsArrM)} ARR · ${fmtPct(segGridOs.grossMarginFy26e)} Gross Margin`,
+          ),
+          text("diagBody", `${COMPANY.gridOsNdrPct}% NDR · 92% FY26E attach rate`),
+          text("diagBody", "5-min LMP co-optimization & bidding"),
+          text(
+            "diagBody",
+            `Scales ${gridOsScaleX.toFixed(1)}x from ${fmtM(segGridOs.fy24)} (FY24) to ${fmtM(segGridOs.fy28e)}`,
+          ),
+          text("diagLead", `Generates ${gridOsGpMultipleX.toFixed(1)}x its rev weight in GP`, {
+            color: "teal",
+          }),
+        ]),
+      ),
+      box(
+        {
+          anchor: "fleet",
+          fill: "paper",
+          stroke: cardStroke("navy", "navy", 1.1, 2.8),
+          padding: [5.5, 7],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 2.2, align: "stretch" }, [
+          text("diagCardTitle", "Global Utility Fleet & ISO Markets", { color: "navy" }),
+          text(
+            "diagLead",
+            `${COMPANY.deployedSites} Commissioned Sites · ${fmtPct(COMPANY.availabilityPct)} Uptime`,
+            { color: "teal" },
+          ),
+          text(
+            "diagBody",
+            `North America: ${fmtM(regNa.revM)} (${fmtPct(regNa.sharePct, 0)}) · ${regNa.backlogGwh.toFixed(1)} GWh`,
+          ),
+          text(
+            "diagBody",
+            `Europe & UK: ${fmtM(regEu.revM)} (${fmtPct(regEu.sharePct, 0)}) · ${regEu.backlogGwh.toFixed(1)} GWh`,
+          ),
+          text(
+            "diagBody",
+            `APAC: ${fmtM(regApac.revM)} (${fmtPct(regApac.sharePct, 0)}) · ${regApac.backlogGwh.toFixed(1)} GWh`,
+          ),
+          text("diagMuted", "ERCOT · CAISO · PJM · ENTSO-E · NG · NEM · JEPX"),
+        ]),
+      ),
+      box(
+        {
+          anchor: "om",
+          fill: "diagSurface",
+          stroke: cardStroke("slateBlue", "slateBlue", 1.0, 2.8),
+          padding: [5.5, 7],
+          align: "stretch",
+          valign: "center",
+        },
+        stack({ gap: 2.2, align: "stretch" }, [
+          text("diagCardTitle", "Lifecycle O&M & Digital Twin", { color: "slateBlue" }),
+          text(
+            "diagLead",
+            `${fmtM(segOm.fy26e)} FY26E · ${fmtPct(segOm.grossMarginFy26e)} Gross Margin`,
+          ),
+          text("diagBody", "7.4-yr avg multi-year SLA duration"),
+          text("diagBody", "Cell SoH digital twin & warranty lock"),
+          text("diagLead", `Combined recurring: ${fmtM(recFy26)} (${fmtPct(recSharePct)})`, {
+            color: "slateBlue",
+          }),
+          text("diagMuted", `Expands to ${fmtM(recFy28)} (${fmtPct(recShare28Pct)}) by FY28E`),
+        ]),
+      ),
+    ],
   );
 
-  // ===========================================================================
-  // 5. TIER 4: 5-STAGE ECONOMIC VALUE & CASH CONVERSION LADDER (y = 498..602)
-  // ===========================================================================
-  parts.push(
-    `<line x1="736" y1="462" x2="736" y2="492" stroke="${C.slate}" stroke-width="2.0" />`,
-    arrowHead(736, 498, "down", C.slate, 6),
-    tagBox(736, 480, 172, 17, "Recurring cash conversion", {
-      fill: C.surfaceBlue,
-      stroke: C.slate,
-      textColor: C.slate,
-      fontSize: 9.2,
-    }),
-    svgText(14, 488, "FY 2026E Economic Value Chain & Cash Conversion Ladder", {
-      size: 10.6,
-      weight: 700,
-      fill: C.navy,
-    }),
-  );
-
+  // Tier 4: 5-stage economic value & cash-conversion ladder
   interface TierCard {
-    readonly x: number;
-    readonly w: number;
+    readonly anchor?: string;
     readonly badge: string;
     readonly title: string;
     readonly line1: string;
     readonly line2: string;
     readonly footer: string;
     readonly fill: string;
-    readonly border: string;
     readonly accent: string;
+    readonly border?: string;
+    readonly strongBorder?: boolean;
   }
 
   const tierCards: readonly TierCard[] = [
     {
-      x: 12,
-      w: 158,
       badge: "01 · BACKLOG",
       title: "Contracted Demand",
       line1: `$${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`,
       line2: `${backlogCoverX.toFixed(1)}x FY26E Cover`,
       footer: `+${COMPANY.backlogYoyPct.toFixed(0)}% YoY across 7 ISOs`,
-      fill: C.surfaceBlue,
-      border: C.navy,
-      accent: C.navy,
+      fill: "diagBlue",
+      accent: "navy",
     },
     {
-      x: 184,
-      w: 158,
       badge: "02 · REVENUE",
       title: "Top-Line Scale",
       line1: `${fmtM(revFy26)} (+${fmtPct(revYoyPct)})`,
       line2: `Recurring ${fmtPct(recSharePct)}`,
       footer: `HW ${fmtM(hwFy26)} · Rec. ${fmtM(recFy26)}`,
-      fill: C.surfaceBlue,
-      border: C.slate,
-      accent: C.slate,
+      fill: "diagBlue",
+      accent: "slateBlue",
     },
     {
-      x: 356,
-      w: 158,
       badge: "03 · GROSS PROFIT",
       title: "Mix-Driven Lift",
       line1: `${fmtM(gpFy26)} (${fmtPct(gmFy26Pct)})`,
       line2: `Rec. GP ${fmtPct(recGpSharePct)}`,
-      footer: "GridOS 82% vs LFP 27.5%",
-      fill: C.surfaceTeal,
-      border: C.teal,
-      accent: C.teal,
+      footer: `GridOS ${fmtPct(segGridOs.grossMarginFy26e, 0)} vs LFP ${fmtPct(segLfp.grossMarginFy26e)}`,
+      fill: "diagTeal",
+      accent: "teal",
     },
     {
-      x: 528,
-      w: 158,
       badge: "04 · ADJ. EBITDA",
       title: "Operating Leverage",
       line1: `${fmtM(ebitdaFy26)} (${fmtPct(ebitdaMgnFy26Pct)})`,
       line2: `+${ebitdaLiftBps} bps YoY`,
-      footer: `OpEx ${fmtM(opexFy26)} (18.8% rev)`,
-      fill: C.surface,
-      border: C.ruleMid,
-      accent: C.ink,
+      footer: `OpEx ${fmtM(opexFy26)} (${fmtPct(opexRevPct)} rev)`,
+      fill: "diagSurface",
+      accent: "ink",
+      border: "diagRuleMid",
     },
     {
-      x: 700,
-      w: 168,
+      anchor: "stage5",
       badge: "05 · FREE CASH FLOW",
       title: "Self-Funded Engine",
       line1: `${fmtM(fcfFy26)} (${fmtPct(fcfMgnPct)} Mgn)`,
       line2: `${fmtPct(fcfConvPct)} EBITDA Conv.`,
       footer: `Capex ${fmtM(capexFy26)} · Tax/WC ${fmtM(taxWcFy26)}`,
-      fill: C.surfaceTeal,
-      border: C.teal,
-      accent: C.teal,
+      fill: "diagTeal",
+      accent: "teal",
+      strongBorder: true,
     },
   ];
 
+  const ladderChildren: FlexChildInput[] = [];
   for (let i = 0; i < tierCards.length; i += 1) {
     const c = tierCards[i];
     if (c === undefined) continue;
-    parts.push(
-      nodeBox(c.x, 498, c.w, 104, {
-        fill: c.fill,
-        stroke: c.border,
-        strokeWidth: i === tierCards.length - 1 ? 1.8 : 1.4,
-        topBarColor: c.accent,
-      }),
-      svgText(c.x + 9, 517, c.badge, { size: 9.4, weight: 700, fill: c.accent }),
-      svgText(c.x + 9, 535, c.title, { size: 11.0, weight: 700, fill: C.ink }),
-      `<line x1="${c.x + 9}" y1="543" x2="${c.x + c.w - 9}" y2="543" stroke="${C.ruleLight}" stroke-width="0.8" />`,
-      svgText(c.x + 9, 560, c.line1, { size: 10.2, weight: 600, fill: C.body }),
-      svgText(c.x + 9, 578, c.line2, { size: 10.4, weight: 700, fill: c.accent }),
-      svgText(c.x + 9, 594, c.footer, { size: 9.0, fill: C.muted }),
+    ladderChildren.push(
+      flex(
+        i === tierCards.length - 1 ? 1.08 : 1,
+        box(
+          {
+            ...(c.anchor !== undefined ? { anchor: c.anchor } : {}),
+            fill: c.fill,
+            stroke: cardStroke(
+              c.accent,
+              c.border ?? c.accent,
+              c.strongBorder === true ? 1.3 : 0.9,
+              2.8,
+            ),
+            padding: [4.5, 5.5],
+            align: "stretch",
+          },
+          stack({ gap: 2.0, align: "stretch" }, [
+            text("diagStageBadge", c.badge, { color: c.accent }),
+            text("diagStageTitle", c.title),
+            hRule({ weight: 0.6, color: "diagRuleLight" }),
+            text("diagStageLine", c.line1),
+            text("diagStageLine", c.line2, { color: c.accent }),
+            text("diagStageFooter", c.footer),
+          ]),
+        ),
+      ),
     );
     if (i < tierCards.length - 1) {
-      const next = tierCards[i + 1];
-      if (next !== undefined) {
-        const ax1 = c.x + c.w + 1;
-        const ax2 = next.x - 1;
-        const midY = 550;
-        parts.push(
-          `<line x1="${ax1}" y1="${midY}" x2="${ax2 - 4}" y2="${midY}" stroke="${C.amber}" stroke-width="1.8" />`,
-          arrowHead(ax2, midY, "right", C.amber, 5.8),
-        );
-      }
-    }
-  }
-
-  parts.push("</svg>");
-  return parts.join("");
-}
-
-/** Pure ES2024 UTF-8 encoder (no DOM/Node global types required). */
-export function encodeUtf8(value: string): Uint8Array {
-  const bytes: number[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.codePointAt(i);
-    if (code === undefined) continue;
-    if (code > 0xffff) i += 1;
-    if (code <= 0x7f) {
-      bytes.push(code);
-    } else if (code <= 0x7ff) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    } else if (code <= 0xffff) {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-    } else {
-      bytes.push(
-        0xf0 | (code >> 18),
-        0x80 | ((code >> 12) & 0x3f),
-        0x80 | ((code >> 6) & 0x3f),
-        0x80 | (code & 0x3f),
+      ladderChildren.push(
+        box(
+          { width: 9, valign: "center" },
+          hRule({ weight: 1.3, color: "ochre", endArrow: "triangle" }),
+        ),
       );
     }
   }
-  return Uint8Array.from(bytes);
+
+  return diagram(
+    {
+      label: "p5-arch-diagram",
+      connectors: [
+        edge({
+          from: port("supply", "right"),
+          to: port("mfg", "left"),
+          route: "straight",
+          stroke: { weight: 1.4, color: "oxblood", style: "dotted" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.45, offset: { y: -6.5 } },
+            text("diagEdge", "Cells", { color: "oxblood" }),
+          ),
+        }),
+        edge({
+          from: port("mfg", "bottom"),
+          to: port("core", "top"),
+          route: "straight",
+          stroke: { weight: 1.6, color: "navy" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.42 },
+            portraitPill("Vertically integrated delivery", "paper", "navy", "navy"),
+          ),
+        }),
+        edge({
+          from: port("policy", "bottom", 0.35),
+          to: port("core", "top", 0.88),
+          route: elbowRoute(ratioBend(0.46)),
+          stroke: { weight: 1.4, color: "oxblood", style: "dotted" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { segment: 1, at: 0.0, offset: { x: 48 } },
+            portraitPill("< 8 ms spec & credit terms", "diagAmber", "ochre", "ochre"),
+          ),
+        }),
+        edge({
+          from: port("gridos", "top"),
+          to: port("sync", "bottom"),
+          route: "straight",
+          stroke: { weight: 1.5, color: "teal", style: "dashed" },
+        }),
+        edge({
+          from: port("sync", "top"),
+          to: port("core", "top", 0.12),
+          route: corridorRoute(14),
+          stroke: { weight: 1.5, color: "teal", style: "dashed" },
+          endArrow: "triangle",
+        }),
+        bus({
+          from: port("core", "bottom"),
+          bend: offsetBend(15),
+          stroke: { weight: 1.6, color: "navy" },
+          endArrow: "triangle",
+          branches: [
+            busBranch(
+              port("gridos", "top", 0.8),
+              connectorLabel({ at: 0.0 }, portraitPill("92% attach", "paper", "teal", "teal")),
+            ),
+            busBranch(
+              port("fleet", "top", 0.5),
+              connectorLabel(
+                { at: 0.0 },
+                portraitPill("345 kV grid interconnect", "paper", "navy", "navy"),
+              ),
+            ),
+            busBranch(
+              port("om", "top", 0.62),
+              connectorLabel(
+                { at: 0.0 },
+                portraitPill("7.4-yr SLA term", "paper", "slateBlue", "slateBlue"),
+              ),
+            ),
+          ],
+        }),
+        edge({
+          from: port("om", "top", 0.21),
+          to: port("core", "right", 0.28),
+          route: "elbow",
+          stroke: { weight: 1.4, color: "teal", style: "dashed" },
+          endArrow: "triangle",
+        }),
+        edge({
+          from: port("guardrails", "left", 0.72),
+          to: port("core", "right", 0.72),
+          route: "straight",
+          stroke: { weight: 1.3, color: "oxblood", style: "dotted" },
+          endArrow: "triangle",
+        }),
+        edge({
+          from: port("om", "bottom"),
+          to: port("stage5", "top"),
+          route: "straight",
+          stroke: { weight: 1.5, color: "slateBlue" },
+          endArrow: "triangle",
+          labels: connectorLabel(
+            { at: 0.42 },
+            portraitPill("Recurring cash conversion", "diagBlue", "slateBlue", "slateBlue"),
+          ),
+        }),
+      ],
+    },
+    box(
+      { padding: [6, 6], align: "stretch", valign: "stretch" },
+      stack({ gap: 0, align: "stretch" }, [
+        legendBar,
+        vSpacer(9),
+        tier1,
+        vSpacer(29),
+        tier2,
+        vSpacer(34),
+        flex(1, tier3),
+        box(
+          {
+            height: 25,
+            align: "start",
+            valign: "end",
+            padding: { top: 0, right: 0, bottom: 4, left: 2 },
+          },
+          text("diagSection", "FY 2026E Economic Value Chain & Cash Conversion Ladder"),
+        ),
+        row({ gap: 1, valign: "stretch" }, ladderChildren),
+      ]),
+    ),
+  );
 }

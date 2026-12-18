@@ -8,15 +8,17 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 
 `Maybe<T> = T | null | undefined | false` omits falsy placeholders in TS builders while keeping other falsy values such as `""` in inline arrays:
 
-- Compacts builder arrays: `document.pages`, container `children` (`stack`, `row`, `grid`, `layer`), `list.items`, `listItem.children`, `table` `columns`/`headers`/`rows`/`cells`, inline `runs`, and chart preset `series`/`steps`/`ranges`/`slices`/`marks`, plus `treemap.items`, `treemapGroup.items`, `groupedTreemap.groups`, `sankey.stages`, `sankeyStage.nodes`, and `sankey.links`.
-- Compacts optional single-node slots: `page.root`, `box.child`, and `exhibit.{title,subtitle,source}`.
+- Compacts builder arrays: `document.pages`, container `children` (`stack`, `row`, `grid`, `layer`), `diagram.connectors`, `bus.branches`, single-or-array `edge.labels`/`bus.labels`/`busBranch.labels`, `list.items`, `listItem.children`, `table` `columns`/`headers`/`rows`/`cells`, inline `runs`, and chart preset `series`/`steps`/`ranges`/`slices`/`marks`, plus `treemap.items`, `treemapGroup.items`, `groupedTreemap.groups`, `sankey.stages`, `sankeyStage.nodes`, and `sankey.links`.
+- Compacts optional single-node slots: `page.root`, `box.child`, and `exhibit.{title,subtitle,source}`. Required single-node slots (`diagram.child`, `connectorLabel.node`) accept a `NodeSpec` directly and do not compact falsy values.
 - Does not compact (exact entries required): `grid.columns`, `grid.rows`, `linearGradient.stops`, `metadata.keywords`, `theme.fonts[role]`, `theme.chart.series`, `appendFallbackFonts` `fallbacks[role]`, nested `.runs` inside raw `InlineSpec`, raw `ChartSpec` arrays (`series`, `steps`, `ranges`, `slices`, `items`, `groups`, `stages`, `nodes`, `links`, `marks`) passed to `chart(spec)`, chart `categories`/`values`, `barSeries.values`, `areaSeries.values`, `scatterSeries.points`, `bubbleSeries.points`, and sparse `lineSeries.values`/`lineOverlay.values` (`null` marks a data gap).
 
 ### Canonical JSON Unions & Defaults
 
-- Use `{ type: "<camelCase>", ... }` across all 17 tagged unions: `PageEntrySpec`, `NodeSpec`, `InlineSpec`, `FillSpec`, `SlotSizeSpec`, `GridColumnTrackSpec`, `GridRowTrackSpec`, `ListMarkerSpec`, `TableBorderSpec`, `TableColumnWidthSpec`, `CellFillSpec`, `ChartSpec`, `ChartMarkSpec`, `BandSpanSpec`, `LineOverlayAxisSpec`, `XyChartMarkSpec`, and `XyBandSpanSpec`.
+- Use `{ type: "<camelCase>", ... }` across all 20 tagged unions: `PageEntrySpec`, `NodeSpec`, `InlineSpec`, `FillSpec`, `SlotSizeSpec`, `GridColumnTrackSpec`, `GridRowTrackSpec`, `ListMarkerSpec`, `TableBorderSpec`, `TableColumnWidthSpec`, `CellFillSpec`, `ChartSpec`, `ChartMarkSpec`, `BandSpanSpec`, `LineOverlayAxisSpec`, `XyChartMarkSpec`, `XyBandSpanSpec`, `ConnectorSpec`, `EdgeRouteSpec`, and `ElbowBendSpec`.
 - Omit extra keys on zero-field tags (`deny_unknown_fields`).
-- Default omitted fields: `0pt` `padding`/`gap`/`colGap`/`rowGap`/`radius`/`inset`, no fill or stroke, `clip: false`, `opacity: 1.0`, `align`/`valign`/`justify: "start"`, `StrokeSideSpec.style: "solid"`, `FlexItemSpec.size: { type: "auto" }`, and `GridItemSpec.colSpan`/`rowSpan: 1`. No primitive accepts `margin`.
+- Default omitted fields:
+  - Container & surface defaults: `0pt` `padding`/`gap`/`colGap`/`rowGap`/`radius`/`inset`, no fill or stroke, `clip: false`, `opacity: 1.0`, `align`/`valign`/`justify: "start"`, `StrokeSideSpec.style: "solid"`, `FlexItemSpec.size: { type: "auto" }`, and `GridItemSpec.colSpan`/`rowSpan: 1`. No primitive accepts `margin`.
+  - Arrow & connector defaults: `RuleSpec`/`EdgeConnectorSpec`/`BusConnectorSpec` `{startArrow,endArrow}: "none"`, `EdgeConnectorSpec.route: { type: "straight" }`, `ElbowBendSpec: { type: "ratio", value: 0.5 }`, `PortSpec.at: 0.5` (except opposite-side `edge` automatic overlap projection), and `ConnectorLabelSpec.at: 0.5`. TS `connectorLabel` lowers `offset?: Partial<OffsetSpec>` to canonical `{ x, y }` with `0` defaults.
 
 ### Shorthands & Constructors
 
@@ -72,14 +74,15 @@ Every layout call passes horizontal and vertical constraints of `Tight(pt)` (`mi
   - Recovery: `stack`/`row` treat `flex` as `auto` (`Unbounded`) with `justify: "start"`; `rule` sets main axis to `0pt` (cross stays `max(weight, arrowWidth)`); `grid` sets `fr` tracks to `0pt` while checking child `OVERFLOW`; `table` sets `fr` columns to `0pt` and suppresses horizontal `OVERFLOW` only for cells spanning `fr`.
 - At least one axis must be bounded: `image`, and `box({ aspect })` when `width`, `height`, and `maxWidth` are all omitted.
   - Recovery: `image` resolves to `0x0`; `box({ aspect })` drops `aspect` and resolves to intrinsic padding, stroke, and child size.
-- Works unbounded on both axes: `text`, `list`, explicit or intrinsic `box`, all-`auto` `stack`/`row` with `justify: "start"`, `pt`-column `grid` (with `pt`/`auto`/omitted `rows`), and `pt`/`auto`-only `table`.
+- Works unbounded on both axes: `text`, `list`, explicit or intrinsic `box`, `diagram` (pass-through inheriting `child`'s boundedness requirements; connector labels measure `Unbounded x Unbounded` unless wrapped in an explicitly sized `box({ width | maxWidth | height })`), all-`auto` `stack`/`row` with `justify: "start"`, `pt`-column `grid` (with `pt`/`auto`/omitted `rows`), and `pt`/`auto`-only `table`.
 - Alignment enums: Containers accept `"start" | "center" | "end" | "stretch"` for `align` (horizontal) and `valign` (vertical). `text` accepts `align` only (`"start" | "center" | "end"`), `table` uses `"start" | "center" | "end"` for column/cell `align` and style/cell `valign`, and `list` accepts neither (always `"start"`).
 
-## 4. Layout Containers (5)
+## 4. Layout Containers (6)
 
 ### `box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec`
 
-- Sizing & layout options: `width`, `height`, `maxWidth`, `aspect` (`width / height`, `> 0`), `align`, `valign`, `padding`, `label`, and `child` (cannot set `child !== undefined` in both `options` and the second arg).
+- Sizing & layout options: `width`, `height`, `maxWidth`, `aspect` (`width / height`, `> 0`), `align`, `valign`, `padding`, `label`, `anchor`, and `child` (cannot set `child !== undefined` in both `options` and the second arg).
+- `anchor`: Uses `Page.id` identifier syntax (`INVALID_IDENTIFIER` if blank or containing `#`, whitespace, or control chars). Must be unique per enclosing `diagram` (`DUPLICATE_ANCHOR`), is forbidden inside connector label subtrees (`INVALID_DIAGRAM`), and keeps unpainted single-child `box`es visible under `wrappers: "collapsed"`.
 - Surface & scoping options: `fill`, `stroke`, `radius` (`>= 0`, clamped at paint time to `min(w, h) * 0.5`), `clip`, `opacity` (`0..=1`), and `theme` (activates before `box.fill`, `box.stroke`, and `box.child`).
 - Border-box sizing: `width`/`height` include `padding` and `stroke`. When `padding + stroke` exceeds explicit, `aspect`-derived, or parent bounds (including `maxWidth`), `box` emits `OVERFLOW` and clamps inner space to `0pt`.
 - Stretch & `maxWidth`: `align`/`valign: "stretch"` sends `Tight` only when the box's own axis is resolved and the child is unsized on that axis (under a `Loose` parent with no explicit size, `box` passes `Loose`). `maxWidth` caps `Tight` bounds while keeping them `Tight`, and produces `Loose` under `Loose` or `Unbounded`.
@@ -92,7 +95,7 @@ Every layout call passes horizontal and vertical constraints of `Tight(pt)` (`mi
   - Per-side strokes paint separate inward-offset (`weight / 2`) edge segments in `top -> right -> bottom -> left` order.
   - Partial or non-uniform `stroke` with `radius > 0` fails Pass 1 (`INVALID_BOX_STROKE`). Uniformity compares raw color refs before token resolution, so mixing a token and its hex literal counts as per-side.
   - Passing `{ stroke: {} }` to `image()`, `chart()`, or `exhibit()` still triggers box wrapping (`options.stroke !== undefined`) with `stroke` omitted.
-- Paint order & dashes: Paints `opacity -> fill -> optional rounded clip -> child -> pop clip -> stroke -> pop opacity`. Shared dash patterns (`box`, `rule`, `table`, `chart`) use `"dashed" = [4w, 2w]` and `"dotted" = [w, 2w]` with butt caps (overflowing `f32` fails with `PDF_EMIT_FAILED`).
+- Paint order & dashes: Paints `opacity -> fill -> optional rounded clip -> child -> pop clip -> stroke -> pop opacity`. Shared dash patterns (`box`, `rule`, `table`, `chart`, `diagram`) use `"dashed" = [4w, 2w]` and `"dotted" = [w, 2w]` with butt caps (overflowing `f32` fails with `PDF_EMIT_FAILED`).
 - Visual-leaf and spacer shorthands:
   - `spacer({ width?, height?, label? })`, `vSpacer(height, label?)`, and `hSpacer(width, label?)` build childless `box`es (`0` allowed; omitting both `width` and `height` throws `INVALID_VALUE`).
   - Childless `box`es with `fill` or `stroke` act as visual leaves counted as occupied in layout slack (`references/diagnostics-and-cli.md`).
@@ -141,6 +144,37 @@ layerItem({ align?, valign?, inset? }, node): LayerItemSpec;
 - Options & slots: `LayerOptions` accepts `{ label? }`. Slots accept a bare node, `layerItem(...)`, or `{ node, align?, valign?, inset? }` with `EdgesInput`.
 - Geometry & insets: Requires bounded constraints on both axes (`UNBOUNDED_SIZE` otherwise), fills `(maxWidth, maxHeight)` under `Tight` or `Loose`, and paints back-to-front inside each child's `inset` slot. Inset sums exceeding bounds emit `OVERFLOW` on `layer` with `(children[i].inset)`, clamping the child slot to `0pt` at `(inset.left, inset.top)`.
 
+### `diagram` & Connectors (`edge`, `bus`)
+
+```ts
+diagram(options: DiagramOptions, child?: NodeSpec): DiagramSpec;
+port(anchor: string, side: "top" | "right" | "bottom" | "left", at?: number): PortSpec;
+edge(options: EdgeOptions): EdgeConnectorSpec;
+bus(options: BusOptions): BusConnectorSpec;
+busBranch(to: PortSpec, labels?: ConnectorLabelInput | readonly Maybe<ConnectorLabelInput>[]): BusBranchSpec;
+elbowRoute(bend?: ElbowBendSpec): EdgeRouteSpec;
+corridorRoute(clearance: number): EdgeRouteSpec;
+ratioBend(value: number): ElbowBendSpec;
+offsetBend(value: number): ElbowBendSpec;
+connectorLabel(options: ConnectorLabelOptions, node: NodeSpec): ConnectorLabelSpec;
+```
+
+- Pass-through container: `diagram({ child?, connectors, label? }, child?)` rejects specifying `child` in both `options` and the second argument (`INVALID_VALUE`). It inherits its `child`'s geometry and boundedness without reserving corridor padding.
+- Lexical anchor scoping: Anchors (`box.anchor`, also available via `BoxWrapperOptions` on `image`, `chart`, and `exhibit`) register strictly in the nearest enclosing `diagram`. Nested `diagram`s isolate their own anchor scopes, and neither `box.anchor` nor nested `diagram` may appear inside connector label subtrees.
+- `edge` routing & overlap projection:
+  - Accepts `route`: `"straight"` (default), `"elbow"` / `elbowRoute(bend?)` (perpendicular sides without `bend`, or opposite sides with optional `ratioBend(0..=1)` default `0.5` or `offsetBend(>= 0)`), or `corridorRoute(clearance > 0)` (matching `from.side === to.side`).
+  - When connecting opposite sides with omitted `at`, `edge` automatically projects `from` and `to` onto the midpoint of their shared cross-axis overlap so straight links stay horizontal or vertical without manual ratios.
+- `bus` 1-to-N routing: Connects `from` to one or more opposite-side `branches` via a shared crossbar (`bend`: `ratioBend` default `0.5` or `offsetBend`). Emits `1 + 1 + N` non-overlapping segments (trunk, crossbar, drops) so dashed, dotted, or translucent strokes never double-paint.
+- Composable labels:
+  - `edge.labels`, `bus.labels` (trunk), and `busBranch.labels` (branch drop) accept a single `ConnectorLabelInput` or compacted array.
+  - Each label places a `NodeSpec` (measured `Unbounded x Unbounded` unless wrapped in a sized `box`) at `at` (`0..=1`, default `0.5`) along 0-based `segment` plus signed `offset: { x?, y? }`.
+  - `segment` must stay `< logicalSegments`: `1` for `straight` or `bus` trunk/drops, `2` for perpendicular `elbow`, and `3` for opposite `elbow` or `corridor`.
+- Gutters & SVG boundary: Reserve explicit `gap`, `colGap`, `vSpacer`, or `padding` for corridors and pills because `diagram` adds zero margin. Use `diagram` over text-bearing SVG `image` for rectangular schematics so labels shape natively and export editably to PPTX; reserve SVG for freeform vector artwork.
+- Pass 1 validation:
+  - `DUPLICATE_ANCHOR`: Duplicate `box.anchor` within one enclosing `diagram` scope.
+  - `UNKNOWN_ANCHOR`: Connector `port.anchor` missing from the enclosing `diagram` scope.
+  - `INVALID_DIAGRAM`: Self-loop identical `edge` ports, invalid route/side pairings, perpendicular `elbow.bend`, empty/wrong-side/duplicate-target `bus.branches`, `connectorLabel.segment >= logicalSegments`, or `box.anchor` / nested `diagram` inside label subtrees.
+
 ## 5. Leaves (`text`, `list`, `image`, `rule`)
 
 See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
@@ -181,7 +215,7 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 ### `image(key: string, options?: ImageOptions): ImageSpec | BoxSpec`
 
-- Overload: Returns `ImageSpec` for `{ fit?, label? }`, or wraps in a `BoxSpec` (placing `label` on the wrapper) when any `BoxWrapperOptions` (`width`, `height`, `maxWidth`, `aspect`, `padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`, `align`, `valign`, `theme`) are set.
+- Overload: Returns `ImageSpec` for `{ fit?, label? }`, or wraps in a `BoxSpec` (placing `label` on the wrapper) when any `BoxWrapperOptions` (`width`, `height`, `maxWidth`, `aspect`, `padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`, `align`, `valign`, `theme`, `anchor`, shared with `chart`/`exhibit`) are set.
 - `key` & `fit`: `key` must be non-blank and control-char-free matching `ImageAssets` / `BuiltDocument.assets`. `fit` accepts `"contain"` (default), `"cover"`, or `"fill"`.
 - Sizing: `Tight x Tight` fills the slot so `fit` activates (`"cover"` crops without `OVERFLOW`); `Loose x Loose` aspect-fits (scaling up or down); mixed `Tight` + `Loose` clamps without `OVERFLOW`; a single bounded axis derives the other; both unbounded emits `UNBOUNDED_SIZE`.
 - Wrapper defaults: Unlike `chart()` and `exhibit()`, `image()` auto-sets `clip: true` when `radius > 0` and `clip` is omitted. Wrapper `align`/`valign` do not default to `"stretch"`; pair `{ width, height }` with `align: "stretch", valign: "stretch"` so `fit: "cover"`/`"fill"` always receive `Tight x Tight` bounds.
@@ -211,15 +245,15 @@ All numbers must be finite (`-0` normalizes to `+0`):
 - Sparse `f64 | null` chart data: `multiScenarioLines.series[*].values[*]` and `lineOverlay.values[*]`.
 - `f64` chart limits & marks: `yLim.{min,max}`, `xLim.{min,max}`, secondary `lineOverlay.axis.yLim.{min,max}`, categorical mark `value` (`referenceLine`, `pointMarker`, `callout`), `value` `band.span.{start,end}`, `growthArrow.{startValue,endValue}`, and XY mark `value` (`referenceLine`), `{x,y}` (`pointMarker`, `callout`), and `span.{start,end}` (`band`).
 - `u16` (`1..=1000`): Font `weight` and `strongWeight` (`0` or `1001..=65535` -> `INVALID_VALUE`; negative, fractional, or `> 65535` -> `INVALID_JSON`). `flex`/`fr`/`stroke`/`border`/`rule` `weight` fields are `f32`.
-- `u32` (`>= 0`): `grid` `col`/`row`, `forecastStart`, `highlightIndex`, `categoryLine.categoryIndex`, `band.span.{startIndex,endIndex}`, `pointMarker.categoryIndex`, `growthArrow.{startIndex,endIndex,startSeriesIndex,endSeriesIndex}`, and `callout.categoryIndex`.
+- `u32` (`>= 0`): `grid` `col`/`row`, `connectorLabel.segment` (must be `< logicalSegments`), `forecastStart`, `highlightIndex`, `categoryLine.categoryIndex`, `band.span.{startIndex,endIndex}`, `pointMarker.categoryIndex`, `growthArrow.{startIndex,endIndex,startSeriesIndex,endSeriesIndex}`, and `callout.categoryIndex`.
 - `u32` (`>= 1`): `colSpan`, `rowSpan`, `list` number marker `start`, `legendNcol`, and `categoryTickStep` (`0` -> `INVALID_VALUE`). Negative, fractional, or `> 4_294_967_295` values fail JSON parsing with `INVALID_JSON` (values overflowing `f32` fail earlier in TS builders / `serializeDocumentSpec` with `INVALID_VALUE`).
-- `f32`: All other numeric fields (including `band.opacity`, `bubble.fillOpacity`, `stackedArea.fillOpacity`, `sankey.fillOpacity`, `donut.innerRadiusRatio`, and negative-allowed `letterSpacing`).
+- `f32`: All other numeric fields, including signed finite `connectorLabel.offset.{x,y}`, negative-allowed `letterSpacing`, `band.opacity`, `bubble.fillOpacity`, `stackedArea.fillOpacity`, `sankey.fillOpacity`, and `donut.innerRadiusRatio`.
 
 ### Numeric Range Bounds
 
-- `>= 0`: `padding`, `cellPadding`, `headerPadding`, `gap`, `colGap`, `rowGap`, `radius`, `inset`, `pt`, `indent`, `subIndent`, `itemGap`, double-border `gap`, `width`, `height`, `maxWidth`, and `stackedArea.series[*].values[*]`.
-- `> 0`: Page `width`/`height`, `flex`/`fr` weight, `aspect`, stroke/border/rule `weight`, font `size`, `leading`, vector list marker dimensions, chart theme `compactThresholds`/`minPlotSize`/`typography` sizes, `bubble` `point.size`/`sizeMax`, `pie`/`donut` `slices[*].value`, `treemap` `items[*].value`, `groupedTreemap` `groups[*].items[*].value`, and `sankey` `stages[*].nodes[*].value` / `links[*].value`.
-- `0..=1`: `box.opacity`, `band.opacity`, `bubble.fillOpacity`, `stackedArea.fillOpacity`, `sankey.fillOpacity`, and gradient coordinates/offsets.
+- `>= 0`: `padding`, `cellPadding`, `headerPadding`, `gap`, `colGap`, `rowGap`, `radius`, `inset`, `pt`, `indent`, `subIndent`, `itemGap`, double-border `gap`, `width`, `height`, `maxWidth`, `offsetBend.value`, and `stackedArea.series[*].values[*]`.
+- `> 0`: Page `width`/`height`, `flex`/`fr` weight, `aspect`, stroke/border/rule `weight`, `corridorRoute.clearance`, font `size`, `leading`, vector list marker dimensions, chart theme `compactThresholds`/`minPlotSize`/`typography` sizes, `bubble` `point.size`/`sizeMax`, `pie`/`donut` `slices[*].value`, `treemap` `items[*].value`, `groupedTreemap` `groups[*].items[*].value`, and `sankey` `stages[*].nodes[*].value` / `links[*].value`.
+- `0..=1`: `box.opacity`, `port.at`, `ratioBend.value`, `connectorLabel.at`, `band.opacity`, `bubble.fillOpacity`, `stackedArea.fillOpacity`, `sankey.fillOpacity`, and gradient coordinates/offsets.
 - `0.25..=0.85`: `donut.innerRadiusRatio` (`INVALID_VALUE` outside range).
 
 ### Control Characters, Blank Strings & Capacity
@@ -230,6 +264,6 @@ All numbers must be finite (`-0` normalizes to `+0`):
   - `INVALID_CHART`: `valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`.
   - `INVALID_COLOR`: `theme.colors[*]` hex values.
   - `INVALID_LINK_URL`: `link.href`.
-  - `INVALID_IDENTIFIER`: `page.id`, `page.pageNumber`, `node.label`, `image.key`, font family names (`theme.fonts[*][*]`), theme/token/style IDs and refs, and `pageRef.targetId`.
+  - `INVALID_IDENTIFIER`: `page.id`, `page.pageNumber`, `node.label`, `box.anchor`, `port.anchor`, `image.key`, font family names (`theme.fonts[*][*]`), theme/token/style IDs and refs, and `pageRef.targetId` (`page.id`, `box.anchor`, `port.anchor`, and `pageRef.targetId` also forbid `#` and whitespace).
   - Allowed: `metadata.*` (normalized to absent or dropped after control-char checks), `list` `marker.suffix`, and inline text runs.
 - Node arena limit: Maximum `2^32` nodes per document (`NODE_CAPACITY_EXCEEDED`).

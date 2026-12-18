@@ -20,6 +20,7 @@ import type { BuiltDocument, DocumentSpec, PageSpec } from "../src/index.js";
 import { loadDocumentInput } from "../src/node/cli/input.js";
 import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts, savePptx } from "../src/node/index.js";
+import { extractPdfPageText } from "./helpers/pdf.js";
 import { parseZip } from "./helpers/zip.js";
 import type { ParsedZip } from "./helpers/zip.js";
 
@@ -124,12 +125,87 @@ function compileStandaloneSvgPdf(svgPath: string, extraFontDir?: string): Uint8A
   return compileStandaloneSvgBytesPdf(new Uint8Array(readFileSync(svgPath)), extraFontDir);
 }
 
-function extractInlineAssetBytes(doc: BuiltDocument, assetKey: string): Uint8Array {
-  const entry = doc.assets?.[assetKey];
-  if (entry === undefined || entry.type !== "bytes") {
-    throw new Error(`expected inline bytes asset "${assetKey}"`);
+function assertNativeDiagramPptxSlide(
+  zip: ParsedZip,
+  slideNum: number,
+  expected: {
+    readonly straightConnectors: number;
+    readonly custGeoms: number;
+    readonly expectedTexts: readonly string[];
+    readonly expectedTypefaces?: readonly string[];
+    readonly forbiddenTypefaces?: readonly string[];
+    readonly expectedEaTypefaces?: readonly string[];
+    readonly forbiddenEaTypefaces?: readonly string[];
+  },
+): void {
+  const slideXml = zip.readText(`ppt/slides/slide${slideNum}.xml`);
+  expect(countMatches(slideXml, /<p:pic\b/g), `slide ${slideNum} must have 0 <p:pic>`).toBe(0);
+  expect(
+    countMatches(slideXml, /<a:(?:stCxn|endCxn)\b/g),
+    `slide ${slideNum} must have 0 connector glue elements`,
+  ).toBe(0);
+
+  const cxnSpBlocks = slideXml.match(/<p:cxnSp>[\s\S]*?<\/p:cxnSp>/g) ?? [];
+  const spBlocks = slideXml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) ?? [];
+  expect(
+    cxnSpBlocks.filter((block) => block.includes('prst="straightConnector1"')),
+    `slide ${slideNum} unglued straightConnector1 count`,
+  ).toHaveLength(expected.straightConnectors);
+  expect(
+    cxnSpBlocks.every((block) => !block.includes("<a:custGeom")),
+    `slide ${slideNum} must never emit <a:custGeom> on <p:cxnSp>`,
+  ).toBe(true);
+  expect(
+    spBlocks.filter((block) => block.includes("<a:custGeom")),
+    `slide ${slideNum} <p:sp> <a:custGeom> count`,
+  ).toHaveLength(expected.custGeoms);
+  expect(countMatches(slideXml, /prst="straightConnector1"/g)).toBe(expected.straightConnectors);
+  expect(countMatches(slideXml, /<a:custGeom\b/g)).toBe(expected.custGeoms);
+
+  for (const needle of expected.expectedTexts) {
+    expect(slideXml, `slide ${slideNum} missing native diagram text "${needle}"`).toContain(needle);
   }
-  return entry.bytes;
+  for (const typeface of expected.expectedTypefaces ?? []) {
+    expect(slideXml, `slide ${slideNum} missing typeface "${typeface}"`).toContain(
+      `typeface="${typeface}"`,
+    );
+  }
+  for (const typeface of expected.forbiddenTypefaces ?? []) {
+    expect(slideXml, `slide ${slideNum} unexpected typeface "${typeface}"`).not.toContain(
+      `typeface="${typeface}"`,
+    );
+  }
+  for (const typeface of expected.expectedEaTypefaces ?? []) {
+    expect(slideXml, `slide ${slideNum} missing EA typeface "${typeface}"`).toContain(
+      `<a:ea typeface="${typeface}"/>`,
+    );
+  }
+  for (const typeface of expected.forbiddenEaTypefaces ?? []) {
+    expect(slideXml, `slide ${slideNum} unexpected EA typeface "${typeface}"`).not.toContain(
+      `<a:ea typeface="${typeface}"/>`,
+    );
+  }
+}
+
+function assertNoLegacySvgDiagramArtifacts(dir: string): void {
+  const tsFiles = readdirSync(dir)
+    .filter((name) => name.endsWith(".ts"))
+    .toSorted();
+  for (const name of tsFiles) {
+    const src = readFileSync(resolve(dir, name), "utf8");
+    for (const forbidden of [
+      "buildMeridianLandscapeDiagramSvg",
+      "buildMeridianPortraitDiagramSvg",
+      "encodeUtf8",
+      "gridArchitecture",
+      "architecturePortrait",
+      "assetBytes",
+    ]) {
+      expect(src, `${name} must not retain legacy SVG diagram token "${forbidden}"`).not.toContain(
+        forbidden,
+      );
+    }
+  }
 }
 
 function countMatches(haystack: string, pattern: RegExp): number {
@@ -303,8 +379,9 @@ function assertSelfContainedRawExampleDir(dir: string): void {
 }
 
 describe("examples/meridian-grid E2E showcase", () => {
-  it("keeps all examples/meridian-grid/*.ts files on raw f10-engine with zero preset or cross-example imports", () => {
+  it("keeps all examples/meridian-grid/*.ts files on raw f10-engine with zero preset, cross-example, or legacy SVG diagram artifacts", () => {
     assertSelfContainedRawExampleDir(EXAMPLE_DIR);
+    assertNoLegacySvgDiagramArtifacts(EXAMPLE_DIR);
   });
 
   it("checks and deterministically renders deck-16x9.ts (20 16:9 pages) to PDF and PPTX", () => {
@@ -386,6 +463,12 @@ describe("examples/meridian-grid E2E showcase", () => {
         `\\| stackedHorizontalBars \\| ${PLOT_BOX_RE} \\| x: \\[[^\\]]+\\] \\| legend: top \\(\\dr\\) \\| segLabels: \\d+\\/\\d+`,
       ),
     );
+    expect(layout.stdout).toMatch(
+      /`diagram` \(`grid-architecture-diagram`\) \[[^\]]+\] \| connectors: 9 \| anchors: 6$/m,
+    );
+    expect(layout.stdout).not.toContain("collisions:");
+    expect(layout.stdout).toContain("| corridor(12pt) |");
+    expect(layout.stdout).toContain("| straight (projected) |");
 
     const outDir = makeTempDir();
     const pdfA = join(outDir, "deck-a.pdf");
@@ -399,6 +482,12 @@ describe("examples/meridian-grid E2E showcase", () => {
     const bytesB = readFileSync(pdfB);
     expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
     expect(bytesA.equals(bytesB)).toBe(true);
+
+    const deckP19Text = extractPdfPageText(bytesA, 19);
+    expect(deckP19Text).toContain("Vertically Integrated Edge Core");
+    expect(deckP19Text).toContain("TLS 250 ms sync");
+    expect(deckP19Text).toContain("345 kV Step-Up Substation");
+    expect(extractPdfPageText(bytesA, 1)).not.toContain("TLS 250 ms sync");
 
     const deckFonts = extractPdfFontNames(bytesA);
     expect(deckFonts.descriptors.some((name) => name.includes("InstrumentSans"))).toBe(true);
@@ -422,9 +511,10 @@ describe("examples/meridian-grid E2E showcase", () => {
     assertValidPptxArchive(pptxBytesA, 20, { width: 960, height: 540 });
   }, 30_000);
 
-  it("emits deterministic 20-slide 16:9 PPTX from deck-16x9.ts with fontMap and savePptx", async () => {
+  it("emits deterministic 20-slide 16:9 PPTX from deck-16x9.ts with native Slide 19 diagram, fontMap, and savePptx", async () => {
     const { doc, baseDir } = await loadExampleBuiltDocument(resolve(EXAMPLE_DIR, "deck-16x9.ts"));
     expect(doc.spec.pages).toHaveLength(20);
+    expect(doc.assets?.gridArchitecture).toBeUndefined();
 
     using compiled = compile(doc, { baseDir });
     expect(compiled.diagnostics()).toEqual([]);
@@ -445,9 +535,20 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
     expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(42);
     const unmappedMedia = unmappedZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
-    expect(unmappedMedia).toHaveLength(5);
+    expect(unmappedMedia).toHaveLength(4);
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
     expect(unmappedSlidesXml).not.toContain("<asvg:svgBlip");
+    assertNativeDiagramPptxSlide(unmappedZip, 19, {
+      straightConnectors: 15,
+      custGeoms: 2,
+      expectedTexts: [
+        "Vertically Integrated Edge Core",
+        "TLS 250 ms sync",
+        "345 kV Step-Up Substation",
+      ],
+      expectedTypefaces: ["Instrument Sans"],
+      forbiddenTypefaces: ["JetBrains Mono"],
+    });
 
     const fontMap = {
       "Instrument Sans": "Calibri",
@@ -473,13 +574,26 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(mappedSlidesXml).not.toContain('typeface="Instrument Sans"');
     expect(mappedSlidesXml).not.toContain('typeface="Newsreader"');
     expect(mappedSlidesXml).not.toContain('typeface="JetBrains Mono"');
+    assertNativeDiagramPptxSlide(mappedZip, 19, {
+      straightConnectors: 15,
+      custGeoms: 2,
+      expectedTexts: [
+        "Vertically Integrated Edge Core",
+        "TLS 250 ms sync",
+        "345 kV Step-Up Substation",
+      ],
+      expectedTypefaces: ["Calibri"],
+      forbiddenTypefaces: ["Instrument Sans", "Newsreader", "JetBrains Mono"],
+    });
   }, 30_000);
 
-  it("embeds Instrument Sans CIDFont subsets (zero monospace) for showcase logos and programmatic architecture SVGs", async () => {
+  it("embeds Instrument Sans CIDFont subsets (zero monospace) for showcase logo SVGs and omits legacy diagram SVG assets", async () => {
     const { doc: deckDoc } = await loadExampleBuiltDocument(resolve(EXAMPLE_DIR, "deck-16x9.ts"));
     const { doc: tearsheetDoc } = await loadExampleBuiltDocument(
       resolve(EXAMPLE_DIR, "tearsheet-letter.ts"),
     );
+    expect(deckDoc.assets?.gridArchitecture).toBeUndefined();
+    expect(tearsheetDoc.assets?.architecturePortrait).toBeUndefined();
 
     const svgCases: readonly { readonly label: string; readonly pdfBytes: Uint8Array }[] = [
       {
@@ -491,18 +605,6 @@ describe("examples/meridian-grid E2E showcase", () => {
       {
         label: "meridian-mark-dark.svg",
         pdfBytes: compileStandaloneSvgPdf(resolve(EXAMPLE_DIR, "assets", "meridian-mark-dark.svg")),
-      },
-      {
-        label: "deck-16x9/gridArchitecture",
-        pdfBytes: compileStandaloneSvgBytesPdf(
-          extractInlineAssetBytes(deckDoc, "gridArchitecture"),
-        ),
-      },
-      {
-        label: "tearsheet-letter/architecturePortrait",
-        pdfBytes: compileStandaloneSvgBytesPdf(
-          extractInlineAssetBytes(tearsheetDoc, "architecturePortrait"),
-        ),
       },
     ];
 
@@ -540,7 +642,7 @@ describe("examples/meridian-grid E2E showcase", () => {
         size: { width: 612, height: 792 },
         charts: 9,
         tables: 5,
-        media: 3,
+        media: 2,
       },
     ]) {
       const input = resolve(EXAMPLE_DIR, entry.file);
@@ -617,6 +719,15 @@ describe("examples/meridian-grid E2E showcase", () => {
             "m",
           ),
         );
+        expect(layout.stdout).toMatch(
+          /`diagram` \(`p5-arch-diagram`\) \[[^\]]+\] \| connectors: 9 \| anchors: 10$/m,
+        );
+        expect(layout.stdout).not.toContain("collisions:");
+        expect(layout.stdout).toContain("| corridor(14pt) |");
+        expect(layout.stdout).toContain("| straight (projected) |");
+        expect(layout.stdout).toMatch(
+          /\[conn 5\] `bus` core\.bottom -> \[gridos\.top@0\.8, fleet\.top@0\.5, om\.top@0\.62\] \| offset=15pt \| [^\n]+ \| 5\/5 segs \| arrows: end=triangle$/m,
+        );
       }
 
       const pdfA = join(outDir, `${entry.file}.a.pdf`);
@@ -652,6 +763,9 @@ describe("examples/meridian-grid E2E showcase", () => {
       expect(slidesXml).not.toContain("<asvg:svgBlip");
 
       if (entry.file === "tearsheet-letter.ts") {
+        const tearsheetP5Text = extractPdfPageText(bytesA, 5);
+        expect(tearsheetP5Text).toContain("345 kV grid interconnect");
+
         const { descriptors, cidFonts } = extractPdfFontNames(bytesA);
         for (const expectedFamily of ["Newsreader", "InstrumentSans"]) {
           expect(descriptors.some((name) => name.includes(expectedFamily))).toBe(true);
@@ -665,6 +779,13 @@ describe("examples/meridian-grid E2E showcase", () => {
         expect(slidesXml).toContain('typeface="Instrument Sans"');
         expect(slidesXml).toContain('typeface="Newsreader"');
         expect(slidesXml).not.toContain('typeface="JetBrains Mono"');
+        assertNativeDiagramPptxSlide(pptxZip, 5, {
+          straightConnectors: 18,
+          custGeoms: 3,
+          expectedTexts: ["345 kV grid interconnect"],
+          expectedTypefaces: ["Instrument Sans"],
+          forbiddenTypefaces: ["JetBrains Mono"],
+        });
 
         const mappedPptx = join(outDir, "tearsheet-mapped.pptx");
         const mappedRender = runCli([
@@ -692,6 +813,13 @@ describe("examples/meridian-grid E2E showcase", () => {
         expect(mappedSlidesXml).not.toContain('typeface="Instrument Sans"');
         expect(mappedSlidesXml).not.toContain('typeface="Newsreader"');
         expect(mappedSlidesXml).not.toContain('typeface="JetBrains Mono"');
+        assertNativeDiagramPptxSlide(mappedZip, 5, {
+          straightConnectors: 18,
+          custGeoms: 3,
+          expectedTexts: ["345 kV grid interconnect"],
+          expectedTypefaces: ["Calibri"],
+          forbiddenTypefaces: ["Instrument Sans", "Newsreader", "JetBrains Mono"],
+        });
       }
     }
   }, 30_000);
@@ -776,8 +904,9 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     ]);
   });
 
-  it("checks deck-16x9.ts, brief-4x5.ts, and tearsheet-letter.ts cleanly via --font-dir with zero preset or cross-example imports", async () => {
+  it("checks deck-16x9.ts, brief-4x5.ts, and tearsheet-letter.ts cleanly via --font-dir with zero preset, cross-example, or legacy SVG diagram artifacts", async () => {
     assertSelfContainedRawExampleDir(EXAMPLE_ZH_DIR);
+    assertNoLegacySvgDiagramArtifacts(EXAMPLE_ZH_DIR);
 
     const outDir = makeTempDir();
     for (const entry of [
@@ -787,7 +916,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         size: { width: 960, height: 540 },
         charts: 23,
         tables: 4,
-        media: 5,
+        media: 4,
       },
       {
         file: "brief-4x5.ts",
@@ -803,7 +932,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         size: { width: 612, height: 792 },
         charts: 9,
         tables: 5,
-        media: 3,
+        media: 2,
       },
     ]) {
       const input = resolve(EXAMPLE_ZH_DIR, entry.file);
@@ -869,6 +998,12 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
             "m",
           ),
         );
+        expect(layout.stdout).toMatch(
+          /`diagram` \(`grid-architecture-diagram`\) \[[^\]]+\] \| connectors: 9 \| anchors: 6$/m,
+        );
+        expect(layout.stdout).not.toContain("collisions:");
+        expect(layout.stdout).toContain("| corridor(12pt) |");
+        expect(layout.stdout).toContain("| straight (projected) |");
       }
       if (entry.file === "brief-4x5.ts") {
         const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
@@ -922,6 +1057,15 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
             "m",
           ),
         );
+        expect(layout.stdout).toMatch(
+          /`diagram` \(`p5-arch-diagram`\) \[[^\]]+\] \| connectors: 9 \| anchors: 10$/m,
+        );
+        expect(layout.stdout).not.toContain("collisions:");
+        expect(layout.stdout).toContain("| corridor(14pt) |");
+        expect(layout.stdout).toContain("| straight (projected) |");
+        expect(layout.stdout).toMatch(
+          /\[conn 5\] `bus` core\.bottom -> \[gridos\.top@0\.8, fleet\.top@0\.5, om\.top@0\.62\] \| offset=15pt \| [^\n]+ \| 5\/5 segs \| arrows: end=triangle$/m,
+        );
       }
 
       const pdfA = join(outDir, `${entry.file}.a.pdf`);
@@ -971,7 +1115,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       expect(mediaEntries.some((name) => name.endsWith(".svg"))).toBe(false);
       expect(slidesXml).not.toContain("<asvg:svgBlip");
 
-      if (entry.file === "tearsheet-letter.ts") {
+      if (entry.file === "deck-16x9.ts" || entry.file === "tearsheet-letter.ts") {
         const { descriptors, cidFonts } = extractPdfFontNames(bytesA);
         for (const expectedFamily of [
           "Newsreader",
@@ -979,11 +1123,88 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
           "NotoSansCJK",
           "NotoSerifCJK",
         ]) {
-          expect(descriptors.some((name) => name.includes(expectedFamily))).toBe(true);
-          expect(cidFonts.some((name) => name.includes(expectedFamily))).toBe(true);
+          expect(
+            descriptors.some((name) => name.includes(expectedFamily)),
+            `zh/${entry.file}: expected FontDescriptor for ${expectedFamily}`,
+          ).toBe(true);
+          expect(
+            cidFonts.some((name) => name.includes(expectedFamily)),
+            `zh/${entry.file}: expected CIDFontType2 for ${expectedFamily}`,
+          ).toBe(true);
         }
+        const notoSansSubsets = new Set(descriptors.filter((name) => name.includes("NotoSansCJK")));
+        expect(
+          notoSansSubsets.size,
+          `zh/${entry.file}: expected distinct regular and bold NotoSansCJK variable subsets, got ${JSON.stringify([...notoSansSubsets])}`,
+        ).toBeGreaterThanOrEqual(2);
         expect(descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
         expect(descriptors.some((name) => name.includes("NotoSansMonoCJK"))).toBe(false);
+      }
+
+      if (entry.file === "deck-16x9.ts") {
+        const zhDeckP19Text = extractPdfPageText(bytesA, 19);
+        expect(zhDeckP19Text).toContain("垂直整合硬件与边缘控制中枢");
+        expect(zhDeckP19Text).toContain("345 kV 升压变电站与双向交直流输电母线");
+        assertNativeDiagramPptxSlide(pptxZip, 19, {
+          straightConnectors: 15,
+          custGeoms: 2,
+          expectedTexts: ["垂直整合硬件与边缘控制中枢", "345 kV 升压变电站与双向交直流输电母线"],
+          expectedTypefaces: ["Instrument Sans"],
+          forbiddenTypefaces: ["JetBrains Mono"],
+          expectedEaTypefaces: ["Noto Sans CJK SC"],
+          forbiddenEaTypefaces: ["Noto Sans Mono CJK SC"],
+        });
+      }
+
+      if (entry.file === "tearsheet-letter.ts") {
+        const zhTearsheetP5Text = extractPdfPageText(bytesA, 5);
+        expect(zhTearsheetP5Text).toContain("345 kV 升压并网互联");
+        assertNativeDiagramPptxSlide(pptxZip, 5, {
+          straightConnectors: 18,
+          custGeoms: 3,
+          expectedTexts: ["345 kV 升压并网互联"],
+          expectedTypefaces: ["Instrument Sans"],
+          forbiddenTypefaces: ["JetBrains Mono"],
+          expectedEaTypefaces: ["Noto Sans CJK SC"],
+          forbiddenEaTypefaces: ["Noto Sans Mono CJK SC"],
+        });
+
+        const mappedPptx = join(outDir, "zh-tearsheet-mapped.pptx");
+        const mappedRender = runCli([
+          "render",
+          input,
+          "--font-dir",
+          EXAMPLE_ZH_FONTS_DIR,
+          "-o",
+          mappedPptx,
+          "--font-map",
+          "Instrument Sans=Calibri",
+          "--font-map",
+          "Newsreader=Georgia",
+          "--font-map",
+          "Noto Sans CJK SC=Microsoft YaHei",
+          "--font-map",
+          "Noto Serif CJK SC=SimSun",
+        ]);
+        expect(mappedRender.status, mappedRender.stderr).toBe(0);
+        const mappedZip = assertValidPptxArchive(readFileSync(mappedPptx), entry.pages, entry.size);
+        const mappedSlidesXml = readAllSlidesXml(mappedZip, entry.pages);
+        expect(mappedSlidesXml).toContain('typeface="Calibri"');
+        expect(mappedSlidesXml).toContain('<a:ea typeface="Microsoft YaHei"/>');
+        expect(mappedSlidesXml).toContain('<a:ea typeface="SimSun"/>');
+        expect(mappedSlidesXml).not.toContain('typeface="Instrument Sans"');
+        expect(mappedSlidesXml).not.toContain('typeface="Newsreader"');
+        expect(mappedSlidesXml).not.toContain('typeface="Noto Sans CJK SC"');
+        expect(mappedSlidesXml).not.toContain('typeface="Noto Serif CJK SC"');
+        assertNativeDiagramPptxSlide(mappedZip, 5, {
+          straightConnectors: 18,
+          custGeoms: 3,
+          expectedTexts: ["345 kV 升压并网互联"],
+          expectedTypefaces: ["Calibri"],
+          forbiddenTypefaces: ["Instrument Sans", "Newsreader", "JetBrains Mono"],
+          expectedEaTypefaces: ["Microsoft YaHei"],
+          forbiddenEaTypefaces: ["Noto Sans CJK SC", "Noto Sans Mono CJK SC"],
+        });
       }
     }
 
@@ -1013,41 +1234,16 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     const { doc: zhTearsheetDoc } = await loadExampleBuiltDocument(
       resolve(EXAMPLE_ZH_DIR, "tearsheet-letter.ts"),
     );
-    for (const { label, bytes } of [
-      {
-        label: "zh/deck-16x9/gridArchitecture",
-        bytes: extractInlineAssetBytes(zhDeckDoc, "gridArchitecture"),
-      },
-      {
-        label: "zh/tearsheet-letter/architecturePortrait",
-        bytes: extractInlineAssetBytes(zhTearsheetDoc, "architecturePortrait"),
-      },
-    ]) {
-      const pdfBytes = compileStandaloneSvgBytesPdf(bytes, EXAMPLE_ZH_FONTS_DIR);
-      const { descriptors, cidFonts } = extractPdfFontNames(pdfBytes);
-      expect(
-        descriptors.some((name) => name.includes("NotoSansCJK")),
-        `${label}: expected NotoSansCJK descriptor, got ${JSON.stringify(descriptors)}`,
-      ).toBe(true);
-      expect(
-        cidFonts.some((name) => name.includes("NotoSansCJK")),
-        `${label}: expected NotoSansCJK CIDFontType2, got ${JSON.stringify(cidFonts)}`,
-      ).toBe(true);
-      const notoSansSubsets = new Set(descriptors.filter((name) => name.includes("NotoSansCJK")));
-      expect(
-        notoSansSubsets.size,
-        `${label}: expected distinct regular and bold variable instances, got ${JSON.stringify([...notoSansSubsets])}`,
-      ).toBeGreaterThanOrEqual(2);
-      expect(descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
-      expect(descriptors.some((name) => name.includes("NotoSansMonoCJK"))).toBe(false);
-    }
+    expect(zhDeckDoc.assets?.gridArchitecture).toBeUndefined();
+    expect(zhTearsheetDoc.assets?.architecturePortrait).toBeUndefined();
   }, 30_000);
 
-  it("emits deterministic 20-slide 16:9 CJK PPTX from deck-16x9.ts with fontMap", async () => {
+  it("emits deterministic 20-slide 16:9 CJK PPTX from deck-16x9.ts with native Slide 19 diagram and fontMap", async () => {
     const { doc, baseDir } = await loadExampleBuiltDocument(
       resolve(EXAMPLE_ZH_DIR, "deck-16x9.ts"),
     );
     expect(doc.spec.pages).toHaveLength(20);
+    expect(doc.assets?.gridArchitecture).toBeUndefined();
 
     const fontFiles = listFontDirFiles(EXAMPLE_ZH_FONTS_DIR, REPO_ROOT);
     using fonts = loadFonts(fontFiles, { baseDir: REPO_ROOT });
@@ -1070,9 +1266,18 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     expect(countMatches(unmappedSlidesXml, /<a:tbl>/g)).toBe(4);
     expect(countMatches(unmappedSlidesXml, /ppaction:\/\/hlinksldjump/g)).toBe(42);
     const unmappedMedia = unmappedZip.entryNames().filter((name) => name.startsWith("ppt/media/"));
-    expect(unmappedMedia).toHaveLength(5);
+    expect(unmappedMedia).toHaveLength(4);
     expect(unmappedMedia.some((name) => name.endsWith(".svg"))).toBe(false);
     expect(unmappedSlidesXml).not.toContain("<asvg:svgBlip");
+    assertNativeDiagramPptxSlide(unmappedZip, 19, {
+      straightConnectors: 15,
+      custGeoms: 2,
+      expectedTexts: ["垂直整合硬件与边缘控制中枢", "345 kV 升压变电站与双向交直流输电母线"],
+      expectedTypefaces: ["Instrument Sans"],
+      forbiddenTypefaces: ["JetBrains Mono"],
+      expectedEaTypefaces: ["Noto Sans CJK SC"],
+      forbiddenEaTypefaces: ["Noto Sans Mono CJK SC"],
+    });
 
     const mappedBytes = compiled.emitPptx({
       fontMap: {
@@ -1098,6 +1303,15 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     expect(mappedSlidesXml).not.toContain('typeface="Noto Sans CJK SC"');
     expect(mappedSlidesXml).not.toContain('typeface="Noto Serif CJK SC"');
     expect(mappedSlidesXml).not.toContain('typeface="Noto Sans Mono CJK SC"');
+    assertNativeDiagramPptxSlide(mappedZip, 19, {
+      straightConnectors: 15,
+      custGeoms: 2,
+      expectedTexts: ["垂直整合硬件与边缘控制中枢", "345 kV 升压变电站与双向交直流输电母线"],
+      expectedTypefaces: ["Calibri"],
+      forbiddenTypefaces: ["Instrument Sans", "Newsreader", "JetBrains Mono"],
+      expectedEaTypefaces: ["Microsoft YaHei"],
+      forbiddenEaTypefaces: ["Noto Sans CJK SC", "Noto Sans Mono CJK SC"],
+    });
   }, 30_000);
 });
 

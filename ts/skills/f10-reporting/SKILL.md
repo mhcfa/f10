@@ -3,8 +3,8 @@ name: f10-reporting
 description: >-
   Author, compile, inspect, and render fixed-page PDF and editable PPTX documents with the f10
   TypeScript SDK and Node CLI. Use when building, auditing, debugging, or exporting f10
-  DocumentSpec specs, layouts, tables, charts, or themes in TypeScript, JavaScript, or JSON. Do not
-  use for non-f10 document generators or modifying f10 Rust compiler internals.
+  DocumentSpec specs, layouts, tables, charts, diagrams, or themes in TypeScript, JavaScript, or
+  JSON. Do not use for non-f10 document generators or modifying f10 Rust compiler internals.
 ---
 
 # f10 Document Compiler Guide
@@ -14,12 +14,12 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
 ## Mental Model
 
 - Fixed-page spreads: Author explicit, spatially isolated `PageSpec` entries at full-bleed `0pt` with a top-left origin and no `margin` field. Content never auto-paginates; PDF allows mixed page sizes, while PPTX requires uniform dimensions in `72..=4032pt` (`1..=56in`).
-- Closed grammar: Compose documents from the document/page shell, 5 containers (`box`, `stack`, `row`, `grid`, `layer`), and 6 leaves (`text`, `list`, `table`, `image`, `chart`, `rule`).
-- Single ownership: Put dimensions, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never the container inside its parent.
+- Closed grammar: Compose documents from the document/page shell, 6 containers (`box`, `stack`, `row`, `grid`, `layer`, `diagram`), and 6 leaves (`text`, `list`, `table`, `image`, `chart`, `rule`).
+- Single ownership: Put dimensions, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), diagram `anchor` IDs, and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never the container inside its parent.
 - Hermetic assets: Pass binary fonts (`FontSet`) and images (`ImageAssets` or `BuiltDocument.assets`) as `Uint8Array` buffers or Node-hydrated `assetFile` paths, never base64 inside `DocumentSpec` JSON. WASM performs zero OS font discovery or filesystem I/O.
 - Two-stage error lifecycle:
-  - Fail-fast `F10Error` (39 `ErrorCode`s = 35 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
-  - Pass 3 (layout, glyphs, charts) collects `Diagnostic` entries (7 `DiagnosticCode`s, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()` and `emitPptx()` reject hard errors (`EMIT_BLOCKED`); `emitDebugPdf()` still renders an X-ray PDF.
+  - Fail-fast `F10Error` (42 `ErrorCode`s = 38 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
+  - Pass 3 (layout, glyphs, charts, diagrams) collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()` and `emitPptx()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders an X-ray PDF.
 
 ## Workflow
 
@@ -39,7 +39,7 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 - `f10 render <input> -o <path|-> [-f pdf|pptx] [--font-map <from=to>...] [--debug [-p <sel>...] [--wrappers collapsed|expanded]] [--font <path>...] [--font-dir <dir>...] [--no-bundled-fonts] [--base-dir <dir>]`
 - `f10 guide [--list] [--all] [topic]` (`layout`, `charts`, `themes`, `diagnostics`, `all`)
 - `f10 agent init [--dest <dir>] [-f|--force]` (scaffolds `.agents/skills/f10-reporting`)
-- Exit codes: `0` clean check/render/help/guide/init (or `--debug` PDF); `1` Pass 3 hard diagnostics (`check` or `EMIT_BLOCKED`); `2` fail-fast `F10Error`, usage, input, skill, or I/O error.
+- Exit codes: `0` clean or warning-only check/render, help, guide, init, or `--debug` PDF; `1` Pass 3 hard error diagnostics (`check` or `EMIT_BLOCKED`); `2` fail-fast `F10Error`, usage, input, skill, or I/O error.
 
 ## Core Contracts & Pitfalls
 
@@ -47,14 +47,16 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 - Respect the boundedness law: Layout axes are `Tight`, `Loose`, or `Unbounded`. Unbounded axes emit `UNBOUNDED_SIZE` on size-requiring primitives (`chart`, `layer`, `rule`, `flex`, non-`start` `justify`, `fr` tracks, or doubly unbounded `image` / `aspect`-only `box`; see `references/primitives-and-layout.md`).
 - Distinguish `stretch` from explicit `box` sizing: `stretch` tightens unsized axes only. Explicit `width`/`height` receives loose bounds and emits `OVERFLOW` if oversized; `aspect`-only `box` fits inside bounds without `OVERFLOW`; `maxWidth` caps `Tight` bounds while keeping them `Tight`.
 - Treat `box.clip` as visual masking only: `clip: true` masks paint and PDF link hit rects, never suppressing `OVERFLOW`. Media cropping (`image` `fit: "cover"`) and chart clipping under explicit `yLim`/`xLim` do not emit `OVERFLOW`.
+- Reserve gutters for `diagram` connectors: `diagram` passes layout through without adding corridor space, so size explicit `gap`, `colGap`, `vSpacer`, or `padding` around anchored cards for routes and pills.
+- Prefer `diagram` over text-bearing SVG schematics: Use `diagram` for rectangular flowcharts and architecture maps so text shapes natively and exports editably to PPTX; reserve SVG `image` for freeform vector artwork.
 - Rely on WYSIWYG Unicode and strict JSON: Core preserves casing and non-breaking spaces (`\u00A0`, `\u2060`) verbatim, enforces `deny_unknown_fields`, and rejects control characters everywhere except `\n` inside inline text runs.
-- Track 1-based vs 0-based indices: Page APIs (`Diagnostic.page`, `PageSummary.page`, `PageSelector`, `--page`) are 1-based. `astPath`, `Diagnostic.nodeId`, `grid` `col`/`row`, `TABLE_FILL_CONFLICT` coordinates, and all chart indices (`forecastStart`, `highlightIndex`, mark category/series indices) are 0-based.
+- Track 1-based vs 0-based indices: Page APIs (`Diagnostic.page`, `PageSummary.page`, `PageSelector`, `--page`) are 1-based. `astPath`, `Diagnostic.nodeId`, `grid` `col`/`row`, `connectorLabel.segment`, `TABLE_FILL_CONFLICT` coordinates, and all chart indices (`forecastStart`, `highlightIndex`, mark category/series indices) are 0-based.
 
 ## Reference Index
 
 Load only the references needed for the current task:
 
-- `references/primitives-and-layout.md`: Document/page shell, shorthands, 5 containers, `text`/`list`/`image`/`rule` leaves, `BoxConstraints` boundedness law, and Pass 1 numeric/string rules.
+- `references/primitives-and-layout.md`: Document/page shell, shorthands, 6 containers (`diagram` and connectors), `text`/`list`/`image`/`rule` leaves, `BoxConstraints` boundedness law, and Pass 1 numeric/string rules.
 - `references/tables-and-charts.md`: `table` styling and column solver, all 17 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled font coverage, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder/serialization guards.
 - `references/diagnostics-and-cli.md`: `CompiledDocument` inspection and emit API, Markdown layout cues, `DiagnosticCode` and `ErrorCode` catalogs, CLI flags, and editable PPTX authoring.

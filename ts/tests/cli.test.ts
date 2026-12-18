@@ -2864,14 +2864,21 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
   });
 
   it("Scenario 6: f10 guide prints SKILL.md, topic list, exact references, concatenated --all/all, help, and exits 2 on invalid args or missing resources", async () => {
+    const srcSkillDir = resolve(REPO_ROOT, "ts/skills/f10-reporting");
     const distSkillDir = resolve(REPO_ROOT, "dist/skills/f10-reporting");
     const skillOverview = readFileSync(join(distSkillDir, "SKILL.md"), "utf8");
+    expect(skillOverview).toBe(readFileSync(join(srcSkillDir, "SKILL.md"), "utf8"));
 
     const overview = await captureCli(["guide"]);
     expect(overview.exitCode).toBe(0);
     expect(overview.stderr).toBe("");
     expect(overview.stdout.endsWith("\n")).toBe(true);
     expect(overview.stdout).toBe(skillOverview);
+    expect(overview.stdout).toContain("6 containers");
+    expect(overview.stdout).toContain("`diagram`");
+    expect(overview.stdout).toContain("42 `ErrorCode`s = 38 core + 4 runtime");
+    expect(overview.stdout).toContain("8 `DiagnosticCode`s");
+    expect(overview.stdout).toContain("CONNECTOR_COLLISION");
 
     expect(GUIDE_REFERENCE_TOPICS.map((entry) => entry.name)).toStrictEqual([
       "layout",
@@ -2903,8 +2910,12 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     }
 
     const expectedParts: string[] = [skillOverview.replace(/(?:\r?\n)+$/, "")];
+    const topicOutputs = new Map<string, string>();
     for (const entry of GUIDE_REFERENCE_TOPICS) {
       const expectedRef = readFileSync(join(distSkillDir, entry.relativePath), "utf8");
+      expect(expectedRef, `dist/skills/${entry.relativePath} out of sync with ts/skills/`).toBe(
+        readFileSync(join(srcSkillDir, entry.relativePath), "utf8"),
+      );
       expectedParts.push(expectedRef.replace(/(?:\r?\n)+$/, ""));
 
       const refRun = await captureCli(["guide", entry.name]);
@@ -2912,7 +2923,30 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(refRun.stderr).toBe("");
       expect(refRun.stdout.endsWith("\n")).toBe(true);
       expect(refRun.stdout).toBe(expectedRef);
+      topicOutputs.set(entry.name, refRun.stdout);
     }
+
+    const layoutGuide = topicOutputs.get("layout") ?? "";
+    expect(layoutGuide).toContain("20 tagged unions");
+    expect(layoutGuide).toContain("## 4. Layout Containers (6)");
+    expect(layoutGuide).toContain("### `diagram` & Connectors (`edge`, `bus`)");
+    expect(layoutGuide).toContain("corridorRoute");
+    expect(layoutGuide).toContain("busBranch");
+    expect(layoutGuide).toContain("DUPLICATE_ANCHOR");
+    expect(layoutGuide).toContain("UNKNOWN_ANCHOR");
+    expect(layoutGuide).toContain("INVALID_DIAGRAM");
+
+    const diagnosticsGuide = topicOutputs.get("diagnostics") ?? "";
+    expect(diagnosticsGuide).toContain("8 Codes");
+    expect(diagnosticsGuide).toContain("CONNECTOR_COLLISION");
+    expect(diagnosticsGuide).toContain("42 `ERROR_CODES`");
+    expect(diagnosticsGuide).toContain("straightConnector1");
+    expect(diagnosticsGuide).toContain("<a:custGeom>");
+
+    const themesGuide = topicOutputs.get("themes") ?? "";
+    expect(themesGuide).toContain("`diagram`");
+    expect(themesGuide).toContain("`corridorRoute`");
+    expect(themesGuide).toContain("`connectorLabel`");
 
     const expectedAll = `${expectedParts.join("\n\n---\n\n")}\n`;
     const allFlagRun = await captureCli(["guide", "--all"]);

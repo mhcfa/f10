@@ -20,7 +20,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `options`: `{ pages?: readonly PageSelector[], wrappers?: "collapsed" | "expanded" }`. Unknown keys or invalid `wrappers` throw `INVALID_JSON`; unsupported `view` throws `INVALID_VALUE`.
   - `PageSelector`: 1-based integer (`1..=4294967295`) or `Page.id` string, deduplicated in ascending page order. Out-of-range integers, `""`, or unknown IDs throw `INVALID_PAGE_SELECTOR`; malformed numbers (`0`, `-1`, `1.5`, `> 4294967295`, `NaN`/`Infinity`) throw `INVALID_JSON`.
   - Explicit `pages: []` returns only the 2-line document header with whole-document totals.
-  - `wrappers: "collapsed"` (default) transitively collapses **unpainted** (no `fill` or `stroke`), unlabeled, diagnostic-free single-child wrapper `box`es while preserving slot tags and `maxWidth`-capped inner bounds across both `toMarkdown("layout")` and `emitDebugPdf()`. Painted single-child `box`es (carrying any `fill` or `stroke`, including per-side hairlines) and childless `box`es stay visible with their outer/inner bounds and debug outlines (without double-reporting slack on their child). Pass `"expanded"` to show every wrapper.
+  - `wrappers: "collapsed"` (default) transitively collapses **unpainted** (no `fill` or `stroke`), unlabeled, unanchored, diagnostic-free single-child wrapper `box`es while preserving slot tags and `maxWidth`-capped inner bounds across both `toMarkdown("layout")` and `emitDebugPdf()`. Painted (`fill` or `stroke`, including per-side hairlines), anchored (`box.anchor`), and childless `box`es stay visible with their outer/inner bounds and debug outlines (without double-reporting slack on their child). Pass `"expanded"` to show every wrapper.
 - `emitPdf(): Uint8Array`: Emits deterministic PDF 1.7 bytes. Zero-arg and repeatable; throws `EMIT_BLOCKED` on any `"error"` diagnostic (advisory `"warning"` allowed) and `PDF_EMIT_FAILED` on coordinate/emitter failure.
 - `emitDebugPdf(options?: DebugPdfOptions): Uint8Array`: Emits a permissive pasteboard-framed X-ray PDF (`(pageW + 48pt) x (pageH + 60pt)`, `24pt` side/bottom bleed, `36pt` top band with `22pt` status bar) even when Pass 3 errors exist.
   - Accepts `{ pages?, wrappers? }`; unknown keys or malformed selectors throw `INVALID_JSON`, and empty `pages: []` throws `INVALID_PAGE_SELECTOR`.
@@ -38,8 +38,13 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
 - Scoped `## Diagnostics` section: Omitted when 0 diagnostics fall on selected pages (page-less diagnostics drop when `pages` filters output). Shared format across `layout`, `summary`, and strict `render` stderr (`label` overrides `ancestorLabel`):
   `- [<severity>][ Page <n>][ (\`<pageId>\`)] \`<CODE>\`[ \`<astPath>\`][ (\`<label>\`) | (in \`<ancestorLabel>\`)]: <message>`
 - Per-page tree (`## Page <n>`):
-  - Prints node kind, slot tags, run-length-encoded `grid` tracks (explicit and dense `0..k` implicit rows; sparse implicit rows print `r<idx>:<h>pt`), `table` column tracks, text line counts, wrapped-cell counts, image crop/letterbox cues, `rule` style and active arrow cues (`| arrows: start=triangle`, `| arrows: end=triangle`, or `| arrows: start=triangle, end=triangle`), and chart cues.
+  - Page summary line prints `Canvas: <W>x<H>pt | Theme: <id> | Nodes: N | Errors: E[ | Warnings: W][ | Fill: <kind>]` (`| Warnings: W` appears only when `warningCount > 0`).
+  - Prints node kind, slot tags, `box` anchor cues (`| anchor=<id>`), `diagram` cues (`| connectors: N | anchors: A[ | collisions: C]`), run-length-encoded `grid` tracks (explicit and dense `0..k` implicit rows; sparse implicit rows print `r<idx>:<h>pt`), `table` column tracks, text line counts, wrapped-cell counts, image crop/letterbox cues, `rule` style and active arrow cues (`| arrows: start=triangle`, `| arrows: end=triangle`, or `| arrows: start=triangle, end=triangle`), and chart cues.
   - Appends trailing suffixes in fixed order: `| slack: ...` -> `| overflow: ...` -> `| !CODE` -> `| "<preview>"` (`text` leaves only, 48 chars + `...`).
+- Diagram connector telemetry (listed under each `diagram` node after its `child` subtree):
+  - `[conn i] edge`: `<from> -> <to> | <straight|elbow|elbow(...)|corridor(...pt)>[ (projected)] | (<x1>,<y1>) -> (<x2>,<y2>) | <collapsed|1 seg|K segs via ...>[ | arrows: ...][ | !CONNECTOR_COLLISION]`.
+  - `[conn i] bus`: `<from> -> [<targets...>] | <bend> | (<x>,<y>) bar <x|y>=<coord>pt[ [<lo>..<hi>]] | <drawn>/<total> segs[ | arrows: ...][ | !CONNECTOR_COLLISION]`.
+  - Label subtrees indent directly under their owning connector with slot tags `[conn i label j]` (for `edge` labels and `bus` trunk labels) and `[conn i branch b label j]` (for `bus` branch labels).
 - `| slack: +<v>pt v, +<h>pt h`:
   - Reports partitioned unused space on active axes (`>= 0.1pt`; only `row` reports `+h`).
   - Painted childless `box`es (`fill`/`stroke`) count as occupied at outer bounds, explicitly sized empty boxes (`spacer()`) keep their dimensions, and unsized unpainted empty boxes (`spring(1)`) stay `0x0`.
@@ -60,11 +65,12 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
 
 ### X-Ray Debug Overlays (`emitDebugPdf`)
 
-- Guides & slack: Cyan hatched fills mark partitioned slack regions; guide lines mark containers, padding, `grid` tracks (including sparse implicit rows), and dashed chart `plotBox`es. Default `wrappers: "collapsed"` keeps painted (`fill` or `stroke`) single-child `box`es outlined while collapsing unpainted layout-only wrappers (`wrappers: "expanded"` also outlines unpainted wrappers and unlabeled leaves).
-- Diagnostic markers: Red hatches + solid red border (`OVERFLOW`), dashed amber outlines or `0pt`/off-bounds crosshairs (`UNBOUNDED_SIZE`), translucent crimson fills + solid border (`GRID_COLLISION`), dashed crimson outlines or crosshairs (`GRID_OUT_OF_BOUNDS`), amber outlines (`MISSING_GLYPH`, `CHART_LABEL_COLLISION`), and red outlines (`CHART_TOO_SMALL`).
+- Guides & slack: Cyan hatched fills mark partitioned slack regions; guide lines mark containers, padding, `grid` tracks (including sparse implicit rows), and dashed chart `plotBox`es. Default `wrappers: "collapsed"` keeps painted (`fill` or `stroke`) and anchored (`box.anchor`) single-child `box`es outlined while collapsing unpainted layout-only wrappers (`wrappers: "expanded"` also outlines unpainted wrappers and unlabeled leaves).
+- Diagram overlays: Draws teal scope frames around `diagram` bounds, deduplicated teal port diamonds, teal `#<anchor>` pills on anchored `box`es, and amber highlights and pills for colliding segments, obstacles, labels, and overlap rects. Warning-only pages keep the dark-slate status header displaying `N warning(s): CONNECTOR_COLLISION`.
+- Diagnostic markers: Red hatches + solid red border (`OVERFLOW`), dashed amber outlines or `0pt`/off-bounds crosshairs (`UNBOUNDED_SIZE`), translucent crimson fills + solid border (`GRID_COLLISION`), dashed crimson outlines or crosshairs (`GRID_OUT_OF_BOUNDS`), amber outlines (`MISSING_GLYPH`, `CHART_LABEL_COLLISION`, `CONNECTOR_COLLISION`), and red outlines (`CHART_TOO_SMALL`).
 - Pill badges: Nudge up to 6 vertical steps per direction; diagnostic/label pills fall back to base position while slack pills omit when crowded (`ancestorLabel` does not duplicate badges inside labeled ancestors). Without a single registered font covering ASCII `0x20..=0x7E`, status text and all pills omit while vector overlays remain.
 
-## 2. Pass 3 Diagnostics (`DIAGNOSTIC_CODES`, 7 Codes)
+## 2. Pass 3 Diagnostics (`DIAGNOSTIC_CODES`, 8 Codes)
 
 ```ts
 interface Diagnostic {
@@ -80,21 +86,21 @@ interface Diagnostic {
 }
 ```
 
-Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both `label` and `ancestorLabel`, and sort deterministically (breaking ties on `ancestorLabel` right after `label`). All 7 codes emit at `severity: "error"`:
+Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both `label` and `ancestorLabel`, and sort deterministically (breaking ties on `ancestorLabel` right after `label`). Seven codes emit at `severity: "error"` (blocking strict emit); `CONNECTOR_COLLISION` emits at advisory `severity: "warning"`:
 
-- `OVERFLOW`: Content, `box` insets, `rule` cross-axis extent (`weight` or active arrowhead width), fixed tracks, or `list` markers exceed bounds (including `box` insets exceeding explicit size or `list` markers exceeding `indent` under unbounded parents). Reports tenths (`+<X>pt`, or `by <0.1pt` below `0.05pt`) with cues `(~N line/lines)` on `text`, `(children[i].inset)` on `layer`, and `(marker exceeds indent)` on `list`.
-  - Fix: Widen/heighten slot, wrap `row`/`stack` children in `flex`, reduce padding/gap/stroke/size/leading/inset, shrink `pt` tracks, lower `rule.weight` (or allow `>= 5.6pt` cross-axis clearance for arrowed rules), or increase `list.indent`.
-- `UNBOUNDED_SIZE`: Size-requiring primitive received an unbounded axis (`references/primitives-and-layout.md` Section 3 for trigger and recovery rules).
+- `OVERFLOW` (`error`): Content, `box` insets, `rule` cross-axis extent (`weight` or active arrowhead width), fixed tracks, `list` markers, or `diagram` connector/label bounds (`> 1e-3pt` outside `diagram` bounds) exceed bounds (including `box` insets exceeding explicit size or `list` markers exceeding `indent` under unbounded parents). Reports tenths (`+<X>pt`, or `by <0.1pt` below `0.05pt`) with cues `(~N line/lines)` on `text`, `(children[i].inset)` on `layer`, and `(marker exceeds indent)` on `list`.
+  - Fix: Widen/heighten slot, wrap `row`/`stack` children in `flex`, reduce padding/gap/stroke/size/leading/inset, shrink `pt` tracks, lower `rule.weight` (or allow `>= 5.6pt` cross-axis clearance for arrowed rules), increase `list.indent`, or reserve gutter padding for `diagram` corridors and labels.
+- `UNBOUNDED_SIZE` (`error`): Size-requiring primitive received an unbounded axis (`references/primitives-and-layout.md` Section 3 for trigger and recovery rules).
   - Fix: Bound via `flex(weight, node)`, `box({ width/height/maxWidth })`, or `fr`/`pt` tracks, or remove `flex`/`fr` and set `justify: "start"`.
-- `GRID_COLLISION`: Overlapping pinned cell ranges in `grid` (attributed to the later colliding child). Fix by adjusting coordinates/spans or switching to auto-placement.
-- `GRID_OUT_OF_BOUNDS`: `grid` item extends past `columns` or explicit `rows` (attributed to the offending child). Fix by shrinking coordinates/spans, adding tracks, or omitting explicit `rows`.
-- `MISSING_GLYPH`: Unmapped codepoint or unmatched font stack, deduplicated per node (`missing glyph: U+XXXX`, `missing glyphs: ...` for 2–8, `missing N unique glyphs: ... (+K more)` above 8).
+- `GRID_COLLISION` (`error`): Overlapping pinned cell ranges in `grid` (attributed to the later colliding child). Fix by adjusting coordinates/spans or switching to auto-placement.
+- `GRID_OUT_OF_BOUNDS` (`error`): `grid` item extends past `columns` or explicit `rows` (attributed to the offending child). Fix by shrinking coordinates/spans, adding tracks, or omitting explicit `rows`.
+- `MISSING_GLYPH` (`error`): Unmapped codepoint or unmatched font stack, deduplicated per node (`missing glyph: U+XXXX`, `missing glyphs: ...` for 2–8, `missing N unique glyphs: ... (+K more)` above 8).
   - Fix: Register fallback fonts (`FontSet`, `--font`/`--font-dir`) and append via `appendFallbackFonts`/`withFallbackFonts`, or replace unsupported characters.
-- `CHART_TOO_SMALL`: Inner `plotBox` `< minPlotSize`, polar circle diameter `< min(minPlotSize.width, minPlotSize.height)`, polar or treemap `right` legend taller than vertical viewport minus outer padding, or `sankey` plot width/height insufficient for minimum column/node gaps. Clears the chart body and skips `CHART_LABEL_COLLISION`.
+- `CHART_TOO_SMALL` (`error`): Inner `plotBox` `< minPlotSize`, polar circle diameter `< min(minPlotSize.width, minPlotSize.height)`, polar or treemap `right` legend taller than vertical viewport minus outer padding, or `sankey` plot width/height insufficient for minimum column/node gaps. Clears the chart body and skips `CHART_LABEL_COLLISION`.
   - `MISSING_GLYPH` parity: Even under `CHART_TOO_SMALL`, Pass 3 still reports `MISSING_GLYPH` for frame/axis/legend text (including secondary axis ticks/label, rendered `lineOverlay` legend labels, and rendered `bubble` size legends when `sizeLegendLoc !== "none"`).
   - Pre-measured labels also preserve `MISSING_GLYPH` parity: `multiScenarioLines` / `stackedArea` endpoints, explicit-`yLim` vertical bar labels/totals, horizontal/stacked-horizontal/`footballField` labels, `segmentLabels: "fit"` nonzero labels, `scatter`/`bubble` `point.label`, in-domain `growthArrow` pills, `pie`/`donut` slice labels, legend labels, and `centerValue`/`centerLabel`, `treemap`/`groupedTreemap` enabled tile labels, group headers, and visible legend labels, and `sankey` enabled node labels and stage headers.
   - Fix: Enlarge chart slot, move/hide legend (or raise `legendNcol`), switch polar `labelPlacement`, disable `endLabels`/`nodeLabels`, shorten labels, or lower `minPlotSize`/chart typography.
-- `CHART_LABEL_COLLISION`: Aggregated per chart when chart labels, legends, or callouts collide or exit viewport bounds:
+- `CHART_LABEL_COLLISION` (`error`): Aggregated per chart when chart labels, legends, or callouts collide or exit viewport bounds:
   - Prefixes: `"chart value labels overlap"` (bar/bridge/footballField presets with `showValues: true`, or stacked bars with `showTotals: false, segmentLabels: "fit"`), `"chart total labels overlap"` (stacked bars with `showTotals: true, segmentLabels: "none"`), `"polar chart labels collide"` (`pie`/`donut`), `"treemap chart labels collide"` (`treemap`/`groupedTreemap`), `"sankey chart labels collide"` (`sankey`), and `"chart labels overlap"` (all other Cartesian/XY cases including `scatter`/`bubble`).
   - Actionable culprit suffixes: Every counted reason clause appends ` [<item1>, <item2>, <item3>, +<rest> more]` (deterministic order, capped at 3 items, inline-normalized and `\`/`"`-escaped text truncated after 24 Unicode chars with `...`). Uncounted boolean clauses (`"legend card outside chart bounds"`, `"primary and secondary axis labels overlap"`) omit `[...]`.
   - Cartesian & XY labels and legends: Checks primary and inline mark labels against each other (`"{a}" vs "{b}"`), legends (corner cards, external legends, `bubble` size legends), axis/tick labels, and viewport bounds (`"{text}"`), plus primary vs secondary `axisLabel` (`"primary and secondary axis labels overlap"`) and adjacent rendered vertical category tick pairs (`"{n} overlapping category tick pair/pairs [\"{a}\" vs \"{b}\", ...]"` on vertical Cartesian presets).
@@ -106,8 +112,11 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
   - Sankey (`sankey`): Checks effective node label AABBs (backdrop pill when present) against other node labels (`"{a}" vs "{b}" (stage {s})` or `"{a}" (stage {sa}) vs "{b}" (stage {sb})`), node bars (`"{label}" (stage {s}) -> stage {bar_s}` using first stage-major hit), stage headers, and viewport bounds, plus stage header pairs (`"{a}" (stage {sa}) vs "{b}" (stage {sb})`), header-vs-bar hits, and header viewport exit (`"{text}" (stage {s})`, all stages 0-based).
   - Not checked on Cartesian/XY charts: Value tick-vs-tick, horizontal Y-category tick-vs-tick, frame-vs-legend, and frame-vs-viewport overlaps.
   - Fix: Enlarge chart slot, set `categoryTickStep` on dense vertical category axes, shorten/omit labels, adjust `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`marks`/`innerRadiusRatio`, switch `labelPlacement` or `nodeLabels`, disable `sliceLabels`/`endLabels`/`showValues`/`showTotals`/`segmentLabels`, or lower chart typography.
+- `CONNECTOR_COLLISION` (`warning`): Advisory post-routing `diagram` audit checking 3 collision kinds (`SegmentObstacle`, `LabelObstacle`, `LabelLabel`) with `1e-3pt` tolerance. Non-blocking for `emitPdf()`/`emitPptx()` and CLI exit `0`.
+  - Exclusions & dedup: Checks proper ancestors before endpoints (excluding a wrapping endpoint itself while keeping non-endpoint siblings catchable), excludes connector endpoints, stops descending into a colliding painted card's children to avoid duplicate hits, and caps culprits at 3 items with `, +K more`.
+  - Fix: Widen gutters or spacers (`gap`, `colGap`, `vSpacer`), adjust `port.at`, `bend`, or `corridorRoute` clearance, offset or shorten connector labels, or wrap heading `text` nodes in `box({ align: "start" })` so they shrink-wrap out of connector channels.
 
-## 3. Fail-Fast Errors (`F10Error` & 39 `ERROR_CODES`)
+## 3. Fail-Fast Errors (`F10Error` & 42 `ERROR_CODES`)
 
 ```ts
 class F10Error extends Error {
@@ -118,13 +127,14 @@ class F10Error extends Error {
 }
 ```
 
-`ERROR_CODES` (39) concatenates `CORE_ERROR_CODES` (35, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
+`ERROR_CODES` (42) concatenates `CORE_ERROR_CODES` (38, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
 
 - Geometry & JSON: `INVALID_GEOMETRY`, `INVALID_JSON`, `INVALID_VALUE`, `CONTROL_CHARACTER`, `INVALID_IDENTIFIER`, `INVALID_COLOR`.
 - Fonts (`FontSet` / Pass 1–2): `EMPTY_FONT_DATA`, `INVALID_FONT`, `FONT_REGISTRY_CAPACITY_EXCEEDED`, `UNKNOWN_FONT_ROLE` (Pass 1–2 and TS theme helpers), `UNKNOWN_FONT_FAMILY`.
 - Document & refs: `EMPTY_DOCUMENT`, `DUPLICATE_PAGE_ID`, `UNKNOWN_THEME`, `UNKNOWN_COLOR_TOKEN`, `UNKNOWN_TEXT_STYLE`, `UNKNOWN_TABLE_STYLE`, `UNKNOWN_PAGE_REF`, `NODE_CAPACITY_EXCEEDED`.
 - Images: `UNKNOWN_IMAGE_ASSET`, `INVALID_IMAGE_ASSET`.
 - Node invariants: `INVALID_BOX_SIZING`, `INVALID_BOX_STROKE`, `INVALID_GRID`, `INVALID_TABLE`, `TABLE_FILL_CONFLICT`, `NESTED_INLINE`, `INVALID_LINK_URL`.
+- Diagrams (Pass 1): `DUPLICATE_ANCHOR`, `UNKNOWN_ANCHOR`, `INVALID_DIAGRAM`.
 - Charts (Pass 1 & fatal Pass 3): `MISSING_CHART_THEME`, `INVALID_CHART`.
 - Pass 4 audit & emit: `EMIT_BLOCKED`, `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, `INVALID_PPTX_OPTIONS`, `INVALID_PAGE_SELECTOR`.
 - Runtime lifecycle (TS only, no `astPath`): `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`.
@@ -172,11 +182,11 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
   - Leading `#` strips only the first `#` to force a `Page.id` lookup (required for all-digit IDs like `#1`; bare `#` fails with `INVALID_PAGE_SELECTOR`).
   - Bare ASCII digits parse as 1-based physical `u32` (`1..=4294967295`; `0` or overflow fails with `INVALID_PAGE_SELECTOR`). Any other string passes verbatim as a `Page.id` without trimming or comma splitting (repeat `-p` for multiple pages).
 
-| Exit | Meaning                                                                                       |
-| :--- | :-------------------------------------------------------------------------------------------- |
-| `0`  | Help/version, `guide`, `agent init`, clean `check`, strict `render`, or `render --debug`      |
-| `1`  | Pass 3 hard `error` diagnostics (`check` across whole doc even with `-p`, or strict `render`) |
-| `2`  | Any fail-fast `F10Error`, CLI usage/conflict, input load, skill, disk I/O, or stdout error    |
+| Exit | Meaning                                                                                          |
+| :--- | :----------------------------------------------------------------------------------------------- |
+| `0`  | Help/version, `guide`, `agent init`, clean or warning-only `check`/`render`, or `render --debug` |
+| `1`  | Pass 3 hard `error` diagnostics (`check` across whole doc even with `-p`, or strict `render`)    |
+| `2`  | Any fail-fast `F10Error`, CLI usage/conflict, input load, skill, disk I/O, or stdout error       |
 
 ## 5. Editable PPTX Export & Authoring Guidance
 
@@ -185,8 +195,13 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
 ### Deck Structure & Page Geometry
 
 - Keep slide sizes uniform: OOXML allows one slide size per deck (`72..=4032pt` / `1..=56in`). Use identical `PageSpec` dimensions for dual PDF + PPTX; mixed-size decks emit PDF cleanly but fail PPTX with `PPTX_EMIT_FAILED`.
-- Know what groups: Layout containers (`stack`, `row`, `grid`, `layer`) emit flat in z-order to avoid ungrouping friction, and painted single-child `box -> text` nodes merge into one `<p:sp>` when alignment and corner insets allow.
+- Know what groups: Layout containers (`stack`, `row`, `grid`, `layer`, `diagram`) emit flat in z-order to avoid ungrouping friction, and painted single-child `box -> text` nodes merge into one `<p:sp>` when alignment and corner insets allow.
 - Charts group cleanly: Only `chart` nodes emit as grouped `<p:grpSp>` shapes so all 17 presets and 11 marks remain pixel-accurate and click-through editable.
+- Diagrams emit native editable vectors:
+  - Cards and connector labels emit as flat `<p:sp>` shapes that respect `fontMap`.
+  - Arrowed `rule`s, 2-point straight `edge`s, and `bus` segments emit as unglued `<p:cxnSp prst="straightConnector1">` connectors; multi-segment `elbow` and `corridor` routes emit as `<p:sp>` shapes with `<a:custGeom>` open polylines.
+  - Emitted PPTX never writes `<a:custGeom>` on `<p:cxnSp>` or `<a:stCxn>`/`<a:endCxn>` glue elements so connectors remain drag-editable without snapping glitches.
+  - Prefer `diagram` over text-bearing SVG `image` schematics so diagram copy and routes stay editable rather than rasterizing to PNG.
 
 ### Font Mapping & Host Metric Drift
 
