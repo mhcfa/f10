@@ -104,7 +104,8 @@ pub(super) fn render_layout(
         return Ok(out);
     }
 
-    let node_diag_codes = collect_node_diag_codes(doc, diagnostics);
+    let mut node_diag_codes = collect_node_diag_codes(doc, diagnostics);
+    attach_label_label_collision_codes(doc, compiled.layout(), &mut node_diag_codes);
 
     let ctx = RenderContext {
         doc,
@@ -852,14 +853,17 @@ impl<'a> RenderContext<'a> {
                             write_port(out, &edge.to);
                             out.push_str(" | ");
                             write_edge_route(out, edge.route);
+                            let mut has_overflow = false;
                             if let Some(LaidOutConnector::Edge {
                                 from_point,
                                 to_point,
                                 projected,
+                                overflowed,
                                 render_points,
                                 label_nodes: _,
                             }) = laid_conn
                             {
+                                has_overflow = *overflowed;
                                 if *projected {
                                     out.push_str(" (projected)");
                                 }
@@ -894,9 +898,7 @@ impl<'a> RenderContext<'a> {
                                 }
                             }
                             write_arrows_segment(out, edge.start_arrow, edge.end_arrow);
-                            if has_seg_collision {
-                                out.push_str(" | !CONNECTOR_COLLISION");
-                            }
+                            write_connector_diag_suffix(out, has_overflow, has_seg_collision);
                             out.push('\n');
 
                             for (label_idx, label) in edge.labels.iter().enumerate() {
@@ -931,10 +933,12 @@ impl<'a> RenderContext<'a> {
                             }
                             out.push_str("] | ");
                             write_elbow_bend(out, bus.bend);
+                            let mut has_overflow = false;
                             if let Some(LaidOutConnector::Bus {
                                 from_point,
                                 branch_points: _,
                                 bar_coord,
+                                overflowed,
                                 trunk,
                                 crossbar,
                                 drops,
@@ -942,6 +946,7 @@ impl<'a> RenderContext<'a> {
                                 branch_label_nodes: _,
                             }) = laid_conn
                             {
+                                has_overflow = *overflowed;
                                 let bar_axis = match bus.from.side {
                                     PortSide::Top | PortSide::Bottom => 'y',
                                     PortSide::Left | PortSide::Right => 'x',
@@ -971,9 +976,7 @@ impl<'a> RenderContext<'a> {
                                 let _ = write!(out, " | {drawn}/{total} segs");
                             }
                             write_arrows_segment(out, bus.start_arrow, bus.end_arrow);
-                            if has_seg_collision {
-                                out.push_str(" | !CONNECTOR_COLLISION");
-                            }
+                            write_connector_diag_suffix(out, has_overflow, has_seg_collision);
                             out.push('\n');
 
                             for (label_idx, label) in bus.labels.iter().enumerate() {
@@ -1387,6 +1390,66 @@ fn write_edge_route(out: &mut String, route: ValidatedEdgeRoute) {
         ValidatedEdgeRoute::Corridor { clearance } => {
             let _ = write!(out, "corridor({}pt)", format_pt(clearance));
         }
+    }
+}
+
+fn attach_label_label_collision_codes(
+    doc: &BoundDocument,
+    layout: &LaidOutDocument,
+    node_diag_codes: &mut [IndexSet<DiagnosticCode>],
+) {
+    for node in doc.nodes() {
+        match &node.kind {
+            BoundNode::Diagram(_) => {}
+            BoundNode::Box(_)
+            | BoundNode::Stack(_)
+            | BoundNode::Row(_)
+            | BoundNode::Grid(_)
+            | BoundNode::Layer(_)
+            | BoundNode::Text(_)
+            | BoundNode::List(_)
+            | BoundNode::Table(_)
+            | BoundNode::Image(_)
+            | BoundNode::Chart(_)
+            | BoundNode::Rule(_) => continue,
+        }
+        let Some(laid_out) = layout.node(node.id) else {
+            continue;
+        };
+        let Some(laid_diag) = laid_out_diagram_payload(&laid_out.kind) else {
+            continue;
+        };
+        for collision in &laid_diag.collisions {
+            match collision {
+                LaidOutConnectorCollision::LabelLabel {
+                    connector_a: _,
+                    label_a,
+                    rect_a: _,
+                    connector_b: _,
+                    label_b,
+                    rect_b: _,
+                    overlap_rect: _,
+                } => {
+                    if let Some(set) = node_diag_codes.get_mut(label_a.as_usize()) {
+                        set.insert(DiagnosticCode::ConnectorCollision);
+                    }
+                    if let Some(set) = node_diag_codes.get_mut(label_b.as_usize()) {
+                        set.insert(DiagnosticCode::ConnectorCollision);
+                    }
+                }
+                LaidOutConnectorCollision::SegmentObstacle { .. }
+                | LaidOutConnectorCollision::LabelObstacle { .. } => {}
+            }
+        }
+    }
+}
+
+fn write_connector_diag_suffix(out: &mut String, has_overflow: bool, has_collision: bool) {
+    match (has_overflow, has_collision) {
+        (false, false) => {}
+        (true, false) => out.push_str(" | !OVERFLOW"),
+        (false, true) => out.push_str(" | !CONNECTOR_COLLISION"),
+        (true, true) => out.push_str(" | !OVERFLOW, !CONNECTOR_COLLISION"),
     }
 }
 

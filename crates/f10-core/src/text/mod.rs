@@ -225,7 +225,6 @@ pub(crate) struct ShapedParagraph {
     pub text: String,
     pub width: Pt,
     pub height: Pt,
-    #[cfg(any(feature = "pptx", test))]
     pub is_rtl: bool,
     #[cfg(any(feature = "pptx", test))]
     pub top_half_leading: Pt,
@@ -239,7 +238,6 @@ impl ShapedParagraph {
             text: String::new(),
             width: Pt::ZERO,
             height: Pt::ZERO,
-            #[cfg(any(feature = "pptx", test))]
             is_rtl: false,
             #[cfg(any(feature = "pptx", test))]
             top_half_leading: Pt::ZERO,

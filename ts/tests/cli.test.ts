@@ -2930,6 +2930,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(layoutGuide).toContain("20 tagged unions");
     expect(layoutGuide).toContain("## 4. Layout Containers (6)");
     expect(layoutGuide).toContain("### `diagram` & Connectors (`edge`, `bus`)");
+    expect(layoutGuide).toContain("EdgeOptions");
+    expect(layoutGuide).toContain("BusOptions");
     expect(layoutGuide).toContain("corridorRoute");
     expect(layoutGuide).toContain("busBranch");
     expect(layoutGuide).toContain("DUPLICATE_ANCHOR");

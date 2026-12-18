@@ -1145,7 +1145,6 @@ fn extract_shaped_paragraph(
             text,
             width,
             height,
-            #[cfg(any(feature = "pptx", test))]
             is_rtl: layout_is_rtl,
             #[cfg(any(feature = "pptx", test))]
             top_half_leading,

@@ -42,9 +42,9 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - Prints node kind, slot tags, `box` anchor cues (`| anchor=<id>`), `diagram` cues (`| connectors: N | anchors: A[ | collisions: C]`), run-length-encoded `grid` tracks (explicit and dense `0..k` implicit rows; sparse implicit rows print `r<idx>:<h>pt`), `table` column tracks, text line counts, wrapped-cell counts, image crop/letterbox cues, `rule` style and active arrow cues (`| arrows: start=triangle`, `| arrows: end=triangle`, or `| arrows: start=triangle, end=triangle`), and chart cues.
   - Appends trailing suffixes in fixed order: `| slack: ...` -> `| overflow: ...` -> `| !CODE` -> `| "<preview>"` (`text` leaves only, 48 chars + `...`).
 - Diagram connector telemetry (listed under each `diagram` node after its `child` subtree):
-  - `[conn i] edge`: `<from> -> <to> | <straight|elbow|elbow(...)|corridor(...pt)>[ (projected)] | (<x1>,<y1>) -> (<x2>,<y2>) | <collapsed|1 seg|K segs via ...>[ | arrows: ...][ | !CONNECTOR_COLLISION]`.
-  - `[conn i] bus`: `<from> -> [<targets...>] | <bend> | (<x>,<y>) bar <x|y>=<coord>pt[ [<lo>..<hi>]] | <drawn>/<total> segs[ | arrows: ...][ | !CONNECTOR_COLLISION]`.
-  - Label subtrees indent directly under their owning connector with slot tags `[conn i label j]` (for `edge` labels and `bus` trunk labels) and `[conn i branch b label j]` (for `bus` branch labels).
+  - `[conn i] edge`: `<from> -> <to> | <straight|elbow|elbow(...)|corridor(...pt)>[ (projected)] | (<x1>,<y1>) -> (<x2>,<y2>) | <collapsed|1 seg|K segs via ...>[ | arrows: ...][ | !OVERFLOW][ | !CONNECTOR_COLLISION]` (joined with `, ` when both occur).
+  - `[conn i] bus`: `<from> -> [<targets...>] | <bend> | (<x>,<y>) bar <x|y>=<coord>pt[ [<lo>..<hi>]] | <drawn>/<total> segs[ | arrows: ...][ | !OVERFLOW][ | !CONNECTOR_COLLISION]` (joined with `, ` when both occur).
+  - Label subtrees indent directly under their owning connector with slot tags `[conn i label j]` (for `edge` labels and `bus` trunk labels) and `[conn i branch b label j]` (for `bus` branch labels). Colliding `LabelLabel` pairs also print `| !CONNECTOR_COLLISION` on both label roots and stay uncollapsed under `wrappers: "collapsed"`.
 - `| slack: +<v>pt v, +<h>pt h`:
   - Reports partitioned unused space on active axes (`>= 0.1pt`; only `row` reports `+h`).
   - Painted childless `box`es (`fill`/`stroke`) count as occupied at outer bounds, explicitly sized empty boxes (`spacer()`) keep their dimensions, and unsized unpainted empty boxes (`spring(1)`) stay `0x0`.
@@ -113,8 +113,8 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
   - Not checked on Cartesian/XY charts: Value tick-vs-tick, horizontal Y-category tick-vs-tick, frame-vs-legend, and frame-vs-viewport overlaps.
   - Fix: Enlarge chart slot, set `categoryTickStep` on dense vertical category axes, shorten/omit labels, adjust `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`marks`/`innerRadiusRatio`, switch `labelPlacement` or `nodeLabels`, disable `sliceLabels`/`endLabels`/`showValues`/`showTotals`/`segmentLabels`, or lower chart typography.
 - `CONNECTOR_COLLISION` (`warning`): Advisory post-routing `diagram` audit checking 3 collision kinds (`SegmentObstacle`, `LabelObstacle`, `LabelLabel`) with `1e-3pt` tolerance. Non-blocking for `emitPdf()`/`emitPptx()` and CLI exit `0`.
-  - Exclusions & dedup: Checks proper ancestors before endpoints (excluding a wrapping endpoint itself while keeping non-endpoint siblings catchable), excludes connector endpoints, stops descending into a colliding painted card's children to avoid duplicate hits, and caps culprits at 3 items with `, +K more`.
-  - Fix: Widen gutters or spacers (`gap`, `colGap`, `vSpacer`), adjust `port.at`, `bend`, or `corridorRoute` clearance, offset or shorten connector labels, or wrap heading `text` nodes in `box({ align: "start" })` so they shrink-wrap out of connector channels.
+  - Exclusions & obstacle bounds: Excludes only proper enclosing ancestors (e.g. painted swimlanes or wrapping `group` containers); non-ancestor endpoints still warn if a segment pierces their interior (`> 1e-3pt`) or a label overlaps them, segments also check sibling connectors' labels (`entry.connector_index != conn_idx`), `text` obstacles use exact visible-line ink bounds (so stretched `Tight` headings never block empty side channels), painted-card hits stop descending to avoid child spam, and culprits cap at 3 items with `, +K more`.
+  - Fix: Widen gutters or spacers (`gap`, `colGap`, `vSpacer`, or `padding` inside `diagram.child`), adjust `port.side`/`port.at`, `bend`, or `corridorRoute` clearance, or offset/shorten connector labels.
 
 ## 3. Fail-Fast Errors (`F10Error` & 42 `ERROR_CODES`)
 

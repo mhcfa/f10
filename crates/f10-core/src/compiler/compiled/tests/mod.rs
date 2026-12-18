@@ -4077,4 +4077,149 @@ fn diagram_collision_scenario_8_markdown_telemetry_and_determinism() {
     );
 }
 
+#[test]
+fn diagram_markdown_inline_connector_overflow_and_label_label_cues() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let card = |anchor: &str, w: f64, h: f64| {
+        json!({
+            "type": "box",
+            "anchor": anchor,
+            "width": w,
+            "height": h,
+            "fill": { "type": "solid", "color": "surface" }
+        })
+    };
+    let layer_item = |x: f64, y: f64, node: serde_json::Value| {
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": node
+        })
+    };
+
+    let spec = json!({
+        "metadata": { "title": "Diagram Inline Cues" },
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "inline-cues",
+            "root": {
+                "type": "diagram",
+                "label": "cues-diag",
+                "child": {
+                    "type": "box",
+                    "width": 320.0,
+                    "height": 220.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            // conn 0: corridor overflowing top of diagram (y < 0)
+                            layer_item(20.0, 10.0, card("c-a", 40.0, 20.0)),
+                            layer_item(140.0, 10.0, card("c-b", 40.0, 20.0)),
+                            // conn 1: bus overflowing right of diagram AND piercing `bus-mid`
+                            layer_item(140.0, 80.0, card("b-hub", 40.0, 20.0)),
+                            layer_item(220.0, 80.0, card("bus-mid", 30.0, 20.0)),
+                            layer_item(270.0, 80.0, card("b-dst", 40.0, 20.0)),
+                            // conn 2: edge with two overlapping unpainted/unlabeled labels (LabelLabel)
+                            layer_item(20.0, 150.0, card("l-a", 40.0, 20.0)),
+                            layer_item(220.0, 150.0, card("l-b", 40.0, 20.0))
+                        ]
+                    }
+                },
+                "connectors": [
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "c-a", "side": "top" },
+                        "to": { "anchor": "c-b", "side": "top" },
+                        "route": { "type": "corridor", "clearance": 24.0 },
+                        "stroke": { "weight": 1.0, "color": "ink" }
+                    },
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "b-hub", "side": "right" },
+                        "branches": [{ "to": { "anchor": "b-dst", "side": "left" } }],
+                        "bend": { "type": "offset", "value": 170.0 },
+                        "stroke": { "weight": 1.0, "color": "ink" }
+                    },
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "l-a", "side": "right" },
+                        "to": { "anchor": "l-b", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [
+                            {
+                                "at": 0.48,
+                                "node": {
+                                    "type": "box",
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Alpha" }]
+                                    }
+                                }
+                            },
+                            {
+                                "at": 0.52,
+                                "node": {
+                                    "type": "box",
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Beta" }]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    // [conn 0]: overflow-only edge prints `| !OVERFLOW`.
+    let conn0 = md
+        .lines()
+        .find(|l| l.contains("- [conn 0] `edge` c-a.top -> c-b.top"))
+        .unwrap_or_else(|| panic!("missing conn 0 line in:\n{md}"));
+    assert!(
+        conn0.ends_with("| !OVERFLOW"),
+        "expected inline !OVERFLOW on overflowing edge: {conn0}"
+    );
+
+    // [conn 1]: bus both overflowing and colliding prints `| !OVERFLOW, !CONNECTOR_COLLISION`.
+    let conn1 = md
+        .lines()
+        .find(|l| l.contains("- [conn 1] `bus` b-hub.right -> [b-dst.left]"))
+        .unwrap_or_else(|| panic!("missing conn 1 line in:\n{md}"));
+    assert!(
+        conn1.ends_with("| !OVERFLOW, !CONNECTOR_COLLISION"),
+        "expected canonical `!OVERFLOW, !CONNECTOR_COLLISION` on conn 1: {conn1}"
+    );
+
+    // [conn 2]: both colliding unpainted/unlabeled LabelLabel roots stay uncollapsed with `| !CONNECTOR_COLLISION`.
+    let lbl0 = md
+        .lines()
+        .find(|l| l.contains("- [conn 2 label 0] `box` ["))
+        .unwrap_or_else(|| panic!("missing uncollapsed conn 2 label 0 line in:\n{md}"));
+    assert!(
+        lbl0.ends_with("| !CONNECTOR_COLLISION"),
+        "expected inline !CONNECTOR_COLLISION on conn 2 label 0: {lbl0}"
+    );
+    let lbl1 = md
+        .lines()
+        .find(|l| l.contains("- [conn 2 label 1] `box` ["))
+        .unwrap_or_else(|| panic!("missing uncollapsed conn 2 label 1 line in:\n{md}"));
+    assert!(
+        lbl1.ends_with("| !CONNECTOR_COLLISION"),
+        "expected inline !CONNECTOR_COLLISION on conn 2 label 1: {lbl1}"
+    );
+}
+
 mod charts;

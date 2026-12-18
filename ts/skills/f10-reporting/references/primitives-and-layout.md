@@ -159,21 +159,61 @@ offsetBend(value: number): ElbowBendSpec;
 connectorLabel(options: ConnectorLabelOptions, node: NodeSpec): ConnectorLabelSpec;
 ```
 
-- Pass-through container: `diagram({ child?, connectors, label? }, child?)` rejects specifying `child` in both `options` and the second argument (`INVALID_VALUE`). It inherits its `child`'s geometry and boundedness without reserving corridor padding.
+- Option shapes & shorthands:
+  - `DiagramOptions`: `{ child?, connectors: readonly Maybe<ConnectorSpec>[], label? }`. Rejects specifying `child` in both `options` and the second argument (`INVALID_VALUE`).
+  - `EdgeOptions`: `{ from: PortSpec, to: PortSpec, route?: "straight" | "elbow" | EdgeRouteSpec, stroke: { weight, color, style? }, startArrow?, endArrow?, labels? }`. Unlike `hRule`/`vRule`, `stroke` is a required nested object (`weight > 0`, `color`, optional `style`).
+  - `BusOptions`: `{ from: PortSpec, branches: readonly Maybe<BusBranchInput>[], bend?: ElbowBendSpec, stroke: { weight, color, style? }, startArrow?, endArrow?, labels? }`. `BusBranchInput` accepts `busBranch(to, labels?)`, `{ to, labels? }`, or a bare `PortSpec` when unlabeled.
+  - `ConnectorLabelOptions` & `ConnectorLabelInput`: `connectorLabel({ at?, segment?, offset?: { x?, y? } }, node)` requires both arguments; `labels` fields also accept a bare `NodeSpec` (using default `at: 0.5`, zero offset) or `{ node, at?, segment?, offset? }`, as a single item or `Maybe`-compacted array.
+- Pass-through container & gutters: `diagram` inherits its `child`'s geometry and boundedness without reserving corridor space and checks connector/label `OVERFLOW` strictly against its own (`child`'s) bounds. Place outer corridor `padding`, `gap`, `colGap`, or `vSpacer` **inside** `diagram`'s `child`, not on an outer `box` wrapping `diagram`.
 - Lexical anchor scoping: Anchors (`box.anchor`, also available via `BoxWrapperOptions` on `image`, `chart`, and `exhibit`) register strictly in the nearest enclosing `diagram`. Nested `diagram`s isolate their own anchor scopes, and neither `box.anchor` nor nested `diagram` may appear inside connector label subtrees.
-- `edge` routing & overlap projection:
-  - Accepts `route`: `"straight"` (default), `"elbow"` / `elbowRoute(bend?)` (perpendicular sides without `bend`, or opposite sides with optional `ratioBend(0..=1)` default `0.5` or `offsetBend(>= 0)`), or `corridorRoute(clearance > 0)` (matching `from.side === to.side`).
-  - When connecting opposite sides with omitted `at`, `edge` automatically projects `from` and `to` onto the midpoint of their shared cross-axis overlap so straight links stay horizontal or vertical without manual ratios.
-- `bus` 1-to-N routing: Connects `from` to one or more opposite-side `branches` via a shared crossbar (`bend`: `ratioBend` default `0.5` or `offsetBend`). Emits `1 + 1 + N` non-overlapping segments (trunk, crossbar, drops) so dashed, dotted, or translucent strokes never double-paint.
+- `port.at` & `edge` routing:
+  - `port.at` (`0..=1`, default `0.5`) runs left-to-right on `top`/`bottom` and top-to-bottom on `left`/`right`.
+  - `edge` accepts `route`: `"straight"` (default), `"elbow"` / `elbowRoute(bend?)`, or `corridorRoute(clearance > 0)`.
+  - Perpendicular `elbow` leaves `from` along `from.side`'s axis (`segment 0`), then turns perpendicular into `to` (`segment 1`) with no `bend`. Opposite `elbow` takes optional `ratioBend(0..=1)` (default `0.5`, interpolating `from -> to`) or `offsetBend(>= 0)` (measured outward from `from.side`). `corridorRoute(clearance)` requires `from.side === to.side` and runs outward past the outermost endpoint (`min - clearance` on `top`/`left`, `max + clearance` on `bottom`/`right`).
+  - Opposite-side automatic overlap projection fires only when **both** `from.at` and `to.at` are omitted and the two anchor rects share positive cross-axis overlap, projecting both ports onto the overlap midpoint so straight links stay axis-aligned (otherwise both default to `0.5`).
+- `bus` 1-to-N routing: Connects `from` to one or more opposite-side `branches` via a shared crossbar (`bend`: `ratioBend` default `0.5` interpolating from `from` to the nearest branch along the exit axis, or `offsetBend` measured outward from `from.side`). Emits `1 + 1 + N` non-overlapping segments (trunk, crossbar, drops) so dashed, dotted, or translucent strokes never double-paint.
 - Composable labels:
-  - `edge.labels`, `bus.labels` (trunk), and `busBranch.labels` (branch drop) accept a single `ConnectorLabelInput` or compacted array.
-  - Each label places a `NodeSpec` (measured `Unbounded x Unbounded` unless wrapped in a sized `box`) at `at` (`0..=1`, default `0.5`) along 0-based `segment` plus signed `offset: { x?, y? }`.
-  - `segment` must stay `< logicalSegments`: `1` for `straight` or `bus` trunk/drops, `2` for perpendicular `elbow`, and `3` for opposite `elbow` or `corridor`.
-- Gutters & SVG boundary: Reserve explicit `gap`, `colGap`, `vSpacer`, or `padding` for corridors and pills because `diagram` adds zero margin. Use `diagram` over text-bearing SVG `image` for rectangular schematics so labels shape natively and export editably to PPTX; reserve SVG for freeform vector artwork.
+  - Each label measures `Unbounded x Unbounded` (wrap in a sized `box({ width | maxWidth })` when wrapping text) and centers its rect on `(anchorPoint + offset)`.
+  - `at` (`0..=1`, default `0.5`) interpolates along 0-based `segment` (`< logicalSegments`: `1` for `straight` or `bus` trunk/drops, `2` for perpendicular `elbow`, `3` for opposite `elbow` or `corridor`). On `bus`, trunk `at` runs `from (0) -> crossbar (1)` and each branch drop `at` runs `crossbar (0) -> branch.to (1)` (so `{ at: 0 }` centers a pill on the crossbar).
+  - Omitting `segment` on multi-segment `edge` routes interpolates by total arc length across the uncollapsed logical polyline; set `segment: 1` explicitly on asymmetric `corridor` or opposite `elbow` routes to center pills on the middle bar.
+- SVG boundary: Use `diagram` over text-bearing SVG `image` for rectangular schematics so labels shape natively and export editably to PPTX; reserve SVG for freeform vector artwork.
 - Pass 1 validation:
   - `DUPLICATE_ANCHOR`: Duplicate `box.anchor` within one enclosing `diagram` scope.
   - `UNKNOWN_ANCHOR`: Connector `port.anchor` missing from the enclosing `diagram` scope.
   - `INVALID_DIAGRAM`: Self-loop identical `edge` ports, invalid route/side pairings, perpendicular `elbow.bend`, empty/wrong-side/duplicate-target `bus.branches`, `connectorLabel.segment >= logicalSegments`, or `box.anchor` / nested `diagram` inside label subtrees.
+
+```ts
+diagram(
+  {
+    label: "flow",
+    connectors: [
+      bus({
+        from: port("hub", "bottom"),
+        branches: [
+          port("a", "top"),
+          busBranch(port("b", "top"), connectorLabel({ at: 0 }, pill("Sync"))),
+        ],
+        bend: ratioBend(0.5),
+        stroke: { weight: 1.25, color: "accent" },
+        endArrow: "triangle",
+      }),
+      edge({
+        from: port("b", "right"),
+        to: port("hub", "right"),
+        route: corridorRoute(20),
+        stroke: { weight: 1, color: "muted", style: "dashed" },
+        endArrow: "triangle",
+        labels: connectorLabel({ segment: 1, at: 0.5 }, pill("Feedback")),
+      }),
+    ],
+  },
+  // Reserve outer corridor room INSIDE diagram.child so connectors/pills stay within diagram bounds.
+  box(
+    { padding: [8, 48, 8, 8], align: "stretch" },
+    stack({ gap: 36, align: "stretch" }, [hubCard, rowCards]),
+  ),
+);
+```
 
 ## 5. Leaves (`text`, `list`, `image`, `rule`)
 

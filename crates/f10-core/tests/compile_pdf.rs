@@ -6095,8 +6095,12 @@ fn scenario_7_diagram_pdf_vector_paths_shaft_trim_z_order_debug_pdf_and_determin
     let spec_json = to_json(&spec);
     let compiled_a = compile(&spec_json, &fonts, &empty_images).unwrap();
     assert!(
-        compiled_a.diagnostics().is_empty(),
-        "unexpected diagnostics: {:?}",
+        !compiled_a.has_errors()
+            && compiled_a
+                .diagnostics()
+                .iter()
+                .all(|d| d.code == f10_core::DiagnosticCode::ConnectorCollision),
+        "unexpected non-advisory diagnostics: {:?}",
         compiled_a.diagnostics()
     );
     let pdf_a = compiled_a.emit_pdf().unwrap();
@@ -6612,8 +6616,12 @@ fn bus_scenario_6_and_9_pdf_all_directions_arrows_styles_collapse_opacity_and_z_
     let spec_json = to_json(&spec);
     let compiled_a = compile(&spec_json, &fonts, &empty_images).unwrap();
     assert!(
-        compiled_a.diagnostics().is_empty(),
-        "unexpected diagnostics: {:?}",
+        !compiled_a.has_errors()
+            && compiled_a
+                .diagnostics()
+                .iter()
+                .all(|d| d.code == f10_core::DiagnosticCode::ConnectorCollision),
+        "unexpected non-advisory diagnostics: {:?}",
         compiled_a.diagnostics()
     );
     let pdf_a = compiled_a.emit_pdf().unwrap();

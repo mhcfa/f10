@@ -38,7 +38,6 @@ struct LabelSlotEntry {
     branch_index: Option<usize>,
     label_index: usize,
     node_id: NodeId,
-    endpoints: Vec<NodeId>,
 }
 
 /// Resolves all `diagram` nodes on `page_index` in deterministic two-phase pre-order `NodeId` sweeps
@@ -234,7 +233,7 @@ fn check_connector_bounds(
     conn_idx: usize,
     vertices: &[(f64, f64)],
     diag_bounds: (f64, f64, f64, f64),
-) {
+) -> bool {
     let (diag_left, diag_top, diag_right, diag_bottom) = diag_bounds;
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -246,18 +245,22 @@ fn check_connector_bounds(
         max_x = max_x.max(px);
         max_y = max_y.max(py);
     }
+    let mut overflowed = false;
     if min_x.is_finite() && max_x.is_finite() {
         let horiz_excess = (diag_left - min_x).max(0.0) + (max_x - diag_right).max(0.0);
         if horiz_excess > OVERFLOW_TOL_PT {
             solver.emit_connector_overflow(diagram_node, conn_idx, Axis::Horizontal, horiz_excess);
+            overflowed = true;
         }
     }
     if min_y.is_finite() && max_y.is_finite() {
         let vert_excess = (diag_top - min_y).max(0.0) + (max_y - diag_bottom).max(0.0);
         if vert_excess > OVERFLOW_TOL_PT {
             solver.emit_connector_overflow(diagram_node, conn_idx, Axis::Vertical, vert_excess);
+            overflowed = true;
         }
     }
+    overflowed
 }
 
 fn collapse_segment(a: (f64, f64), b: (f64, f64)) -> Option<(Point, Point)> {
@@ -344,7 +347,7 @@ fn solve_edge_connector(
     };
     let logical = build_logical_polyline(p0, p1, edge.from.side, edge.route);
 
-    check_connector_bounds(solver, diagram_node, conn_idx, &logical, diag_bounds);
+    let overflowed = check_connector_bounds(solver, diagram_node, conn_idx, &logical, diag_bounds);
 
     // Collapse in f64, quantize to Pt(f32), and collapse once more so f32 rounding
     // can never re-introduce duplicate consecutive points or forward-collinear triples.
@@ -378,6 +381,7 @@ fn solve_edge_connector(
         from_point,
         to_point,
         projected,
+        overflowed,
         render_points,
         label_nodes,
     }
@@ -432,6 +436,7 @@ fn solve_bus_connector(
             from_point,
             branch_points,
             bar_coord,
+            overflowed: false,
             trunk: None,
             crossbar: None,
             drops: Vec::new(),
@@ -525,7 +530,7 @@ fn solve_bus_connector(
     bounds_vertices.push(p_bar_min);
     bounds_vertices.push(p_bar_max);
     bounds_vertices.extend_from_slice(&branch_pts);
-    check_connector_bounds(
+    let overflowed = check_connector_bounds(
         solver,
         diagram_node,
         conn_idx,
@@ -566,6 +571,7 @@ fn solve_bus_connector(
         from_point,
         branch_points,
         bar_coord,
+        overflowed,
         trunk,
         crossbar,
         drops,
@@ -605,7 +611,6 @@ fn audit_diagram_collisions(
                         branch_index: None,
                         label_index: label_idx,
                         node_id: label.node,
-                        endpoints: vec![edge.from.target_node, edge.to.target_node],
                     });
                 }
             }
@@ -622,7 +627,6 @@ fn audit_diagram_collisions(
                         branch_index: None,
                         label_index: label_idx,
                         node_id: label.node,
-                        endpoints: vec![bus.from.target_node],
                     });
                 }
                 for (branch_idx, branch) in bus.branches.iter().enumerate() {
@@ -632,7 +636,6 @@ fn audit_diagram_collisions(
                             branch_index: Some(branch_idx),
                             label_index: label_idx,
                             node_id: label.node,
-                            endpoints: vec![branch.to.target_node],
                         });
                     }
                 }
@@ -641,6 +644,7 @@ fn audit_diagram_collisions(
     }
 
     let mut collisions: Vec<LaidOutConnectorCollision> = Vec::new();
+    let empty_ancestors = BTreeSet::new();
 
     // 1. Segment-vs-obstacle in strict (connector_index, obstacle_node) order.
     for (conn_idx, (bound_conn, laid_conn)) in bound_diagram
@@ -653,39 +657,47 @@ fn audit_diagram_collisions(
             continue;
         };
         let mut hits = SegmentHitMap::new();
+        let mut audit_segment = |seg: (Point, Point)| {
+            collect_segment_obstacles(doc, placed, bound_diagram.child, ancestors, seg, &mut hits);
+            for sibling in &label_entries {
+                if sibling.connector_index != conn_idx {
+                    collect_segment_obstacles(
+                        doc,
+                        placed,
+                        sibling.node_id,
+                        &empty_ancestors,
+                        seg,
+                        &mut hits,
+                    );
+                }
+            }
+        };
 
         match (bound_conn, laid_conn) {
             (
-                BoundConnector::Edge(edge),
+                BoundConnector::Edge(_),
                 LaidOutConnector::Edge {
                     from_point: _,
                     to_point: _,
                     projected: _,
+                    overflowed: _,
                     render_points,
                     label_nodes: _,
                 },
             ) => {
-                let endpoints = [edge.from.target_node, edge.to.target_node];
                 for pair in render_points.windows(2) {
                     if let [a, b] = *pair {
-                        collect_segment_obstacles(
-                            doc,
-                            placed,
-                            bound_diagram.child,
-                            ancestors,
-                            &endpoints,
-                            (a, b),
-                            &mut hits,
-                        );
+                        audit_segment((a, b));
                     }
                 }
             }
             (
-                BoundConnector::Bus(bus),
+                BoundConnector::Bus(_),
                 LaidOutConnector::Bus {
                     from_point: _,
                     branch_points: _,
                     bar_coord: _,
+                    overflowed: _,
                     trunk,
                     crossbar,
                     drops,
@@ -694,40 +706,14 @@ fn audit_diagram_collisions(
                 },
             ) => {
                 if let Some(seg) = *trunk {
-                    let endpoints = [bus.from.target_node];
-                    collect_segment_obstacles(
-                        doc,
-                        placed,
-                        bound_diagram.child,
-                        ancestors,
-                        &endpoints,
-                        seg,
-                        &mut hits,
-                    );
+                    audit_segment(seg);
                 }
                 if let Some(seg) = *crossbar {
-                    collect_segment_obstacles(
-                        doc,
-                        placed,
-                        bound_diagram.child,
-                        ancestors,
-                        &[],
-                        seg,
-                        &mut hits,
-                    );
+                    audit_segment(seg);
                 }
-                for (branch, drop_opt) in bus.branches.iter().zip(drops) {
+                for drop_opt in drops {
                     if let Some(seg) = *drop_opt {
-                        let endpoints = [branch.to.target_node];
-                        collect_segment_obstacles(
-                            doc,
-                            placed,
-                            bound_diagram.child,
-                            ancestors,
-                            &endpoints,
-                            seg,
-                            &mut hits,
-                        );
+                        audit_segment(seg);
                     }
                 }
             }
@@ -764,7 +750,6 @@ fn audit_diagram_collisions(
             placed,
             bound_diagram.child,
             ancestors,
-            &entry.endpoints,
             &mut |obs_id, obs_rect, obs_edges| {
                 if let Some(overlap_rect) = rect_overlap(label_edges, obs_edges) {
                     hits.entry(obs_id).or_insert((obs_rect, overlap_rect));
@@ -826,7 +811,6 @@ fn collect_segment_obstacles(
     placed: &[Option<LaidOutNode>],
     root: NodeId,
     ancestors: &BTreeSet<NodeId>,
-    endpoints: &[NodeId],
     segment: (Point, Point),
     hits: &mut SegmentHitMap,
 ) {
@@ -847,7 +831,6 @@ fn collect_segment_obstacles(
         placed,
         root,
         ancestors,
-        endpoints,
         &mut |obs_id, obs_rect, obs_edges| {
             if segment_intersects_rect_interior((ax, ay), (bx, by), seg_len, obs_edges) {
                 hits.entry(obs_id)
@@ -862,14 +845,13 @@ fn collect_segment_obstacles(
     );
 }
 
-/// Top-down DFS over `bound_diagram.child` enforcing ancestor-before-endpoint exclusions,
+/// Top-down DFS over `root` enforcing proper-ancestor exclusions, shaped text ink bounds,
 /// painted-card child deduplication, `GridOutOfBounds` skipping, and nested-diagram descent.
 fn walk_obstacles<F>(
     doc: &BoundDocument,
     placed: &[Option<LaidOutNode>],
     root: NodeId,
     ancestors: &BTreeSet<NodeId>,
-    endpoints: &[NodeId],
     test_obstacle: &mut F,
 ) where
     F: FnMut(NodeId, Rect, (f64, f64, f64, f64)) -> bool,
@@ -888,17 +870,12 @@ fn walk_obstacles<F>(
             continue;
         };
 
-        // Check proper ancestors BEFORE endpoints so a wrapping endpoint (e.g. `inner -> group`)
-        // excludes `group` itself while keeping non-endpoint siblings inside `group` catchable.
-        let is_ancestor = ancestors.contains(&node_id);
-        if !is_ancestor && endpoints.contains(&node_id) {
-            continue;
-        }
-
-        if !is_ancestor {
+        // Exclude proper enclosing ancestors (e.g. swimlanes or wrapping `group` containers)
+        // while keeping non-ancestor siblings and own non-ancestor endpoint interiors catchable.
+        if !ancestors.contains(&node_id) {
             match &node.kind {
                 BoundNode::Box(bound_box) if bound_box.is_painted() => {
-                    if let Some((obs_rect, obs_edges)) = valid_node_rect(placed, node_id)
+                    if let Some((obs_rect, obs_edges)) = obstacle_node_rect(node, placed)
                         && test_obstacle(node_id, obs_rect, obs_edges)
                     {
                         // Painted card collided: stop descending into its children to avoid spam.
@@ -911,7 +888,7 @@ fn walk_obstacles<F>(
                 | BoundNode::Image(_)
                 | BoundNode::Chart(_)
                 | BoundNode::Rule(_) => {
-                    if let Some((obs_rect, obs_edges)) = valid_node_rect(placed, node_id) {
+                    if let Some((obs_rect, obs_edges)) = obstacle_node_rect(node, placed) {
                         let _ = test_obstacle(node_id, obs_rect, obs_edges);
                     }
                     continue;
@@ -1027,8 +1004,7 @@ fn proper_ancestors(doc: &BoundDocument, diagram_id: NodeId, ids: &[NodeId]) -> 
     ancestors
 }
 
-fn valid_node_rect(placed: &[Option<LaidOutNode>], node_id: NodeId) -> Option<(Rect, RectEdges)> {
-    let rect = placed.get(node_id.as_usize())?.as_ref()?.rect;
+fn valid_rect_with_edges(rect: Rect) -> Option<(Rect, RectEdges)> {
     let (left, top, right, bottom) = rect_edges_f64(rect);
     if !left.is_finite()
         || !top.is_finite()
@@ -1040,6 +1016,96 @@ fn valid_node_rect(placed: &[Option<LaidOutNode>], node_id: NodeId) -> Option<(R
         return None;
     }
     Some((rect, (left, top, right, bottom)))
+}
+
+fn valid_node_rect(placed: &[Option<LaidOutNode>], node_id: NodeId) -> Option<(Rect, RectEdges)> {
+    let rect = placed.get(node_id.as_usize())?.as_ref()?.rect;
+    valid_rect_with_edges(rect)
+}
+
+fn obstacle_node_rect(
+    node: &BoundIndexedNode,
+    placed: &[Option<LaidOutNode>],
+) -> Option<(Rect, RectEdges)> {
+    let laid_out = placed.get(node.id.as_usize())?.as_ref()?;
+    match &node.kind {
+        BoundNode::Text(_) => text_ink_rect(laid_out),
+        BoundNode::Box(_)
+        | BoundNode::Stack(_)
+        | BoundNode::Row(_)
+        | BoundNode::Grid(_)
+        | BoundNode::Layer(_)
+        | BoundNode::Diagram(_)
+        | BoundNode::List(_)
+        | BoundNode::Table(_)
+        | BoundNode::Image(_)
+        | BoundNode::Chart(_)
+        | BoundNode::Rule(_) => valid_rect_with_edges(laid_out.rect),
+    }
+}
+
+/// Computes the exact positioned visible-line bounding box of a `text` leaf so stretched `Tight`
+/// headings do not act as full-width invisible obstacles across open connector channels.
+fn text_ink_rect(laid_out: &LaidOutNode) -> Option<(Rect, RectEdges)> {
+    let LaidOutNodeKind::Text(paragraph) = &laid_out.kind else {
+        return valid_rect_with_edges(laid_out.rect);
+    };
+    let rx = f64::from(laid_out.rect.x().get());
+    let ry = f64::from(laid_out.rect.y().get());
+    if !rx.is_finite() || !ry.is_finite() {
+        return None;
+    }
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for line in &paragraph.lines {
+        let vis_w = f64::from(line.visible_advance.get());
+        let line_h = f64::from(line.height.get());
+        if !vis_w.is_finite() || !line_h.is_finite() || vis_w <= 0.0 || line_h <= 0.0 {
+            continue;
+        }
+        let off_x = f64::from(line.offset_x.get());
+        let adv = f64::from(line.advance.get());
+        let (x0, x1) = if paragraph.is_rtl {
+            let hanging = (adv - vis_w).max(0.0);
+            (off_x + hanging, off_x + adv)
+        } else {
+            (off_x, off_x + vis_w)
+        };
+        let y0 = f64::from(line.top.get());
+        let y1 = y0 + line_h;
+        min_x = min_x.min(x0);
+        max_x = max_x.max(x1);
+        min_y = min_y.min(y0);
+        max_y = max_y.max(y1);
+    }
+
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    let left = rx + min_x;
+    let top = ry + min_y;
+    let right = rx + max_x;
+    let bottom = ry + max_y;
+    if !left.is_finite()
+        || !top.is_finite()
+        || !right.is_finite()
+        || !bottom.is_finite()
+        || right <= left
+        || bottom <= top
+    {
+        return None;
+    }
+    let ink_rect = Rect::from_origin_size(
+        Point {
+            x: pt_coord_f64(left),
+            y: pt_coord_f64(top),
+        },
+        size_non_neg(pt_non_neg_f64(right - left), pt_non_neg_f64(bottom - top)),
+    );
+    Some((ink_rect, (left, top, right, bottom)))
 }
 
 /// Liang–Barsky strict-interior segment clipping against tolerance-shrunk obstacle rect `R_in`.
@@ -1138,6 +1204,10 @@ fn emit_collision_diagnostics(
         .iter()
         .map(|entry| ((entry.connector_index, entry.node_id), entry))
         .collect();
+    let label_meta_by_node: BTreeMap<NodeId, &LabelSlotEntry> = label_entries
+        .iter()
+        .map(|entry| (entry.node_id, entry))
+        .collect();
 
     let mut seg_details: BTreeMap<usize, CollisionDetailList> = BTreeMap::new();
     let mut lbl_obs_details: IndexMap<(usize, NodeId), CollisionDetailList> = IndexMap::new();
@@ -1151,10 +1221,9 @@ fn emit_collision_diagnostics(
                 obstacle_node,
                 obstacle_rect: _,
             } => {
-                seg_details
-                    .entry(*connector_index)
-                    .or_default()
-                    .record(|| format_obstacle_culprit(solver.doc, placed, *obstacle_node));
+                seg_details.entry(*connector_index).or_default().record(|| {
+                    format_obstacle_culprit(solver.doc, placed, &label_meta_by_node, *obstacle_node)
+                });
             }
             LaidOutConnectorCollision::LabelObstacle {
                 connector_index,
@@ -1166,7 +1235,14 @@ fn emit_collision_diagnostics(
                 lbl_obs_details
                     .entry((*connector_index, *label_node))
                     .or_default()
-                    .record(|| format_obstacle_culprit(solver.doc, placed, *obstacle_node));
+                    .record(|| {
+                        format_obstacle_culprit(
+                            solver.doc,
+                            placed,
+                            &label_meta_by_node,
+                            *obstacle_node,
+                        )
+                    });
             }
             LaidOutConnectorCollision::LabelLabel {
                 connector_a,
@@ -1246,11 +1322,15 @@ fn format_connector_desc(connector: &BoundConnector) -> String {
 fn format_obstacle_culprit(
     doc: &BoundDocument,
     placed: &[Option<LaidOutNode>],
+    label_meta_by_node: &BTreeMap<NodeId, &LabelSlotEntry>,
     obstacle_node: NodeId,
 ) -> String {
     let Some(node) = doc.node(obstacle_node) else {
         return format!("node {obstacle_node}");
     };
+    if let Some(entry) = label_meta_by_node.get(&obstacle_node) {
+        return format_label_slot(entry, node.label.as_deref());
+    }
     if let BoundNode::Box(bound_box) = &node.kind
         && let Some(anchor) = &bound_box.anchor
     {

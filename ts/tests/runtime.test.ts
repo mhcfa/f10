@@ -2407,5 +2407,66 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
     ]);
     expectF10Error(() => mixed.emitPdf(), "EMIT_BLOCKED", undefined, { expectCause: true });
     expectF10Error(() => mixed.emitPptx(), "EMIT_BLOCKED", undefined, { expectCause: true });
+
+    // Inline `[conn i]` `!OVERFLOW`, `LabelLabel` `!CONNECTOR_COLLISION`, and stretched text ink bounds through WASM.
+    const telemetrySpec = document({
+      defaultPageSize: { width: 420, height: 180 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "diag-cues" },
+          box(
+            { padding: 16, align: "stretch" },
+            diagram(
+              {
+                label: "cues-flow",
+                connectors: [
+                  edge({
+                    from: port("top-r", "top"),
+                    to: port("top-r", "top", 0.8),
+                    route: corridorRoute(24),
+                    stroke: { weight: 1, color: "ink" },
+                  }),
+                  edge({
+                    from: port("top-r", "bottom"),
+                    to: port("bot-r", "top"),
+                    stroke: { weight: 1, color: "ink" },
+                    labels: [
+                      connectorLabel({ at: 0.45 }, text("body", "L1")),
+                      connectorLabel({ at: 0.55 }, text("body", "L2")),
+                    ],
+                  }),
+                ],
+              },
+              stack({ gap: 16, align: "stretch" }, [
+                row({ justify: "end" }, [
+                  box({ anchor: "top-r", width: 80, height: 24, fill: "surface" }),
+                ]),
+                text("body", "Short"),
+                row({ justify: "end" }, [
+                  box({ anchor: "bot-r", width: 80, height: 24, fill: "surface" }),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+    using cues = compile(telemetrySpec);
+    const cuesMd = cues.toMarkdown("layout");
+    const cuesLines = cuesMd.split("\n");
+    const cueConn0 = cuesLines.find((line) => line.includes("- [conn 0] `edge` top-r.top"));
+    const cueConn1 = cuesLines.find((line) =>
+      line.includes("- [conn 1] `edge` top-r.bottom -> bot-r.top"),
+    );
+    const cueLbl0 = cuesLines.find((line) => line.includes("- [conn 1 label 0] `text`"));
+    const cueLbl1 = cuesLines.find((line) => line.includes("- [conn 1 label 1] `text`"));
+    expect(cueConn0?.endsWith("| !OVERFLOW")).toBe(true);
+    // Stretched heading "Short" on the left must NOT falsely collide with conn 1 on the far right.
+    expect(cueConn1?.includes("!CONNECTOR_COLLISION")).toBe(false);
+    // Overlapping LabelLabel pair marks both label lines inline.
+    expect(cueLbl0).toContain("| !CONNECTOR_COLLISION");
+    expect(cueLbl1).toContain("| !CONNECTOR_COLLISION");
   });
 });

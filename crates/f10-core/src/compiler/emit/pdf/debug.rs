@@ -1302,6 +1302,7 @@ impl OverlayCollector<'_> {
                                 from_point,
                                 to_point,
                                 projected: _,
+                                overflowed: _,
                                 render_points: _,
                                 label_nodes: _,
                             } => {
@@ -1312,6 +1313,7 @@ impl OverlayCollector<'_> {
                                 from_point,
                                 branch_points,
                                 bar_coord: _,
+                                overflowed: _,
                                 trunk: _,
                                 crossbar: _,
                                 drops: _,
