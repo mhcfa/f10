@@ -9,9 +9,12 @@ mod horizontal_bars;
 mod marks;
 mod multi_scenario_lines;
 mod polar;
+mod sankey;
+mod stacked_area;
 mod stacked_horizontal_bars;
 mod stacked_timeline_bars;
 mod timeline_bars;
+mod treemap;
 mod variance_bridge;
 mod xy;
 
@@ -30,7 +33,7 @@ use crate::fonts::FontSet;
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
-use crate::text::{FontMeasurer, MeasuredText, TextMeasureStyle, TextShaper};
+use crate::text::{FontMeasurer, MeasuredText, TextMeasureStyle, TextShaper, WrappedText};
 
 pub(in crate::charts) fn pt(v: f32) -> Pt {
     Pt::new("test", v).unwrap()
@@ -119,6 +122,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
         secondary_axis: None,
         forecast_start: Some(2),
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: vec![
             LegendEntry {
                 label: "Actual".to_owned(),
@@ -174,6 +178,13 @@ impl FontMeasurer for RecordingMeasurer<'_> {
     fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
         self.inner.cap_height_pt(style)
     }
+
+    fn wrap_text(&self, text: &str, style: &TextMeasureStyle<'_>, max_width: Pt) -> WrappedText {
+        self.queries
+            .borrow_mut()
+            .push((text.to_owned(), style.tnum));
+        self.inner.wrap_text(text, style, max_width)
+    }
 }
 
 fn base_timeline_bars_input() -> TimelineBarsInput {
@@ -192,6 +203,7 @@ fn base_timeline_bars_input() -> TimelineBarsInput {
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),

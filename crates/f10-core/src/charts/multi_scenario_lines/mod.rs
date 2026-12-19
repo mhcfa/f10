@@ -28,20 +28,36 @@ use crate::geometry::Pt;
 use crate::spec::{EndLabelMode, Rgba, SeriesMarker, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
-use self::labels::{
-    EarlyEndLabelParams, RightEdgeLabelParams, emit_early_ending_labels,
-    emit_right_edge_end_labels, partition_end_labels,
+use self::labels::{EarlyEndLabelParams, emit_early_ending_labels, partition_end_labels};
+pub(crate) use self::labels::{
+    PavLabelInput, RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak,
+    cap_center_offsets, emit_right_edge_end_labels, solve_pav_1d,
 };
-pub(crate) use self::labels::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 #[cfg(test)]
 pub(crate) use self::series::clip_segment_to_value_slab;
 use self::series::{emit_polylines_and_markers, line_marker_radius_pt};
 
-pub(super) const END_LABEL_WEIGHT: u16 = 500;
+pub(crate) const END_LABEL_WEIGHT: u16 = 500;
 const END_LABEL_GAP_REGULAR_PT: f64 = 8.0;
 const END_LABEL_GAP_COMPACT_PT: f64 = 6.0;
 const END_LABEL_MIN_GAP_REGULAR_PT: f64 = 2.0;
 const END_LABEL_MIN_GAP_COMPACT_PT: f64 = 1.5;
+
+pub(crate) const fn end_label_gap_pt(is_compact: bool) -> f64 {
+    if is_compact {
+        END_LABEL_GAP_COMPACT_PT
+    } else {
+        END_LABEL_GAP_REGULAR_PT
+    }
+}
+
+pub(crate) const fn end_label_min_gap_pt(is_compact: bool) -> f64 {
+    if is_compact {
+        END_LABEL_MIN_GAP_COMPACT_PT
+    } else {
+        END_LABEL_MIN_GAP_REGULAR_PT
+    }
+}
 
 /// Bound, theme-token-free sparse line series inside `MultiScenarioLinesInput`.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +80,7 @@ pub struct MultiScenarioLinesInput {
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
     pub end_labels: EndLabelMode,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ChartMark>,
@@ -180,6 +197,7 @@ pub fn render_multi_scenario_lines(
         secondary_axis,
         forecast_start: spec.forecast_start,
         forecast_tick_color: None,
+        category_tick_step: spec.category_tick_step,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
@@ -209,13 +227,10 @@ pub fn render_multi_scenario_lines(
     )?;
 
     let marker_radius_f64 = line_marker_radius_pt(is_compact);
-    let min_gap = if is_compact {
-        END_LABEL_MIN_GAP_COMPACT_PT
-    } else {
-        END_LABEL_MIN_GAP_REGULAR_PT
-    };
+    let min_gap = end_label_min_gap_pt(is_compact);
+    let mut end_label_stats = None;
 
-    render_cartesian_frame_with_premeasured(
+    let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
         theme,
@@ -228,9 +243,10 @@ pub fn render_multi_scenario_lines(
                 emit_polylines_and_markers(ctx, &prepared.series, limit_kind, marker_radius_f64)?;
 
             // 3. Endpoint labels (right-edge 1D PAV + connectors, and early-ending labels).
-            let mut partitioned = partition_end_labels(ctx, &prepared.series, last_cat_idx)?;
+            let mut partitioned =
+                partition_end_labels(ctx, &prepared.series, last_cat_idx, marker_radius_f64)?;
             let mut primary_labels = Vec::new();
-            emit_right_edge_end_labels(
+            end_label_stats = emit_right_edge_end_labels(
                 ctx,
                 &mut partitioned.right_edge,
                 RightEdgeLabelParams {
@@ -239,8 +255,8 @@ pub fn render_multi_scenario_lines(
                     min_gap,
                     max_right_top_offset: prepared.max_right_top_offset,
                     max_right_bot_offset: prepared.max_right_bot_offset,
-                    marker_radius_f64,
                     end_label_tnum,
+                    tie_break: RightEdgeTieBreak::SeriesIndexAscending,
                 },
                 &mut primary_labels,
             )?;
@@ -271,7 +287,9 @@ pub fn render_multi_scenario_lines(
                 },
             )
         },
-    )
+    )?;
+    output.scene.end_labels = end_label_stats;
+    Ok(output)
 }
 
 fn prepare_line_series(
@@ -394,11 +412,7 @@ fn prepare_line_series(
         });
     }
 
-    let end_label_gap = if resolved_vp.is_compact {
-        END_LABEL_GAP_COMPACT_PT
-    } else {
-        END_LABEL_GAP_REGULAR_PT
-    };
+    let end_label_gap = end_label_gap_pt(resolved_vp.is_compact);
     let right_pad = if has_right_edge_labels {
         pt_non_neg_from_f64("right_pad", end_label_gap + max_right_label_w)?
     } else {

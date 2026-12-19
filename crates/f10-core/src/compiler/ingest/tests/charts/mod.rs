@@ -6,6 +6,9 @@ mod horizontal;
 mod lines;
 mod marks;
 mod polar;
+mod sankey;
+mod stacked_area;
+mod treemap;
 mod vertical_bars;
 mod xy;
 

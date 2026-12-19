@@ -18,7 +18,8 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartViewport, chart_text_aabb, pt_non_neg_from_f64,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, LabeledRect, chart_text_aabb,
+    pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_fixed_grouped};
@@ -575,7 +576,10 @@ pub fn render_bubble(
                         ctx.theme.label_color,
                         ctx.theme.marker_halo_color,
                     );
-                    primary_label_boxes.push(centered_rect);
+                    primary_label_boxes.push(LabeledRect {
+                        rect: centered_rect,
+                        text: label.text.clone(),
+                    });
                     hard_obstacles.push(centered_aabb);
                     ctx.unclipped_primitives
                         .push(ChartPrimitive::Text(ChartText {

@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::chart::{validate_chart, validate_chart_theme};
@@ -10,30 +10,47 @@ use crate::compiler::ingest::table::{validate_table, validate_table_style};
 use crate::compiler::ingest::url::validate_external_url;
 use crate::compiler::ingest::{
     IndexedNode, ValidatedAutoGridItem, ValidatedBox, ValidatedBoxStroke, ValidatedBoxStrokeSides,
-    ValidatedColumnTrack, ValidatedDocument, ValidatedEdges, ValidatedFill, ValidatedFlexItem,
+    ValidatedBusBranch, ValidatedBusConnector, ValidatedColumnTrack, ValidatedConnector,
+    ValidatedConnectorLabel, ValidatedDiagram, ValidatedDocument, ValidatedEdgeConnector,
+    ValidatedEdgeRoute, ValidatedEdges, ValidatedElbowBend, ValidatedFill, ValidatedFlexItem,
     ValidatedGradientPoint, ValidatedGradientStop, ValidatedGrid, ValidatedGridItems,
     ValidatedImage, ValidatedInline, ValidatedLayer, ValidatedLayerItem, ValidatedLinkTarget,
     ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedMetadata, ValidatedNode,
-    ValidatedPage, ValidatedPinnedGridItem, ValidatedRow, ValidatedRowTrack, ValidatedRule,
-    ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide, ValidatedText,
-    ValidatedTextStyle, ValidatedTheme,
+    ValidatedPage, ValidatedPinnedGridItem, ValidatedPort, ValidatedRow, ValidatedRowTrack,
+    ValidatedRule, ValidatedSlotSize, ValidatedSpanStyle, ValidatedStack, ValidatedStrokeSide,
+    ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    AssetKey, BoxSpec, BoxStrokeSpec, ColorId, ColorSpec, DocumentMetadata, DocumentSpec,
-    EdgesSpec, FillSpec, FlexItemSpec, FontRoleId, GradientPointSpec, GradientStopSpec,
-    GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec,
-    LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, PageEntrySpec, PageId,
-    PageSizeSpec, PageSpec, Rgba, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec,
-    StrokeSideSpec, TableStyleId, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    AnchorId, AssetKey, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec, ColorId,
+    ColorSpec, ConnectorLabelSpec, ConnectorSpec, DiagramSpec, DocumentMetadata, DocumentSpec,
+    EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, FillSpec, FlexItemSpec, FontRoleId,
+    GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
+    GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
+    PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, Rgba, RowSpec, RuleSpec,
+    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TableStyleId, TextSpec, TextStyleId,
+    TextStyleSpec, ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NewlinePolicy {
     Forbid,
     AllowLineFeed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodeValidationScope {
+    Normal,
+    ConnectorLabel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortSideRelation {
+    Same,
+    Opposite,
+    Perpendicular,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -95,6 +112,7 @@ pub(super) fn validate_document(spec: &DocumentSpec) -> Result<ValidatedDocument
     let mut builder = IngestBuilder {
         themes: &themes,
         page_index_by_id: &page_index_by_id,
+        anchor_scopes: Vec::new(),
         next_node_index: Some(0),
         nodes: Vec::new(),
     };
@@ -124,6 +142,7 @@ pub(super) fn validate_document(spec: &DocumentSpec) -> Result<ValidatedDocument
 struct IngestBuilder<'a> {
     themes: &'a IndexMap<ThemeId, ValidatedTheme>,
     page_index_by_id: &'a IndexMap<PageId, usize>,
+    anchor_scopes: Vec<IndexMap<AnchorId, NodeId>>,
     next_node_index: Option<usize>,
     nodes: Vec<IndexedNode>,
 }
@@ -201,6 +220,7 @@ impl<'a> IngestBuilder<'a> {
                 page_index,
                 format!("{page_path}.root"),
                 active_theme,
+                NodeValidationScope::Normal,
             )?),
             None => None,
         };
@@ -222,13 +242,14 @@ impl<'a> IngestBuilder<'a> {
         page_index: usize,
         ast_path: String,
         parent_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<NodeId, F10Error> {
         let id = self.allocate_node_id()?;
 
         let (label, active_theme, kind) = match node {
             NodeSpec::Box(box_spec) => {
                 let (label, effective_theme, validated_box) =
-                    self.validate_box(box_spec, page_index, &ast_path, parent_theme)?;
+                    self.validate_box(id, box_spec, page_index, &ast_path, parent_theme, scope)?;
                 (
                     label,
                     effective_theme.id.clone(),
@@ -237,7 +258,7 @@ impl<'a> IngestBuilder<'a> {
             }
             NodeSpec::Stack(stack_spec) => {
                 let (label, validated_stack) =
-                    self.validate_stack(stack_spec, page_index, &ast_path, parent_theme)?;
+                    self.validate_stack(stack_spec, page_index, &ast_path, parent_theme, scope)?;
                 (
                     label,
                     parent_theme.id.clone(),
@@ -246,7 +267,7 @@ impl<'a> IngestBuilder<'a> {
             }
             NodeSpec::Row(row_spec) => {
                 let (label, validated_row) =
-                    self.validate_row(row_spec, page_index, &ast_path, parent_theme)?;
+                    self.validate_row(row_spec, page_index, &ast_path, parent_theme, scope)?;
                 (
                     label,
                     parent_theme.id.clone(),
@@ -255,7 +276,7 @@ impl<'a> IngestBuilder<'a> {
             }
             NodeSpec::Grid(grid_spec) => {
                 let (label, validated_grid) =
-                    self.validate_grid(grid_spec, page_index, &ast_path, parent_theme)?;
+                    self.validate_grid(grid_spec, page_index, &ast_path, parent_theme, scope)?;
                 (
                     label,
                     parent_theme.id.clone(),
@@ -264,11 +285,25 @@ impl<'a> IngestBuilder<'a> {
             }
             NodeSpec::Layer(layer_spec) => {
                 let (label, validated_layer) =
-                    self.validate_layer(layer_spec, page_index, &ast_path, parent_theme)?;
+                    self.validate_layer(layer_spec, page_index, &ast_path, parent_theme, scope)?;
                 (
                     label,
                     parent_theme.id.clone(),
                     ValidatedNode::Layer(validated_layer),
+                )
+            }
+            NodeSpec::Diagram(diagram_spec) => {
+                let (label, validated_diagram) = self.validate_diagram(
+                    diagram_spec,
+                    page_index,
+                    &ast_path,
+                    parent_theme,
+                    scope,
+                )?;
+                (
+                    label,
+                    parent_theme.id.clone(),
+                    ValidatedNode::Diagram(validated_diagram),
                 )
             }
             NodeSpec::Text(text_spec) => {
@@ -342,12 +377,43 @@ impl<'a> IngestBuilder<'a> {
 
     fn validate_box(
         &mut self,
+        id: NodeId,
         spec: &BoxSpec,
         page_index: usize,
         ast_path: &str,
         parent_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<(Option<String>, ActiveTheme<'a>, ValidatedBox), F10Error> {
         let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+
+        let anchor = match &spec.anchor {
+            Some(raw_anchor) => {
+                let anchor_path = format!("{ast_path}.anchor");
+                match scope {
+                    NodeValidationScope::ConnectorLabel => {
+                        return Err(F10Error::InvalidDiagram {
+                            ast_path: anchor_path,
+                            reason: "box `anchor` is forbidden inside connector label subtrees"
+                                .to_owned(),
+                        });
+                    }
+                    NodeValidationScope::Normal => {
+                        let anchor_id = validate_anchor_id(raw_anchor, &anchor_path)?;
+                        if let Some(current_scope) = self.anchor_scopes.last_mut() {
+                            if current_scope.contains_key(anchor_id.as_str()) {
+                                return Err(F10Error::DuplicateAnchor {
+                                    ast_path: anchor_path,
+                                    anchor: raw_anchor.clone(),
+                                });
+                            }
+                            current_scope.insert(anchor_id.clone(), id);
+                        }
+                        Some(anchor_id)
+                    }
+                }
+            }
+            None => None,
+        };
 
         // Activate box.theme BEFORE validating box.fill, box.stroke, and box.child.
         let (theme_override, effective_theme) = match &spec.theme {
@@ -436,6 +502,7 @@ impl<'a> IngestBuilder<'a> {
                 page_index,
                 format!("{ast_path}.child"),
                 effective_theme,
+                scope,
             )?),
             None => None,
         };
@@ -457,6 +524,7 @@ impl<'a> IngestBuilder<'a> {
                 align: spec.align,
                 valign: spec.valign,
                 theme: theme_override,
+                anchor,
                 child,
             },
         ))
@@ -468,11 +536,12 @@ impl<'a> IngestBuilder<'a> {
         page_index: usize,
         ast_path: &str,
         active_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<(Option<String>, ValidatedStack), F10Error> {
         let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
         let gap = validate_non_negative_pt(spec.gap, &format!("{ast_path}.gap"))?;
         let children =
-            self.validate_flex_items(&spec.children, page_index, ast_path, active_theme)?;
+            self.validate_flex_items(&spec.children, page_index, ast_path, active_theme, scope)?;
         Ok((
             label,
             ValidatedStack {
@@ -490,11 +559,12 @@ impl<'a> IngestBuilder<'a> {
         page_index: usize,
         ast_path: &str,
         active_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<(Option<String>, ValidatedRow), F10Error> {
         let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
         let gap = validate_non_negative_pt(spec.gap, &format!("{ast_path}.gap"))?;
         let children =
-            self.validate_flex_items(&spec.children, page_index, ast_path, active_theme)?;
+            self.validate_flex_items(&spec.children, page_index, ast_path, active_theme, scope)?;
         Ok((
             label,
             ValidatedRow {
@@ -512,6 +582,7 @@ impl<'a> IngestBuilder<'a> {
         page_index: usize,
         parent_path: &str,
         active_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<Vec<ValidatedFlexItem>, F10Error> {
         let mut validated = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
@@ -528,6 +599,7 @@ impl<'a> IngestBuilder<'a> {
                 page_index,
                 format!("{item_path}.node"),
                 active_theme,
+                scope,
             )?;
             validated.push(ValidatedFlexItem {
                 size,
@@ -543,6 +615,7 @@ impl<'a> IngestBuilder<'a> {
         page_index: usize,
         ast_path: &str,
         active_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<(Option<String>, ValidatedGrid), F10Error> {
         let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
 
@@ -604,6 +677,7 @@ impl<'a> IngestBuilder<'a> {
             page_index,
             ast_path,
             active_theme,
+            scope,
         )?;
 
         Ok((
@@ -627,6 +701,7 @@ impl<'a> IngestBuilder<'a> {
         page_index: usize,
         parent_path: &str,
         active_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<ValidatedGridItems, F10Error> {
         let mut mode: Option<ValidatedGridItems> = None;
 
@@ -683,6 +758,7 @@ impl<'a> IngestBuilder<'a> {
                         page_index,
                         format!("{item_path}.node"),
                         active_theme,
+                        scope,
                     )?;
                     pinned.push(ValidatedPinnedGridItem {
                         col,
@@ -706,6 +782,7 @@ impl<'a> IngestBuilder<'a> {
                         page_index,
                         format!("{item_path}.node"),
                         active_theme,
+                        scope,
                     )?;
                     auto_items.push(ValidatedAutoGridItem {
                         col_span,
@@ -730,6 +807,7 @@ impl<'a> IngestBuilder<'a> {
         page_index: usize,
         ast_path: &str,
         active_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
     ) -> Result<(Option<String>, ValidatedLayer), F10Error> {
         let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
         let mut children = Vec::with_capacity(spec.children.len());
@@ -744,6 +822,7 @@ impl<'a> IngestBuilder<'a> {
                 page_index,
                 format!("{item_path}.node"),
                 active_theme,
+                scope,
             )?;
             children.push(ValidatedLayerItem {
                 align: item.align,
@@ -753,6 +832,216 @@ impl<'a> IngestBuilder<'a> {
             });
         }
         Ok((label, ValidatedLayer { children }))
+    }
+
+    fn validate_diagram(
+        &mut self,
+        spec: &DiagramSpec,
+        page_index: usize,
+        ast_path: &str,
+        active_theme: ActiveTheme<'a>,
+        scope: NodeValidationScope,
+    ) -> Result<(Option<String>, ValidatedDiagram), F10Error> {
+        match scope {
+            NodeValidationScope::ConnectorLabel => {
+                return Err(F10Error::InvalidDiagram {
+                    ast_path: ast_path.to_owned(),
+                    reason: "nested `diagram` is forbidden inside connector label subtrees"
+                        .to_owned(),
+                });
+            }
+            NodeValidationScope::Normal => {}
+        }
+
+        let label = validate_optional_label(spec.label.as_deref(), ast_path)?;
+
+        self.anchor_scopes.push(IndexMap::new());
+        let child_res = self.validate_node(
+            &spec.child,
+            page_index,
+            format!("{ast_path}.child"),
+            active_theme,
+            NodeValidationScope::Normal,
+        );
+        let local_anchors = self.anchor_scopes.pop().unwrap_or_default();
+        let child = child_res?;
+
+        let mut connectors = Vec::with_capacity(spec.connectors.len());
+        for (idx, connector) in spec.connectors.iter().enumerate() {
+            let conn_path = format!("{ast_path}.connectors[{idx}]");
+            let validated_connector = match connector {
+                ConnectorSpec::Edge(edge) => ValidatedConnector::Edge(self.validate_edge(
+                    edge,
+                    &local_anchors,
+                    page_index,
+                    &conn_path,
+                    active_theme,
+                )?),
+                ConnectorSpec::Bus(bus) => ValidatedConnector::Bus(self.validate_bus(
+                    bus,
+                    &local_anchors,
+                    page_index,
+                    &conn_path,
+                    active_theme,
+                )?),
+            };
+            connectors.push(validated_connector);
+        }
+
+        Ok((label, ValidatedDiagram { child, connectors }))
+    }
+
+    fn validate_edge(
+        &mut self,
+        spec: &EdgeConnectorSpec,
+        local_anchors: &IndexMap<AnchorId, NodeId>,
+        page_index: usize,
+        conn_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<ValidatedEdgeConnector, F10Error> {
+        let from = validate_port(&spec.from, local_anchors, &format!("{conn_path}.from"))?;
+        let to = validate_port(&spec.to, local_anchors, &format!("{conn_path}.to"))?;
+
+        if from.target_node == to.target_node
+            && from.side == to.side
+            && from.at.unwrap_or(0.5) == to.at.unwrap_or(0.5)
+        {
+            return Err(F10Error::InvalidDiagram {
+                ast_path: conn_path.to_owned(),
+                reason: "edge connector `from` and `to` resolve to the identical port".to_owned(),
+            });
+        }
+
+        let route = validate_edge_route(
+            spec.route,
+            from.side,
+            to.side,
+            &format!("{conn_path}.route"),
+        )?;
+        let stroke =
+            validate_stroke_side(&spec.stroke, active_theme, &format!("{conn_path}.stroke"))?;
+
+        let logical_segments = route.logical_segment_count();
+        let labels = self.validate_connector_labels(
+            &spec.labels,
+            &format!("{conn_path}.labels"),
+            logical_segments,
+            page_index,
+            active_theme,
+        )?;
+
+        Ok(ValidatedEdgeConnector {
+            from,
+            to,
+            route,
+            stroke,
+            start_arrow: spec.start_arrow,
+            end_arrow: spec.end_arrow,
+            labels,
+        })
+    }
+
+    fn validate_bus(
+        &mut self,
+        spec: &BusConnectorSpec,
+        local_anchors: &IndexMap<AnchorId, NodeId>,
+        page_index: usize,
+        conn_path: &str,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<ValidatedBusConnector, F10Error> {
+        let from = validate_port(&spec.from, local_anchors, &format!("{conn_path}.from"))?;
+        let branch_ports =
+            validate_bus_branch_ports(&spec.branches, from.side, local_anchors, conn_path)?;
+        let bend = validate_elbow_bend(spec.bend, &format!("{conn_path}.bend"))?;
+        let stroke =
+            validate_stroke_side(&spec.stroke, active_theme, &format!("{conn_path}.stroke"))?;
+
+        // Allocate NodeIds in strict order: trunk labels first, then branch[0..N-1] labels.
+        let labels = self.validate_connector_labels(
+            &spec.labels,
+            &format!("{conn_path}.labels"),
+            1,
+            page_index,
+            active_theme,
+        )?;
+        let mut branches = Vec::with_capacity(branch_ports.len());
+        for (branch_idx, (to, branch_spec)) in
+            branch_ports.into_iter().zip(&spec.branches).enumerate()
+        {
+            let branch_labels = self.validate_connector_labels(
+                &branch_spec.labels,
+                &format!("{conn_path}.branches[{branch_idx}].labels"),
+                1,
+                page_index,
+                active_theme,
+            )?;
+            branches.push(ValidatedBusBranch {
+                to,
+                labels: branch_labels,
+            });
+        }
+
+        Ok(ValidatedBusConnector {
+            from,
+            branches,
+            bend,
+            stroke,
+            start_arrow: spec.start_arrow,
+            end_arrow: spec.end_arrow,
+            labels,
+        })
+    }
+
+    fn validate_connector_labels(
+        &mut self,
+        specs: &[ConnectorLabelSpec],
+        labels_path: &str,
+        logical_segments: u32,
+        page_index: usize,
+        active_theme: ActiveTheme<'a>,
+    ) -> Result<Vec<ValidatedConnectorLabel>, F10Error> {
+        let mut labels = Vec::with_capacity(specs.len());
+        for (label_idx, label_spec) in specs.iter().enumerate() {
+            let label_path = format!("{labels_path}[{label_idx}]");
+            let at = validate_unit_interval(label_spec.at, &format!("{label_path}.at"))?;
+            if let Some(seg) = label_spec.segment
+                && seg >= logical_segments
+            {
+                let unit = if logical_segments == 1 {
+                    "segment"
+                } else {
+                    "segments"
+                };
+                return Err(F10Error::InvalidDiagram {
+                    ast_path: format!("{label_path}.segment"),
+                    reason: format!(
+                        "connector label segment {seg} out of range for route with {logical_segments} logical {unit}"
+                    ),
+                });
+            }
+            let (offset_x, offset_y) = match label_spec.offset {
+                Some(offset) => (
+                    validate_finite_pt(offset.x, &format!("{label_path}.offset.x"))?,
+                    validate_finite_pt(offset.y, &format!("{label_path}.offset.y"))?,
+                ),
+                None => (Pt::ZERO, Pt::ZERO),
+            };
+            let node = self.validate_node(
+                &label_spec.node,
+                page_index,
+                format!("{label_path}.node"),
+                active_theme,
+                NodeValidationScope::ConnectorLabel,
+            )?;
+            labels.push(ValidatedConnectorLabel {
+                node,
+                at,
+                segment: label_spec.segment,
+                offset_x,
+                offset_y,
+            });
+        }
+        Ok(labels)
     }
 
     fn validate_text(
@@ -1134,6 +1423,8 @@ fn validate_rule(
             weight,
             color,
             style: spec.style,
+            start_arrow: spec.start_arrow,
+            end_arrow: spec.end_arrow,
         },
     ))
 }
@@ -1150,6 +1441,7 @@ pub(super) fn test_allocate_at_u32_max() -> (Result<NodeId, F10Error>, Result<No
     let mut builder = IngestBuilder {
         themes: &themes,
         page_index_by_id: &page_index_by_id,
+        anchor_scopes: Vec::new(),
         next_node_index: Some(u32::MAX as usize),
         nodes: Vec::new(),
     };
@@ -1651,6 +1943,189 @@ fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
         reason: reason.to_owned(),
     })?;
     Ok(PageId::new_unchecked(raw.to_owned()))
+}
+
+fn check_anchor_id_syntax(raw: &str) -> Result<(), &'static str> {
+    if raw.is_empty() {
+        return Err("anchor id must not be empty");
+    }
+    if raw.contains('#') {
+        return Err("anchor id must not contain '#'");
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return Err("anchor id must not contain whitespace");
+    }
+    Ok(())
+}
+
+fn validate_anchor_id(raw: &str, ast_path: &str) -> Result<AnchorId, F10Error> {
+    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+    check_anchor_id_syntax(raw).map_err(|reason| F10Error::InvalidIdentifier {
+        ast_path: ast_path.to_owned(),
+        reason: reason.to_owned(),
+    })?;
+    Ok(AnchorId::new_unchecked(raw.to_owned()))
+}
+
+fn validate_port(
+    spec: &PortSpec,
+    local_anchors: &IndexMap<AnchorId, NodeId>,
+    port_path: &str,
+) -> Result<ValidatedPort, F10Error> {
+    let anchor_path = format!("{port_path}.anchor");
+    let anchor = validate_anchor_id(&spec.anchor, &anchor_path)?;
+    let Some(&target_node) = local_anchors.get(anchor.as_str()) else {
+        return Err(F10Error::UnknownAnchor {
+            ast_path: anchor_path,
+            anchor: spec.anchor.clone(),
+        });
+    };
+    let at = match spec.at {
+        Some(value) => Some(validate_unit_interval(value, &format!("{port_path}.at"))?),
+        None => None,
+    };
+    Ok(ValidatedPort {
+        anchor,
+        target_node,
+        side: spec.side,
+        at,
+    })
+}
+
+const fn port_side_relation(from: PortSide, to: PortSide) -> PortSideRelation {
+    match (from, to) {
+        (PortSide::Top, PortSide::Top)
+        | (PortSide::Right, PortSide::Right)
+        | (PortSide::Bottom, PortSide::Bottom)
+        | (PortSide::Left, PortSide::Left) => PortSideRelation::Same,
+        (PortSide::Top, PortSide::Bottom)
+        | (PortSide::Bottom, PortSide::Top)
+        | (PortSide::Left, PortSide::Right)
+        | (PortSide::Right, PortSide::Left) => PortSideRelation::Opposite,
+        (PortSide::Top | PortSide::Bottom, PortSide::Left | PortSide::Right)
+        | (PortSide::Left | PortSide::Right, PortSide::Top | PortSide::Bottom) => {
+            PortSideRelation::Perpendicular
+        }
+    }
+}
+
+const fn opposite_port_side(side: PortSide) -> PortSide {
+    match side {
+        PortSide::Top => PortSide::Bottom,
+        PortSide::Bottom => PortSide::Top,
+        PortSide::Left => PortSide::Right,
+        PortSide::Right => PortSide::Left,
+    }
+}
+
+const fn port_side_str(side: PortSide) -> &'static str {
+    match side {
+        PortSide::Top => "top",
+        PortSide::Right => "right",
+        PortSide::Bottom => "bottom",
+        PortSide::Left => "left",
+    }
+}
+
+fn validate_bus_branch_ports(
+    branches: &[BusBranchSpec],
+    from_side: PortSide,
+    local_anchors: &IndexMap<AnchorId, NodeId>,
+    conn_path: &str,
+) -> Result<Vec<ValidatedPort>, F10Error> {
+    if branches.is_empty() {
+        return Err(F10Error::InvalidDiagram {
+            ast_path: format!("{conn_path}.branches"),
+            reason: "bus connector `branches` must contain at least one branch".to_owned(),
+        });
+    }
+
+    let expected_side = opposite_port_side(from_side);
+    let mut seen_ports: IndexSet<(NodeId, u32)> = IndexSet::with_capacity(branches.len());
+    let mut validated_ports = Vec::with_capacity(branches.len());
+    for (branch_idx, branch) in branches.iter().enumerate() {
+        let to_path = format!("{conn_path}.branches[{branch_idx}].to");
+        let to = validate_port(&branch.to, local_anchors, &to_path)?;
+        if to.side != expected_side {
+            return Err(F10Error::InvalidDiagram {
+                ast_path: format!("{to_path}.side"),
+                reason: format!(
+                    "bus branch `to.side` must be opposite to `from.side` (expected `{}`)",
+                    port_side_str(expected_side)
+                ),
+            });
+        }
+        let port_key = (to.target_node, to.at.unwrap_or(0.5).to_bits());
+        if !seen_ports.insert(port_key) {
+            return Err(F10Error::InvalidDiagram {
+                ast_path: to_path,
+                reason: format!(
+                    "bus connector has duplicate branch target port on anchor `{}`",
+                    to.anchor
+                ),
+            });
+        }
+        validated_ports.push(to);
+    }
+    Ok(validated_ports)
+}
+
+fn validate_elbow_bend(
+    bend: Option<ElbowBendSpec>,
+    bend_path: &str,
+) -> Result<ValidatedElbowBend, F10Error> {
+    match bend {
+        None => Ok(ValidatedElbowBend::Ratio(0.5)),
+        Some(ElbowBendSpec::Ratio { value }) => Ok(ValidatedElbowBend::Ratio(
+            validate_unit_interval(value, &format!("{bend_path}.value"))?,
+        )),
+        Some(ElbowBendSpec::Offset { value }) => Ok(ValidatedElbowBend::Offset(
+            validate_non_negative_pt(value, &format!("{bend_path}.value"))?,
+        )),
+    }
+}
+
+fn validate_edge_route(
+    route: EdgeRouteSpec,
+    from_side: PortSide,
+    to_side: PortSide,
+    route_path: &str,
+) -> Result<ValidatedEdgeRoute, F10Error> {
+    match route {
+        EdgeRouteSpec::Straight {} => Ok(ValidatedEdgeRoute::Straight),
+        EdgeRouteSpec::Elbow { bend } => match port_side_relation(from_side, to_side) {
+            PortSideRelation::Same => Err(F10Error::InvalidDiagram {
+                ast_path: route_path.to_owned(),
+                reason: "elbow route cannot connect ports on the same side".to_owned(),
+            }),
+            PortSideRelation::Perpendicular => {
+                if bend.is_some() {
+                    return Err(F10Error::InvalidDiagram {
+                        ast_path: format!("{route_path}.bend"),
+                        reason: "elbow `bend` is only valid for opposite-side ports".to_owned(),
+                    });
+                }
+                Ok(ValidatedEdgeRoute::ElbowPerpendicular)
+            }
+            PortSideRelation::Opposite => {
+                let validated_bend = validate_elbow_bend(bend, &format!("{route_path}.bend"))?;
+                Ok(ValidatedEdgeRoute::ElbowOpposite(validated_bend))
+            }
+        },
+        EdgeRouteSpec::Corridor { clearance } => match port_side_relation(from_side, to_side) {
+            PortSideRelation::Same => {
+                let clearance =
+                    validate_positive_pt(clearance, &format!("{route_path}.clearance"))?;
+                Ok(ValidatedEdgeRoute::Corridor { clearance })
+            }
+            PortSideRelation::Opposite | PortSideRelation::Perpendicular => {
+                Err(F10Error::InvalidDiagram {
+                    ast_path: route_path.to_owned(),
+                    reason: "corridor route requires `from.side` and `to.side` to match".to_owned(),
+                })
+            }
+        },
+    }
 }
 
 pub(super) fn validate_non_empty_identifier(raw: &str, ast_path: &str) -> Result<(), F10Error> {

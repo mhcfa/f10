@@ -14,10 +14,12 @@ pub(crate) use chart::{
     AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind, BubbleSizeLegendLoc,
     BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
     ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
-    FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
-    LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec,
-    PieSpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
-    StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec, ValueDomainMode,
+    FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GroupedTreemapSpec,
+    HorizontalBarsSpec, LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
+    PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec,
+    ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
+    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
+    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort, TreemapSpec, ValueDomainMode,
     VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
 };
 #[cfg(test)]
@@ -25,20 +27,24 @@ pub(crate) use chart::{
     BandMarkSpec, BubblePointSpec, BubbleSeriesSpec, CalloutMarkSpec, CategoryLineMarkSpec,
     ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec, FootballFieldRangeSpec,
     GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
-    PointMarkerMarkSpec, ReferenceLineMarkSpec, ScatterPointSpec, ScatterSeriesSpec,
-    VarianceBridgeStepSpec, XyBandMarkSpec, XyCalloutMarkSpec, XyPointMarkerMarkSpec,
-    XyReferenceLineMarkSpec,
+    PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec, SankeyStageSpec,
+    ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec, XyBandMarkSpec,
+    XyCalloutMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
 };
 pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
-pub(crate) use id::{AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId};
-#[cfg(test)]
-pub(crate) use node::LayerItemSpec;
-pub(crate) use node::{
-    Align, BoxSpec, BoxStrokeSpec, Direction, EdgesSpec, FlexItemSpec, GridColumnTrackSpec,
-    GridItemSpec, GridRowTrackSpec, GridSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerSpec,
-    ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec, RowSpec, RuleSpec, SlotSizeSpec,
-    SpanStyleSpec, StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+pub(crate) use id::{
+    AnchorId, AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId,
 };
+pub(crate) use node::{
+    Align, ArrowDimensions, ArrowHead, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec,
+    ConnectorLabelSpec, ConnectorSpec, DiagramSpec, Direction, EdgeConnectorSpec, EdgeRouteSpec,
+    EdgesSpec, ElbowBendSpec, FlexItemSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
+    GridSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerSpec, ListItemSpec, ListMarkerSpec,
+    ListSpec, NodeSpec, PortSide, PortSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec,
+    StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+};
+#[cfg(test)]
+pub(crate) use node::{LayerItemSpec, OffsetSpec};
 pub(crate) use table::{
     CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableRowKind, TableSpec,
     TableStyleSpec,
@@ -115,20 +121,23 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AssetKey, AxisLimitsSpec, BarColorMode, BarSeriesSpec, BoxSpec, BoxStrokeSpec,
-        BridgeStepKind, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
+        Align, AnchorId, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec, BarColorMode,
+        BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind, BusBranchSpec, BusConnectorSpec,
+        CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
         ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
-        ChartTypographyScaleSpec, ChartTypographySpec, ColorId, Direction, DocumentMetadata,
-        DocumentSpec, EdgesSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
+        ChartTypographyScaleSpec, ChartTypographySpec, ColorId, ConnectorLabelSpec, ConnectorSpec,
+        DiagramSpec, Direction, DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec,
+        EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
         FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
         GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
         GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
         LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
-        MultiScenarioLinesSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec,
-        ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec,
-        SpanStyleSpec, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
-        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
-        ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+        MultiScenarioLinesSpec, NodeSpec, OffsetSpec, PageEntrySpec, PageId, PageSizeSpec,
+        PageSpec, PortSide, PortSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode,
+        SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec,
+        StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId,
+        TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
+        VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -3694,5 +3703,1095 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn c11_scenario_1_stacked_area_serde_round_trip_defaults_and_rejections() {
+        use crate::spec::StackedAreaSpec;
+
+        // 1. Minimal canonical JSON deserializes with defaults (`endLabels = NameAndValue`, `marks = []`)
+        //    and omits default/None fields on re-serialize.
+        let minimal_json = json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [
+                { "name": "Core", "values": [40.0, 45.0, 50.0] },
+                { "name": "Cloud", "values": [20.0, 28.0, 35.0] }
+            ]
+        });
+        let parsed_min: ChartSpec = serde_json::from_value(minimal_json.clone()).unwrap();
+        assert_eq!(
+            parsed_min,
+            ChartSpec::StackedArea(StackedAreaSpec {
+                categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+                series: vec![
+                    BarSeriesSpec {
+                        name: "Core".to_owned(),
+                        values: vec![40.0, 45.0, 50.0],
+                        color: None,
+                    },
+                    BarSeriesSpec {
+                        name: "Cloud".to_owned(),
+                        values: vec![20.0, 28.0, 35.0],
+                        color: None,
+                    },
+                ],
+                forecast_start: None,
+                axis_label: None,
+                value_fmt: None,
+                y_lim: None,
+                fill_opacity: None,
+                stack_mode: StackMode::Absolute,
+                end_labels: EndLabelMode::NameAndValue,
+                category_tick_step: None,
+                legend_loc: None,
+                legend_ncol: None,
+                marks: Vec::new(),
+            })
+        );
+        let ser_min = serde_json::to_string(&parsed_min).unwrap();
+        assert!(!ser_min.contains("stackMode"));
+        assert!(!ser_min.contains("categoryTickStep"));
+        assert!(!ser_min.contains("endLabels"));
+        assert!(!ser_min.contains("marks"));
+        assert!(!ser_min.contains("fillOpacity"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&ser_min).unwrap(),
+            minimal_json
+        );
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min).unwrap(),
+            parsed_min
+        );
+
+        // Explicit default `endLabels: "nameAndValue"` also omits `"endLabels"` on serialize.
+        let explicit_default: ChartSpec = serde_json::from_value(json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "Core", "values": [10.0, 20.0] }],
+            "endLabels": "nameAndValue"
+        }))
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&explicit_default)
+                .unwrap()
+                .contains("endLabels")
+        );
+
+        // 2. Full option set round-trips verbatim (including `endLabels: "none"`, `fillOpacity`, marks).
+        let full_json = json!({
+            "type": "stackedArea",
+            "categories": ["FY23", "FY24", "FY25E", "FY26E"],
+            "series": [
+                { "name": "Core", "values": [60.0, 65.0, 70.0, 75.0], "color": "accent" },
+                { "name": "Cloud", "values": [20.0, 30.0, 45.0, 60.0], "color": "#10b981" }
+            ],
+            "forecastStart": 2,
+            "axisLabel": "ARR ($M)",
+            "valueFmt": "${:.0f}M",
+            "yLim": { "min": 0.0, "max": 160.0 },
+            "fillOpacity": 0.65,
+            "endLabels": "none",
+            "legendLoc": "top",
+            "legendNcol": 2,
+            "marks": [
+                {
+                    "type": "referenceLine",
+                    "value": 100.0,
+                    "label": "Target",
+                    "color": "ink"
+                },
+                {
+                    "type": "callout",
+                    "categoryIndex": 3,
+                    "value": 135.0,
+                    "text": "Scale inflection"
+                }
+            ]
+        });
+        let parsed_full: ChartSpec = serde_json::from_value(full_json.clone()).unwrap();
+        let ser_full = serde_json::to_string(&parsed_full).unwrap();
+        let reparsed_full: ChartSpec = serde_json::from_str(&ser_full).unwrap();
+        assert_eq!(reparsed_full, parsed_full);
+        assert!(ser_full.contains("\"endLabels\":\"none\""));
+        assert!(ser_full.contains("\"fillOpacity\":0.65"));
+
+        // `endLabels: "name"` also round-trips verbatim.
+        let name_mode: ChartSpec = serde_json::from_value(json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "Core", "values": [10.0, 20.0] }],
+            "endLabels": "name"
+        }))
+        .unwrap();
+        assert!(
+            serde_json::to_string(&name_mode)
+                .unwrap()
+                .contains("\"endLabels\":\"name\"")
+        );
+
+        // 2b. `stackMode: "percent"` and `categoryTickStep` round-trip; `stackMode: "absolute"` omits default on re-serialize.
+        let pct_json = json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [
+                { "name": "Core", "values": [40.0, 45.0, 50.0] },
+                { "name": "Cloud", "values": [20.0, 28.0, 35.0] }
+            ],
+            "stackMode": "percent",
+            "categoryTickStep": 2
+        });
+        let parsed_pct: ChartSpec = serde_json::from_value(pct_json).unwrap();
+        let ser_pct = serde_json::to_string(&parsed_pct).unwrap();
+        assert!(ser_pct.contains("\"stackMode\":\"percent\""));
+        assert!(ser_pct.contains("\"categoryTickStep\":2"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_pct).unwrap(),
+            parsed_pct
+        );
+
+        let abs_json = json!({
+            "type": "stackedArea",
+            "categories": ["Q1", "Q2"],
+            "series": [{ "name": "A", "values": [1.0, 2.0] }],
+            "stackMode": "absolute"
+        });
+        let parsed_abs: ChartSpec = serde_json::from_value(abs_json).unwrap();
+        assert!(
+            !serde_json::to_string(&parsed_abs)
+                .unwrap()
+                .contains("stackMode")
+        );
+
+        // 3. Full DocumentSpec round-trip with stackedArea node.
+        let mut doc = minimal_document_json();
+        doc["pages"][0]["root"] = json!({
+            "type": "chart",
+            "label": "arr-mix",
+            "spec": full_json
+        });
+        let parsed_doc: DocumentSpec = serde_json::from_value(doc).unwrap();
+        let ser_doc = serde_json::to_string(&parsed_doc).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DocumentSpec>(&ser_doc).unwrap(),
+            parsed_doc
+        );
+
+        // 4. Strict unknown-field and missing-field rejections.
+        for bad in [
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "domainMode": "autoFit" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "showTotals": true }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "segmentLabels": "fit" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "showValues": true }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "xLim": { "min": 0.0, "max": 10.0 } }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "stackMode": "relative" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "stack_mode": "percent" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "category_tick_step": 2 }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "fill_opacity": 0.5 }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "end_labels": "none" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0], "marker": "circle" }] }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, null] }] }),
+            json!({ "type": "stackedArea", "series": [{ "name": "A", "values": [1.0, 2.0] }] }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"] }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected ChartSpec::StackedArea rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<StackedAreaSpec>(json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "A", "values": [1.0, 2.0] }],
+                "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sankey_spec_round_trips_defaults_full_fields_and_rejects_unknown_fields() {
+        use crate::spec::{
+            SankeyLinkColorMode, SankeyLinkSpec, SankeyNodeLabelMode, SankeyNodeSpec, SankeySpec,
+            SankeyStageSpec,
+        };
+
+        // 1. Minimal Sankey defaults `nodeLabels` to `nameAndValue` and `linkColorMode` to `source`,
+        //    omitting both defaults and all `None` optionals on canonical serialization.
+        let minimal_json = json!({
+            "type": "sankey",
+            "stages": [
+                { "nodes": [{ "id": "rev", "label": "Revenue" }] },
+                { "nodes": [{ "id": "gp", "label": "Gross Profit" }] }
+            ],
+            "links": [
+                { "source": "rev", "target": "gp", "value": 100.0 }
+            ]
+        });
+        let parsed_min: ChartSpec = serde_json::from_value(minimal_json).unwrap();
+        let ChartSpec::Sankey(ref sk) = parsed_min else {
+            panic!("expected ChartSpec::Sankey");
+        };
+        assert_eq!(sk.node_labels, SankeyNodeLabelMode::NameAndValue);
+        assert_eq!(sk.link_color_mode, SankeyLinkColorMode::Source);
+        assert_eq!(sk.value_fmt, None);
+        assert_eq!(sk.percent_fmt, None);
+        assert_eq!(sk.fill_opacity, None);
+        assert_eq!(sk.stages[0].label, None);
+        assert_eq!(sk.stages[0].nodes[0].color, None);
+        assert_eq!(sk.stages[0].nodes[0].value, None);
+        assert_eq!(sk.links[0].color, None);
+
+        let ser_min = serde_json::to_string(&parsed_min).unwrap();
+        assert!(!ser_min.contains("nodeLabels"));
+        assert!(!ser_min.contains("linkColorMode"));
+        assert!(!ser_min.contains("fillOpacity"));
+        assert!(!ser_min.contains("valueFmt"));
+        assert!(!ser_min.contains("percentFmt"));
+        let reparsed_min: ChartSpec = serde_json::from_str(&ser_min).unwrap();
+        assert_eq!(reparsed_min, parsed_min);
+
+        // 2. Full Sankey with all fields, explicit non-default modes, optional node.value & colors.
+        let full_json = json!({
+            "type": "sankey",
+            "stages": [
+                {
+                    "label": "Sources",
+                    "nodes": [
+                        { "id": "visitors", "label": "Visitors", "color": "accent", "value": 1000.0 }
+                    ]
+                },
+                {
+                    "label": "Conversion",
+                    "nodes": [
+                        { "id": "signups", "label": "Signups", "color": "#10b981" }
+                    ]
+                }
+            ],
+            "links": [
+                { "source": "visitors", "target": "signups", "value": 400.0, "color": "#38bdf8cc" }
+            ],
+            "valueFmt": "{:,.0f}",
+            "percentFmt": "{:.1%}",
+            "nodeLabels": "nameValueAndPercent",
+            "linkColorMode": "target",
+            "fillOpacity": 0.45
+        });
+        let parsed_full: ChartSpec = serde_json::from_value(full_json.clone()).unwrap();
+        let ser_full = serde_json::to_string(&parsed_full).unwrap();
+        let reparsed_full: ChartSpec = serde_json::from_str(&ser_full).unwrap();
+        assert_eq!(reparsed_full, parsed_full);
+        assert!(ser_full.contains("\"nodeLabels\":\"nameValueAndPercent\""));
+        assert!(ser_full.contains("\"linkColorMode\":\"target\""));
+        assert!(ser_full.contains("\"fillOpacity\":0.45"));
+
+        // Verify all enum variants round-trip cleanly.
+        for mode_str in [
+            "nameAndValue",
+            "nameAndPercent",
+            "nameValueAndPercent",
+            "name",
+            "none",
+        ] {
+            let spec: ChartSpec = serde_json::from_value(json!({
+                "type": "sankey",
+                "stages": [
+                    { "nodes": [{ "id": "a", "label": "A" }] },
+                    { "nodes": [{ "id": "b", "label": "B" }] }
+                ],
+                "links": [{ "source": "a", "target": "b", "value": 1.0 }],
+                "nodeLabels": mode_str
+            }))
+            .unwrap();
+            let round =
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&spec).unwrap()).unwrap();
+            assert_eq!(round, spec);
+        }
+        for color_mode_str in ["source", "target", "neutral"] {
+            let spec: ChartSpec = serde_json::from_value(json!({
+                "type": "sankey",
+                "stages": [
+                    { "nodes": [{ "id": "a", "label": "A" }] },
+                    { "nodes": [{ "id": "b", "label": "B" }] }
+                ],
+                "links": [{ "source": "a", "target": "b", "value": 1.0 }],
+                "linkColorMode": color_mode_str
+            }))
+            .unwrap();
+            let round =
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&spec).unwrap()).unwrap();
+            assert_eq!(round, spec);
+        }
+
+        // 3. Full DocumentSpec round-trip with sankey chart node.
+        let mut doc = minimal_document_json();
+        doc["pages"][0]["root"] = json!({
+            "type": "chart",
+            "label": "pnl-flow",
+            "spec": full_json
+        });
+        let parsed_doc: DocumentSpec = serde_json::from_value(doc).unwrap();
+        let ser_doc = serde_json::to_string(&parsed_doc).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DocumentSpec>(&ser_doc).unwrap(),
+            parsed_doc
+        );
+
+        // 4. Strict unknown-field (`marks`, `legendLoc`, snake_case, extra) and missing-field rejections.
+        for bad in [
+            json!({ "type": "sankey", "stages": [], "links": [], "marks": [] }),
+            json!({ "type": "sankey", "stages": [], "links": [], "legendLoc": "top" }),
+            json!({ "type": "sankey", "stages": [], "links": [], "node_labels": "name" }),
+            json!({ "type": "sankey", "stages": [], "links": [], "link_color_mode": "neutral" }),
+            json!({ "type": "sankey", "stages": [], "links": [], "fill_opacity": 0.3 }),
+            json!({ "type": "sankey", "stages": [] }),
+            json!({ "type": "sankey", "links": [] }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected ChartSpec::Sankey rejection for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<SankeySpec>(json!({ "stages": [], "links": [], "extra": 1 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SankeyStageSpec>(json!({ "nodes": [], "extra": 1 })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<SankeyNodeSpec>(
+                json!({ "id": "a", "label": "A", "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SankeyLinkSpec>(
+                json!({ "source": "a", "target": "b", "value": 1.0, "extra": 1 })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn treemap_and_grouped_treemap_spec_round_trip_defaults_full_and_reject_unknown_fields() {
+        use crate::spec::{
+            GroupedTreemapSpec, TreemapGroupSpec, TreemapItemSpec, TreemapLabelMode,
+            TreemapLegendLoc, TreemapSort, TreemapSpec,
+        };
+
+        // 1. Minimal `treemap` defaults `sort: descending`, `tileLabels: nameAndPercent`,
+        //    and omits defaults and `None` optionals on canonical serialization.
+        let minimal_tm_json = json!({
+            "type": "treemap",
+            "items": [
+                { "label": "Equities", "value": 60.0 },
+                { "label": "Bonds", "value": 40.0 }
+            ]
+        });
+        let parsed_min_tm: ChartSpec = serde_json::from_value(minimal_tm_json).unwrap();
+        let ChartSpec::Treemap(ref tm) = parsed_min_tm else {
+            panic!("expected ChartSpec::Treemap");
+        };
+        assert_eq!(tm.sort, TreemapSort::Descending);
+        assert_eq!(tm.tile_labels, TreemapLabelMode::NameAndPercent);
+        assert_eq!(tm.value_fmt, None);
+        assert_eq!(tm.percent_fmt, None);
+        assert_eq!(tm.legend_loc, None);
+        assert_eq!(tm.legend_ncol, None);
+        assert_eq!(tm.items[0].color, None);
+
+        let ser_min_tm = serde_json::to_string(&parsed_min_tm).unwrap();
+        assert!(!ser_min_tm.contains("sort"));
+        assert!(!ser_min_tm.contains("tileLabels"));
+        assert!(!ser_min_tm.contains("valueFmt"));
+        assert!(!ser_min_tm.contains("percentFmt"));
+        assert!(!ser_min_tm.contains("legendLoc"));
+        assert!(!ser_min_tm.contains("legendNcol"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min_tm).unwrap(),
+            parsed_min_tm
+        );
+
+        // 2. Full `treemap` with explicit non-default options round-trips verbatim.
+        let full_tm_json = json!({
+            "type": "treemap",
+            "items": [
+                { "label": "US Equity", "value": 450.0, "color": "accent" },
+                { "label": "Intl Equity", "value": 250.0, "color": "#10b981cc" }
+            ],
+            "sort": "none",
+            "valueFmt": "${:,.0f}M",
+            "percentFmt": "{:.1%}",
+            "tileLabels": "nameValueAndPercent",
+            "legendLoc": "bottom",
+            "legendNcol": 2
+        });
+        let parsed_full_tm: ChartSpec = serde_json::from_value(full_tm_json.clone()).unwrap();
+        let ser_full_tm = serde_json::to_string(&parsed_full_tm).unwrap();
+        assert!(ser_full_tm.contains("\"sort\":\"none\""));
+        assert!(ser_full_tm.contains("\"tileLabels\":\"nameValueAndPercent\""));
+        assert!(ser_full_tm.contains("\"legendLoc\":\"bottom\""));
+        assert!(ser_full_tm.contains("\"legendNcol\":2"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_full_tm).unwrap(),
+            parsed_full_tm
+        );
+
+        // 3. Minimal `groupedTreemap` defaults `sort: descending`, `tileLabels: nameAndPercent`,
+        //    `groupLabels: name`, omitting all defaults and `None` optionals on serialization.
+        let minimal_gtm_json = json!({
+            "type": "groupedTreemap",
+            "groups": [
+                {
+                    "label": "Technology",
+                    "items": [
+                        { "label": "Cloud", "value": 120.0 },
+                        { "label": "Hardware", "value": 80.0 }
+                    ]
+                }
+            ]
+        });
+        let parsed_min_gtm: ChartSpec = serde_json::from_value(minimal_gtm_json).unwrap();
+        let ChartSpec::GroupedTreemap(ref gtm) = parsed_min_gtm else {
+            panic!("expected ChartSpec::GroupedTreemap");
+        };
+        assert_eq!(gtm.sort, TreemapSort::Descending);
+        assert_eq!(gtm.tile_labels, TreemapLabelMode::NameAndPercent);
+        assert_eq!(gtm.group_labels, TreemapLabelMode::Name);
+        assert_eq!(gtm.value_fmt, None);
+        assert_eq!(gtm.percent_fmt, None);
+        assert_eq!(gtm.legend_loc, None);
+        assert_eq!(gtm.legend_ncol, None);
+        assert_eq!(gtm.groups[0].color, None);
+
+        let ser_min_gtm = serde_json::to_string(&parsed_min_gtm).unwrap();
+        assert!(!ser_min_gtm.contains("sort"));
+        assert!(!ser_min_gtm.contains("tileLabels"));
+        assert!(!ser_min_gtm.contains("groupLabels"));
+        assert!(!ser_min_gtm.contains("valueFmt"));
+        assert!(!ser_min_gtm.contains("percentFmt"));
+        assert!(!ser_min_gtm.contains("legendLoc"));
+        assert!(!ser_min_gtm.contains("legendNcol"));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_min_gtm).unwrap(),
+            parsed_min_gtm
+        );
+
+        // 4. Full `groupedTreemap` and every enum variant round-trips cleanly.
+        let full_gtm_json = json!({
+            "type": "groupedTreemap",
+            "groups": [
+                {
+                    "label": "Tech",
+                    "color": "accent",
+                    "items": [
+                        { "label": "Cloud", "value": 240.0 },
+                        { "label": "AI", "value": 160.0, "color": "#f59e0b" }
+                    ]
+                }
+            ],
+            "sort": "none",
+            "valueFmt": "${:.0f}M",
+            "percentFmt": "{:.1%}",
+            "tileLabels": "nameAndValue",
+            "groupLabels": "nameAndPercent",
+            "legendLoc": "right",
+            "legendNcol": 1
+        });
+        let parsed_full_gtm: ChartSpec = serde_json::from_value(full_gtm_json.clone()).unwrap();
+        let ser_full_gtm = serde_json::to_string(&parsed_full_gtm).unwrap();
+        assert!(ser_full_gtm.contains("\"groupLabels\":\"nameAndPercent\""));
+        assert!(ser_full_gtm.contains("\"tileLabels\":\"nameAndValue\""));
+        assert!(ser_full_gtm.contains("\"legendLoc\":\"right\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&ser_full_gtm).unwrap(),
+            parsed_full_gtm
+        );
+
+        for mode_str in [
+            "nameAndPercent",
+            "nameAndValue",
+            "nameValueAndPercent",
+            "name",
+            "none",
+        ] {
+            let tm_m: ChartSpec = serde_json::from_value(json!({
+                "type": "treemap",
+                "items": [{ "label": "A", "value": 1.0 }],
+                "tileLabels": mode_str
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&tm_m).unwrap()).unwrap(),
+                tm_m
+            );
+            let gtm_m: ChartSpec = serde_json::from_value(json!({
+                "type": "groupedTreemap",
+                "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }],
+                "groupLabels": mode_str
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&gtm_m).unwrap()).unwrap(),
+                gtm_m
+            );
+        }
+        for (loc_str, expected) in [
+            ("top", TreemapLegendLoc::Top),
+            ("bottom", TreemapLegendLoc::Bottom),
+            ("right", TreemapLegendLoc::Right),
+            ("none", TreemapLegendLoc::None),
+        ] {
+            let spec: ChartSpec = serde_json::from_value(json!({
+                "type": "treemap",
+                "items": [{ "label": "A", "value": 1.0 }],
+                "legendLoc": loc_str
+            }))
+            .unwrap();
+            let ChartSpec::Treemap(ref inner) = spec else {
+                panic!("expected treemap");
+            };
+            assert_eq!(inner.legend_loc, Some(expected));
+            assert_eq!(
+                serde_json::from_str::<ChartSpec>(&serde_json::to_string(&spec).unwrap()).unwrap(),
+                spec
+            );
+        }
+
+        // 5. Full DocumentSpec round-trip with both treemap and groupedTreemap nodes.
+        let mut doc = minimal_document_json();
+        doc["pages"][0]["root"] = json!({
+            "type": "stack",
+            "children": [
+                { "node": { "type": "chart", "label": "tm", "spec": full_tm_json } },
+                { "node": { "type": "chart", "label": "gtm", "spec": full_gtm_json } }
+            ]
+        });
+        let parsed_doc: DocumentSpec = serde_json::from_value(doc).unwrap();
+        let ser_doc = serde_json::to_string(&parsed_doc).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DocumentSpec>(&ser_doc).unwrap(),
+            parsed_doc
+        );
+
+        // 6. Strict `deny_unknown_fields`, cross-variant field, snake_case, and missing-field rejections.
+        for bad in [
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "marks": [] }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "groups": [] }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "groupLabels": "name" }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "tile_labels": "name" }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "legendLoc": "upperRight" }),
+            json!({ "type": "treemap" }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "marks": [] }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "items": [] }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "group_labels": "none" }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "legendLoc": "lowerLeft" }),
+            json!({ "type": "groupedTreemap" }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected treemap ChartSpec rejection for {bad}"
+            );
+        }
+        assert!(serde_json::from_value::<TreemapSpec>(json!({ "items": [], "extra": 1 })).is_err());
+        assert!(
+            serde_json::from_value::<GroupedTreemapSpec>(json!({ "groups": [], "extra": 1 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TreemapGroupSpec>(
+                json!({ "label": "G", "items": [], "extra": 1 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TreemapItemSpec>(
+                json!({ "label": "A", "value": 1.0, "extra": 1 })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rule_arrowheads_canonical_round_trip_and_strict_deserialization() {
+        // Omitted arrows default to `ArrowHead::None` and are omitted on re-serialization.
+        let omitted: RuleSpec = serde_json::from_value(json!({
+            "direction": "horizontal",
+            "weight": 1.5,
+            "color": "ink"
+        }))
+        .unwrap();
+        assert_eq!(omitted.start_arrow, ArrowHead::None);
+        assert_eq!(omitted.end_arrow, ArrowHead::None);
+        let omitted_val = serde_json::to_value(&omitted).unwrap();
+        assert!(omitted_val.get("startArrow").is_none());
+        assert!(omitted_val.get("endArrow").is_none());
+
+        // Explicit `"none"` resolves to `ArrowHead::None` and is omitted on re-serialization.
+        let explicit_none: RuleSpec = serde_json::from_value(json!({
+            "direction": "vertical",
+            "weight": 1.0,
+            "color": "ink",
+            "startArrow": "none",
+            "endArrow": "none"
+        }))
+        .unwrap();
+        assert_eq!(explicit_none.start_arrow, ArrowHead::None);
+        assert_eq!(explicit_none.end_arrow, ArrowHead::None);
+        let explicit_none_val = serde_json::to_value(&explicit_none).unwrap();
+        assert!(explicit_none_val.get("startArrow").is_none());
+        assert!(explicit_none_val.get("endArrow").is_none());
+
+        // `"triangle"` round-trips under camelCase `startArrow`/`endArrow`.
+        let both: RuleSpec = serde_json::from_value(json!({
+            "direction": "horizontal",
+            "weight": 2.0,
+            "color": "ink",
+            "style": "dashed",
+            "startArrow": "triangle",
+            "endArrow": "triangle",
+            "label": "flow"
+        }))
+        .unwrap();
+        assert_eq!(both.start_arrow, ArrowHead::Triangle);
+        assert_eq!(both.end_arrow, ArrowHead::Triangle);
+        let both_val = serde_json::to_value(&both).unwrap();
+        assert_eq!(both_val["startArrow"], json!("triangle"));
+        assert_eq!(both_val["endArrow"], json!("triangle"));
+        let reparsed: RuleSpec = serde_json::from_value(both_val).unwrap();
+        assert_eq!(reparsed, both);
+
+        // Single-ended arrow omits the inactive side only.
+        let end_only: RuleSpec = serde_json::from_value(json!({
+            "direction": "horizontal",
+            "weight": 1.5,
+            "color": "ink",
+            "endArrow": "triangle"
+        }))
+        .unwrap();
+        assert_eq!(end_only.start_arrow, ArrowHead::None);
+        assert_eq!(end_only.end_arrow, ArrowHead::Triangle);
+        let end_only_val = serde_json::to_value(&end_only).unwrap();
+        assert!(end_only_val.get("startArrow").is_none());
+        assert_eq!(end_only_val["endArrow"], json!("triangle"));
+
+        // Invalid enum values and unknown keys fail strict deserialization.
+        for bad in [
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "endArrow": "open" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "Triangle" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "end_arrow": "triangle" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "start_arrow": "triangle" }),
+            json!({ "direction": "horizontal", "weight": 1.5, "color": "ink", "arrow": "triangle" }),
+        ] {
+            assert!(
+                serde_json::from_value::<RuleSpec>(bad.clone()).is_err(),
+                "expected RuleSpec deserialization error for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn arrowhead_dimensions_curve_matches_powerpoint_med_scaling() {
+        assert!(ArrowHead::None.is_none());
+        assert!(!ArrowHead::Triangle.is_none());
+
+        for (weight, expected_len, expected_width) in [
+            (0.75_f64, 6.0_f64, 5.6_f64),
+            (1.5_f64, 6.0_f64, 5.6_f64),
+            (2.0_f64, 6.0_f64, 5.6_f64),
+            (3.0_f64, 9.0_f64, 8.4_f64),
+            (5.0_f64, 15.0_f64, 14.0_f64),
+        ] {
+            assert_eq!(ArrowHead::None.dimensions(weight), None);
+            let dims = ArrowHead::Triangle.dimensions(weight).unwrap();
+            let base = weight.max(2.0);
+            assert_eq!(
+                dims,
+                ArrowDimensions {
+                    length: 3.0 * base,
+                    width: 2.8 * base,
+                },
+                "unexpected ArrowDimensions for weight {weight}"
+            );
+            assert!(
+                (dims.length - expected_len).abs() < 1e-12,
+                "length mismatch for weight {weight}: got {}, expected {expected_len}",
+                dims.length
+            );
+            assert!(
+                (dims.width - expected_width).abs() < 1e-12,
+                "width mismatch for weight {weight}: got {}, expected {expected_width}",
+                dims.width
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_1_diagram_canonical_schema_roundtrip_defaults_and_strict_deserialization() {
+        // AnchorId traits and borrowing match other SpecIds.
+        let aid = AnchorId::new_unchecked("box-a".to_owned());
+        assert_eq!(aid.as_str(), "box-a");
+        assert_eq!(<AnchorId as Borrow<str>>::borrow(&aid), "box-a");
+        assert_eq!(format!("{aid}"), "box-a");
+
+        // Canonical full document with box.anchor, straight/elbow/corridor edges, labels, and omitted defaults.
+        let raw = json!({
+            "defaultPageSize": { "width": 600.0, "height": 400.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "surface": "#f8fafc" },
+                    "fonts": { "sans": ["Inter"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "label": "flow",
+                    "child": {
+                        "type": "row",
+                        "gap": 40.0,
+                        "children": [
+                            { "node": { "type": "box", "anchor": "a", "width": 80.0, "height": 40.0 } },
+                            { "node": { "type": "box", "anchor": "b", "width": 80.0, "height": 40.0 } }
+                        ]
+                    },
+                    "connectors": [
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "b", "side": "left" },
+                            "stroke": { "weight": 1.5, "color": "ink" },
+                            "labels": [
+                                {
+                                    "node": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "sync" }]
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right", "at": 0.25 },
+                            "to": { "anchor": "b", "side": "left", "at": 0.75 },
+                            "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.4 } },
+                            "stroke": { "weight": 1.0, "color": "ink", "style": "dashed" },
+                            "startArrow": "triangle",
+                            "endArrow": "triangle",
+                            "labels": [
+                                {
+                                    "node": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "elbow" }]
+                                    },
+                                    "at": 0.2,
+                                    "segment": 1,
+                                    "offset": { "x": 4.0, "y": -6.0 }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "b", "side": "left" },
+                            "route": { "type": "elbow", "bend": { "type": "offset", "value": 12.0 } },
+                            "stroke": { "weight": 1.0, "color": "ink" }
+                        },
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "top" },
+                            "to": { "anchor": "b", "side": "top" },
+                            "route": { "type": "corridor", "clearance": 18.0 },
+                            "stroke": { "weight": 1.25, "color": "ink", "style": "dotted" },
+                            "endArrow": "triangle"
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc: DocumentSpec = serde_json::from_value(raw).unwrap();
+        let crate::spec::PageEntrySpec::Page(page) = &doc.pages[0];
+        let Some(NodeSpec::Diagram(diag)) = &page.root else {
+            panic!("expected NodeSpec::Diagram");
+        };
+        assert_eq!(diag.label.as_deref(), Some("flow"));
+        assert_eq!(diag.connectors.len(), 4);
+
+        // Edge 0 hydrated defaults: route = Straight {}, startArrow/endArrow = None, label.at = 0.5.
+        let ConnectorSpec::Edge(e0) = &diag.connectors[0] else {
+            panic!("expected ConnectorSpec::Edge");
+        };
+        assert_eq!(e0.route, EdgeRouteSpec::Straight {});
+        assert_eq!(e0.start_arrow, ArrowHead::None);
+        assert_eq!(e0.end_arrow, ArrowHead::None);
+        assert_eq!(e0.from.side, PortSide::Right);
+        assert_eq!(e0.from.at, None);
+        assert_eq!(e0.labels.len(), 1);
+        assert_eq!(e0.labels[0].at, 0.5);
+        assert_eq!(e0.labels[0].segment, None);
+        assert_eq!(e0.labels[0].offset, None);
+
+        // Edge 1 explicit elbow ratio, arrows, segment, offset.
+        let ConnectorSpec::Edge(e1) = &diag.connectors[1] else {
+            panic!("expected ConnectorSpec::Edge");
+        };
+        assert_eq!(
+            e1.route,
+            EdgeRouteSpec::Elbow {
+                bend: Some(ElbowBendSpec::Ratio { value: 0.4 })
+            }
+        );
+        assert_eq!(e1.start_arrow, ArrowHead::Triangle);
+        assert_eq!(e1.end_arrow, ArrowHead::Triangle);
+        assert_eq!(e1.labels[0].at, 0.2);
+        assert_eq!(e1.labels[0].segment, Some(1));
+        assert_eq!(e1.labels[0].offset, Some(OffsetSpec { x: 4.0, y: -6.0 }));
+
+        // Edge 2 explicit elbow offset.
+        let ConnectorSpec::Edge(e2) = &diag.connectors[2] else {
+            panic!("expected ConnectorSpec::Edge");
+        };
+        assert_eq!(
+            e2.route,
+            EdgeRouteSpec::Elbow {
+                bend: Some(ElbowBendSpec::Offset { value: 12.0 })
+            }
+        );
+
+        // Edge 3 corridor.
+        let ConnectorSpec::Edge(e3) = &diag.connectors[3] else {
+            panic!("expected ConnectorSpec::Edge");
+        };
+        assert_eq!(e3.route, EdgeRouteSpec::Corridor { clearance: 18.0 });
+        assert_eq!(e3.start_arrow, ArrowHead::None);
+        assert_eq!(e3.end_arrow, ArrowHead::Triangle);
+
+        // Re-serialization round-trip preserves exact equality and omits none arrows / empty labels.
+        let serialized = serde_json::to_value(&doc).unwrap();
+        let conn0_json = &serialized["pages"][0]["root"]["connectors"][0];
+        assert!(conn0_json.get("startArrow").is_none());
+        assert!(conn0_json.get("endArrow").is_none());
+        let conn2_json = &serialized["pages"][0]["root"]["connectors"][2];
+        assert!(conn2_json.get("labels").is_none());
+        let reparsed: DocumentSpec = serde_json::from_value(serialized).unwrap();
+        assert_eq!(reparsed, doc);
+
+        // Strict deny_unknown_fields across every new diagram/connector/port/route/bend/label/offset struct.
+        assert!(
+            serde_json::from_value::<PortSpec>(json!({
+                "anchor": "a", "side": "left", "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ElbowBendSpec>(json!({
+                "type": "ratio", "value": 0.5, "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ElbowBendSpec>(json!({
+                "type": "offset", "value": 10.0, "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeRouteSpec>(json!({
+                "type": "straight", "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeRouteSpec>(json!({
+                "type": "elbow", "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeRouteSpec>(json!({
+                "type": "corridor", "clearance": 10.0, "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<OffsetSpec>(json!({
+                "x": 1.0, "y": 2.0, "z": 3.0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ConnectorLabelSpec>(json!({
+                "node": { "type": "box" }, "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EdgeConnectorSpec>(json!({
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ConnectorSpec>(json!({
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<DiagramSpec>(json!({
+                "child": { "type": "box" },
+                "connectors": [],
+                "extra": true
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn bus_connector_spec_round_trips_defaults_and_rejects_unknown_fields() {
+        let minimal_bus = json!({
+            "type": "bus",
+            "from": { "anchor": "hub", "side": "bottom" },
+            "branches": [
+                { "to": { "anchor": "b1", "side": "top" } },
+                { "to": { "anchor": "b2", "side": "top", "at": 0.25 } }
+            ],
+            "stroke": { "weight": 1.5, "color": "ink" }
+        });
+        let parsed_min: ConnectorSpec = serde_json::from_value(minimal_bus).unwrap();
+        let ConnectorSpec::Bus(b_min) = &parsed_min else {
+            panic!("expected ConnectorSpec::Bus");
+        };
+        assert_eq!(b_min.from.anchor, "hub");
+        assert_eq!(b_min.from.side, PortSide::Bottom);
+        assert_eq!(b_min.from.at, None);
+        assert_eq!(b_min.branches.len(), 2);
+        assert!(b_min.branches[0].labels.is_empty());
+        assert_eq!(b_min.branches[1].to.at, Some(0.25));
+        assert_eq!(b_min.bend, None);
+        assert_eq!(b_min.start_arrow, ArrowHead::None);
+        assert_eq!(b_min.end_arrow, ArrowHead::None);
+        assert!(b_min.labels.is_empty());
+
+        let ser_min = serde_json::to_value(&parsed_min).unwrap();
+        assert_eq!(ser_min["type"], "bus");
+        assert!(ser_min.get("bend").is_none());
+        assert!(ser_min.get("startArrow").is_none());
+        assert!(ser_min.get("endArrow").is_none());
+        assert!(ser_min.get("labels").is_none());
+        assert!(ser_min["branches"][0].get("labels").is_none());
+        let reparsed_min: ConnectorSpec = serde_json::from_value(ser_min).unwrap();
+        assert_eq!(reparsed_min, parsed_min);
+
+        let full_bus = json!({
+            "type": "bus",
+            "from": { "anchor": "hub", "side": "right", "at": 0.5 },
+            "branches": [
+                {
+                    "to": { "anchor": "b1", "side": "left" },
+                    "labels": [{
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "B1" }]
+                        },
+                        "at": 0.0,
+                        "segment": 0,
+                        "offset": { "x": 2.0, "y": -4.0 }
+                    }]
+                }
+            ],
+            "bend": { "type": "offset", "value": 16.0 },
+            "stroke": { "weight": 1.25, "color": "ink", "style": "dashed" },
+            "startArrow": "triangle",
+            "endArrow": "triangle",
+            "labels": [{
+                "node": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "TRUNK" }]
+                },
+                "at": 1.0,
+                "offset": { "x": 0.0, "y": -8.0 }
+            }]
+        });
+        let parsed_full: ConnectorSpec = serde_json::from_value(full_bus).unwrap();
+        let ConnectorSpec::Bus(b_full) = &parsed_full else {
+            panic!("expected ConnectorSpec::Bus");
+        };
+        assert_eq!(b_full.bend, Some(ElbowBendSpec::Offset { value: 16.0 }));
+        assert_eq!(b_full.start_arrow, ArrowHead::Triangle);
+        assert_eq!(b_full.end_arrow, ArrowHead::Triangle);
+        assert_eq!(b_full.labels.len(), 1);
+        assert_eq!(b_full.labels[0].at, 1.0);
+        assert_eq!(b_full.branches[0].labels.len(), 1);
+        assert_eq!(b_full.branches[0].labels[0].at, 0.0);
+        assert_eq!(b_full.branches[0].labels[0].segment, Some(0));
+        assert_eq!(
+            b_full.branches[0].labels[0].offset,
+            Some(OffsetSpec { x: 2.0, y: -4.0 })
+        );
+        let ser_full = serde_json::to_string(&parsed_full).unwrap();
+        let reparsed_full: ConnectorSpec = serde_json::from_str(&ser_full).unwrap();
+        assert_eq!(reparsed_full, parsed_full);
+
+        // Strict deny_unknown_fields on BusBranchSpec, BusConnectorSpec, and ConnectorSpec::Bus.
+        assert!(
+            serde_json::from_value::<BusBranchSpec>(json!({
+                "to": { "anchor": "b1", "side": "top" },
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<BusConnectorSpec>(json!({
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [{ "to": { "anchor": "b1", "side": "top" } }],
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ConnectorSpec>(json!({
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [{ "to": { "anchor": "b1", "side": "top" } }],
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "extra": true
+            }))
+            .is_err()
+        );
+        // Unknown field via ingest_json fails with ErrorCode::InvalidJson.
+        let mut doc_bad = minimal_document_json();
+        doc_bad["pages"][0]["root"] = json!({
+            "type": "diagram",
+            "child": { "type": "box", "anchor": "hub", "width": 40.0, "height": 20.0 },
+            "connectors": [{
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [{ "to": { "anchor": "hub", "side": "top" }, "extra": 1 }],
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        });
+        let err = crate::compiler::ingest::ingest_json(&doc_bad.to_string()).unwrap_err();
+        assert_eq!(err.code(), crate::ErrorCode::InvalidJson);
     }
 }

@@ -142,6 +142,13 @@ fn assert_no_neg_zero_pt(val: Pt) {
     assert_ne!(val.get().to_bits(), (-0.0_f32).to_bits());
 }
 
+fn assert_no_neg_zero_rect(rect: Rect) {
+    assert_no_neg_zero_pt(rect.x());
+    assert_no_neg_zero_pt(rect.y());
+    assert_no_neg_zero_pt(rect.width());
+    assert_no_neg_zero_pt(rect.height());
+}
+
 fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
     assert_eq!(output.layout.pages.len(), bound.pages.len());
     assert_eq!(output.layout.node_count(), bound.node_count());
@@ -237,6 +244,147 @@ fn assert_arena_invariants(bound: &BoundDocument, output: &LayoutOutput) {
                 bound_node.id,
                 laid_out.kind
             ),
+            BoundNode::Diagram(diagram) => {
+                use crate::compiler::bind::BoundConnector;
+                use crate::compiler::layout::{LaidOutConnector, LaidOutConnectorCollision};
+
+                let LaidOutNodeKind::Diagram(ref laid_out_diagram) = laid_out.kind else {
+                    panic!(
+                        "node {} kind mismatch: expected Diagram, got {:?}",
+                        bound_node.id, laid_out.kind
+                    );
+                };
+                assert_eq!(laid_out_diagram.connectors.len(), diagram.connectors.len());
+                for (bound_conn, laid_conn) in
+                    diagram.connectors.iter().zip(&laid_out_diagram.connectors)
+                {
+                    match (bound_conn, laid_conn) {
+                        (
+                            BoundConnector::Edge(edge),
+                            LaidOutConnector::Edge {
+                                from_point,
+                                to_point,
+                                projected: _,
+                                overflowed: _,
+                                render_points,
+                                label_nodes,
+                            },
+                        ) => {
+                            assert_no_neg_zero_pt(from_point.x);
+                            assert_no_neg_zero_pt(from_point.y);
+                            assert_no_neg_zero_pt(to_point.x);
+                            assert_no_neg_zero_pt(to_point.y);
+                            assert_eq!(label_nodes.len(), edge.labels.len());
+                            for pt in render_points {
+                                assert_no_neg_zero_pt(pt.x);
+                                assert_no_neg_zero_pt(pt.y);
+                            }
+                            for pair in render_points.windows(2) {
+                                assert_ne!(
+                                    pair[0], pair[1],
+                                    "collapsed render_points must never contain duplicate consecutive points"
+                                );
+                            }
+                        }
+                        (
+                            BoundConnector::Bus(bus),
+                            LaidOutConnector::Bus {
+                                from_point,
+                                branch_points,
+                                bar_coord,
+                                overflowed: _,
+                                trunk,
+                                crossbar,
+                                drops,
+                                trunk_label_nodes,
+                                branch_label_nodes,
+                            },
+                        ) => {
+                            assert_no_neg_zero_pt(from_point.x);
+                            assert_no_neg_zero_pt(from_point.y);
+                            assert_no_neg_zero_pt(*bar_coord);
+                            assert_eq!(branch_points.len(), bus.branches.len());
+                            for pt in branch_points {
+                                assert_no_neg_zero_pt(pt.x);
+                                assert_no_neg_zero_pt(pt.y);
+                            }
+                            assert_eq!(drops.len(), bus.branches.len());
+                            assert_eq!(trunk_label_nodes.len(), bus.labels.len());
+                            assert_eq!(branch_label_nodes.len(), bus.branches.len());
+                            for (branch, nodes) in bus.branches.iter().zip(branch_label_nodes) {
+                                assert_eq!(nodes.len(), branch.labels.len());
+                            }
+                            for &(a, b) in trunk
+                                .iter()
+                                .chain(crossbar.iter())
+                                .chain(drops.iter().flatten())
+                            {
+                                assert_no_neg_zero_pt(a.x);
+                                assert_no_neg_zero_pt(a.y);
+                                assert_no_neg_zero_pt(b.x);
+                                assert_no_neg_zero_pt(b.y);
+                                assert_ne!(
+                                    a, b,
+                                    "non-collapsed bus segment must never have coincident endpoints"
+                                );
+                            }
+                        }
+                        (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+                        | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+                            panic!("connector kind mismatch between bound and laid-out diagram");
+                        }
+                    }
+                }
+                for collision in &laid_out_diagram.collisions {
+                    match collision {
+                        LaidOutConnectorCollision::SegmentObstacle {
+                            connector_index,
+                            segments,
+                            obstacle_node: _,
+                            obstacle_rect,
+                        } => {
+                            assert!(*connector_index < diagram.connectors.len());
+                            assert!(!segments.is_empty());
+                            for &(a, b) in segments {
+                                assert_no_neg_zero_pt(a.x);
+                                assert_no_neg_zero_pt(a.y);
+                                assert_no_neg_zero_pt(b.x);
+                                assert_no_neg_zero_pt(b.y);
+                                assert_ne!(a, b);
+                            }
+                            assert_no_neg_zero_rect(*obstacle_rect);
+                        }
+                        LaidOutConnectorCollision::LabelObstacle {
+                            connector_index,
+                            label_node,
+                            obstacle_node: _,
+                            obstacle_rect,
+                            overlap_rect,
+                        } => {
+                            assert!(*connector_index < diagram.connectors.len());
+                            let label_laid = output.layout.node(*label_node).unwrap();
+                            assert_no_neg_zero_rect(label_laid.rect);
+                            assert_no_neg_zero_rect(*obstacle_rect);
+                            assert_no_neg_zero_rect(*overlap_rect);
+                        }
+                        LaidOutConnectorCollision::LabelLabel {
+                            connector_a,
+                            label_a: _,
+                            rect_a,
+                            connector_b,
+                            label_b: _,
+                            rect_b,
+                            overlap_rect,
+                        } => {
+                            assert!(*connector_a < diagram.connectors.len());
+                            assert!(*connector_b < diagram.connectors.len());
+                            assert_no_neg_zero_rect(*rect_a);
+                            assert_no_neg_zero_rect(*rect_b);
+                            assert_no_neg_zero_rect(*overlap_rect);
+                        }
+                    }
+                }
+            }
             BoundNode::Text(_) => assert!(
                 matches!(laid_out.kind, LaidOutNodeKind::Text(_)),
                 "node {} kind mismatch: expected Text, got {:?}",
@@ -5957,6 +6105,3493 @@ fn overflow_f64_rounding_parity_integer_and_sub_tenth_delta() {
             "horizontal overflow by +10.3pt",
             "vertical overflow by <0.1pt",
         ]
+    );
+}
+
+#[test]
+fn rule_arrowheads_cross_axis_sizing_and_overflow_direct_and_deferred() {
+    let fonts = default_latin_fonts();
+
+    // Direct `measure_rule` cases: auto-height row, thick weight scaling, exact-fit 5.6pt,
+    // constrained 4.0pt overflow (+1.6pt), valign centering, and arrowless baseline.
+    let direct_doc = base_doc(
+        300.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "id": "p-direct",
+            "root": {
+                "type": "stack",
+                "align": "start",
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "row",
+                                "label": "row-arrow",
+                                "children": [{
+                                    "size": { "type": "flex", "weight": 1.0 },
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "hrule-arrow",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "row",
+                                "label": "row-plain",
+                                "children": [{
+                                    "size": { "type": "flex", "weight": 1.0 },
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "hrule-plain",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "hrule-thick-arrow",
+                                "direction": "horizontal",
+                                "weight": 3.0,
+                                "color": "border",
+                                "startArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 5.6,
+                            "child": {
+                                "type": "rule",
+                                "label": "hrule-exact-fit",
+                                "direction": "horizontal",
+                                "weight": 1.5,
+                                "color": "border",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 4.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "hrule-overflow",
+                                "direction": "horizontal",
+                                "weight": 1.5,
+                                "color": "border",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 100.0,
+                            "child": {
+                                "type": "row",
+                                "valign": "center",
+                                "children": [
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "hrule-centered",
+                                            "direction": "horizontal",
+                                            "weight": 1.5,
+                                            "color": "border",
+                                            "startArrow": "triangle",
+                                            "endArrow": "triangle"
+                                        }
+                                    },
+                                    { "node": { "type": "box", "width": 20.0, "height": 20.0 } }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+
+    let (direct_bound, direct_out) = layout_value(&direct_doc, &fonts);
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "row-arrow").rect,
+        rect(0.0, 0.0, 100.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-arrow").rect,
+        rect(0.0, 0.0, 100.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "row-plain").rect,
+        rect(0.0, 5.6, 100.0, 1.5),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-plain").rect,
+        rect(0.0, 5.6, 100.0, 1.5),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-thick-arrow").rect,
+        rect(0.0, 7.1, 100.0, 8.4),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-exact-fit").rect,
+        rect(0.0, 15.5, 80.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-overflow").rect,
+        rect(0.0, 21.1, 80.0, 5.6),
+    );
+    // Centered inside 20pt row starting at y = 25.1: offset = (20 - 5.6) / 2 = 7.2 -> y = 32.3.
+    assert_rect_approx(
+        node_by_label(&direct_bound, &direct_out, "hrule-centered").rect,
+        rect(0.0, 32.3, 80.0, 5.6),
+    );
+
+    let direct_diags: Vec<(Option<&str>, DiagnosticCode, &str)> = direct_out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        direct_diags,
+        vec![(
+            Some("hrule-overflow"),
+            DiagnosticCode::Overflow,
+            "vertical overflow by +1.6pt"
+        )]
+    );
+
+    // Deferred `measure_deferred_cross_rule` cases across `row`, `stack`, and `grid` auto-row.
+    let deferred_doc = base_doc(
+        300.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "id": "p-deferred",
+            "root": {
+                "type": "stack",
+                "align": "start",
+                "children": [
+                    {
+                        "node": {
+                            "type": "row",
+                            "label": "deferred-row",
+                            "valign": "stretch",
+                            "children": [
+                                { "node": { "type": "box", "width": 20.0, "height": 40.0 } },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "row-vrule-arrow",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "row-vrule-plain",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 24.0,
+                            "child": {
+                                "type": "row",
+                                "valign": "stretch",
+                                "children": [
+                                    { "node": { "type": "box", "width": 20.0, "height": 20.0 } },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "row-vrule-overflow",
+                                            "direction": "vertical",
+                                            "weight": 1.5,
+                                            "color": "border",
+                                            "startArrow": "triangle"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "stack",
+                            "label": "deferred-stack",
+                            "align": "stretch",
+                            "children": [
+                                { "node": { "type": "box", "width": 80.0, "height": 10.0 } },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "stack-hrule-arrow",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "startArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "stack-hrule-plain",
+                                        "direction": "horizontal",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "height": 14.0,
+                            "child": {
+                                "type": "stack",
+                                "align": "stretch",
+                                "children": [
+                                    { "node": { "type": "box", "width": 50.0, "height": 10.0 } },
+                                    {
+                                        "size": { "type": "flex", "weight": 1.0 },
+                                        "node": {
+                                            "type": "rule",
+                                            "label": "stack-hrule-overflow",
+                                            "direction": "horizontal",
+                                            "weight": 1.5,
+                                            "color": "border",
+                                            "endArrow": "triangle"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "grid",
+                            "label": "deferred-grid",
+                            "columns": [
+                                { "type": "pt", "value": 20.0 },
+                                { "type": "pt", "value": 5.6 },
+                                { "type": "pt", "value": 4.0 },
+                                { "type": "pt", "value": 1.5 }
+                            ],
+                            "rows": [{ "type": "auto" }],
+                            "valign": "stretch",
+                            "children": [
+                                { "node": { "type": "box", "width": 20.0, "height": 30.0 } },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "grid-vrule-exact",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "grid-vrule-overflow",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border",
+                                        "endArrow": "triangle"
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "type": "rule",
+                                        "label": "grid-vrule-plain",
+                                        "direction": "vertical",
+                                        "weight": 1.5,
+                                        "color": "border"
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+
+    let (deferred_bound, deferred_out) = layout_value(&deferred_doc, &fonts);
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "row-vrule-arrow").rect,
+        rect(20.0, 0.0, 5.6, 40.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "row-vrule-plain").rect,
+        rect(25.6, 0.0, 1.5, 40.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "row-vrule-overflow").rect,
+        rect(20.0, 40.0, 5.6, 20.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "stack-hrule-arrow").rect,
+        rect(0.0, 70.0, 80.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "stack-hrule-plain").rect,
+        rect(0.0, 75.6, 80.0, 1.5),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "stack-hrule-overflow").rect,
+        rect(0.0, 87.1, 50.0, 5.6),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "grid-vrule-exact").rect,
+        rect(20.0, 91.1, 5.6, 30.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "grid-vrule-overflow").rect,
+        rect(25.6, 91.1, 5.6, 30.0),
+    );
+    assert_rect_approx(
+        node_by_label(&deferred_bound, &deferred_out, "grid-vrule-plain").rect,
+        rect(29.6, 91.1, 1.5, 30.0),
+    );
+
+    let deferred_diags: Vec<(Option<&str>, DiagnosticCode, &str)> = deferred_out
+        .diagnostics
+        .iter()
+        .map(|d| (d.label.as_deref(), d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        deferred_diags,
+        vec![
+            (
+                Some("row-vrule-overflow"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +1.6pt"
+            ),
+            (
+                Some("stack-hrule-overflow"),
+                DiagnosticCode::Overflow,
+                "vertical overflow by +1.6pt"
+            ),
+            (
+                Some("grid-vrule-overflow"),
+                DiagnosticCode::Overflow,
+                "horizontal overflow by +1.6pt"
+            ),
+        ]
+    );
+}
+
+fn single_page_diagram_doc((w, h): (f32, f32), root: Value) -> Value {
+    base_doc(w, h, json!([{ "type": "page", "root": root }]))
+}
+
+#[test]
+fn scenario_4_diagram_identity_passthrough_and_automatic_overlap_projection() {
+    use crate::compiler::layout::LaidOutNodeKind;
+
+    let fonts = default_latin_fonts();
+    // Place boxes at exact coordinates via a `layer` inside a 300x200 box wrapped in `diagram`.
+    // - `a`: (0, 0) 50x60   (y in [0, 60])
+    // - `b`: (90, 20) 50x80 (y in [20, 100]) -> strictly overlaps `a` on [20, 60] -> mid y = 40
+    // - `c`: (90, 60) 50x40 (y in [60, 100]) -> flush boundary-touching `a` at y = 60 (`lo == hi`) -> no snap!
+    // - `d`: (90, 110) 50x40 (y in [110, 150]) -> disjoint from `a` -> no snap!
+    // - `e`: (20, 130) 80x30 (x in [20, 100]) -> strictly overlaps `a` (x in [0, 50]) on [20, 50] -> mid x = 35
+    let doc = single_page_diagram_doc(
+        (300.0, 200.0),
+        json!({
+            "type": "diagram",
+            "label": "overlap-diag",
+            "child": {
+                "type": "box",
+                "label": "diag-canvas",
+                "width": 300.0,
+                "height": 200.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0 }, "node": { "type": "box", "anchor": "a", "width": 50.0, "height": 60.0 } },
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 90.0 }, "node": { "type": "box", "anchor": "b", "width": 50.0, "height": 80.0 } },
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 90.0 }, "node": { "type": "box", "anchor": "c", "width": 50.0, "height": 40.0 } },
+                        { "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 90.0 }, "node": { "type": "box", "anchor": "d", "width": 50.0, "height": 40.0 } },
+                        { "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 20.0 }, "node": { "type": "box", "anchor": "e", "width": 80.0, "height": 30.0 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: strictly overlapping horizontal opposite -> snaps to y = 40 (dead-flat).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 1: flush boundary-touching (`lo == hi == 60`) -> independent 0.5 -> (50, 30) to (90, 80).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "c", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 2: disjoint -> independent 0.5 -> (50, 30) to (90, 130).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "d", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: partial `at` (`from.at = 0.25`, `to.at` omitted) -> NO projection -> (50, 15) to (90, 60).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right", "at": 0.25 },
+                    "to": { "anchor": "b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 4: vertical opposite (`bottom` -> `top`) strictly overlapping x in [20, 50] -> snaps to x = 35.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "bottom" },
+                    "to": { "anchor": "e", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "overlap-diag");
+    let canvas_node = node_by_label(&bound, &out, "diag-canvas");
+    assert_eq!(diag_node.rect, canvas_node.rect);
+
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let pts = |i: usize| -> Vec<(f32, f32)> {
+        let crate::compiler::layout::LaidOutConnector::Edge { render_points, .. } =
+            &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Edge");
+        };
+        render_points
+            .iter()
+            .map(|p| (p.x.get(), p.y.get()))
+            .collect()
+    };
+
+    assert_eq!(pts(0), vec![(50.0, 40.0), (90.0, 40.0)]);
+    assert_eq!(pts(1), vec![(50.0, 30.0), (90.0, 80.0)]);
+    assert_eq!(pts(2), vec![(50.0, 30.0), (90.0, 130.0)]);
+    assert_eq!(pts(3), vec![(50.0, 15.0), (90.0, 60.0)]);
+    assert_eq!(pts(4), vec![(35.0, 60.0), (35.0, 130.0)]);
+}
+
+#[test]
+fn scenario_5_elbow_corridor_collapse_and_connector_label_placement() {
+    use crate::compiler::layout::LaidOutNodeKind;
+
+    let fonts = default_latin_fonts();
+    // 400x300 canvas with boxes:
+    // - `a`: (60, 60) 60x40   (right=120, bottom=100, center=(90, 80))
+    // - `b`: (220, 140) 60x40 (left=220, top=140, right=280, bottom=180, center=(250, 160))
+    // - `c`: (220, 60) 60x40  (same y as `a` -> flat alignment for opposite elbow!)
+    // - `d`: (120, 60) 60x40  (abuts `a`'s right edge at x=120, same y -> zero-length straight!)
+    let doc = single_page_diagram_doc(
+        (400.0, 300.0),
+        json!({
+            "type": "diagram",
+            "label": "geom-diag",
+            "child": {
+                "type": "box",
+                "width": 400.0,
+                "height": 300.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 60.0 }, "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 220.0 }, "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 220.0 }, "node": { "type": "box", "anchor": "c", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "d", "width": 60.0, "height": 40.0 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: Perpendicular elbow `a.right (120,80)` -> `b.top (250,140)` -> [(120,80), (250,80), (250,140)].
+                //    Length = 130 + 60 = 190. Half arc-length = 95 -> along seg 0 at (215, 80).
+                //    Label with offset (+5, -10) -> centered at (220, 70) with size 20x10 -> rect (210, 65, 20, 10).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "offset": { "x": 5.0, "y": -10.0 },
+                        "node": { "type": "box", "label": "lbl-arc", "width": 20.0, "height": 10.0 }
+                    }]
+                },
+                // 1: Opposite elbow `a.right (120,80)` -> `b.left (220,160)` with ratio 0.25 -> x_mid = 145.
+                //    Polyline [(120,80), (145,80), (145,160), (220,160)].
+                //    Label on segment 1 at 0.25 -> (145, 100), size 10x10 -> rect (140, 95, 10, 10).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.25 } },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "segment": 1,
+                        "at": 0.25,
+                        "node": { "type": "box", "label": "lbl-seg", "width": 10.0, "height": 10.0 }
+                    }]
+                },
+                // 2: Opposite elbow `b.left (220,160)` -> `a.right (120,80)` with offset 15 (exit_sign Left = -1 -> x_mid = 205).
+                {
+                    "type": "edge",
+                    "from": { "anchor": "b", "side": "left" },
+                    "to": { "anchor": "a", "side": "right" },
+                    "route": { "type": "elbow", "bend": { "type": "offset", "value": 15.0 } },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: Opposite elbow flat alignment degeneracy: `a.right (120,80)` -> `c.left (220,80)` with ratio 0.3 -> x_mid = 150.
+                //    Logical polyline [(120,80), (150,80), (150,80), (220,80)] collapses to 2 render_points [(120,80), (220,80)],
+                //    while label with `segment: 1` evaluates uncollapsed segment 1 -> (150, 80)!
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "c", "side": "left" },
+                    "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.3 } },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "segment": 1,
+                        "at": 0.5,
+                        "node": { "type": "box", "label": "lbl-flat-seg1", "width": 12.0, "height": 8.0 }
+                    }]
+                },
+                // 4: Corridor top (clearance 20): a.top (90,60) -> b.top (250,140), lane_y = 60 - 20 = 40.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "top" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 5: Corridor bottom (clearance 20): a.bottom (90,100) -> b.bottom (250,180), lane_y = 180 + 20 = 200.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "bottom" },
+                    "to": { "anchor": "b", "side": "bottom" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 6: Corridor left (clearance 20): a.left (60,80) -> b.left (220,160), lane_x = 60 - 20 = 40.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "left" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 7: Corridor right (clearance 20): a.right (120,80) -> b.right (280,160), lane_x = 280 + 20 = 300.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "right" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 8: Zero-length collapsed straight edge: `a.right (120,80)` -> `d.left (120,80)`.
+                //    Collapses to 1 point (len < 2), label still centers at (120, 80) without 0/0 NaN.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "d", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "box", "label": "lbl-zero", "width": 16.0, "height": 10.0 }
+                    }]
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "geom-diag");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let pts = |i: usize| -> Vec<(f32, f32)> {
+        let crate::compiler::layout::LaidOutConnector::Edge { render_points, .. } =
+            &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Edge");
+        };
+        render_points
+            .iter()
+            .map(|p| (p.x.get(), p.y.get()))
+            .collect()
+    };
+
+    assert_eq!(pts(0), vec![(120.0, 80.0), (250.0, 80.0), (250.0, 140.0)]);
+    assert_eq!(
+        pts(1),
+        vec![(120.0, 80.0), (145.0, 80.0), (145.0, 160.0), (220.0, 160.0)]
+    );
+    assert_eq!(
+        pts(2),
+        vec![(220.0, 160.0), (205.0, 160.0), (205.0, 80.0), (120.0, 80.0)]
+    );
+    assert_eq!(pts(3), vec![(120.0, 80.0), (220.0, 80.0)]);
+    assert_eq!(
+        pts(4),
+        vec![(90.0, 60.0), (90.0, 40.0), (250.0, 40.0), (250.0, 140.0)]
+    );
+    assert_eq!(
+        pts(5),
+        vec![(90.0, 100.0), (90.0, 200.0), (250.0, 200.0), (250.0, 180.0)]
+    );
+    assert_eq!(
+        pts(6),
+        vec![(60.0, 80.0), (40.0, 80.0), (40.0, 160.0), (220.0, 160.0)]
+    );
+    assert_eq!(
+        pts(7),
+        vec![(120.0, 80.0), (300.0, 80.0), (300.0, 160.0), (280.0, 160.0)]
+    );
+    assert!(
+        pts(8).len() < 2,
+        "zero-length edge should collapse below 2 points, got {:?}",
+        pts(8)
+    );
+
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-arc").rect,
+        rect(210.0, 65.0, 20.0, 10.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-seg").rect,
+        rect(140.0, 95.0, 10.0, 10.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-flat-seg1").rect,
+        rect(144.0, 76.0, 12.0, 8.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-zero").rect,
+        rect(112.0, 75.0, 16.0, 10.0),
+    );
+}
+
+#[test]
+fn scenario_6_pass3b_hard_diagnostics_unbounded_missing_glyph_overflow_and_label_inheritance() {
+    use crate::compiler::compile;
+    use crate::{ErrorCode, ImageAssets};
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Polyline overflow (both axes) + mutual exclusivity of label/ancestor_label +
+    //    label rect overflow + bare flex/fr/rule/layer UNBOUNDED_SIZE + MISSING_GLYPH.
+    let diag_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "box",
+            "label": "outer-box",
+            "width": 200.0,
+            "height": 120.0,
+            "child": {
+                "type": "diagram",
+                "label": "main-diag",
+                "child": {
+                    "type": "row",
+                    "gap": 40.0,
+                    "children": [
+                        { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                        { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                    ]
+                },
+                "connectors": [
+                    // 0: Corridor top exceeds top of diagram_rect (y = 0 - 15 = -15 -> +15pt vertical overflow).
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "top" },
+                        "to": { "anchor": "b", "side": "top" },
+                        "route": { "type": "corridor", "clearance": 15.0 },
+                        "stroke": { "weight": 1.0, "color": "ink" }
+                    },
+                    // 1: Label pushed outside both horizontal and vertical bounds -> 2 OVERFLOW diagnostics on label root.
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right" },
+                        "to": { "anchor": "b", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [
+                            {
+                                "offset": { "x": 150.0, "y": -30.0 },
+                                "node": { "type": "box", "label": "oob-label", "width": 40.0, "height": 20.0 }
+                            },
+                            // Bare flex inside label -> UNBOUNDED_SIZE.
+                            {
+                                "node": {
+                                    "type": "row",
+                                    "label": "bare-flex-label",
+                                    "children": [
+                                        { "size": { "type": "flex", "weight": 1.0 }, "node": { "type": "box", "height": 10.0 } }
+                                    ]
+                                }
+                            },
+                            // Bare fr grid inside label -> UNBOUNDED_SIZE.
+                            {
+                                "node": {
+                                    "type": "grid",
+                                    "label": "bare-fr-label",
+                                    "columns": [{ "type": "fr", "weight": 1.0 }],
+                                    "children": [
+                                        { "node": { "type": "box", "height": 10.0 } }
+                                    ]
+                                }
+                            },
+                            // Bare rule inside label -> UNBOUNDED_SIZE.
+                            {
+                                "node": {
+                                    "type": "rule",
+                                    "label": "bare-rule-label",
+                                    "direction": "horizontal",
+                                    "weight": 1.0,
+                                    "color": "ink"
+                                }
+                            },
+                            // Missing glyph inside label -> MISSING_GLYPH.
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "label": "cjk-label",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "\u{4E2D}" }]
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }),
+    );
+
+    let (bound, out) = layout_value(&diag_doc, &fonts);
+    let diag_id = bound
+        .nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("main-diag"))
+        .unwrap()
+        .id;
+
+    // Polyline overflow has node_id = diagram_id, ast_path = "...connectors[0]", label = Some("main-diag"), ancestor_label = None.
+    let conn_ov = out
+        .diagnostics
+        .iter()
+        .find(|d| {
+            d.code == DiagnosticCode::Overflow
+                && d.ast_path.as_deref() == Some("pages[0].root.child.connectors[0]")
+        })
+        .expect("expected connector polyline OVERFLOW");
+    assert_eq!(conn_ov.severity, Severity::Error);
+    assert_eq!(conn_ov.node_id, Some(diag_id));
+    assert_eq!(conn_ov.label.as_deref(), Some("main-diag"));
+    assert_eq!(conn_ov.ancestor_label, None);
+    assert_eq!(conn_ov.message, "vertical overflow by +15pt");
+
+    // Label overflow on both axes carries `label = Some("oob-label")` and `ancestor_label = None`.
+    let lbl_ovs: Vec<&str> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::Overflow && d.label.as_deref() == Some("oob-label"))
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        lbl_ovs.len(),
+        2,
+        "expected both H and V overflow on oob-label, got {lbl_ovs:?}"
+    );
+
+    // Unbounded size on bare flex, fr grid, and rule inside labels.
+    for lbl in ["bare-flex-label", "bare-fr-label", "bare-rule-label"] {
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.code == DiagnosticCode::UnboundedSize && d.label.as_deref() == Some(lbl)),
+            "expected UNBOUNDED_SIZE for `{lbl}`, diagnostics: {:?}",
+            out.diagnostics
+        );
+    }
+
+    // Missing glyph inside connector label.
+    let mg = out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::MissingGlyph && d.label.as_deref() == Some("cjk-label"))
+        .expect("expected MISSING_GLYPH on cjk-label");
+    assert_eq!(mg.severity, Severity::Error);
+
+    // Unlabeled diagram inside labeled box populates `ancestor_label = Some("outer-box")` on connector overflow,
+    // and unlabeled label root inside labeled diagram populates `ancestor_label = Some("main-diag")`.
+    let unlabeled_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "box",
+            "label": "outer-box",
+            "width": 200.0,
+            "height": 120.0,
+            "child": {
+                "type": "diagram",
+                "child": {
+                    "type": "row",
+                    "gap": 40.0,
+                    "children": [
+                        { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                        { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                    ]
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "top" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 12.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }]
+            }
+        }),
+    );
+    let (_, unlabeled_out) = layout_value(&unlabeled_doc, &fonts);
+    let inherited_ov = unlabeled_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::Overflow)
+        .expect("expected inherited ancestor_label overflow");
+    assert_eq!(inherited_ov.label, None);
+    assert_eq!(inherited_ov.ancestor_label.as_deref(), Some("outer-box"));
+
+    // Verify Pass 3b errors block emit_pdf / emit_pptx via EMIT_BLOCKED.
+    let compiled_err = compile(
+        &serde_json::to_string(&unlabeled_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert_eq!(
+        compiled_err.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        compiled_err
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::EmitBlocked
+    );
+
+    // Unlabeled label root inside labeled diagram populates `ancestor_label = Some("main-diag")`.
+    let unlabeled_lbl_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "diagram",
+            "label": "main-diag",
+            "child": {
+                "type": "row",
+                "gap": 40.0,
+                "children": [
+                    { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                    { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                ]
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "offset": { "x": 0.0, "y": -50.0 },
+                    "node": { "type": "box", "width": 20.0, "height": 12.0 }
+                }]
+            }]
+        }),
+    );
+    let (_, unlabeled_lbl_out) = layout_value(&unlabeled_lbl_doc, &fonts);
+    let lbl_anc = unlabeled_lbl_out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::Overflow)
+        .expect("expected label overflow");
+    assert_eq!(lbl_anc.label, None);
+    assert_eq!(lbl_anc.ancestor_label.as_deref(), Some("main-diag"));
+
+    // 2. Fatal Pass 3b error (`INVALID_CHART`) inside a connector label propagates out of `layout_document`.
+    let mut chart_err_doc = single_page_diagram_doc(
+        (300.0, 200.0),
+        json!({
+            "type": "diagram",
+            "child": {
+                "type": "row",
+                "gap": 40.0,
+                "children": [
+                    { "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 40.0 } },
+                    { "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 40.0 } }
+                ]
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "node": {
+                        "type": "box",
+                        "width": 120.0,
+                        "height": 80.0,
+                        "child": {
+                            "type": "chart",
+                            "label": "label-chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1"],
+                                "values": [10.0]
+                            }
+                        }
+                    }
+                }]
+            }]
+        }),
+    );
+    chart_err_doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["ink"],
+        "actualColor": "ink",
+        "forecastColor": "ink",
+        "positiveColor": "ink",
+        "negativeColor": "ink",
+        "mutedBarColor": "ink",
+        "axisColor": "ink",
+        "gridColor": "ink",
+        "labelColor": "ink",
+        "mutedLabelColor": "ink",
+        "forecastZoneFill": "#ffffff",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "#ffffff",
+        "referenceLineColor": "ink",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 120.0, "shortHeight": 80.0 },
+        "minPlotSize": { "width": 20.0, "height": 20.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.0, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.0, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    let mut chart_bound = bind_value(&chart_err_doc, &fonts);
+    let chart_node_id = node_id_by_label(&chart_bound, "label-chart");
+    let BoundNode::Chart(ref mut bound_chart) =
+        chart_bound.nodes_mut()[chart_node_id.as_usize()].kind
+    else {
+        panic!("expected BoundNode::Chart");
+    };
+    let crate::charts::ChartRenderSpec::TimelineBars(ref mut tb) = bound_chart.spec else {
+        panic!("expected TimelineBars");
+    };
+    tb.values.pop();
+    let err = layout_document(&chart_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].node.child")
+    );
+}
+
+#[test]
+fn regression_diagram_render_points_recollapse_after_f32_quantization() {
+    use crate::compiler::layout::LaidOutNodeKind;
+
+    let fonts = default_latin_fonts();
+    // Exact f32 values whose f64 midpoint (200.00000381469727) exceeds COLLAPSE_EPS (1e-6)
+    // yet rounds back to 200.0_f32 after Pt(f32) quantization:
+    let third_500 = 500.0_f32 / 3.0_f32;
+    let third_200 = 200.0_f32 / 3.0_f32;
+
+    let doc = single_page_diagram_doc(
+        (400.0, 300.0),
+        json!({
+            "type": "diagram",
+            "label": "quant-diag",
+            "child": {
+                "type": "box",
+                "width": 400.0,
+                "height": 300.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 100.0 }, "node": { "type": "box", "anchor": "a", "width": 100.0, "height": 40.0 } },
+                        { "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": third_500 }, "node": { "type": "box", "anchor": "b", "width": third_200, "height": 40.0 } },
+                        { "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "c", "width": 60.0, "height": 40.0 } },
+                        { "inset": { "top": third_500, "right": 0.0, "bottom": 0.0, "left": 200.0 }, "node": { "type": "box", "anchor": "d", "width": 60.0, "height": third_200 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: Perpendicular elbow whose first horizontal leg (3.81e-6 pt) collapses in f32.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.5, "color": "ink" },
+                    "startArrow": "triangle",
+                    "endArrow": "triangle"
+                },
+                // 1: Opposite-side elbow (explicit `at: 0.5` disables overlap projection) whose
+                //    middle vertical leg (3.81e-6 pt) collapses in f32 into a flat collinear line.
+                {
+                    "type": "edge",
+                    "from": { "anchor": "c", "side": "right", "at": 0.5 },
+                    "to": { "anchor": "d", "side": "left", "at": 0.5 },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.5, "color": "ink" },
+                    "startArrow": "triangle",
+                    "endArrow": "triangle"
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "quant-diag");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let pts = |i: usize| -> Vec<(f32, f32)> {
+        let crate::compiler::layout::LaidOutConnector::Edge { render_points, .. } =
+            &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Edge");
+        };
+        render_points
+            .iter()
+            .map(|p| (p.x.get(), p.y.get()))
+            .collect()
+    };
+
+    assert_eq!(pts(0), vec![(200.0, 80.0), (200.0, 180.0)]);
+    assert_eq!(pts(1), vec![(100.0, 200.0), (200.0, 200.0)]);
+}
+
+#[test]
+fn bus_scenario_3_and_5_all_four_directions_staggered_off_center_n1_and_distinct_at() {
+    use crate::Point;
+    use crate::compiler::layout::{LaidOutConnector, LaidOutNodeKind};
+
+    let fonts = default_latin_fonts();
+    let make_box = |anchor: &str, left: f64, top: f64, w: f64, h: f64| -> Value {
+        json!({
+            "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+            "node": { "type": "box", "anchor": anchor, "width": w, "height": h }
+        })
+    };
+
+    let doc = single_page_diagram_doc(
+        (600.0, 500.0),
+        json!({
+            "type": "diagram",
+            "label": "bus-dir-diag",
+            "child": {
+                "type": "box",
+                "width": 600.0,
+                "height": 500.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // Vertical Bottom fan-out (off-center hub left of all 3 staggered branches):
+                        // hub_b: (20, 20, 40, 20) -> bottom@0.5 = (40, 40)
+                        // vb1: (100, 100, 40, 20) -> top@0.5 = (120, 100) [nearest y = 100]
+                        // vb2: (200, 140, 40, 20) -> top@0.5 = (220, 140)
+                        // vb3: (300, 120, 40, 20) -> top@0.5 = (320, 120)
+                        make_box("hub_b", 20.0, 20.0, 40.0, 20.0),
+                        make_box("vb1", 100.0, 100.0, 40.0, 20.0),
+                        make_box("vb2", 200.0, 140.0, 40.0, 20.0),
+                        make_box("vb3", 300.0, 120.0, 40.0, 20.0),
+                        // Vertical Top fan-out (hub below, off-center right of all 3 staggered branches):
+                        // hub_t: (340, 260, 40, 20) -> top@0.5 = (360, 260)
+                        // vt1: (60, 180, 40, 20) -> bottom@0.5 = (80, 200) [nearest y = max = 200]
+                        // vt2: (160, 160, 40, 20) -> bottom@0.5 = (180, 180)
+                        // vt3: (260, 170, 40, 20) -> bottom@0.5 = (280, 190)
+                        make_box("hub_t", 340.0, 260.0, 40.0, 20.0),
+                        make_box("vt1", 60.0, 180.0, 40.0, 20.0),
+                        make_box("vt2", 160.0, 160.0, 40.0, 20.0),
+                        make_box("vt3", 260.0, 170.0, 40.0, 20.0),
+                        // Horizontal Right fan-out (off-center hub above all 3 staggered branches):
+                        // hub_r: (20, 300, 40, 20) -> right@0.5 = (60, 310)
+                        // hr1: (140, 340, 40, 20) -> left@0.5 = (140, 350) [nearest x = min = 140]
+                        // hr2: (180, 380, 40, 20) -> left@0.5 = (180, 390)
+                        // hr3: (160, 420, 40, 20) -> left@0.5 = (160, 430)
+                        make_box("hub_r", 20.0, 300.0, 40.0, 20.0),
+                        make_box("hr1", 140.0, 340.0, 40.0, 20.0),
+                        make_box("hr2", 180.0, 380.0, 40.0, 20.0),
+                        make_box("hr3", 160.0, 420.0, 40.0, 20.0),
+                        // Horizontal Left fan-out (off-center hub below all 3 staggered branches):
+                        // hub_l: (520, 440, 40, 20) -> left@0.5 = (520, 450)
+                        // hl1: (400, 320, 40, 20) -> right@0.5 = (440, 330) [nearest x = max = 440]
+                        // hl2: (360, 360, 40, 20) -> right@0.5 = (400, 370)
+                        // hl3: (380, 400, 40, 20) -> right@0.5 = (420, 410)
+                        make_box("hub_l", 520.0, 440.0, 40.0, 20.0),
+                        make_box("hl1", 400.0, 320.0, 40.0, 20.0),
+                        make_box("hl2", 360.0, 360.0, 40.0, 20.0),
+                        make_box("hl3", 380.0, 400.0, 40.0, 20.0),
+                        // N=1 overlapping boxes (must NOT perform cross-axis overlap projection!) & distinct `at` target:
+                        // n1_hub: (420, 20, 100, 20) -> bottom@0.5 = (470, 40)
+                        // n1_dst: (440, 100, 120, 20) -> top@0.5 = (500, 100), top@0.25 = (470, 100), top@0.75 = (530, 100)
+                        make_box("n1_hub", 420.0, 20.0, 100.0, 20.0),
+                        make_box("n1_dst", 440.0, 100.0, 120.0, 20.0)
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: Bottom Ratio(0.5): y_bar = 40 + (100 - 40)*0.5 = 70; x in [40, 320].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_b", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "vb1", "side": "top" } },
+                        { "to": { "anchor": "vb2", "side": "top" } },
+                        { "to": { "anchor": "vb3", "side": "top" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 1: Bottom Offset(15): y_bar = 40 + 15 = 55; x in [40, 320].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_b", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "vb1", "side": "top" } },
+                        { "to": { "anchor": "vb3", "side": "top" } }
+                    ],
+                    "bend": { "type": "offset", "value": 15.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 2: Top Ratio(0.25): ref_y = max(200, 180, 190) = 200 -> y_bar = 260 + (200 - 260)*0.25 = 245; x in [80, 360].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_t", "side": "top" },
+                    "branches": [
+                        { "to": { "anchor": "vt1", "side": "bottom" } },
+                        { "to": { "anchor": "vt2", "side": "bottom" } },
+                        { "to": { "anchor": "vt3", "side": "bottom" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 0.25 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: Top Offset(20): y_bar = 260 - 20 = 240.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_t", "side": "top" },
+                    "branches": [
+                        { "to": { "anchor": "vt1", "side": "bottom" } }
+                    ],
+                    "bend": { "type": "offset", "value": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 4: Right Ratio(0.5): ref_x = min(140, 180, 160) = 140 -> x_bar = 60 + 40 = 100; y in [310, 430].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_r", "side": "right" },
+                    "branches": [
+                        { "to": { "anchor": "hr1", "side": "left" } },
+                        { "to": { "anchor": "hr2", "side": "left" } },
+                        { "to": { "anchor": "hr3", "side": "left" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 5: Left Ratio(0.5): ref_x = max(440, 400, 420) = 440 -> x_bar = 520 + (440 - 520)*0.5 = 480; y in [330, 450].
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_l", "side": "left" },
+                    "branches": [
+                        { "to": { "anchor": "hl1", "side": "right" } },
+                        { "to": { "anchor": "hl2", "side": "right" } },
+                        { "to": { "anchor": "hl3", "side": "right" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 6: Left Offset(30): x_bar = 520 - 30 = 490.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub_l", "side": "left" },
+                    "branches": [
+                        { "to": { "anchor": "hl1", "side": "right" } }
+                    ],
+                    "bend": { "type": "offset", "value": 30.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 7: N=1 bus with overlapping boxes -> uses uniform at=0.5 ((470,40) & (500,100)), NOT overlap projection!
+                {
+                    "type": "bus",
+                    "from": { "anchor": "n1_hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "n1_dst", "side": "top" } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 8: Scenario 3: two branches targeting same anchor `n1_dst` at 0.25 (x=470) and 0.75 (x=530).
+                {
+                    "type": "bus",
+                    "from": { "anchor": "n1_hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "n1_dst", "side": "top", "at": 0.25 } },
+                        { "to": { "anchor": "n1_dst", "side": "top", "at": 0.75 } }
+                    ],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "bus-dir-diag");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    type SegF32 = Option<((f32, f32), (f32, f32))>;
+    let seg_f32 = |s: Option<(Point, Point)>| -> SegF32 {
+        s.map(|(a, b)| ((a.x.get(), a.y.get()), (b.x.get(), b.y.get())))
+    };
+    let get_bus = |i: usize| -> (SegF32, SegF32, Vec<SegF32>) {
+        let LaidOutConnector::Bus {
+            trunk,
+            crossbar,
+            drops,
+            ..
+        } = &laid_diag.connectors[i]
+        else {
+            panic!("expected LaidOutConnector::Bus at {i}");
+        };
+        (
+            seg_f32(*trunk),
+            seg_f32(*crossbar),
+            drops.iter().copied().map(seg_f32).collect(),
+        )
+    };
+
+    // 0: Bottom Ratio(0.5)
+    assert_eq!(
+        get_bus(0),
+        (
+            Some(((40.0, 40.0), (40.0, 70.0))),
+            Some(((40.0, 70.0), (320.0, 70.0))),
+            vec![
+                Some(((120.0, 70.0), (120.0, 100.0))),
+                Some(((220.0, 70.0), (220.0, 140.0))),
+                Some(((320.0, 70.0), (320.0, 120.0))),
+            ]
+        )
+    );
+    // Bit-identical quantized y_bar across trunk, crossbar, and every drop.
+    let LaidOutConnector::Bus {
+        trunk: Some((_, tb)),
+        crossbar: Some((cb0, cb1)),
+        drops,
+        ..
+    } = &laid_diag.connectors[0]
+    else {
+        panic!("expected non-collapsed bus 0");
+    };
+    assert_eq!(tb.y, cb0.y);
+    assert_eq!(cb0.y, cb1.y);
+    for drop in drops {
+        assert_eq!(drop.unwrap().0.y, cb0.y);
+    }
+
+    // 1: Bottom Offset(15)
+    assert_eq!(
+        get_bus(1),
+        (
+            Some(((40.0, 40.0), (40.0, 55.0))),
+            Some(((40.0, 55.0), (320.0, 55.0))),
+            vec![
+                Some(((120.0, 55.0), (120.0, 100.0))),
+                Some(((320.0, 55.0), (320.0, 120.0))),
+            ]
+        )
+    );
+    // 2: Top Ratio(0.25)
+    assert_eq!(
+        get_bus(2),
+        (
+            Some(((360.0, 260.0), (360.0, 245.0))),
+            Some(((80.0, 245.0), (360.0, 245.0))),
+            vec![
+                Some(((80.0, 245.0), (80.0, 200.0))),
+                Some(((180.0, 245.0), (180.0, 180.0))),
+                Some(((280.0, 245.0), (280.0, 190.0))),
+            ]
+        )
+    );
+    // 3: Top Offset(20)
+    assert_eq!(
+        get_bus(3),
+        (
+            Some(((360.0, 260.0), (360.0, 240.0))),
+            Some(((80.0, 240.0), (360.0, 240.0))),
+            vec![Some(((80.0, 240.0), (80.0, 200.0)))]
+        )
+    );
+    // 4: Right Ratio(0.5)
+    assert_eq!(
+        get_bus(4),
+        (
+            Some(((60.0, 310.0), (100.0, 310.0))),
+            Some(((100.0, 310.0), (100.0, 430.0))),
+            vec![
+                Some(((100.0, 350.0), (140.0, 350.0))),
+                Some(((100.0, 390.0), (180.0, 390.0))),
+                Some(((100.0, 430.0), (160.0, 430.0))),
+            ]
+        )
+    );
+    // 5: Left Ratio(0.5)
+    assert_eq!(
+        get_bus(5),
+        (
+            Some(((520.0, 450.0), (480.0, 450.0))),
+            Some(((480.0, 330.0), (480.0, 450.0))),
+            vec![
+                Some(((480.0, 330.0), (440.0, 330.0))),
+                Some(((480.0, 370.0), (400.0, 370.0))),
+                Some(((480.0, 410.0), (420.0, 410.0))),
+            ]
+        )
+    );
+    // 6: Left Offset(30)
+    assert_eq!(
+        get_bus(6),
+        (
+            Some(((520.0, 450.0), (490.0, 450.0))),
+            Some(((490.0, 330.0), (490.0, 450.0))),
+            vec![Some(((490.0, 330.0), (440.0, 330.0)))]
+        )
+    );
+    // 7: N=1 overlapping boxes (uniform at=0.5, no cross-axis overlap projection)
+    assert_eq!(
+        get_bus(7),
+        (
+            Some(((470.0, 40.0), (470.0, 70.0))),
+            Some(((470.0, 70.0), (500.0, 70.0))),
+            vec![Some(((500.0, 70.0), (500.0, 100.0)))]
+        )
+    );
+    // 8: Scenario 3 distinct `at` ports (0.25 and 0.75) on one anchor
+    assert_eq!(
+        get_bus(8),
+        (
+            Some(((470.0, 40.0), (470.0, 70.0))),
+            Some(((470.0, 70.0), (530.0, 70.0))),
+            vec![
+                Some(((470.0, 70.0), (470.0, 100.0))),
+                Some(((530.0, 70.0), (530.0, 100.0))),
+            ]
+        )
+    );
+}
+
+#[test]
+fn bus_scenario_6_zero_length_segment_collapse_and_collapsed_labels() {
+    use crate::compiler::layout::{LaidOutConnector, LaidOutNodeKind};
+
+    let fonts = default_latin_fonts();
+    let doc = single_page_diagram_doc(
+        (300.0, 220.0),
+        json!({
+            "type": "diagram",
+            "label": "collapse-bus",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 220.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "collinear", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 180.0 }, "node": { "type": "box", "anchor": "far", "width": 60.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [
+                // 0: N=1 collinear (x0 == x1 == 110) -> crossbar = None, trunk and drop kept.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [{ "to": { "anchor": "collinear", "side": "top" } }],
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 1: bend = Ratio(0.0) -> trunk = None, trunk label places at p0 (110, 40).
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "collinear", "side": "top" } },
+                        { "to": { "anchor": "far", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "box", "label": "lbl-zero-trunk", "width": 20.0, "height": 10.0 }
+                    }]
+                },
+                // 2: bend = Offset(0.0) -> trunk = None.
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "collinear", "side": "top" } },
+                        { "to": { "anchor": "far", "side": "top" } }
+                    ],
+                    "bend": { "type": "offset", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // 3: bend = Ratio(1.0) -> y_bar = 100 -> drops[0] = None, drops[1] = Some((210,100)->(210,140)),
+                //    branch 0 label still places cleanly at (110, 100).
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub", "side": "bottom" },
+                    "branches": [
+                        {
+                            "to": { "anchor": "collinear", "side": "top" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": { "type": "box", "label": "lbl-zero-drop", "width": 16.0, "height": 8.0 }
+                            }]
+                        },
+                        { "to": { "anchor": "far", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 1.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+
+    let diag_node = node_by_label(&bound, &out, "collapse-bus");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+
+    let LaidOutConnector::Bus {
+        trunk: t0,
+        crossbar: c0,
+        drops: d0,
+        ..
+    } = &laid_diag.connectors[0]
+    else {
+        panic!("expected Bus 0");
+    };
+    assert!(t0.is_some());
+    assert_eq!(*c0, None, "collinear N=1 crossbar must collapse to None");
+    assert_eq!(d0.len(), 1);
+    assert!(d0[0].is_some());
+
+    let LaidOutConnector::Bus {
+        trunk: t1,
+        crossbar: c1,
+        drops: d1,
+        ..
+    } = &laid_diag.connectors[1]
+    else {
+        panic!("expected Bus 1");
+    };
+    assert_eq!(*t1, None, "Ratio(0.0) trunk must collapse to None");
+    assert!(c1.is_some());
+    assert!(d1[0].is_some() && d1[1].is_some());
+
+    let LaidOutConnector::Bus { trunk: t2, .. } = &laid_diag.connectors[2] else {
+        panic!("expected Bus 2");
+    };
+    assert_eq!(*t2, None, "Offset(0.0) trunk must collapse to None");
+
+    let LaidOutConnector::Bus {
+        trunk: t3,
+        crossbar: c3,
+        drops: d3,
+        ..
+    } = &laid_diag.connectors[3]
+    else {
+        panic!("expected Bus 3");
+    };
+    assert!(t3.is_some());
+    assert!(c3.is_some());
+    assert_eq!(
+        *d3.first().unwrap(),
+        None,
+        "Ratio(1.0) nearest drop must collapse to None"
+    );
+    assert!(d3[1].is_some());
+
+    // Labels on collapsed segments center cleanly at collapsed anchor points.
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-zero-trunk").rect,
+        rect(100.0, 35.0, 20.0, 10.0),
+    );
+    assert_rect_approx(
+        node_by_label(&bound, &out, "lbl-zero-drop").rect,
+        rect(102.0, 96.0, 16.0, 8.0),
+    );
+}
+
+#[test]
+fn bus_scenario_7_label_placement_and_pass3_hard_diagnostics() {
+    use crate::compiler::compile;
+    use crate::{ErrorCode, ImageAssets};
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Valid trunk and per-branch label placement.
+    // hub: (120, 20, 60, 20) -> bottom@0.5 = (150, 40)
+    // b1: (40, 120, 60, 20) -> top@0.5 = (70, 120)
+    // b2: (200, 120, 60, 20) -> top@0.5 = (230, 120)
+    // y_bar = 80. Trunk: (150, 40)->(150, 80). Drop0: (70, 80)->(70, 120). Drop1: (230, 80)->(230, 120).
+    let valid_doc = single_page_diagram_doc(
+        (300.0, 180.0),
+        json!({
+            "type": "diagram",
+            "label": "lbl-bus",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 180.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 60.0, "height": 20.0 } },
+                        { "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 200.0 }, "node": { "type": "box", "anchor": "b2", "width": 60.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [
+                    {
+                        "to": { "anchor": "b1", "side": "top" },
+                        "labels": [
+                            { "at": 0.0, "node": { "type": "box", "label": "b1-bar", "width": 20.0, "height": 10.0 } },
+                            { "at": 0.5, "segment": 0, "offset": { "x": 6.0, "y": -4.0 }, "node": { "type": "box", "label": "b1-mid", "width": 20.0, "height": 10.0 } }
+                        ]
+                    },
+                    {
+                        "to": { "anchor": "b2", "side": "top" },
+                        "labels": [
+                            { "at": 0.5, "node": { "type": "box", "label": "b2-mid", "width": 16.0, "height": 8.0 } }
+                        ]
+                    }
+                ],
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [
+                    { "at": 0.5, "offset": { "x": 10.0, "y": 0.0 }, "node": { "type": "box", "label": "trunk-mid", "width": 20.0, "height": 10.0 } },
+                    { "at": 1.0, "node": { "type": "box", "label": "trunk-bar", "width": 20.0, "height": 10.0 } }
+                ]
+            }]
+        }),
+    );
+
+    let (bound, out) = layout_value(&valid_doc, &fonts);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+    // trunk-mid: anchor (150, 60) + (10, 0) = (160, 60), 20x10 -> (150, 55, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "trunk-mid").rect,
+        rect(150.0, 55.0, 20.0, 10.0),
+    );
+    // trunk-bar: anchor (150, 80), 20x10 -> (140, 75, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "trunk-bar").rect,
+        rect(140.0, 75.0, 20.0, 10.0),
+    );
+    // b1-bar: anchor (70, 80), 20x10 -> (60, 75, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "b1-bar").rect,
+        rect(60.0, 75.0, 20.0, 10.0),
+    );
+    // b1-mid: anchor (70, 100) + (6, -4) = (76, 96), 20x10 -> (66, 91, 20, 10)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "b1-mid").rect,
+        rect(66.0, 91.0, 20.0, 10.0),
+    );
+    // b2-mid: anchor (230, 100), 16x8 -> (222, 96, 16, 8)
+    assert_rect_approx(
+        node_by_label(&bound, &out, "b2-mid").rect,
+        rect(222.0, 96.0, 16.0, 8.0),
+    );
+
+    // 2. Offset bend pushing crossbar past diagram_rect -> OVERFLOW at connectors[0].
+    let bend_ov_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "diagram",
+            "label": "ov-bus-diag",
+            "child": {
+                "type": "box",
+                "width": 200.0,
+                "height": 120.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "hub", "width": 40.0, "height": 20.0 } },
+                        { "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 40.0, "height": 20.0 } },
+                        { "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 120.0 }, "node": { "type": "box", "anchor": "b2", "width": 40.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [
+                    { "to": { "anchor": "b1", "side": "top" } },
+                    { "to": { "anchor": "b2", "side": "top" } }
+                ],
+                "bend": { "type": "offset", "value": 100.0 },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }),
+    );
+    let (_, bend_out) = layout_value(&bend_ov_doc, &fonts);
+    let conn_ov = bend_out
+        .diagnostics
+        .iter()
+        .find(|d| {
+            d.code == DiagnosticCode::Overflow
+                && d.ast_path.as_deref() == Some("pages[0].root.connectors[0]")
+        })
+        .expect("expected bus connector OVERFLOW");
+    assert_eq!(conn_ov.severity, Severity::Error);
+    assert_eq!(conn_ov.message, "vertical overflow by +20pt");
+
+    // 3. Branch label overflow, bare rule / bare layer UNBOUNDED_SIZE, and trunk/branch MISSING_GLYPH.
+    let lbl_err_doc = single_page_diagram_doc(
+        (200.0, 120.0),
+        json!({
+            "type": "diagram",
+            "label": "lbl-err-diag",
+            "child": {
+                "type": "box",
+                "width": 200.0,
+                "height": 120.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        { "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 80.0 }, "node": { "type": "box", "anchor": "hub", "width": 40.0, "height": 20.0 } },
+                        { "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "b1", "width": 40.0, "height": 20.0 } }
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "bus",
+                "from": { "anchor": "hub", "side": "bottom" },
+                "branches": [{
+                    "to": { "anchor": "b1", "side": "top" },
+                    "labels": [
+                        {
+                            "offset": { "x": -100.0, "y": 0.0 },
+                            "node": { "type": "box", "label": "oob-branch-lbl", "width": 30.0, "height": 12.0 }
+                        },
+                        {
+                            "node": {
+                                "type": "rule",
+                                "label": "bare-rule-branch",
+                                "direction": "horizontal",
+                                "weight": 1.0,
+                                "color": "ink"
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "layer",
+                                "label": "bare-layer-branch",
+                                "children": []
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "label": "cjk-branch",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "\u{4E2D}" }]
+                            }
+                        }
+                    ]
+                }],
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "node": {
+                        "type": "text",
+                        "label": "cjk-trunk",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "\u{6587}" }]
+                    }
+                }]
+            }]
+        }),
+    );
+    let (_, lbl_out) = layout_value(&lbl_err_doc, &fonts);
+    let has_diag = |code: DiagnosticCode, path: &str| -> bool {
+        lbl_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == code && d.ast_path.as_deref() == Some(path))
+    };
+    assert!(
+        has_diag(
+            DiagnosticCode::Overflow,
+            "pages[0].root.connectors[0].branches[0].labels[0].node"
+        ),
+        "missing branch label OVERFLOW in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::UnboundedSize,
+            "pages[0].root.connectors[0].branches[0].labels[1].node"
+        ),
+        "missing bare rule UNBOUNDED_SIZE in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::UnboundedSize,
+            "pages[0].root.connectors[0].branches[0].labels[2].node"
+        ),
+        "missing bare layer UNBOUNDED_SIZE in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::MissingGlyph,
+            "pages[0].root.connectors[0].branches[0].labels[3].node"
+        ),
+        "missing branch MISSING_GLYPH in {:?}",
+        lbl_out.diagnostics
+    );
+    assert!(
+        has_diag(
+            DiagnosticCode::MissingGlyph,
+            "pages[0].root.connectors[0].labels[0].node"
+        ),
+        "missing trunk MISSING_GLYPH in {:?}",
+        lbl_out.diagnostics
+    );
+
+    // emit_pdf and emit_pptx block with EMIT_BLOCKED on bus Pass 3b errors.
+    let compiled_err = compile(
+        &serde_json::to_string(&bend_ov_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert_eq!(
+        compiled_err.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        compiled_err
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::EmitBlocked
+    );
+}
+
+fn placed_layer_item(x: f64, y: f64, node: Value) -> Value {
+    json!({
+        "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+        "node": node
+    })
+}
+
+fn painted_anchor_box(anchor: &str, w: f64, h: f64) -> Value {
+    json!({
+        "type": "box",
+        "anchor": anchor,
+        "width": w,
+        "height": h,
+        "fill": { "type": "solid", "color": "border" }
+    })
+}
+
+#[test]
+fn diagram_collision_scenario_2_edge_segment_obstacles_dedup_and_cap() {
+    use crate::compiler::layout::{LaidOutConnectorCollision, LaidOutNodeKind};
+
+    let fonts = default_latin_fonts();
+    // Canvas 500x300:
+    // (a) conn 0: `a1` [10,20 30x20] -> `b1` [450,20 30x20] at y=30, piercing 4 distinct obstacles:
+    //     1. anchored+labeled painted box `obs-anchor` at [80,15 30x30]
+    //     2. labeled painted box `obs-card` at [150,15 30x30]
+    //     3. unlabeled text `"MidLabel"` at [220,24]
+    //     4. unlabeled vertical rule at [320,10 1x40] (wrapped in 10x40 box)
+    // (b) conn 1: `a2` [10,100 30x20] (right=(40,110)) -> `b2` [150,160 30x20] (top=(165,160))
+    //     ElbowPerpendicular: (40,110) -> (165,110) -> (165,160).
+    //     Painted card `corner-card` at [130,90 60x40] contains a text leaf and is pierced by BOTH segments!
+    // (c) conn 2: `a3` [10,200 20x20] (right=(30,210)) -> `b3` [130,260 20x20] (left=(130,270))
+    //     Diagonal passes through (80,240); painted box `diag-hit` at [65,225 30x30] is pierced.
+    // (d) conn 3: `a4` [250,200 20x20] (right=(270,210)) -> `b4` [370,260 20x20] (left=(370,270))
+    //     AABB of segment is [270,210]..[370,270]; painted box `aabb-miss` at [330,212 30x18] lies inside
+    //     segment AABB (y in [212,230], x in [330,360]) while segment at x=330..360 has y=246..264 -> clear!
+    let doc = single_page_diagram_doc(
+        (500.0, 300.0),
+        json!({
+            "type": "diagram",
+            "label": "s2-edge",
+            "child": {
+                "type": "box",
+                "width": 500.0,
+                "height": 300.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // (a)
+                        placed_layer_item(10.0, 20.0, painted_anchor_box("a1", 30.0, 20.0)),
+                        placed_layer_item(80.0, 15.0, json!({
+                            "type": "box",
+                            "anchor": "obs-anchor",
+                            "label": "ignored-because-anchor-wins",
+                            "width": 30.0,
+                            "height": 30.0,
+                            "fill": { "type": "solid", "color": "border" }
+                        })),
+                        placed_layer_item(150.0, 15.0, json!({
+                            "type": "box",
+                            "label": "obs-card",
+                            "width": 30.0,
+                            "height": 30.0,
+                            "fill": { "type": "solid", "color": "border" }
+                        })),
+                        placed_layer_item(220.0, 24.0, json!({
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "MidLabel" }]
+                        })),
+                        placed_layer_item(320.0, 10.0, json!({
+                            "type": "box",
+                            "width": 10.0,
+                            "height": 40.0,
+                            "child": {
+                                "type": "rule",
+                                "direction": "vertical",
+                                "weight": 2.0,
+                                "color": "ink"
+                            }
+                        })),
+                        placed_layer_item(450.0, 20.0, painted_anchor_box("b1", 30.0, 20.0)),
+                        // (b)
+                        placed_layer_item(10.0, 100.0, painted_anchor_box("a2", 30.0, 20.0)),
+                        placed_layer_item(130.0, 90.0, json!({
+                            "type": "box",
+                            "anchor": "corner-card",
+                            "width": 60.0,
+                            "height": 40.0,
+                            "fill": { "type": "solid", "color": "border" },
+                            "child": {
+                                "type": "text",
+                                "label": "inner-card-txt",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Inside" }]
+                            }
+                        })),
+                        placed_layer_item(150.0, 160.0, painted_anchor_box("b2", 30.0, 20.0)),
+                        // (c)
+                        placed_layer_item(10.0, 200.0, painted_anchor_box("a3", 20.0, 20.0)),
+                        placed_layer_item(65.0, 225.0, painted_anchor_box("diag-hit", 30.0, 30.0)),
+                        placed_layer_item(130.0, 260.0, painted_anchor_box("b3", 20.0, 20.0)),
+                        // (d)
+                        placed_layer_item(250.0, 200.0, painted_anchor_box("a4", 20.0, 20.0)),
+                        placed_layer_item(330.0, 212.0, painted_anchor_box("aabb-miss", 30.0, 18.0)),
+                        placed_layer_item(370.0, 260.0, painted_anchor_box("b4", 20.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a1", "side": "right" },
+                    "to": { "anchor": "b1", "side": "left" },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a2", "side": "right" },
+                    "to": { "anchor": "b2", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a3", "side": "right", "at": 0.5 },
+                    "to": { "anchor": "b3", "side": "left", "at": 0.5 },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "a4", "side": "right", "at": 0.5 },
+                    "to": { "anchor": "b4", "side": "left", "at": 0.5 },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert_eq!(
+        out.diagnostics.len(),
+        3,
+        "expected exactly 3 ConnectorCollision warnings (connectors 0, 1, 2; none for 3), got: {:?}",
+        out.diagnostics
+    );
+    for d in &out.diagnostics {
+        assert_eq!(d.code, DiagnosticCode::ConnectorCollision);
+        assert_eq!(d.severity, Severity::Warning);
+        assert!(!d.is_error());
+    }
+
+    // (a) conn 0: 4 obstacles capped at 3 + `+1 more`.
+    let d0 = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[0]"))
+        .expect("missing conn 0 warning");
+    assert_eq!(
+        d0.message,
+        r#"connector edge (a1 -> b1) intersects 4 obstacles [anchor "obs-anchor", box "obs-card", text "MidLabel", +1 more]"#
+    );
+
+    // (b) conn 1: corner-card counted once, child text not spammed, BOTH piercing segments retained.
+    let d1 = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[1]"))
+        .expect("missing conn 1 warning");
+    assert_eq!(
+        d1.message,
+        r#"connector edge (a2 -> b2) intersects 1 obstacle [anchor "corner-card"]"#
+    );
+    let diag_node = node_by_label(&bound, &out, "s2-edge");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let conn1_collisions: Vec<_> = laid_diag
+        .collisions
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                LaidOutConnectorCollision::SegmentObstacle {
+                    connector_index: 1,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(conn1_collisions.len(), 1);
+    let LaidOutConnectorCollision::SegmentObstacle { segments, .. } = conn1_collisions[0] else {
+        panic!("expected SegmentObstacle");
+    };
+    assert_eq!(
+        segments.len(),
+        2,
+        "both elbow segments piercing corner-card must be preserved on SegmentObstacle"
+    );
+
+    // (c) conn 2: diagonal hit.
+    let d2 = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[2]"))
+        .expect("missing conn 2 warning");
+    assert_eq!(
+        d2.message,
+        r#"connector edge (a3 -> b3) intersects 1 obstacle [anchor "diag-hit"]"#
+    );
+
+    // (d) conn 3: diagonal miss despite AABB overlap.
+    assert!(
+        out.diagnostics
+            .iter()
+            .all(|d| d.ast_path.as_deref() != Some("pages[0].root.connectors[3]")),
+        "conn 3 diagonal passing clear of aabb-miss must emit zero warnings"
+    );
+}
+
+#[test]
+fn diagram_collision_scenario_3_bus_segment_obstacles_and_part_exclusions() {
+    use crate::compiler::layout::{LaidOutConnectorCollision, LaidOutNodeKind};
+
+    let fonts = default_latin_fonts();
+    // (a) conn 0: bus trunk pierces `trunk-blocker`.
+    // (b) conn 1: staggered bus with Offset(50) pushing crossbar (y=70) AND drop[1] (x=150, y=70..120)
+    //     through sibling branch `b0` ([100,50 80x40], y=50..90).
+    // (c) conn 2 & conn 3: clean buses with Ratio(0.0) (crossbar flush on hub bottom) and Ratio(1.0)
+    //     (crossbar flush on nearest branch top).
+    let doc = single_page_diagram_doc(
+        (500.0, 260.0),
+        json!({
+            "type": "diagram",
+            "label": "s3-bus",
+            "child": {
+                "type": "box",
+                "width": 500.0,
+                "height": 260.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // (a)
+                        placed_layer_item(10.0, 10.0, painted_anchor_box("hub-a", 40.0, 20.0)),
+                        placed_layer_item(10.0, 50.0, painted_anchor_box("trunk-blocker", 40.0, 20.0)),
+                        placed_layer_item(10.0, 150.0, painted_anchor_box("dst-a", 40.0, 20.0)),
+                        // (b) hub-b bottom = (100, 30); offset 40 -> y_bar = 70.
+                        //     b0 = [140, 50, 80, 40] (top=(180,50)); b1 = [160, 120, 60, 20] (top=(190,120)).
+                        //     crossbar (100,70)->(190,70) pierces b0; drop[1] (190,70)->(190,120) pierces b0!
+                        placed_layer_item(80.0, 10.0, painted_anchor_box("hub-b", 40.0, 20.0)),
+                        placed_layer_item(140.0, 50.0, painted_anchor_box("b0", 80.0, 40.0)),
+                        placed_layer_item(160.0, 120.0, painted_anchor_box("b1", 60.0, 20.0)),
+                        // (c1) Ratio(0.0) clean bus: hub-c0 [280,10 40x20], c0a [250,80 40x20], c0b [310,80 40x20]
+                        placed_layer_item(280.0, 10.0, painted_anchor_box("hub-c0", 40.0, 20.0)),
+                        placed_layer_item(250.0, 80.0, painted_anchor_box("c0a", 40.0, 20.0)),
+                        placed_layer_item(310.0, 80.0, painted_anchor_box("c0b", 40.0, 20.0)),
+                        // (c2) Ratio(1.0) clean bus: hub-c1 [400,10 40x20], c1a [370,80 40x20], c1b [430,110 40x20]
+                        placed_layer_item(400.0, 10.0, painted_anchor_box("hub-c1", 40.0, 20.0)),
+                        placed_layer_item(370.0, 80.0, painted_anchor_box("c1a", 40.0, 20.0)),
+                        placed_layer_item(430.0, 110.0, painted_anchor_box("c1b", 40.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub-a", "side": "bottom" },
+                    "branches": [{ "to": { "anchor": "dst-a", "side": "top" } }],
+                    "bend": { "type": "ratio", "value": 0.5 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub-b", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "b0", "side": "top" } },
+                        { "to": { "anchor": "b1", "side": "top" } }
+                    ],
+                    "bend": { "type": "offset", "value": 40.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub-c0", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "c0a", "side": "top" } },
+                        { "to": { "anchor": "c0b", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "bus",
+                    "from": { "anchor": "hub-c1", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "c1a", "side": "top" } },
+                        { "to": { "anchor": "c1b", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 1.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert_eq!(
+        out.diagnostics.len(),
+        2,
+        "expected warnings only on conn 0 and conn 1 (none on Ratio 0.0 / Ratio 1.0), got: {:?}",
+        out.diagnostics
+    );
+
+    let d0 = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[0]"))
+        .expect("missing bus 0 warning");
+    assert_eq!(
+        d0.message,
+        r#"connector bus (hub-a -> 1 branch) intersects 1 obstacle [anchor "trunk-blocker"]"#
+    );
+
+    let d1 = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[1]"))
+        .expect("missing bus 1 warning");
+    assert_eq!(
+        d1.message,
+        r#"connector bus (hub-b -> 2 branches) intersects 1 obstacle [anchor "b0"]"#
+    );
+
+    let diag_node = node_by_label(&bound, &out, "s3-bus");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected LaidOutNodeKind::Diagram");
+    };
+    let conn1_seg = laid_diag
+        .collisions
+        .iter()
+        .find_map(|c| match c {
+            LaidOutConnectorCollision::SegmentObstacle {
+                connector_index: 1,
+                segments,
+                ..
+            } => Some(segments),
+            _ => None,
+        })
+        .expect("expected SegmentObstacle for conn 1");
+    assert_eq!(
+        conn1_seg.len(),
+        3,
+        "expected crossbar, backtracking drop[0], and drop[1] piercing b0, got {conn1_seg:?}"
+    );
+}
+
+#[test]
+fn diagram_collision_scenario_4_exclusions_and_nested_anchors() {
+    let fonts = default_latin_fonts();
+    // Covers (a)-(f):
+    // (a) Self-piercing straight self-loop `self-a.right -> self-a.top` -> CAUGHT on `self-a`,
+    //     while a painted descendant `endpoint-badge` overlapped by `self-lbl` hits painted `self-a`
+    //     once (stopping before child spam) instead of being silently ignored.
+    // (b1) Painted ancestor swimlane wrapping `lane-l`, `lane-mid`, `lane-r` (edge crosses `lane-mid`,
+    //      swimlane itself excluded via `proper_ancestors`).
+    // (b2) Nested-anchor edge `inner-a -> group` where painted `group` wraps `inner-a` and `inner-mid`:
+    //      `group` is a proper ancestor -> `group` excluded, `inner-mid` CAUGHT!
+    // (d) Unpainted box spacer crossed by elbow -> excluded; unpainted wrapper holding crossed text `"UnwrappedTxt"` -> text CAUGHT!
+    // (e) Zero-area (`UNBOUNDED_SIZE`) bare rule + `GRID_OUT_OF_BOUNDS` painted box in connector path -> zero CONNECTOR_COLLISION!
+    // (f) Two perpendicular connectors crossing each other -> zero CONNECTOR_COLLISION!
+    let doc = single_page_diagram_doc(
+        (520.0, 340.0),
+        json!({
+            "type": "diagram",
+            "label": "s4-exclusions",
+            "child": {
+                "type": "box",
+                "width": 520.0,
+                "height": 340.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // (a) self-loop + (c) painted descendant badge inside endpoint
+                        placed_layer_item(10.0, 10.0, json!({
+                            "type": "box",
+                            "anchor": "self-a",
+                            "width": 60.0,
+                            "height": 40.0,
+                            "fill": { "type": "solid", "color": "border" },
+                            "child": {
+                                "type": "box",
+                                "label": "endpoint-badge",
+                                "width": 20.0,
+                                "height": 14.0,
+                                "fill": { "type": "solid", "color": "accent" }
+                            }
+                        })),
+                        // (b1) Painted swimlane wrapping lane-l, lane-mid, lane-r
+                        placed_layer_item(100.0, 10.0, json!({
+                            "type": "box",
+                            "label": "swimlane",
+                            "width": 220.0,
+                            "height": 50.0,
+                            "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                            "fill": { "type": "solid", "color": "border" },
+                            "child": {
+                                "type": "row",
+                                "gap": 25.0,
+                                "children": [
+                                    { "node": painted_anchor_box("lane-l", 50.0, 30.0) },
+                                    { "node": painted_anchor_box("lane-mid", 50.0, 30.0) },
+                                    { "node": painted_anchor_box("lane-r", 50.0, 30.0) }
+                                ]
+                            }
+                        })),
+                        // (b2) Painted `group` wrapping `inner-a` and `inner-mid`
+                        placed_layer_item(10.0, 80.0, json!({
+                            "type": "box",
+                            "anchor": "group",
+                            "width": 200.0,
+                            "height": 50.0,
+                            "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                            "fill": { "type": "solid", "color": "border" },
+                            "child": {
+                                "type": "row",
+                                "gap": 30.0,
+                                "children": [
+                                    { "node": painted_anchor_box("inner-a", 40.0, 30.0) },
+                                    { "node": painted_anchor_box("inner-mid", 40.0, 30.0) }
+                                ]
+                            }
+                        })),
+                        // (d) Unpainted spacer crossed by elbow + unpainted wrapper holding crossed text
+                        placed_layer_item(10.0, 160.0, painted_anchor_box("d-from", 40.0, 20.0)),
+                        placed_layer_item(100.0, 155.0, json!({
+                            "type": "box",
+                            "label": "unpainted-spacer",
+                            "width": 50.0,
+                            "height": 50.0
+                        })),
+                        placed_layer_item(100.0, 210.0, painted_anchor_box("d-to", 40.0, 20.0)),
+                        placed_layer_item(240.0, 160.0, painted_anchor_box("t-from", 40.0, 20.0)),
+                        placed_layer_item(300.0, 162.0, json!({
+                            "type": "box",
+                            "label": "unpainted-wrap",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "UnwrappedTxt" }]
+                            }
+                        })),
+                        placed_layer_item(420.0, 160.0, painted_anchor_box("t-to", 40.0, 20.0)),
+                        // (f) Perpendicular crossing wires (clean)
+                        placed_layer_item(250.0, 240.0, painted_anchor_box("x-l", 30.0, 20.0)),
+                        placed_layer_item(370.0, 240.0, painted_anchor_box("x-r", 30.0, 20.0)),
+                        placed_layer_item(310.0, 200.0, painted_anchor_box("y-t", 30.0, 20.0)),
+                        placed_layer_item(310.0, 280.0, painted_anchor_box("y-b", 30.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [
+                // conn 0: self-loop on `self-a` with label directly overlapping its own descendant badge -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "self-a", "side": "right" },
+                    "to": { "anchor": "self-a", "side": "top" },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "offset": { "x": -35.0, "y": -3.0 },
+                        "node": { "type": "box", "label": "self-lbl", "width": 24.0, "height": 12.0 }
+                    }]
+                },
+                // conn 1: inside swimlane -> catches `lane-mid` only, NOT `swimlane`
+                {
+                    "type": "edge",
+                    "from": { "anchor": "lane-l", "side": "right" },
+                    "to": { "anchor": "lane-r", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 2: nested-anchor `inner-a -> group` -> catches `inner-mid` only, NOT `group`
+                {
+                    "type": "edge",
+                    "from": { "anchor": "inner-a", "side": "right" },
+                    "to": { "anchor": "group", "side": "right" },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 3: elbow crossing unpainted spacer -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "d-from", "side": "right" },
+                    "to": { "anchor": "d-to", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 4: crosses unpainted wrapper holding text -> catches text only
+                {
+                    "type": "edge",
+                    "from": { "anchor": "t-from", "side": "right" },
+                    "to": { "anchor": "t-to", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 5 & 6: perpendicular wire-vs-wire crossing -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "x-l", "side": "right" },
+                    "to": { "anchor": "x-r", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "y-t", "side": "bottom" },
+                    "to": { "anchor": "y-b", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    // Falsifiably verify clause (c) label rect strictly overlaps `endpoint-badge` inside `self-a`.
+    let badge_rect = node_by_label(&bound, &out, "endpoint-badge").rect;
+    let self_lbl_rect = node_by_label(&bound, &out, "self-lbl").rect;
+    let ov_w = self_lbl_rect
+        .right()
+        .unwrap()
+        .min(badge_rect.right().unwrap())
+        .get()
+        - self_lbl_rect.x().max(badge_rect.x()).get();
+    let ov_h = self_lbl_rect
+        .bottom()
+        .unwrap()
+        .min(badge_rect.bottom().unwrap())
+        .get()
+        - self_lbl_rect.y().max(badge_rect.y()).get();
+    assert!(
+        ov_w > 1.0 && ov_h > 1.0,
+        "clause (c) fixture must place self-lbl ({self_lbl_rect:?}) overlapping endpoint-badge ({badge_rect:?})"
+    );
+    let collision_diags: Vec<_> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::ConnectorCollision)
+        .collect();
+    assert_eq!(
+        collision_diags.len(),
+        5,
+        "expected exactly 5 collision warnings (conn 0 seg + conn 0 lbl, conn 1, conn 2, conn 4), got: {collision_diags:?}"
+    );
+    assert_eq!(
+        collision_diags[0].ast_path.as_deref(),
+        Some("pages[0].root.connectors[0]")
+    );
+    assert_eq!(
+        collision_diags[0].message,
+        r#"connector edge (self-a -> self-a) intersects 1 obstacle [anchor "self-a"]"#
+    );
+    assert_eq!(
+        collision_diags[1].ast_path.as_deref(),
+        Some("pages[0].root.connectors[0].labels[0].node")
+    );
+    assert_eq!(
+        collision_diags[1].message,
+        r#"connector label (conn 0 label 0 ("self-lbl")) overlaps 1 obstacle [anchor "self-a"]"#
+    );
+    assert_eq!(
+        collision_diags[2].ast_path.as_deref(),
+        Some("pages[0].root.connectors[1]")
+    );
+    assert_eq!(
+        collision_diags[2].message,
+        r#"connector edge (lane-l -> lane-r) intersects 1 obstacle [anchor "lane-mid"]"#
+    );
+    assert_eq!(
+        collision_diags[3].ast_path.as_deref(),
+        Some("pages[0].root.connectors[2]")
+    );
+    assert_eq!(
+        collision_diags[3].message,
+        r#"connector edge (inner-a -> group) intersects 1 obstacle [anchor "inner-mid"]"#
+    );
+    assert_eq!(
+        collision_diags[4].ast_path.as_deref(),
+        Some("pages[0].root.connectors[4]")
+    );
+    assert_eq!(
+        collision_diags[4].message,
+        r#"connector edge (t-from -> t-to) intersects 1 obstacle [text "UnwrappedTxt"]"#
+    );
+
+    // (e) Error-recovered nodes: zero-area (`UNBOUNDED_SIZE` bare rule + empty text) and `GRID_OUT_OF_BOUNDS`
+    // painted box at col 5 (laid out at (0,0) in recovery) must produce zero CONNECTOR_COLLISION warnings.
+    let err_recovery_doc = single_page_diagram_doc(
+        (240.0, 120.0),
+        json!({
+            "type": "diagram",
+            "label": "s4-err-rec",
+            "child": {
+                "type": "box",
+                "width": 240.0,
+                "height": 120.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        placed_layer_item(0.0, 0.0, json!({
+                            "type": "grid",
+                            "columns": [{ "type": "pt", "value": 80.0 }, { "type": "pt", "value": 80.0 }],
+                            "rows": [{ "type": "pt", "value": 40.0 }],
+                            "children": [
+                                {
+                                    "col": 5,
+                                    "row": 0,
+                                    "node": {
+                                        "type": "box",
+                                        "label": "oob-painted-card",
+                                        "width": 180.0,
+                                        "height": 80.0,
+                                        "fill": { "type": "solid", "color": "border" }
+                                    }
+                                }
+                            ]
+                        })),
+                        placed_layer_item(10.0, 10.0, painted_anchor_box("e-from", 30.0, 20.0)),
+                        placed_layer_item(100.0, 20.0, json!({
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "" }]
+                        })),
+                        placed_layer_item(120.0, 20.0, json!({
+                            "type": "box",
+                            "child": {
+                                "type": "stack",
+                                "children": [{
+                                    "node": {
+                                        "type": "rule",
+                                        "direction": "vertical",
+                                        "weight": 2.0,
+                                        "color": "ink"
+                                    }
+                                }]
+                            }
+                        })),
+                        placed_layer_item(180.0, 10.0, painted_anchor_box("e-to", 30.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "e-from", "side": "right" },
+                "to": { "anchor": "e-to", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }),
+    );
+
+    let (_, err_out) = layout_value(&err_recovery_doc, &fonts);
+    assert!(
+        err_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::GridOutOfBounds),
+        "expected hard GRID_OUT_OF_BOUNDS on OOB grid child: {:?}",
+        err_out.diagnostics
+    );
+    assert!(
+        err_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnboundedSize),
+        "expected hard UNBOUNDED_SIZE on vertical rule inside stack: {:?}",
+        err_out.diagnostics
+    );
+    assert!(
+        err_out
+            .diagnostics
+            .iter()
+            .all(|d| d.code != DiagnosticCode::ConnectorCollision),
+        "error-recovered OOB / zero-area nodes must never trigger CONNECTOR_COLLISION: {:?}",
+        err_out.diagnostics
+    );
+}
+
+#[test]
+fn diagram_collision_scenario_5_tolerance_thin_rule_and_collapsed_connectors() {
+    let fonts = default_latin_fonts();
+    // (a) Segment sliding flush along obstacle top edge (y=20) AND another penetrating 5e-4 pt (< 1e-3 pt) -> clean.
+    // (b) Diagonal segment grazing obstacle corner (100, 90) exactly -> clean.
+    // (c) Two labels abutting flush (0pt gap) AND two labels overlapping by 5e-4 pt (< 1e-3 pt) -> clean.
+    // (d) Vertical segment piercing a 0.5pt horizontal rule -> CONNECTOR_COLLISION!
+    // (e) Collapsed zero-length edge & bus: collapsed segments emit zero SegmentObstacle warnings,
+    //     while labels overlapping touching/own endpoints emit advisory LabelObstacle warnings
+    //     (and label offset onto `side-card` catches `side-card`).
+    let doc = single_page_diagram_doc(
+        (460.0, 320.0),
+        json!({
+            "type": "diagram",
+            "label": "s5-tol",
+            "child": {
+                "type": "box",
+                "width": 460.0,
+                "height": 320.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // (a1) flush slide at y=20 along top edge of obs-flush [80, 20, 40, 20]
+                        placed_layer_item(10.0, 10.0, painted_anchor_box("f-a", 30.0, 20.0)),
+                        placed_layer_item(80.0, 20.0, painted_anchor_box("obs-flush", 40.0, 20.0)),
+                        placed_layer_item(160.0, 10.0, painted_anchor_box("f-b", 30.0, 20.0)),
+                        // (a2) sub-tolerance penetration: segment at y=60.00048828125 (5e-4 pt into obs at y=60)
+                        placed_layer_item(10.0, 50.000_488_281_25, painted_anchor_box("t-a", 30.0, 20.0)),
+                        placed_layer_item(80.0, 60.0, painted_anchor_box("obs-subtol", 40.0, 20.0)),
+                        placed_layer_item(160.0, 50.000_488_281_25, painted_anchor_box("t-b", 30.0, 20.0)),
+                        // (b) diagonal from (250, 50) to (290, 10) grazes corner (270, 30) of obs [270, 30, 30, 30]
+                        placed_layer_item(230.0, 40.0, painted_anchor_box("g-a", 20.0, 20.0)),
+                        placed_layer_item(270.0, 30.0, painted_anchor_box("obs-corner", 30.0, 30.0)),
+                        placed_layer_item(290.0, 0.0, painted_anchor_box("g-b", 20.0, 20.0)),
+                        // (c) label flush & sub-tol anchor pair at y=120
+                        placed_layer_item(10.0, 110.0, painted_anchor_box("lc-a", 20.0, 20.0)),
+                        placed_layer_item(210.0, 110.0, painted_anchor_box("lc-b", 20.0, 20.0)),
+                        // (d) vertical segment piercing 0.5pt horizontal rule
+                        placed_layer_item(350.0, 10.0, painted_anchor_box("r-top", 40.0, 20.0)),
+                        placed_layer_item(330.0, 60.0, json!({
+                            "type": "box",
+                            "width": 80.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "thin-rule",
+                                "direction": "horizontal",
+                                "weight": 0.5,
+                                "color": "ink"
+                            }
+                        })),
+                        placed_layer_item(350.0, 90.0, painted_anchor_box("r-bot", 40.0, 20.0)),
+                        // (e) collapsed zero-length edge (touching at x=60), collapsed Ratio(0.0) trunk bus,
+                        //     collapsed Ratio(1.0) drop bus, and fully collapsed bus + side-card
+                        placed_layer_item(20.0, 180.0, painted_anchor_box("ce-a", 40.0, 20.0)),
+                        placed_layer_item(60.0, 180.0, painted_anchor_box("ce-b", 40.0, 20.0)),
+                        placed_layer_item(130.0, 180.0, painted_anchor_box("cb-hub", 40.0, 20.0)),
+                        placed_layer_item(130.0, 240.0, painted_anchor_box("cb-dst", 40.0, 20.0)),
+                        placed_layer_item(200.0, 180.0, painted_anchor_box("cb2-hub", 40.0, 20.0)),
+                        placed_layer_item(200.0, 200.0, painted_anchor_box("cb2-dst", 40.0, 20.0)),
+                        placed_layer_item(280.0, 190.0, painted_anchor_box("side-card", 50.0, 40.0))
+                    ]
+                }
+            },
+            "connectors": [
+                // conn 0: flush slide along obs-flush top -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "f-a", "side": "right" },
+                    "to": { "anchor": "f-b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 1: sub-tolerance penetration (< 1e-3 pt) -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "t-a", "side": "right" },
+                    "to": { "anchor": "t-b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 2: diagonal corner graze -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "g-a", "side": "right", "at": 0.5 },
+                    "to": { "anchor": "g-b", "side": "left", "at": 0.5 },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 3: labels flush (x=[50,70] and [70,90]) AND sub-tol overlap (x=[120,140] and [139.9995,159.9995]) -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "lc-a", "side": "right" },
+                    "to": { "anchor": "lc-b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [
+                        { "at": 0.0, "offset": { "x": 30.0, "y": 0.0 }, "node": { "type": "box", "width": 20.0, "height": 10.0 } },
+                        { "at": 0.0, "offset": { "x": 50.0, "y": 0.0 }, "node": { "type": "box", "width": 20.0, "height": 10.0 } },
+                        { "at": 0.0, "offset": { "x": 100.0, "y": 0.0 }, "node": { "type": "box", "width": 20.0, "height": 10.0 } },
+                        { "at": 0.0, "offset": { "x": 119.999_511_718_75, "y": 0.0 }, "node": { "type": "box", "width": 20.0, "height": 10.0 } }
+                    ]
+                },
+                // conn 4: vertical segment piercing 0.5pt rule -> CONNECTOR_COLLISION!
+                {
+                    "type": "edge",
+                    "from": { "anchor": "r-top", "side": "bottom" },
+                    "to": { "anchor": "r-bot", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 5: collapsed zero-length edge with label centered on own endpoints -> clean
+                {
+                    "type": "edge",
+                    "from": { "anchor": "ce-a", "side": "right" },
+                    "to": { "anchor": "ce-b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [
+                        { "at": 0.5, "node": { "type": "box", "width": 20.0, "height": 10.0 } }
+                    ]
+                },
+                // conn 6: Ratio(0.0) collapsed trunk (trunk label on cb-hub) + Ratio(1.0) collapsed drop on conn 7 (branch label on cb-dst) -> both clean
+                {
+                    "type": "bus",
+                    "from": { "anchor": "cb-hub", "side": "bottom" },
+                    "branches": [{ "to": { "anchor": "cb-dst", "side": "top" } }],
+                    "bend": { "type": "ratio", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [
+                        { "at": 0.5, "node": { "type": "box", "width": 16.0, "height": 8.0 } }
+                    ]
+                },
+                {
+                    "type": "bus",
+                    "from": { "anchor": "cb-hub", "side": "bottom" },
+                    "branches": [{
+                        "to": { "anchor": "cb-dst", "side": "top" },
+                        "labels": [
+                            { "at": 0.5, "node": { "type": "box", "width": 16.0, "height": 8.0 } }
+                        ]
+                    }],
+                    "bend": { "type": "ratio", "value": 1.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 8: fully collapsed zero-length bus (cb2-hub touching cb2-dst) with trunk label inside cb2-hub (clean)
+                // and branch label offset onto side-card (COLLISION)
+                {
+                    "type": "bus",
+                    "from": { "anchor": "cb2-hub", "side": "bottom" },
+                    "branches": [{
+                        "to": { "anchor": "cb2-dst", "side": "top" },
+                        "labels": [
+                            { "at": 0.5, "offset": { "x": 85.0, "y": 5.0 }, "node": { "type": "box", "label": "offset-lbl", "width": 20.0, "height": 10.0 } }
+                        ]
+                    }],
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [
+                        { "at": 0.5, "offset": { "x": 0.0, "y": -6.0 }, "node": { "type": "box", "width": 16.0, "height": 8.0 } }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let (_, out) = layout_value(&doc, &fonts);
+    assert_eq!(
+        out.diagnostics.len(),
+        6,
+        "expected 6 warnings (conn 4 thin rule + 5 LabelObstacle hits on own endpoints / side-card), got: {:?}",
+        out.diagnostics
+    );
+
+    let find_diag = |path: &str| {
+        out.diagnostics
+            .iter()
+            .find(|d| d.ast_path.as_deref() == Some(path))
+            .unwrap_or_else(|| panic!("missing diagnostic at {path} in {:?}", out.diagnostics))
+    };
+
+    assert_eq!(
+        find_diag("pages[0].root.connectors[4]").message,
+        r#"connector edge (r-top -> r-bot) intersects 1 obstacle [rule "thin-rule"]"#
+    );
+    assert_eq!(
+        find_diag("pages[0].root.connectors[5].labels[0].node").message,
+        r#"connector label (conn 5 label 0) overlaps 2 obstacles [anchor "ce-a", anchor "ce-b"]"#
+    );
+    assert_eq!(
+        find_diag("pages[0].root.connectors[6].labels[0].node").message,
+        r#"connector label (conn 6 label 0) overlaps 1 obstacle [anchor "cb-hub"]"#
+    );
+    assert_eq!(
+        find_diag("pages[0].root.connectors[7].branches[0].labels[0].node").message,
+        r#"connector label (conn 7 branch 0 label 0) overlaps 1 obstacle [anchor "cb-dst"]"#
+    );
+    assert_eq!(
+        find_diag("pages[0].root.connectors[8].labels[0].node").message,
+        r#"connector label (conn 8 label 0) overlaps 1 obstacle [anchor "cb2-hub"]"#
+    );
+    assert_eq!(
+        find_diag("pages[0].root.connectors[8].branches[0].labels[0].node").message,
+        r#"connector label (conn 8 branch 0 label 0 ("offset-lbl")) overlaps 1 obstacle [anchor "side-card"]"#
+    );
+}
+
+#[test]
+fn diagram_collision_scenario_6_label_collisions_attachment_and_exclusivity() {
+    let fonts = default_latin_fonts();
+
+    // (a) 4 overlapping label pairs across same-connector split labels, same-bus trunk+branch labels,
+    //     and cross-connector edge+bus labels (all stacked around (150, 80) in 3 distinct combinations + 1 extra):
+    //     Slot 0: conn 0 label 0 (edge, at (150, 80))
+    //     Slot 1: conn 0 label 1 (edge, at (150, 80)) -> overlaps Slot 0 (pair 1: same-connector edge)
+    //     Slot 2: conn 1 label 0 (bus trunk, at (150, 80)) -> overlaps Slot 0 (pair 2: cross edge+bus) and Slot 1 (pair 3: cross edge+bus)
+    //     Slot 3: conn 1 branch 0 label 0 (bus branch, at (150, 86)) -> overlaps Slot 2 only if we position cleanly!
+    //     Even cleaner: make Slots 0, 1, 2 at (150, 80) [3 pairs: (0,1), (0,2), (1,2)] and Slot 3 at (150, 96) with Slot 2 tall enough?
+    //     Or place Slot 0 at y=80 (h=12 -> 74..86), Slot 1 at y=80 (h=12 -> 74..86), Slot 2 at y=84 (h=20 -> 74..94),
+    //     Slot 3 at y=92 (h=12 -> 86..98) ->
+    //     Pairs:
+    //       (0,1): 74..86 vs 74..86 -> overlap 12pt (same-connector edge)
+    //       (0,2): 74..86 vs 74..94 -> overlap 12pt (cross-connector edge+bus)
+    //       (1,2): 74..86 vs 74..94 -> overlap 12pt (cross-connector edge+bus)
+    //       (2,3): 74..94 vs 86..98 -> overlap 8pt  (same-bus trunk+branch)
+    //       (0,3): 74..86 vs 86..98 -> flush 0pt (NO overlap!)
+    //       (1,3): 74..86 vs 86..98 -> flush 0pt (NO overlap!)
+    //     EXACTLY 4 pairs!
+    let doc_a = single_page_diagram_doc(
+        (320.0, 200.0),
+        json!({
+            "type": "diagram",
+            "label": "lbl-pairs-diag",
+            "child": {
+                "type": "box",
+                "width": 320.0,
+                "height": 200.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        placed_layer_item(20.0, 70.0, painted_anchor_box("e-a", 30.0, 20.0)),
+                        placed_layer_item(250.0, 70.0, painted_anchor_box("e-b", 30.0, 20.0)),
+                        placed_layer_item(135.0, 10.0, painted_anchor_box("b-hub", 30.0, 20.0)),
+                        placed_layer_item(135.0, 150.0, painted_anchor_box("b-dst", 30.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e-a", "side": "right" },
+                    "to": { "anchor": "e-b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [
+                        { "at": 0.5, "node": { "type": "box", "label": "e0", "width": 30.0, "height": 12.0 } },
+                        { "at": 0.5, "node": { "type": "box", "width": 30.0, "height": 12.0 } }
+                    ]
+                },
+                {
+                    "type": "bus",
+                    "from": { "anchor": "b-hub", "side": "bottom" },
+                    "branches": [{
+                        "to": { "anchor": "b-dst", "side": "top" },
+                        "labels": [
+                            { "at": 0.0, "offset": { "x": 0.0, "y": 2.0 }, "node": { "type": "box", "label": "br0", "width": 30.0, "height": 12.0 } }
+                        ]
+                    }],
+                    "bend": { "type": "ratio", "value": 0.5 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [
+                        { "at": 1.0, "offset": { "x": 0.0, "y": -6.0 }, "node": { "type": "box", "label": "tr0", "width": 30.0, "height": 20.0 } }
+                    ]
+                }
+            ]
+        }),
+    );
+    // Check coords:
+    // e-a.right = (50, 80), e-b.left = (250, 80) -> mid = (150, 80).
+    // e0: [135, 74, 30, 12] -> y=74..86.
+    // conn 0 label 1: [135, 74, 30, 12] -> y=74..86.
+    // b-hub.bottom = (150, 30), b-dst.top = (150, 150) -> y_bar = 90.
+    // tr0: anchor (150, 90) + (0, -6) = (150, 84), h=20 -> y=74..94!
+    // br0: anchor (150, 90) + (0, 2) = (150, 92), h=12 -> y=86..98!
+    let (bound_a, out_a) = layout_value(&doc_a, &fonts);
+    assert_eq!(
+        out_a.diagnostics.len(),
+        1,
+        "expected exactly 1 aggregated LabelLabel warning, got: {:?}",
+        out_a.diagnostics
+    );
+    let diag_ll = &out_a.diagnostics[0];
+    let diag_a_node = node_by_label(&bound_a, &out_a, "lbl-pairs-diag");
+    assert_eq!(diag_ll.code, DiagnosticCode::ConnectorCollision);
+    assert_eq!(diag_ll.severity, Severity::Warning);
+    assert_eq!(diag_ll.node_id, Some(diag_a_node.id));
+    assert_eq!(diag_ll.ast_path.as_deref(), Some("pages[0].root"));
+    assert_eq!(diag_ll.label.as_deref(), Some("lbl-pairs-diag"));
+    assert_eq!(diag_ll.ancestor_label, None);
+    assert_eq!(
+        diag_ll.message,
+        r#"connector labels overlap (4 overlapping label pairs [conn 0 label 0 ("e0") vs conn 0 label 1, conn 0 label 0 ("e0") vs conn 1 label 0 ("tr0"), conn 0 label 1 vs conn 1 label 0 ("tr0"), +1 more])"#
+    );
+
+    // (b) Labeled & unlabeled label roots overlapping painted cards across:
+    //     1. labeled diagram (`labeled-diag`)
+    //     2. unlabeled diagram inside labeled parent box (`outer-panel`)
+    let doc_b = single_page_diagram_doc(
+        (420.0, 240.0),
+        json!({
+            "type": "stack",
+            "gap": 20.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "diagram",
+                        "label": "labeled-diag",
+                        "child": {
+                            "type": "box",
+                            "width": 420.0,
+                            "height": 100.0,
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    placed_layer_item(10.0, 10.0, painted_anchor_box("la", 30.0, 20.0)),
+                                    placed_layer_item(200.0, 10.0, painted_anchor_box("lb", 30.0, 20.0)),
+                                    placed_layer_item(90.0, 45.0, painted_anchor_box("card-1", 60.0, 30.0))
+                                ]
+                            }
+                        },
+                        "connectors": [{
+                            "type": "edge",
+                            "from": { "anchor": "la", "side": "right" },
+                            "to": { "anchor": "lb", "side": "left" },
+                            "stroke": { "weight": 1.0, "color": "ink" },
+                            "labels": [
+                                { "at": 0.4, "offset": { "x": 0.0, "y": 40.0 }, "node": { "type": "box", "label": "named-lbl-1", "width": 24.0, "height": 12.0 } },
+                                { "at": 0.6, "offset": { "x": 0.0, "y": 40.0 }, "node": { "type": "box", "width": 24.0, "height": 12.0 } }
+                            ]
+                        }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "box",
+                        "label": "outer-panel",
+                        "width": 420.0,
+                        "height": 100.0,
+                        "child": {
+                            "type": "diagram",
+                            "child": {
+                                "type": "box",
+                                "width": 420.0,
+                                "height": 100.0,
+                                "child": {
+                                    "type": "layer",
+                                    "children": [
+                                        placed_layer_item(10.0, 10.0, painted_anchor_box("ua", 30.0, 20.0)),
+                                        placed_layer_item(200.0, 10.0, painted_anchor_box("ub", 30.0, 20.0)),
+                                        placed_layer_item(90.0, 45.0, painted_anchor_box("card-2", 60.0, 30.0))
+                                    ]
+                                }
+                            },
+                            "connectors": [{
+                                "type": "edge",
+                                "from": { "anchor": "ua", "side": "right" },
+                                "to": { "anchor": "ub", "side": "left" },
+                                "stroke": { "weight": 1.0, "color": "ink" },
+                                "labels": [
+                                    { "at": 0.4, "offset": { "x": 0.0, "y": 40.0 }, "node": { "type": "box", "label": "named-lbl-2", "width": 24.0, "height": 12.0 } },
+                                    { "at": 0.6, "offset": { "x": 0.0, "y": 40.0 }, "node": { "type": "box", "width": 24.0, "height": 12.0 } }
+                                ]
+                            }]
+                        }
+                    }
+                }
+            ]
+        }),
+    );
+
+    let (_, out_b) = layout_value(&doc_b, &fonts);
+    assert_eq!(
+        out_b.diagnostics.len(),
+        4,
+        "expected 4 LabelObstacle warnings, got: {:?}",
+        out_b.diagnostics
+    );
+    for d in &out_b.diagnostics {
+        assert_eq!(d.code, DiagnosticCode::ConnectorCollision);
+        assert_eq!(d.severity, Severity::Warning);
+        assert!(
+            !(d.label.is_some() && d.ancestor_label.is_some()),
+            "label and ancestor_label must be strictly mutually exclusive: {d:?}"
+        );
+    }
+
+    let find_by_path = |path: &str| {
+        out_b
+            .diagnostics
+            .iter()
+            .find(|d| d.ast_path.as_deref() == Some(path))
+            .unwrap_or_else(|| panic!("missing diagnostic at {path} in {:?}", out_b.diagnostics))
+    };
+
+    let l1_named = find_by_path("pages[0].root.children[0].node.connectors[0].labels[0].node");
+    assert_eq!(l1_named.label.as_deref(), Some("named-lbl-1"));
+    assert_eq!(l1_named.ancestor_label, None);
+
+    let l1_unlabeled = find_by_path("pages[0].root.children[0].node.connectors[0].labels[1].node");
+    assert_eq!(l1_unlabeled.label, None);
+    assert_eq!(l1_unlabeled.ancestor_label.as_deref(), Some("labeled-diag"));
+
+    let l2_named =
+        find_by_path("pages[0].root.children[1].node.child.connectors[0].labels[0].node");
+    assert_eq!(l2_named.label.as_deref(), Some("named-lbl-2"));
+    assert_eq!(l2_named.ancestor_label, None);
+
+    let l2_unlabeled =
+        find_by_path("pages[0].root.children[1].node.child.connectors[0].labels[1].node");
+    assert_eq!(l2_unlabeled.label, None);
+    assert_eq!(l2_unlabeled.ancestor_label.as_deref(), Some("outer-panel"));
+}
+
+#[test]
+fn diagram_collision_scenario_7_nested_diagrams_two_phase_audit() {
+    use crate::compiler::layout::LaidOutNodeKind;
+
+    let fonts = default_latin_fonts();
+    // Outer diagram (anchors: out-l, out-r -> anchor_count == 2):
+    // - Sibling nested diagram `inner-sibling` (anchors: in-a, in-b -> anchor_count == 2):
+    //   - `in-a` painted card at [110, 20, 40, 30] is crossed by outer edge `out-l -> out-r` (y=35).
+    //   - inner edge `in-a -> in-b` places painted label `in-pill` at (170, 80); outer edge's label
+    //     `out-pill` is offset to (170, 80) and overlaps `in-pill`!
+    // - Nested diagram `inner-in-endpoint` (anchors: ep-a, ep-b -> anchor_count == 2) INSIDE painted
+    //   outer endpoint `out-r`: outer segment terminating on `out-r.left` must NOT warn against `out-r`
+    //   or its children, while `over-endpoint-child` shifted onto `out-r` warns once against painted
+    //   `out-r` and stops descending (zero spam from `ep-a` / `ep-pill`).
+    let doc = single_page_diagram_doc(
+        (460.0, 180.0),
+        json!({
+            "type": "diagram",
+            "label": "outer-diag",
+            "child": {
+                "type": "box",
+                "width": 460.0,
+                "height": 180.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        placed_layer_item(10.0, 20.0, painted_anchor_box("out-l", 40.0, 30.0)),
+                        placed_layer_item(110.0, 20.0, json!({
+                            "type": "diagram",
+                            "label": "inner-sibling",
+                            "child": {
+                                "type": "box",
+                                "width": 160.0,
+                                "height": 120.0,
+                                "child": {
+                                    "type": "layer",
+                                    "children": [
+                                        placed_layer_item(0.0, 0.0, painted_anchor_box("in-a", 40.0, 30.0)),
+                                        placed_layer_item(0.0, 80.0, painted_anchor_box("in-b", 40.0, 30.0))
+                                    ]
+                                }
+                            },
+                            "connectors": [{
+                                "type": "edge",
+                                "from": { "anchor": "in-a", "side": "bottom" },
+                                "to": { "anchor": "in-b", "side": "top" },
+                                "stroke": { "weight": 1.0, "color": "ink" },
+                                "labels": [{
+                                    "at": 0.5,
+                                    "offset": { "x": 40.0, "y": 0.0 },
+                                    "node": {
+                                        "type": "box",
+                                        "label": "in-pill",
+                                        "width": 40.0,
+                                        "height": 16.0,
+                                        "fill": { "type": "solid", "color": "border" }
+                                    }
+                                }]
+                            }]
+                        })),
+                        placed_layer_item(300.0, 10.0, json!({
+                            "type": "box",
+                            "anchor": "out-r",
+                            "width": 140.0,
+                            "height": 100.0,
+                            "fill": { "type": "solid", "color": "border" },
+                            "child": {
+                                "type": "diagram",
+                                "label": "inner-in-endpoint",
+                                "child": {
+                                    "type": "box",
+                                    "width": 140.0,
+                                    "height": 100.0,
+                                    "child": {
+                                        "type": "layer",
+                                        "children": [
+                                            placed_layer_item(10.0, 10.0, painted_anchor_box("ep-a", 30.0, 20.0)),
+                                            placed_layer_item(80.0, 10.0, painted_anchor_box("ep-b", 30.0, 20.0))
+                                        ]
+                                    }
+                                },
+                                "connectors": [{
+                                    "type": "edge",
+                                    "from": { "anchor": "ep-a", "side": "right" },
+                                    "to": { "anchor": "ep-b", "side": "left" },
+                                    "stroke": { "weight": 1.0, "color": "ink" },
+                                    "labels": [{
+                                        "at": 0.5,
+                                        "node": {
+                                            "type": "box",
+                                            "label": "ep-pill",
+                                            "width": 20.0,
+                                            "height": 12.0,
+                                            "fill": { "type": "solid", "color": "accent" }
+                                        }
+                                    }]
+                                }]
+                            }
+                        }))
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "out-l", "side": "right", "at": 0.5 },
+                "to": { "anchor": "out-r", "side": "left", "at": 0.25 },
+                "route": { "type": "straight" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [
+                    // in-a bottom = (130, 50), in-b top = (130, 100), mid = (130, 75), in-pill center = (170, 75).
+                    // outer edge runs from (50, 35) to (300, 35), mid = (175, 35) -> offset (0, 40) puts out-pill at (175, 75)!
+                    {
+                        "at": 0.5,
+                        "offset": { "x": 0.0, "y": 40.0 },
+                        "node": {
+                            "type": "box",
+                            "label": "out-pill",
+                            "width": 40.0,
+                            "height": 16.0,
+                            "fill": { "type": "solid", "color": "border" }
+                        }
+                    },
+                    // Label shifted inside excluded endpoint `out-r` directly over `ep-a` and `ep-pill` -> MUST NOT warn!
+                    {
+                        "at": 1.0,
+                        "offset": { "x": 45.0, "y": -5.0 },
+                        "node": {
+                            "type": "box",
+                            "label": "over-endpoint-child",
+                            "width": 80.0,
+                            "height": 40.0
+                        }
+                    }
+                ]
+            }]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+
+    let diag_payload = |label: &str| {
+        let node = node_by_label(&bound, &out, label);
+        match &node.kind {
+            LaidOutNodeKind::Diagram(d) => d,
+            other => panic!("expected Diagram for {label}, got {other:?}"),
+        }
+    };
+    let outer = diag_payload("outer-diag");
+    let inner_sib = diag_payload("inner-sibling");
+    let inner_ep = diag_payload("inner-in-endpoint");
+
+    assert_eq!(outer.anchor_count, 2, "outer counts only out-l and out-r");
+    assert_eq!(inner_sib.anchor_count, 2, "inner-sibling counts in-a, in-b");
+    assert_eq!(
+        inner_ep.anchor_count, 2,
+        "inner-in-endpoint counts ep-a, ep-b"
+    );
+    assert!(
+        inner_sib.collisions.is_empty(),
+        "inner-sibling must not duplicate outer collisions: {:?}",
+        inner_sib.collisions
+    );
+    assert!(
+        inner_ep.collisions.is_empty(),
+        "inner-in-endpoint must have zero collisions: {:?}",
+        inner_ep.collisions
+    );
+    assert_eq!(
+        outer.collisions.len(),
+        3,
+        "outer must record 1 SegmentObstacle (in-a) + 2 LabelObstacle (in-pill, out-r), got: {:?}",
+        outer.collisions
+    );
+
+    assert_eq!(
+        out.diagnostics.len(),
+        3,
+        "expected exactly 3 outer warnings (in-a, in-pill, out-r; zero spam from nested ep-a/ep-pill), got: {:?}",
+        out.diagnostics
+    );
+    let seg_warn = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[0]"))
+        .expect("missing outer segment warning against in-a");
+    assert_eq!(
+        seg_warn.message,
+        r#"connector edge (out-l -> out-r) intersects 1 obstacle [anchor "in-a"]"#
+    );
+
+    let lbl_warn = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[0].labels[0].node"))
+        .expect("missing outer label warning against inner-sibling's placed connector label");
+    assert_eq!(
+        lbl_warn.message,
+        r#"connector label (conn 0 label 0 ("out-pill")) overlaps 1 obstacle [box "in-pill"]"#
+    );
+
+    let ep_lbl_warn = out
+        .diagnostics
+        .iter()
+        .find(|d| d.ast_path.as_deref() == Some("pages[0].root.connectors[0].labels[1].node"))
+        .expect("missing outer label warning against painted endpoint out-r");
+    assert_eq!(
+        ep_lbl_warn.message,
+        r#"connector label (conn 0 label 1 ("over-endpoint-child")) overlaps 1 obstacle [anchor "out-r"]"#
+    );
+}
+
+#[test]
+fn diagram_collision_text_ink_bounds_stretched_headings_align_and_empty() {
+    use crate::compiler::layout::{LaidOutConnectorCollision, LaidOutNodeKind};
+
+    let fonts = default_latin_fonts();
+    // Inside a Tight 460pt stretched stack, short headings (`start`, `center`, `end`) have
+    // `rect.width == 460pt` even though visible text ink is narrow (~40–60pt).
+    // - Connectors in open channels beside the text ink must emit ZERO warnings.
+    // - Connectors crossing the actual visible ink must warn with `obstacle_rect` tightly matching ink.
+    // - Whitespace-only stretched text must emit ZERO warnings.
+    let doc = single_page_diagram_doc(
+        (460.0, 320.0),
+        json!({
+            "type": "diagram",
+            "label": "text-ink-diag",
+            "child": {
+                "type": "box",
+                "width": 460.0,
+                "height": 320.0,
+                "align": "stretch",
+                "child": {
+                    "type": "stack",
+                    "gap": 16.0,
+                    "align": "stretch",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "justify": "space-between",
+                                "children": [
+                                    { "node": painted_anchor_box("tl", 60.0, 24.0) },
+                                    { "node": painted_anchor_box("tc", 60.0, 24.0) },
+                                    { "node": painted_anchor_box("tr", 60.0, 24.0) }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "align": "start",
+                                "runs": [{ "type": "text", "text": "Left Heading" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "align": "center",
+                                "runs": [{ "type": "text", "text": "Center Heading" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "align": "end",
+                                "runs": [{ "type": "text", "text": "Right Heading" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "align": "start",
+                                "runs": [{ "type": "text", "text": "   " }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "justify": "space-between",
+                                "children": [
+                                    { "node": painted_anchor_box("bl", 60.0, 24.0) },
+                                    { "node": painted_anchor_box("bc", 60.0, 24.0) },
+                                    { "node": painted_anchor_box("br", 60.0, 24.0) }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            "connectors": [
+                // conn 0: left channel (x=30) -> hits "Left" only (misses "Mid", "Right", whitespace)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "tl", "side": "bottom" },
+                    "to": { "anchor": "bl", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 1: center channel (x=230) -> hits "Mid" only (misses "Left", "Right", whitespace)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "tc", "side": "bottom" },
+                    "to": { "anchor": "bc", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 2: right channel (x=430) -> hits "Right" only (misses "Left", "Mid", whitespace)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "tr", "side": "bottom" },
+                    "to": { "anchor": "br", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 3: open channel at x=130 (between "Left" and "Mid") -> ZERO hits!
+                {
+                    "type": "edge",
+                    "from": { "anchor": "tl", "side": "right" },
+                    "to": { "anchor": "bc", "side": "left" },
+                    "route": { "type": "elbow", "bend": { "type": "offset", "value": 70.0 } },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (bound, out) = layout_value(&doc, &fonts);
+    assert_eq!(
+        out.diagnostics.len(),
+        3,
+        "expected exactly 3 ink-rect text hits (conn 0 Left, conn 1 Mid, conn 2 Right; zero on open channel conn 3 or whitespace), got: {:?}",
+        out.diagnostics
+    );
+
+    let msg_for = |path: &str| {
+        out.diagnostics
+            .iter()
+            .find(|d| d.ast_path.as_deref() == Some(path))
+            .unwrap_or_else(|| panic!("missing diagnostic at {path} in {:?}", out.diagnostics))
+            .message
+            .as_str()
+    };
+    assert_eq!(
+        msg_for("pages[0].root.connectors[0]"),
+        r#"connector edge (tl -> bl) intersects 1 obstacle [text "Left Heading"]"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[1]"),
+        r#"connector edge (tc -> bc) intersects 1 obstacle [text "Center Heading"]"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[2]"),
+        r#"connector edge (tr -> br) intersects 1 obstacle [text "Right Heading"]"#
+    );
+
+    // Verify stored obstacle_rect uses narrow ink width (< 120pt), NOT the full 460pt stretched slot.
+    let diag_node = node_by_label(&bound, &out, "text-ink-diag");
+    let LaidOutNodeKind::Diagram(ref laid_diag) = diag_node.kind else {
+        panic!("expected Diagram");
+    };
+    for c in &laid_diag.collisions {
+        if let LaidOutConnectorCollision::SegmentObstacle { obstacle_rect, .. } = c {
+            assert!(
+                obstacle_rect.width().get() < 120.0,
+                "text obstacle_rect must reflect narrow ink width, got {obstacle_rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn diagram_collision_sibling_labels_self_piercing_endpoints_and_outward_self_loop() {
+    let fonts = default_latin_fonts();
+    let doc = single_page_diagram_doc(
+        (520.0, 260.0),
+        json!({
+            "type": "diagram",
+            "label": "unified-audit",
+            "child": {
+                "type": "box",
+                "width": 520.0,
+                "height": 260.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // (a) Crossing pair where conn 1 slices through conn 0's painted pill label
+                        placed_layer_item(10.0, 50.0, painted_anchor_box("hl", 40.0, 24.0)),
+                        placed_layer_item(170.0, 50.0, painted_anchor_box("hr", 40.0, 24.0)),
+                        placed_layer_item(90.0, 10.0, painted_anchor_box("vt", 40.0, 24.0)),
+                        placed_layer_item(90.0, 90.0, painted_anchor_box("vb", 40.0, 24.0)),
+                        // (b) Same-row perpendicular elbow (p1.right -> p2.top) piercing p2 interior
+                        placed_layer_item(240.0, 20.0, painted_anchor_box("p1", 50.0, 30.0)),
+                        placed_layer_item(350.0, 20.0, painted_anchor_box("p2", 50.0, 30.0)),
+                        // (c) Reversed opposite edge (r2.right -> r1.left) piercing both r1 and r2
+                        placed_layer_item(240.0, 90.0, painted_anchor_box("r1", 50.0, 30.0)),
+                        placed_layer_item(350.0, 90.0, painted_anchor_box("r2", 50.0, 30.0)),
+                        // (d) Clean outward corridor self-loop on `loop-ok` -> ZERO warnings!
+                        placed_layer_item(430.0, 50.0, painted_anchor_box("loop-ok", 60.0, 30.0)),
+                        // (e) Horizontal bus whose branch label spills onto own target `bt`
+                        placed_layer_item(10.0, 170.0, painted_anchor_box("bh", 40.0, 30.0)),
+                        placed_layer_item(110.0, 170.0, painted_anchor_box("bt", 60.0, 30.0))
+                    ]
+                }
+            },
+            "connectors": [
+                // conn 0: horizontal edge with painted pill at (110, 62) -> clean against own segment!
+                {
+                    "type": "edge",
+                    "from": { "anchor": "hl", "side": "right" },
+                    "to": { "anchor": "hr", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "labels": [{
+                        "at": 0.5,
+                        "node": {
+                            "type": "box",
+                            "label": "h-pill",
+                            "width": 50.0,
+                            "height": 16.0,
+                            "fill": { "type": "solid", "color": "border" }
+                        }
+                    }]
+                },
+                // conn 1: vertical edge at x=110 slicing straight through conn 0's `h-pill`!
+                {
+                    "type": "edge",
+                    "from": { "anchor": "vt", "side": "bottom" },
+                    "to": { "anchor": "vb", "side": "top" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 2: same-row perpendicular elbow piercing `p2`
+                {
+                    "type": "edge",
+                    "from": { "anchor": "p1", "side": "right" },
+                    "to": { "anchor": "p2", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 3: reversed opposite edge piercing both `r1` and `r2`
+                {
+                    "type": "edge",
+                    "from": { "anchor": "r2", "side": "right" },
+                    "to": { "anchor": "r1", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 4: outward corridor self-loop on `loop-ok` -> clean!
+                {
+                    "type": "edge",
+                    "from": { "anchor": "loop-ok", "side": "top", "at": 0.25 },
+                    "to": { "anchor": "loop-ok", "side": "top", "at": 0.75 },
+                    "route": { "type": "corridor", "clearance": 14.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 5: horizontal bus (gap 60pt, ratio=0.5 -> drop 30pt) with 44pt pill spilling onto `bt`
+                {
+                    "type": "bus",
+                    "from": { "anchor": "bh", "side": "right" },
+                    "branches": [{
+                        "to": { "anchor": "bt", "side": "left" },
+                        "labels": [{
+                            "at": 0.5,
+                            "node": {
+                                "type": "box",
+                                "label": "wide-pill",
+                                "width": 44.0,
+                                "height": 14.0,
+                                "fill": { "type": "solid", "color": "border" }
+                            }
+                        }]
+                    }],
+                    "bend": { "type": "ratio", "value": 0.5 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (_, out) = layout_value(&doc, &fonts);
+    assert_eq!(
+        out.diagnostics.len(),
+        4,
+        "expected 4 warnings (conn 1 sibling pill, conn 2 p2, conn 3 r1+r2, conn 5 wide-pill; zero on conn 0 / conn 4), got: {:?}",
+        out.diagnostics
+    );
+
+    let msg_for = |path: &str| {
+        out.diagnostics
+            .iter()
+            .find(|d| d.ast_path.as_deref() == Some(path))
+            .unwrap_or_else(|| panic!("missing diagnostic at {path} in {:?}", out.diagnostics))
+            .message
+            .as_str()
+    };
+    assert_eq!(
+        msg_for("pages[0].root.connectors[1]"),
+        r#"connector edge (vt -> vb) intersects 1 obstacle [conn 0 label 0 ("h-pill")]"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[2]"),
+        r#"connector edge (p1 -> p2) intersects 1 obstacle [anchor "p2"]"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[3]"),
+        r#"connector edge (r2 -> r1) intersects 2 obstacles [anchor "r1", anchor "r2"]"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[5].branches[0].labels[0].node"),
+        r#"connector label (conn 5 branch 0 label 0 ("wide-pill")) overlaps 1 obstacle [anchor "bt"]"#
     );
 }
 

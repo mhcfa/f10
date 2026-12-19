@@ -27,11 +27,16 @@ import {
   assetFile,
   box,
   builtDocument,
+  connectorLabel,
+  diagram,
   document,
+  edge,
   image,
   isF10Error,
   page,
   pageSize,
+  port,
+  row,
   stack,
   text,
   theme,
@@ -2859,14 +2864,21 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
   });
 
   it("Scenario 6: f10 guide prints SKILL.md, topic list, exact references, concatenated --all/all, help, and exits 2 on invalid args or missing resources", async () => {
+    const srcSkillDir = resolve(REPO_ROOT, "ts/skills/f10-reporting");
     const distSkillDir = resolve(REPO_ROOT, "dist/skills/f10-reporting");
     const skillOverview = readFileSync(join(distSkillDir, "SKILL.md"), "utf8");
+    expect(skillOverview).toBe(readFileSync(join(srcSkillDir, "SKILL.md"), "utf8"));
 
     const overview = await captureCli(["guide"]);
     expect(overview.exitCode).toBe(0);
     expect(overview.stderr).toBe("");
     expect(overview.stdout.endsWith("\n")).toBe(true);
     expect(overview.stdout).toBe(skillOverview);
+    expect(overview.stdout).toContain("6 containers");
+    expect(overview.stdout).toContain("`diagram`");
+    expect(overview.stdout).toContain("42 `ErrorCode`s = 38 core + 4 runtime");
+    expect(overview.stdout).toContain("8 `DiagnosticCode`s");
+    expect(overview.stdout).toContain("CONNECTOR_COLLISION");
 
     expect(GUIDE_REFERENCE_TOPICS.map((entry) => entry.name)).toStrictEqual([
       "layout",
@@ -2898,8 +2910,12 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     }
 
     const expectedParts: string[] = [skillOverview.replace(/(?:\r?\n)+$/, "")];
+    const topicOutputs = new Map<string, string>();
     for (const entry of GUIDE_REFERENCE_TOPICS) {
       const expectedRef = readFileSync(join(distSkillDir, entry.relativePath), "utf8");
+      expect(expectedRef, `dist/skills/${entry.relativePath} out of sync with ts/skills/`).toBe(
+        readFileSync(join(srcSkillDir, entry.relativePath), "utf8"),
+      );
       expectedParts.push(expectedRef.replace(/(?:\r?\n)+$/, ""));
 
       const refRun = await captureCli(["guide", entry.name]);
@@ -2907,7 +2923,32 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(refRun.stderr).toBe("");
       expect(refRun.stdout.endsWith("\n")).toBe(true);
       expect(refRun.stdout).toBe(expectedRef);
+      topicOutputs.set(entry.name, refRun.stdout);
     }
+
+    const layoutGuide = topicOutputs.get("layout") ?? "";
+    expect(layoutGuide).toContain("20 tagged unions");
+    expect(layoutGuide).toContain("## 4. Layout Containers (6)");
+    expect(layoutGuide).toContain("### `diagram` & Connectors (`edge`, `bus`)");
+    expect(layoutGuide).toContain("EdgeOptions");
+    expect(layoutGuide).toContain("BusOptions");
+    expect(layoutGuide).toContain("corridorRoute");
+    expect(layoutGuide).toContain("busBranch");
+    expect(layoutGuide).toContain("DUPLICATE_ANCHOR");
+    expect(layoutGuide).toContain("UNKNOWN_ANCHOR");
+    expect(layoutGuide).toContain("INVALID_DIAGRAM");
+
+    const diagnosticsGuide = topicOutputs.get("diagnostics") ?? "";
+    expect(diagnosticsGuide).toContain("8 Codes");
+    expect(diagnosticsGuide).toContain("CONNECTOR_COLLISION");
+    expect(diagnosticsGuide).toContain("42 `ERROR_CODES`");
+    expect(diagnosticsGuide).toContain("straightConnector1");
+    expect(diagnosticsGuide).toContain("<a:custGeom>");
+
+    const themesGuide = topicOutputs.get("themes") ?? "";
+    expect(themesGuide).toContain("`diagram`");
+    expect(themesGuide).toContain("`corridorRoute`");
+    expect(themesGuide).toContain("`connectorLabel`");
 
     const expectedAll = `${expectedParts.join("\n\n---\n\n")}\n`;
     const allFlagRun = await captureCli(["guide", "--all"]);
@@ -3908,5 +3949,154 @@ describe("PPTX render CLI: format resolution, --font-map, conflicts, stdout stre
       fontDisposeSpy.mockRestore();
       docDisposeSpy.mockRestore();
     }
+  });
+});
+
+describe("Scenario 13: Advisory CONNECTOR_COLLISION warnings in f10 check and f10 render", () => {
+  it("exits 0 on warning-only check/render (PDF, PPTX, --debug) and exits 1 when paired with OVERFLOW", async () => {
+    const warnTheme = theme({
+      colors: { ink: "#111827", surface: "#f3f4f6" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+    });
+    const warnOnlySpec = document({
+      metadata: { title: "CLI Warning Diagram" },
+      defaultPageSize: { width: 360, height: 140 },
+      themes: { light: warnTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "diag-warn" },
+          diagram(
+            {
+              label: "cli-diag",
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box(
+              { padding: 20 },
+              row({ gap: 30 }, [
+                box({ anchor: "a", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "blocker", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "b", width: 60, height: 30, fill: "surface" }),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+    const pairedSpec = document({
+      metadata: { title: "CLI Mixed Diagram" },
+      defaultPageSize: { width: 360, height: 140 },
+      themes: { light: warnTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "diag-mixed" },
+          diagram(
+            {
+              label: "cli-mixed",
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                  labels: connectorLabel(
+                    { offset: { y: -200 } },
+                    box({ width: 30, height: 16 }, text("body", "OOB")),
+                  ),
+                }),
+              ],
+            },
+            box(
+              { padding: 20 },
+              row({ gap: 30 }, [
+                box({ anchor: "a", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "blocker", width: 60, height: 30, fill: "surface" }),
+                box({ anchor: "b", width: 60, height: 30, fill: "surface" }),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    const warnFile = join(fixtureDir, "diagram-warn.json");
+    const pairedFile = join(fixtureDir, "diagram-mixed.json");
+    writeFileSync(warnFile, JSON.stringify(warnOnlySpec), "utf8");
+    writeFileSync(pairedFile, JSON.stringify(pairedSpec), "utf8");
+
+    // 1. Warning-only `f10 check` across layout, summary, and json formats all exit 0.
+    const checkLayout = await captureCli(["check", "diagram-warn.json", "-f", "layout"]);
+    expect(checkLayout.exitCode, checkLayout.stderr).toBe(0);
+    expect(checkLayout.stdout).toContain("CONNECTOR_COLLISION");
+    expect(checkLayout.stdout).toContain("| connectors: 1 | anchors: 3 | collisions: 1");
+
+    const checkSummary = await captureCli(["check", "diagram-warn.json", "-f", "summary"]);
+    expect(checkSummary.exitCode, checkSummary.stderr).toBe(0);
+    expect(checkSummary.stdout).toContain("Errors: 0 | Warnings: 1 | Emit PDF: ok");
+    expect(checkSummary.stdout).toContain("Codes: CONNECTOR_COLLISION=1");
+
+    const checkJson = await captureCli(["check", "diagram-warn.json", "-f", "json"]);
+    expect(checkJson.exitCode, checkJson.stderr).toBe(0);
+    const parsedCheck = parseCheckJsonOutput(checkJson.stdout);
+    expect(parsedCheck.summary.errorCount).toBe(0);
+    expect(parsedCheck.summary.warningCount).toBe(1);
+    expect(parsedCheck.summary.canEmitPdf).toBe(true);
+    expect(parsedCheck.summary.diagnosticsByCode).toEqual({ CONNECTOR_COLLISION: 1 });
+    expect(parsedCheck.diagnostics).toHaveLength(1);
+    expect(parsedCheck.diagnostics[0]?.code).toBe("CONNECTOR_COLLISION");
+    expect(parsedCheck.diagnostics[0]?.severity).toBe("warning");
+
+    // 2. Warning-only `f10 render` writes valid PDF, PPTX, and --debug PDF with exit 0.
+    const outPdf = join(fixtureDir, "warn-out/doc.pdf");
+    const outPptx = join(fixtureDir, "warn-out/doc.pptx");
+    const outDebug = join(fixtureDir, "warn-out/debug.pdf");
+    const renderPdf = await captureCli(["render", "diagram-warn.json", "-o", "warn-out/doc.pdf"]);
+    expect(renderPdf.exitCode, renderPdf.stderr).toBe(0);
+    expect(readFileSync(outPdf).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+
+    const renderPptx = await captureCli(["render", "diagram-warn.json", "-o", "warn-out/doc.pptx"]);
+    expect(renderPptx.exitCode, renderPptx.stderr).toBe(0);
+    expect(parseZip(new Uint8Array(readFileSync(outPptx))).entryNames()).toContain(
+      "ppt/slides/slide1.xml",
+    );
+
+    const renderDebug = await captureCli([
+      "render",
+      "diagram-warn.json",
+      "--debug",
+      "-o",
+      "warn-out/debug.pdf",
+    ]);
+    expect(renderDebug.exitCode, renderDebug.stderr).toBe(0);
+    expect(renderDebug.stdout).toContain("0 errors, 1 warning");
+    expect(readFileSync(outDebug).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+
+    // 3. Paired CONNECTOR_COLLISION + OVERFLOW exits 1 on check and fails strict render with EMIT_BLOCKED.
+    const mixedCheck = await captureCli(["check", "diagram-mixed.json", "-f", "json"]);
+    expect(mixedCheck.exitCode).toBe(1);
+    const mixedParsed = parseCheckJsonOutput(mixedCheck.stdout);
+    expect(mixedParsed.summary.errorCount).toBe(1);
+    expect(mixedParsed.summary.warningCount).toBe(1);
+    expect(mixedParsed.summary.canEmitPdf).toBe(false);
+
+    const blockedPdf = join(fixtureDir, "warn-out/blocked.pdf");
+    const mixedRender = await captureCli([
+      "render",
+      "diagram-mixed.json",
+      "-o",
+      "warn-out/blocked.pdf",
+    ]);
+    expect(mixedRender.exitCode).toBe(1);
+    expect(mixedRender.stderr).toContain("error[EMIT_BLOCKED]:");
+    expect(existsSync(blockedPdf)).toBe(false);
   });
 });

@@ -7,9 +7,9 @@ use crate::charts::multi_scenario_lines::{
 };
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
-    ChartLegendLoc, ChartPrimitive, ChartRenderSpec, ChartTextAnchor, ChartViewport, EndLabelMode,
-    LineSeriesInput, MultiScenarioLinesInput, PathCommand, SeriesMarker, render_chart,
-    render_multi_scenario_lines,
+    ChartCornerLegendLoc, ChartEndLabelStats, ChartLegendLoc, ChartLegendStats, ChartPrimitive,
+    ChartRenderSpec, ChartTextAnchor, ChartViewport, EndLabelMode, LineSeriesInput,
+    MultiScenarioLinesInput, PathCommand, SeriesMarker, render_chart, render_multi_scenario_lines,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -105,6 +105,7 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::None, // test clean curves/markers without crowded early labels
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -267,6 +268,7 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -401,6 +403,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -564,6 +567,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         y_lim: Some((50.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top), // verifies top_pad keeps "Proj" at plot_top below Top legend!
         legend_ncol: None,
         marks: Vec::new(),
@@ -595,6 +599,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -644,6 +649,7 @@ fn s21_regression_pav_f32_quantization_viewport_bottom_and_bottom_legend_bounds(
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -699,6 +705,7 @@ fn s21_regression_premeasured_endpoint_missing_glyph_parity_under_chart_too_smal
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -851,6 +858,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -930,6 +938,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -994,6 +1003,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1055,6 +1065,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1154,6 +1165,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1230,6 +1242,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1273,6 +1286,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![crate::charts::ChartMark::ReferenceLine(
@@ -1353,6 +1367,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1422,6 +1437,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1505,6 +1521,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
             y_lim: Some((0.0, 100.0)),
             domain_mode: None,
             end_labels: EndLabelMode::Name,
+            category_tick_step: None,
             legend_loc: Some(loc),
             legend_ncol: None,
             marks: Vec::new(),
@@ -1612,6 +1629,7 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1669,4 +1687,154 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
             lbl.position.y.get()
         );
     }
+}
+
+#[test]
+fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+
+    // 1. Clean well-separated right-edge labels, with the upper series pinned at exact `yLim.max`
+    // (`100.0`) so `PAV_QUANT_MARGIN_PT` (0.01pt <= 1.0pt threshold) nudges `relaxed_y != target_y`
+    // while keeping `displaced == 0` and `max_shift == Pt::ZERO`.
+    let clean = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Consolidated Revenue High".to_owned(),
+                values: vec![Some(90.0), Some(95.0), Some(100.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Consolidated Revenue Low".to_owned(),
+                values: vec![Some(20.0), Some(15.0), Some(10.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::UpperLeft),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_clean = render_multi_scenario_lines(&clean, vp, &theme, &shaper).unwrap();
+    let plot_right = out_clean.scene.plot_box.right().unwrap().get();
+    let high_label_y = out_clean
+        .scene
+        .primitives
+        .iter()
+        .find_map(|prim| {
+            if let ChartPrimitive::Text(t) = prim
+                && t.content == "Consolidated Revenue High"
+                && t.position.x.get() > plot_right
+            {
+                Some(t.position.y.get())
+            } else {
+                None
+            }
+        })
+        .expect("expected rendered High end label");
+    let plot_top = out_clean.scene.plot_box.y().get();
+    assert!(
+        high_label_y > plot_top && (high_label_y - plot_top) <= 1.0,
+        "expected sub-threshold PAV_QUANT_MARGIN_PT nudge above plot_top={plot_top}, got y={high_label_y}"
+    );
+    assert_eq!(
+        out_clean.scene.end_labels,
+        Some(ChartEndLabelStats::new(2, 0, Pt::ZERO).unwrap())
+    );
+    // UpperLeft card overlaps the High line starting at y=80..85.
+    assert_eq!(
+        out_clean.scene.legend,
+        Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::UpperLeft,
+            overlaps_series: true,
+        })
+    );
+
+    // 2. Corner legend in open empty corner (`LowerRight` with lines at y=70..90) -> `overlaps_series: false`.
+    let clear_corner = MultiScenarioLinesInput {
+        series: vec![
+            LineSeriesInput {
+                name: "A".to_owned(),
+                values: vec![Some(75.0), Some(80.0), Some(85.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "B".to_owned(),
+                values: vec![Some(60.0), Some(65.0), Some(70.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        legend_loc: Some(ChartLegendLoc::LowerRight),
+        ..clean.clone()
+    };
+    let out_clear = render_multi_scenario_lines(&clear_corner, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        out_clear.scene.legend,
+        Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::LowerRight,
+            overlaps_series: false,
+        })
+    );
+
+    // 3. Tied right-edge endpoints displace via 1D PAV -> `displaced == 2, max_shift > 1pt`.
+    let tied = MultiScenarioLinesInput {
+        series: vec![
+            LineSeriesInput {
+                name: "Alpha".to_owned(),
+                values: vec![Some(40.0), Some(50.0), Some(50.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+            LineSeriesInput {
+                name: "Beta".to_owned(),
+                values: vec![Some(60.0), Some(50.0), Some(50.0)],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+            },
+        ],
+        legend_loc: Some(ChartLegendLoc::None),
+        ..clean.clone()
+    };
+    let out_tied = render_multi_scenario_lines(&tied, vp, &theme, &shaper).unwrap();
+    let tied_stats = out_tied
+        .scene
+        .end_labels
+        .expect("expected displaced end_labels");
+    assert_eq!(tied_stats.total(), 2);
+    assert_eq!(tied_stats.displaced(), 2);
+    assert!(tied_stats.max_shift().get() > 1.0);
+
+    // 4. All series ending early -> `scene.end_labels == None` (no right-edge PAV labels).
+    let early_only = MultiScenarioLinesInput {
+        series: vec![LineSeriesInput {
+            name: "Early".to_owned(),
+            values: vec![Some(40.0), Some(50.0), None],
+            color: None,
+            line_style: None,
+            marker: SeriesMarker::None,
+        }],
+        legend_loc: Some(ChartLegendLoc::None),
+        ..clean
+    };
+    let out_early = render_multi_scenario_lines(&early_only, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_early.scene.end_labels, None);
 }

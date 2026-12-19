@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
+  areaSeries,
   barSeries,
   box,
   bridgeDelta,
@@ -17,6 +18,7 @@ import {
   footballFieldRange,
   groupedBars,
   groupedHorizontalBars,
+  groupedTreemap,
   growthArrow,
   horizontalBars,
   lineOverlay,
@@ -26,12 +28,20 @@ import {
   pieSlice,
   pointMarker,
   referenceLine,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
   scatter,
   scatterSeries,
+  stackedArea,
   stackedHorizontalBars,
   stackedTimelineBars,
   text,
   timelineBars,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
   xBand,
@@ -42,6 +52,8 @@ import {
   yReferenceLine,
 } from "../src/index.js";
 import type {
+  AreaSeriesOptions,
+  AreaSeriesSpec,
   BandMarkSpec,
   BandOptions,
   BandSpanSpec,
@@ -80,6 +92,8 @@ import type {
   GroupedBarsSpec,
   GroupedHorizontalBarsOptions,
   GroupedHorizontalBarsSpec,
+  GroupedTreemapOptions,
+  GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   GrowthArrowOptions,
   HorizontalBarsOptions,
@@ -100,6 +114,16 @@ import type {
   PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
   ReferenceLineOptions,
+  SankeyLinkColorMode,
+  SankeyLinkOptions,
+  SankeyLinkSpec,
+  SankeyNodeLabelMode,
+  SankeyNodeOptions,
+  SankeyNodeSpec,
+  SankeyOptions,
+  SankeySpec,
+  SankeyStageOptions,
+  SankeyStageSpec,
   ScatterOptions,
   ScatterPointSpec,
   ScatterSeriesOptions,
@@ -110,11 +134,23 @@ import type {
   SegmentLabelMode,
   SliceLabelMode,
   SliceLabelPlacement,
+  StackedAreaOptions,
+  StackedAreaSpec,
   StackedHorizontalBarsOptions,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsOptions,
   StackedTimelineBarsSpec,
+  StackMode,
   StackSpec,
+  TreemapGroupOptions,
+  TreemapGroupSpec,
+  TreemapItemOptions,
+  TreemapItemSpec,
+  TreemapLabelMode,
+  TreemapLegendLoc,
+  TreemapOptions,
+  TreemapSort,
+  TreemapSpec,
   ValueBandSpanSpec,
   VarianceBridgeOptions,
   VarianceBridgeSpec,
@@ -131,7 +167,12 @@ import type {
   XyReferenceLineMarkSpec,
   YBandSpanSpec,
 } from "../src/index.js";
-import { assertNoUndefinedOwnProperties, expectF10Error } from "./helpers/assertions.js";
+import {
+  assertNoUndefinedOwnProperties,
+  expectF10Error,
+  expectInvalidValueAt,
+  invoke,
+} from "./helpers/assertions.js";
 
 function forwardChart(spec: ChartSpec, options?: ChartOptions) {
   return chart(spec, options);
@@ -2475,5 +2516,832 @@ describe("C10 Scenario 10: pieSlice, pie, and donut canonical builders", () => {
     expectTypeOf<CategoryLineMarkSpec>().toMatchTypeOf<ChartMarkSpec>();
     expectTypeOf<CategoryLinePosition>().toEqualTypeOf<"start" | "center" | "end">();
     expectTypeOf(categoryLine).parameter(1).toEqualTypeOf<CategoryLineOptions | undefined>();
+  });
+});
+
+describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => {
+  it("constructs canonical areaSeries and stackedArea specs in Rust DTO key order with tuple yLim, Maybe compaction, -0 normalization, and export parity", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.areaSeries).toBe(areaSeries);
+    expect(nodeRoot.stackedArea).toBe(stackedArea);
+
+    const s0 = areaSeries("Core", [1e100, -0, 48], { color: "accent" });
+    const s1 = areaSeries("Cloud", [12, 24, 36]);
+
+    assertNoUndefinedOwnProperties(s0);
+    assertNoUndefinedOwnProperties(s1);
+    expect(Object.keys(s0)).toEqual(["name", "values", "color"]);
+    expect(Object.keys(s1)).toEqual(["name", "values"]);
+    expect(s0).toEqual({ name: "Core", values: [1e100, 0, 48], color: "accent" });
+    expect(Object.is(s0.values[1], 0)).toBe(true);
+    expect(Object.hasOwn(s1, "color")).toBe(false);
+
+    const refMark = referenceLine(100, { label: "Plan" });
+    // Out-of-order options produce exact Rust StackedAreaSpec field order + tuple yLim + Maybe compaction.
+    const fullSpec = stackedArea({
+      marks: [false, refMark, null, undefined],
+      legendNcol: 2,
+      legendLoc: "top",
+      endLabels: "name",
+      fillOpacity: -0,
+      yLim: [-0, 2e100],
+      valueFmt: "${:.0f}M",
+      axisLabel: "ARR ($M)",
+      forecastStart: -0,
+      series: [false, s0, null, s1, undefined],
+      categories: ["FY23", "FY24", "FY25E"],
+    });
+    assertNoUndefinedOwnProperties(fullSpec);
+    expect(Object.keys(fullSpec)).toEqual([
+      "type",
+      "categories",
+      "series",
+      "forecastStart",
+      "axisLabel",
+      "valueFmt",
+      "yLim",
+      "fillOpacity",
+      "endLabels",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(fullSpec).toEqual({
+      type: "stackedArea",
+      categories: ["FY23", "FY24", "FY25E"],
+      series: [s0, s1],
+      forecastStart: 0,
+      axisLabel: "ARR ($M)",
+      valueFmt: "${:.0f}M",
+      yLim: { min: 0, max: 2e100 },
+      fillOpacity: 0,
+      endLabels: "name",
+      legendLoc: "top",
+      legendNcol: 2,
+      marks: [refMark],
+    });
+    expect(Object.is(fullSpec.forecastStart, 0)).toBe(true);
+    expect(Object.is(fullSpec.yLim?.min, 0)).toBe(true);
+    expect(Object.is(fullSpec.fillOpacity, 0)).toBe(true);
+
+    // Minimal stackedArea omits optional properties cleanly (including empty compacted marks).
+    const minimalSpec = stackedArea({
+      categories: ["Q1", "Q2"],
+      series: [s1],
+      marks: [false, null, undefined],
+    });
+    assertNoUndefinedOwnProperties(minimalSpec);
+    expect(Object.keys(minimalSpec)).toEqual(["type", "categories", "series"]);
+    expect(Object.hasOwn(minimalSpec, "marks")).toBe(false);
+
+    // Raw chart({ type: "stackedArea", ... }) accepts canonical specs and normalizes -0.
+    const rawNode = chart(
+      {
+        type: "stackedArea",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [-0, 40] }],
+        fillOpacity: -0,
+      },
+      { label: "raw-area" },
+    );
+    expect(rawNode).toEqual({
+      type: "chart",
+      spec: {
+        type: "stackedArea",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [0, 40] }],
+        fillOpacity: 0,
+      },
+      label: "raw-area",
+    });
+
+    // Eager F10Error("INVALID_VALUE") checks with exact relative astPaths.
+    expect(expectF10Error(() => areaSeries("A", [1, Number.NaN]), "INVALID_VALUE").astPath).toBe(
+      "values[1]",
+    );
+    expect(
+      expectF10Error(() => areaSeries("A", [Number.POSITIVE_INFINITY]), "INVALID_VALUE").astPath,
+    ).toBe("values[0]");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], yLim: [Number.NaN, 100] }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("yLim.min");
+    expect(
+      expectF10Error(
+        () =>
+          stackedArea({
+            categories: ["Q1", "Q2"],
+            series: [s1],
+            yLim: { min: 0, max: Number.POSITIVE_INFINITY },
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("yLim.max");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], fillOpacity: Number.NaN }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], fillOpacity: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(
+        () =>
+          stackedArea({
+            categories: ["Q1", "Q2"],
+            series: [s1],
+            forecastStart: Number.POSITIVE_INFINITY,
+          }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("forecastStart");
+    expect(
+      expectF10Error(
+        () => stackedArea({ categories: ["Q1", "Q2"], series: [s1], legendNcol: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(stackedArea, undefined, [{ categories: "not-an-array", series: [s1] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("categories");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(stackedArea, undefined, [{ categories: ["Q1", "Q2"], series: null }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("series");
+
+    const cyclicArea: { categories: string[]; series: unknown[] } = {
+      categories: ["Q1", "Q2"],
+      series: [],
+    };
+    cyclicArea.series.push(cyclicArea);
+    const cycleErr = expectF10Error(
+      () => Reflect.apply(stackedArea, undefined, [cyclicArea]),
+      "INVALID_VALUE",
+    );
+    expect(cycleErr.astPath).toBe("series[0]");
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    // Type-level parity checks.
+    expectTypeOf(s0).toEqualTypeOf<AreaSeriesSpec>();
+    expectTypeOf<AreaSeriesSpec>().toEqualTypeOf<BarSeriesSpec>();
+    expectTypeOf<AreaSeriesOptions>().toEqualTypeOf<BarSeriesOptions>();
+    expectTypeOf(fullSpec).toEqualTypeOf<StackedAreaSpec>();
+    expectTypeOf<StackedAreaSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf(areaSeries).parameter(2).toEqualTypeOf<AreaSeriesOptions | undefined>();
+    expectTypeOf(stackedArea).parameter(0).toEqualTypeOf<StackedAreaOptions>();
+  });
+
+  it("builds canonical sankey specs with Rust key order, Maybe compaction, f64 values, f32 fillOpacity, and cycle guards", () => {
+    const n0 = sankeyNode("rev", "Revenue", { value: 1e100, color: "accent" });
+    const n1 = sankeyNode("gp", "Gross Profit", { value: -0 });
+    const n2 = sankeyNode("cogs", "COGS");
+    assertNoUndefinedOwnProperties(n0);
+    assertNoUndefinedOwnProperties(n1);
+    assertNoUndefinedOwnProperties(n2);
+    expect(Object.keys(n0)).toEqual(["id", "label", "color", "value"]);
+    expect(n0).toEqual({ id: "rev", label: "Revenue", color: "accent", value: 1e100 });
+    expect(Object.is(n1.value, 0)).toBe(true);
+    expect(Object.keys(n2)).toEqual(["id", "label"]);
+
+    const st0 = sankeyStage([false, n0, null, undefined], { label: "Inflow" });
+    const st1 = sankeyStage([n1, undefined, n2, false]);
+    assertNoUndefinedOwnProperties(st0);
+    assertNoUndefinedOwnProperties(st1);
+    expect(Object.keys(st0)).toEqual(["label", "nodes"]);
+    expect(Object.keys(st1)).toEqual(["nodes"]);
+    expect(st0).toEqual({ label: "Inflow", nodes: [n0] });
+    expect(st1).toEqual({ nodes: [n1, n2] });
+
+    const l0 = sankeyLink("rev", "gp", 7e99, { color: "#10b981" });
+    const l1 = sankeyLink("rev", "cogs", -0);
+    assertNoUndefinedOwnProperties(l0);
+    assertNoUndefinedOwnProperties(l1);
+    expect(Object.keys(l0)).toEqual(["source", "target", "value", "color"]);
+    expect(Object.keys(l1)).toEqual(["source", "target", "value"]);
+    expect(Object.is(l1.value, 0)).toBe(true);
+
+    // Out-of-order options produce exact Rust SankeySpec field order.
+    const fullSpec = sankey({
+      fillOpacity: -0,
+      linkColorMode: "target",
+      nodeLabels: "nameValueAndPercent",
+      percentFmt: "{:.1%}",
+      valueFmt: "${:.0f}M",
+      links: [null, l0, false, l1, undefined],
+      stages: [undefined, st0, false, st1, null],
+    });
+    assertNoUndefinedOwnProperties(fullSpec);
+    expect(Object.keys(fullSpec)).toEqual([
+      "type",
+      "stages",
+      "links",
+      "valueFmt",
+      "percentFmt",
+      "nodeLabels",
+      "linkColorMode",
+      "fillOpacity",
+    ]);
+    expect(fullSpec).toEqual({
+      type: "sankey",
+      stages: [st0, st1],
+      links: [l0, l1],
+      valueFmt: "${:.0f}M",
+      percentFmt: "{:.1%}",
+      nodeLabels: "nameValueAndPercent",
+      linkColorMode: "target",
+      fillOpacity: 0,
+    });
+    expect(Object.is(fullSpec.fillOpacity, 0)).toBe(true);
+
+    // Minimal sankey omits optional keys cleanly.
+    const minimalSpec = sankey({
+      stages: [st1, st1],
+      links: [l0],
+    });
+    assertNoUndefinedOwnProperties(minimalSpec);
+    expect(Object.keys(minimalSpec)).toEqual(["type", "stages", "links"]);
+
+    // Raw chart({ type: "sankey", ... }) normalizes -0 on node.value, link.value, and fillOpacity.
+    const rawNode = chart(
+      {
+        type: "sankey",
+        stages: [
+          { nodes: [{ id: "a", label: "A", value: -0 }] },
+          { label: "Out", nodes: [{ id: "b", label: "B" }] },
+        ],
+        links: [{ source: "a", target: "b", value: -0 }],
+        fillOpacity: -0,
+      },
+      { label: "raw-sankey" },
+    );
+    expect(rawNode).toEqual({
+      type: "chart",
+      spec: {
+        type: "sankey",
+        stages: [
+          { nodes: [{ id: "a", label: "A", value: 0 }] },
+          { label: "Out", nodes: [{ id: "b", label: "B" }] },
+        ],
+        links: [{ source: "a", target: "b", value: 0 }],
+        fillOpacity: 0,
+      },
+      label: "raw-sankey",
+    });
+
+    // Eager F10Error("INVALID_VALUE") checks with exact relative astPaths.
+    expect(
+      expectF10Error(() => sankeyNode("a", "A", { value: Number.NaN }), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(() => sankeyLink("a", "b", Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(
+        () => sankey({ stages: [st0, st1], links: [l0], fillOpacity: 1e39 }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(
+        () => sankey({ stages: [st0, st1], links: [l0], fillOpacity: Number.NaN }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("fillOpacity");
+    expect(
+      expectF10Error(() => Reflect.apply(sankeyStage, undefined, ["not-an-array"]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("nodes");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(sankey, undefined, [{ stages: "bad", links: [l0] }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("stages");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(sankey, undefined, [{ stages: [st0, st1], links: "bad" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("links");
+
+    const cyclicSankey: { stages: unknown[]; links: unknown[] } = { stages: [], links: [] };
+    cyclicSankey.stages.push(cyclicSankey);
+    const cycleErr = expectF10Error(
+      () => Reflect.apply(sankey, undefined, [cyclicSankey]),
+      "INVALID_VALUE",
+    );
+    expect(cycleErr.astPath).toBe("stages[0]");
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+
+    // Type-level parity checks.
+    expectTypeOf(n0).toEqualTypeOf<SankeyNodeSpec>();
+    expectTypeOf(st0).toEqualTypeOf<SankeyStageSpec>();
+    expectTypeOf(l0).toEqualTypeOf<SankeyLinkSpec>();
+    expectTypeOf(fullSpec).toEqualTypeOf<SankeySpec>();
+    expectTypeOf<SankeySpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<SankeyLinkColorMode>().toEqualTypeOf<"source" | "target" | "neutral">();
+    expectTypeOf<SankeyNodeLabelMode>().toEqualTypeOf<
+      "nameAndValue" | "nameAndPercent" | "nameValueAndPercent" | "name" | "none"
+    >();
+    expectTypeOf(sankeyNode).parameter(2).toEqualTypeOf<SankeyNodeOptions | undefined>();
+    expectTypeOf(sankeyStage).parameter(1).toEqualTypeOf<SankeyStageOptions | undefined>();
+    expectTypeOf(sankeyLink).parameter(3).toEqualTypeOf<SankeyLinkOptions | undefined>();
+    expectTypeOf(sankey).parameter(0).toEqualTypeOf<SankeyOptions>();
+  });
+
+  it("builds canonical treemap and groupedTreemap specs with Rust key order, Maybe compaction, f64 values, cycle guards, and Node root parity", async () => {
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.treemapItem).toBe(treemapItem);
+    expect(nodeRoot.treemapGroup).toBe(treemapGroup);
+    expect(nodeRoot.treemap).toBe(treemap);
+    expect(nodeRoot.groupedTreemap).toBe(groupedTreemap);
+
+    const i0 = treemapItem("US Equity", 1e100, { color: "accent" });
+    const i1 = treemapItem("Bonds", -0);
+    assertNoUndefinedOwnProperties(i0);
+    assertNoUndefinedOwnProperties(i1);
+    expect(Object.keys(i0)).toEqual(["label", "value", "color"]);
+    expect(i0).toEqual({ label: "US Equity", value: 1e100, color: "accent" });
+    expect(Object.keys(i1)).toEqual(["label", "value"]);
+    expect(Object.is(i1.value, 0)).toBe(true);
+
+    const g0 = treemapGroup("Tech", [false, i0, null, undefined], { color: "#2563eb" });
+    const g1 = treemapGroup("Fixed Income", [undefined, i1, false]);
+    assertNoUndefinedOwnProperties(g0);
+    assertNoUndefinedOwnProperties(g1);
+    expect(Object.keys(g0)).toEqual(["label", "items", "color"]);
+    expect(Object.keys(g1)).toEqual(["label", "items"]);
+    expect(g0).toEqual({ label: "Tech", items: [i0], color: "#2563eb" });
+    expect(g1).toEqual({ label: "Fixed Income", items: [i1] });
+
+    // Out-of-order options produce exact Rust TreemapSpec field order.
+    const fullTm = treemap({
+      legendNcol: -0,
+      legendLoc: "bottom",
+      tileLabels: "nameValueAndPercent",
+      percentFmt: "{:.1%}",
+      valueFmt: "${:,.0f}M",
+      sort: "none",
+      items: [null, i0, false, i1, undefined],
+    });
+    assertNoUndefinedOwnProperties(fullTm);
+    expect(Object.keys(fullTm)).toEqual([
+      "type",
+      "items",
+      "sort",
+      "valueFmt",
+      "percentFmt",
+      "tileLabels",
+      "legendLoc",
+      "legendNcol",
+    ]);
+    expect(fullTm).toEqual({
+      type: "treemap",
+      items: [i0, i1],
+      sort: "none",
+      valueFmt: "${:,.0f}M",
+      percentFmt: "{:.1%}",
+      tileLabels: "nameValueAndPercent",
+      legendLoc: "bottom",
+      legendNcol: 0,
+    });
+    expect(Object.is(fullTm.legendNcol, 0)).toBe(true);
+
+    // Out-of-order options produce exact Rust GroupedTreemapSpec field order.
+    const fullGtm = groupedTreemap({
+      legendNcol: 2,
+      legendLoc: "right",
+      groupLabels: "nameAndPercent",
+      tileLabels: "nameAndValue",
+      percentFmt: "{:.0%}",
+      valueFmt: "${:.0f}M",
+      sort: "descending",
+      groups: [undefined, g0, null, g1, false],
+    });
+    assertNoUndefinedOwnProperties(fullGtm);
+    expect(Object.keys(fullGtm)).toEqual([
+      "type",
+      "groups",
+      "sort",
+      "valueFmt",
+      "percentFmt",
+      "tileLabels",
+      "groupLabels",
+      "legendLoc",
+      "legendNcol",
+    ]);
+    expect(fullGtm).toEqual({
+      type: "groupedTreemap",
+      groups: [g0, g1],
+      sort: "descending",
+      valueFmt: "${:.0f}M",
+      percentFmt: "{:.0%}",
+      tileLabels: "nameAndValue",
+      groupLabels: "nameAndPercent",
+      legendLoc: "right",
+      legendNcol: 2,
+    });
+
+    // Minimal specs omit optional keys cleanly.
+    const minTm = treemap({ items: [i0] });
+    assertNoUndefinedOwnProperties(minTm);
+    expect(Object.keys(minTm)).toEqual(["type", "items"]);
+
+    const minGtm = groupedTreemap({ groups: [g0] });
+    assertNoUndefinedOwnProperties(minGtm);
+    expect(Object.keys(minGtm)).toEqual(["type", "groups"]);
+
+    // Raw chart({ type: "treemap" | "groupedTreemap" }) normalizes -0 on values and legendNcol.
+    const rawTm = chart(
+      {
+        type: "treemap",
+        items: [{ label: "A", value: -0 }],
+        legendNcol: -0,
+      },
+      { label: "raw-tm" },
+    );
+    expect(rawTm).toEqual({
+      type: "chart",
+      spec: {
+        type: "treemap",
+        items: [{ label: "A", value: 0 }],
+        legendNcol: 0,
+      },
+      label: "raw-tm",
+    });
+
+    const rawGtm = chart(
+      {
+        type: "groupedTreemap",
+        groups: [{ label: "G", items: [{ label: "A", value: -0 }] }],
+        legendNcol: -0,
+      },
+      { label: "raw-gtm" },
+    );
+    expect(rawGtm).toEqual({
+      type: "chart",
+      spec: {
+        type: "groupedTreemap",
+        groups: [{ label: "G", items: [{ label: "A", value: 0 }] }],
+        legendNcol: 0,
+      },
+      label: "raw-gtm",
+    });
+
+    // Eager F10Error("INVALID_VALUE") checks with exact relative astPaths.
+    expect(expectF10Error(() => treemapItem("A", Number.NaN), "INVALID_VALUE").astPath).toBe(
+      "value",
+    );
+    expect(
+      expectF10Error(() => treemapItem("A", Number.POSITIVE_INFINITY), "INVALID_VALUE").astPath,
+    ).toBe("value");
+    expect(
+      expectF10Error(() => treemap({ items: [i0], legendNcol: 1e39 }), "INVALID_VALUE").astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () => groupedTreemap({ groups: [g0], legendNcol: Number.NaN }),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("legendNcol");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(treemapGroup, undefined, ["G", "not-an-array"]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("items");
+    expect(
+      expectF10Error(() => Reflect.apply(treemap, undefined, [{ items: "bad" }]), "INVALID_VALUE")
+        .astPath,
+    ).toBe("items");
+    expect(
+      expectF10Error(
+        () => Reflect.apply(groupedTreemap, undefined, [{ groups: "bad" }]),
+        "INVALID_VALUE",
+      ).astPath,
+    ).toBe("groups");
+
+    const cyclicTm: { items: unknown[] } = { items: [] };
+    cyclicTm.items.push(cyclicTm);
+    const tmCycleErr = expectF10Error(
+      () => Reflect.apply(treemap, undefined, [cyclicTm]),
+      "INVALID_VALUE",
+    );
+    expect(tmCycleErr.astPath).toBe("items[0]");
+    expect(tmCycleErr.message).toMatch(/cyclic reference/);
+
+    const cyclicGtm: { groups: unknown[] } = { groups: [] };
+    cyclicGtm.groups.push(cyclicGtm);
+    const gtmCycleErr = expectF10Error(
+      () => Reflect.apply(groupedTreemap, undefined, [cyclicGtm]),
+      "INVALID_VALUE",
+    );
+    expect(gtmCycleErr.astPath).toBe("groups[0]");
+    expect(gtmCycleErr.message).toMatch(/cyclic reference/);
+
+    // Type-level parity checks.
+    expectTypeOf(i0).toEqualTypeOf<TreemapItemSpec>();
+    expectTypeOf(g0).toEqualTypeOf<TreemapGroupSpec>();
+    expectTypeOf(fullTm).toEqualTypeOf<TreemapSpec>();
+    expectTypeOf(fullGtm).toEqualTypeOf<GroupedTreemapSpec>();
+    expectTypeOf<TreemapSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<GroupedTreemapSpec>().toMatchTypeOf<ChartSpec>();
+    expectTypeOf<TreemapSort>().toEqualTypeOf<"descending" | "none">();
+    expectTypeOf<TreemapLabelMode>().toEqualTypeOf<
+      "nameAndPercent" | "nameAndValue" | "nameValueAndPercent" | "name" | "none"
+    >();
+    expectTypeOf<TreemapLegendLoc>().toEqualTypeOf<"top" | "bottom" | "right" | "none">();
+    expectTypeOf(treemapItem).parameter(2).toEqualTypeOf<TreemapItemOptions | undefined>();
+    expectTypeOf(treemapGroup).parameter(2).toEqualTypeOf<TreemapGroupOptions | undefined>();
+    expectTypeOf(treemap).parameter(0).toEqualTypeOf<TreemapOptions>();
+    expectTypeOf(groupedTreemap).parameter(0).toEqualTypeOf<GroupedTreemapOptions>();
+  });
+
+  it("supports stackMode on stackedArea and categoryTickStep across all 6 vertical chart builders", () => {
+    const sa = stackedArea({
+      categories: ["FY24", "FY25"],
+      series: [areaSeries("Core", [45, 33]), areaSeries("Cloud", [55, 70])],
+      stackMode: "percent",
+      categoryTickStep: 3,
+    });
+    expect(sa.stackMode).toBe("percent");
+    expect(sa.categoryTickStep).toBe(3);
+    assertNoUndefinedOwnProperties(sa);
+
+    const tb = timelineBars({
+      categories: ["Q1", "Q2", "Q3"],
+      values: [10, 20, 30],
+      categoryTickStep: -0,
+    });
+    expect(Object.is(tb.categoryTickStep, 0)).toBe(true);
+
+    const stb = stackedTimelineBars({
+      categories: ["Q1", "Q2", "Q3"],
+      series: [barSeries("A", [10, 20, 30])],
+      categoryTickStep: 2,
+    });
+    expect(stb.categoryTickStep).toBe(2);
+
+    const gb = groupedBars({
+      categories: ["Q1", "Q2", "Q3"],
+      series: [barSeries("A", [10, 20, 30])],
+      categoryTickStep: 2,
+    });
+    expect(gb.categoryTickStep).toBe(2);
+
+    const msl = multiScenarioLines({
+      categories: ["Q1", "Q2", "Q3"],
+      series: [lineSeries("Base", [10, 20, 30])],
+      categoryTickStep: 2,
+    });
+    expect(msl.categoryTickStep).toBe(2);
+
+    const vb = varianceBridge({
+      steps: [bridgeTotal("Start", 100), bridgeDelta("Price", 10), bridgeTotal("End", 110)],
+      categoryTickStep: 2,
+    });
+    expect(vb.categoryTickStep).toBe(2);
+
+    // Eager F10Error("INVALID_VALUE") on non-finite / f32-overflow categoryTickStep.
+    for (const badStep of [Number.NaN, Number.POSITIVE_INFINITY, 1e39]) {
+      expect(
+        expectF10Error(
+          () =>
+            stackedArea({
+              categories: ["Q1", "Q2"],
+              series: [areaSeries("A", [10, 20])],
+              categoryTickStep: badStep,
+            }),
+          "INVALID_VALUE",
+        ).astPath,
+      ).toBe("categoryTickStep");
+    }
+
+    expectTypeOf<StackMode>().toEqualTypeOf<"absolute" | "percent">();
+  });
+});
+
+describe("Strict unknown-key and plain-object/array validation across all chart builders and sub-specs", () => {
+  it("rejects unknown keys (including type and undefined-valued keys) across all 17 chart presets, chart(), exhibit(), marks, and series/item builders", () => {
+    const bs = barSeries("S", [1, 2]);
+    const as0 = areaSeries("S", [1, 2]);
+    const ls = lineSeries("S", [1, 2]);
+    const ss = scatterSeries("S", [{ x: 1, y: 2 }]);
+    const bbs = bubbleSeries("S", [{ x: 1, y: 2, size: 3 }]);
+    const ff = footballFieldRange("DCF", 10, 20);
+    const sl = pieSlice("A", 50);
+    const sn1 = sankeyNode("a", "A");
+    const sn2 = sankeyNode("b", "B");
+    const st1 = sankeyStage([sn1]);
+    const st2 = sankeyStage([sn2]);
+    const slk = sankeyLink("a", "b", 10);
+    const ti = treemapItem("A", 10);
+    const tg = treemapGroup("G", [ti]);
+
+    // All 17 preset builders forbid `type` and unknown keys (including undefined-valued unknown keys).
+    const presetCalls: readonly (readonly [() => unknown, string])[] = [
+      [invoke(timelineBars, { categories: ["A"], values: [1], type: "timelineBars" }), "type"],
+      [invoke(timelineBars, { categories: ["A"], values: [1], bogus: 1 }), "bogus"],
+      [
+        invoke(stackedTimelineBars, {
+          categories: ["A", "B"],
+          series: [bs],
+          type: "stackedTimelineBars",
+        }),
+        "type",
+      ],
+      [invoke(groupedBars, { categories: ["A", "B"], series: [bs], bogus: undefined }), "bogus"],
+      [invoke(varianceBridge, { steps: [bridgeTotal("T", 10)], type: "varianceBridge" }), "type"],
+      [
+        invoke(multiScenarioLines, { categories: ["A", "B"], series: [ls], smooth: true }),
+        "smooth",
+      ],
+      [
+        invoke(stackedArea, {
+          categories: ["A", "B"],
+          series: [as0],
+          curve: "smooth",
+          normalize: true,
+        }),
+        "curve",
+      ],
+      [invoke(stackedArea, { categories: ["A", "B"], series: [as0], type: "stackedArea" }), "type"],
+      [invoke(horizontalBars, { categories: ["A"], values: [1], yLim: [0, 10] }), "yLim"],
+      [invoke(groupedHorizontalBars, { categories: ["A", "B"], series: [bs], extra: 1 }), "extra"],
+      [invoke(stackedHorizontalBars, { categories: ["A", "B"], series: [bs], extra: 1 }), "extra"],
+      [invoke(footballField, { ranges: [ff], type: "footballField" }), "type"],
+      [invoke(scatter, { series: [ss], extra: 1 }), "extra"],
+      [invoke(bubble, { series: [bbs], type: "bubble" }), "type"],
+      [invoke(pie, { slices: [sl], marks: [] }), "marks"],
+      [invoke(donut, { slices: [sl], type: "donut" }), "type"],
+      [invoke(treemap, { items: [ti], marks: [] }), "marks"],
+      [invoke(groupedTreemap, { groups: [tg], items: [] }), "items"],
+      [invoke(sankey, { stages: [st1, st2], links: [slk], type: "sankey" }), "type"],
+    ];
+    for (const [fn, expectedPath] of presetCalls) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+
+    // chart() canonical tagged ChartSpec and ChartOptions / exhibit() options.
+    const chartCases: readonly (readonly [() => unknown, string])[] = [
+      [invoke(chart, { type: "treemap", items: [ti], marks: [] }), "spec.marks"],
+      [
+        invoke(chart, { type: "pie", slices: [sl], innerRadiusRatio: 0.5 }),
+        "spec.innerRadiusRatio",
+      ],
+      [
+        invoke(chart, { type: "sankey", stages: [st1, st2], links: [slk], legendLoc: "top" }),
+        "spec.legendLoc",
+      ],
+      [
+        invoke(chart, {
+          type: "stackedArea",
+          categories: ["A", "B"],
+          series: [as0],
+          curve: "smooth",
+        }),
+        "spec.curve",
+      ],
+      [invoke(chart, treemap({ items: [ti] }), { margin: 8 }), "margin"],
+      [invoke(exhibit, { body: box(), margin: 8 }), "margin"],
+    ];
+    for (const [fn, expectedPath] of chartCases) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+
+    // All 14 categorical/XY mark builders + nested AxisLimitsSpec & LineOverlayAxisSpec.
+    const markAndSubSpecCases: readonly (readonly [() => unknown, string])[] = [
+      [invoke(referenceLine, 10, { value: 20 }), "value"],
+      [invoke(categoryLine, 0, { type: "categoryLine" }), "type"],
+      [invoke(valueBand, 0, 10, { span: {} }), "span"],
+      [invoke(categoryBand, 0, 1, { extra: 1 }), "extra"],
+      [invoke(pointMarker, { categoryIndex: 0, value: 1, type: "pointMarker" }), "type"],
+      [invoke(callout, { categoryIndex: 0, value: 1, text: "hi", extra: 1 }), "extra"],
+      [
+        invoke(growthArrow, {
+          startIndex: 0,
+          endIndex: 1,
+          startValue: 1,
+          endValue: 2,
+          label: "+100%",
+          extra: 1,
+        }),
+        "extra",
+      ],
+      [
+        invoke(lineOverlay, {
+          type: "lineOverlay",
+          values: [1, 2],
+          axis: { type: "primary" },
+        }),
+        "type",
+      ],
+      [
+        invoke(lineOverlay, {
+          values: [1, 2],
+          axis: { type: "primary", yLim: [0, 1] },
+        }),
+        "axis.yLim",
+      ],
+      [
+        invoke(lineOverlay, {
+          values: [1, 2],
+          axis: { type: "secondary", extra: 1 },
+        }),
+        "axis.extra",
+      ],
+      [invoke(xReferenceLine, 1, { axis: "y" }), "axis"],
+      [invoke(yReferenceLine, 1, { value: 2 }), "value"],
+      [invoke(xBand, 0, 1, { extra: 1 }), "extra"],
+      [invoke(yBand, 0, 1, { extra: undefined }), "extra"],
+      [invoke(xyPointMarker, { x: 1, y: 2, type: "pointMarker" }), "type"],
+      [invoke(xyCallout, { x: 1, y: 2, text: "hi", extra: 1 }), "extra"],
+      [
+        invoke(timelineBars, {
+          categories: ["A"],
+          values: [1],
+          yLim: { min: 0, max: 10, extra: 1 },
+        }),
+        "yLim.extra",
+      ],
+      // Pre-spread positional options & nested item/point keys
+      [invoke(barSeries, "S", [1], { name: "dup" }), "name"],
+      [invoke(areaSeries, "S", [1], { values: [2] }), "values"],
+      [invoke(lineSeries, "S", [1], { extra: 1 }), "extra"],
+      [invoke(scatterSeries, "S", [{ x: 1, y: 2 }], { points: [] }), "points"],
+      [invoke(scatterSeries, "S", [{ x: 1, y: 2, extra: 1 }]), "points[0].extra"],
+      [invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3 }], { shape: "circle" }), "shape"],
+      [invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3, extra: 1 }]), "points[0].extra"],
+      [invoke(footballFieldRange, "A", 1, 2, { low: 0 }), "low"],
+      [invoke(pieSlice, "A", 1, { value: 2 }), "value"],
+      [invoke(sankeyNode, "a", "A", { id: "dup" }), "id"],
+      [invoke(sankeyStage, [sn1], { nodes: [] }), "nodes"],
+      [invoke(sankeyLink, "a", "b", 1, { source: "dup" }), "source"],
+      [invoke(treemapItem, "A", 1, { label: "dup" }), "label"],
+      [invoke(treemapGroup, "G", [ti], { items: [] }), "items"],
+    ];
+    for (const [fn, expectedPath] of markAndSubSpecCases) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+  });
+
+  it("rejects null and non-object top-level chart/mark/series inputs with F10Error INVALID_VALUE omitting astPath", () => {
+    const validSpec = treemap({ items: [treemapItem("A", 1)] });
+    const topLevelNullCalls: readonly (() => unknown)[] = [
+      invoke(chart, validSpec, null),
+      invoke(exhibit, null),
+      invoke(stackedArea, undefined),
+      invoke(timelineBars, null),
+      invoke(pie, null),
+      invoke(donut, null),
+      invoke(treemap, null),
+      invoke(groupedTreemap, null),
+      invoke(sankey, null),
+      invoke(lineOverlay, null),
+      invoke(referenceLine, 1, null),
+      invoke(categoryLine, 0, null),
+      invoke(valueBand, 0, 1, null),
+      invoke(categoryBand, 0, 1, null),
+      invoke(pointMarker, null),
+      invoke(callout, null),
+      invoke(growthArrow, null),
+      invoke(xReferenceLine, 1, null),
+      invoke(yReferenceLine, 1, null),
+      invoke(xBand, 0, 1, null),
+      invoke(yBand, 0, 1, null),
+      invoke(xyPointMarker, null),
+      invoke(xyCallout, null),
+      invoke(barSeries, "S", [1], null),
+      invoke(areaSeries, "S", [1], null),
+      invoke(lineSeries, "S", [1], null),
+      invoke(scatterSeries, "S", [{ x: 1, y: 2 }], null),
+      invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3 }], null),
+      invoke(footballFieldRange, "A", 1, 2, null),
+      invoke(pieSlice, "A", 1, null),
+      invoke(sankeyNode, "a", "A", null),
+      invoke(sankeyStage, [sankeyNode("a", "A")], null),
+      invoke(sankeyLink, "a", "b", 1, null),
+      invoke(treemapItem, "A", 1, null),
+      invoke(treemapGroup, "G", [treemapItem("A", 1)], null),
+    ];
+    for (const call of topLevelNullCalls) {
+      const err = expectF10Error(call, "INVALID_VALUE");
+      expect(Object.hasOwn(err, "astPath")).toBe(false);
+    }
   });
 });

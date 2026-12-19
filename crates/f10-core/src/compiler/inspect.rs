@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::charts::ChartScene;
 use crate::compiler::bind::{BoundBox, BoundDocument, BoundIndexedNode, BoundNode};
-use crate::compiler::layout::{LaidOutDocument, LaidOutGrid, LaidOutNode, LaidOutNodeKind};
+use crate::compiler::layout::{
+    LaidOutDiagram, LaidOutDocument, LaidOutGrid, LaidOutNode, LaidOutNodeKind,
+};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
 use crate::geometry::{Rect, Size, format_pt_f64};
@@ -28,7 +30,7 @@ const _: fn() = || {
     assert_send_sync::<DebugPdfOptions>();
 };
 
-/// Controls whether unlabeled single-child diagnostic-free wrapper `box`es collapse in layout inspection and debug X-Ray PDFs.
+/// Controls whether unpainted unlabeled single-child diagnostic-free wrapper `box`es collapse in layout inspection and debug X-Ray PDFs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WrapperDisplay {
@@ -224,7 +226,7 @@ pub(crate) fn resolve_box_inner_bounds(
     (avail, (origin_x, origin_y))
 }
 
-/// Transitively collapses unlabeled single-child diagnostic-free wrapper `box`es when `WrapperDisplay::Collapsed` is active.
+/// Transitively collapses unpainted unlabeled single-child diagnostic-free wrapper `box`es when `WrapperDisplay::Collapsed` is active.
 pub(crate) fn resolve_collapsed_node<'a>(
     doc: &'a BoundDocument,
     layout: &'a LaidOutDocument,
@@ -258,6 +260,8 @@ pub(crate) fn resolve_collapsed_node<'a>(
         if can_collapse
             && steps < max_steps
             && let BoundNode::Box(bound_box) = &bound_node.kind
+            && !bound_box.is_painted()
+            && bound_box.anchor.is_none()
             && let Some(child_id) = bound_box.child
             && child_id != current_id
             && let Some(inner_rect) = laid_out_box_inner_rect(&laid_out.kind)
@@ -309,22 +313,6 @@ pub(crate) fn normalize_inline(raw: &str) -> String {
     out
 }
 
-pub(crate) const fn bound_node_kind_str(kind: &BoundNode) -> &'static str {
-    match kind {
-        BoundNode::Box(_) => "box",
-        BoundNode::Stack(_) => "stack",
-        BoundNode::Row(_) => "row",
-        BoundNode::Grid(_) => "grid",
-        BoundNode::Layer(_) => "layer",
-        BoundNode::Text(_) => "text",
-        BoundNode::List(_) => "list",
-        BoundNode::Table(_) => "table",
-        BoundNode::Image(_) => "image",
-        BoundNode::Chart(_) => "chart",
-        BoundNode::Rule(_) => "rule",
-    }
-}
-
 pub(crate) const fn laid_out_box_inner_rect(kind: &LaidOutNodeKind) -> Option<Rect> {
     match kind {
         LaidOutNodeKind::Box { inner_rect } => Some(*inner_rect),
@@ -332,6 +320,7 @@ pub(crate) const fn laid_out_box_inner_rect(kind: &LaidOutNodeKind) -> Option<Re
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)
@@ -347,6 +336,24 @@ pub(crate) const fn laid_out_grid_payload(kind: &LaidOutNodeKind) -> Option<&Lai
         LaidOutNodeKind::Box { .. }
         | LaidOutNodeKind::Stack
         | LaidOutNodeKind::Row
+        | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
+        | LaidOutNodeKind::Text(_)
+        | LaidOutNodeKind::List(_)
+        | LaidOutNodeKind::Table(_)
+        | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
+        | LaidOutNodeKind::Rule => None,
+    }
+}
+
+pub(crate) const fn laid_out_diagram_payload(kind: &LaidOutNodeKind) -> Option<&LaidOutDiagram> {
+    match kind {
+        LaidOutNodeKind::Diagram(diagram) => Some(diagram),
+        LaidOutNodeKind::Box { .. }
+        | LaidOutNodeKind::Stack
+        | LaidOutNodeKind::Row
+        | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
@@ -365,6 +372,7 @@ pub(crate) fn laid_out_chart_scene(kind: &LaidOutNodeKind) -> Option<&ChartScene
         | LaidOutNodeKind::Row
         | LaidOutNodeKind::Grid(_)
         | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
         | LaidOutNodeKind::Text(_)
         | LaidOutNodeKind::List(_)
         | LaidOutNodeKind::Table(_)

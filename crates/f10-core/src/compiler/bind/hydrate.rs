@@ -10,18 +10,18 @@ use indexmap::{Equivalent, IndexMap};
 use crate::compiler::bind::chart::{bind_chart, bind_chart_theme};
 use crate::compiler::bind::table::{bind_table, bind_table_style};
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundFontFamily,
-    BoundFontStack, BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList,
-    BoundListItem, BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle,
-    BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme, FontStackId,
-    ImageAssetId,
+    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundBusConnector, BoundConnector, BoundDiagram,
+    BoundDocument, BoundEdgeConnector, BoundFill, BoundFontFamily, BoundFontStack,
+    BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList, BoundListItem,
+    BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
+    BoundTextRun, BoundTextStyle, BoundTheme, FontStackId, ImageAssetId,
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
-    IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedDocument, ValidatedFill,
-    ValidatedGridItems, ValidatedInline, ValidatedLinkTarget, ValidatedList, ValidatedListItem,
-    ValidatedListMarker, ValidatedNode, ValidatedRule, ValidatedSpanStyle, ValidatedStrokeSide,
-    ValidatedText, ValidatedTextStyle, ValidatedTheme,
+    IndexedNode, ValidatedBox, ValidatedBoxStroke, ValidatedConnector, ValidatedDiagram,
+    ValidatedDocument, ValidatedFill, ValidatedGridItems, ValidatedInline, ValidatedLinkTarget,
+    ValidatedList, ValidatedListItem, ValidatedListMarker, ValidatedNode, ValidatedRule,
+    ValidatedSpanStyle, ValidatedStrokeSide, ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
 use crate::fonts::FontSet;
@@ -382,6 +382,12 @@ pub(super) fn bind_document(
             ValidatedNode::Row(validated_row) => BoundNode::Row(validated_row),
             ValidatedNode::Grid(validated_grid) => BoundNode::Grid(validated_grid),
             ValidatedNode::Layer(validated_layer) => BoundNode::Layer(validated_layer),
+            ValidatedNode::Diagram(validated_diagram) => BoundNode::Diagram(bind_diagram(
+                validated_diagram,
+                &active_theme_id,
+                &active_theme.colors,
+                node_path,
+            )?),
             ValidatedNode::Text(validated_text) => {
                 let page_ctx = PageNumberContext {
                     page_number: &page.page_number,
@@ -516,6 +522,28 @@ fn compute_parent_links(nodes: &[IndexedNode]) -> Vec<Option<NodeId>> {
             ValidatedNode::Layer(l) => {
                 for item in &l.children {
                     record(item.node, node.id);
+                }
+            }
+            ValidatedNode::Diagram(d) => {
+                record(d.child, node.id);
+                for connector in &d.connectors {
+                    match connector {
+                        ValidatedConnector::Edge(edge) => {
+                            for label in &edge.labels {
+                                record(label.node, node.id);
+                            }
+                        }
+                        ValidatedConnector::Bus(bus) => {
+                            for label in &bus.labels {
+                                record(label.node, node.id);
+                            }
+                            for branch in &bus.branches {
+                                for label in &branch.labels {
+                                    record(label.node, node.id);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             ValidatedNode::Text(_)
@@ -678,6 +706,7 @@ fn bind_box(
         align,
         valign,
         theme: _,
+        anchor,
         child,
     } = validated_box;
 
@@ -713,7 +742,51 @@ fn bind_box(
         opacity: *opacity,
         align: *align,
         valign: *valign,
+        anchor: anchor.clone(),
         child: *child,
+    })
+}
+
+fn bind_diagram(
+    diagram: ValidatedDiagram,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    ast_path: PathNode<'_>,
+) -> Result<BoundDiagram, F10Error> {
+    let connectors_path = ast_path.field("connectors");
+    let mut connectors = Vec::with_capacity(diagram.connectors.len());
+    for (idx, connector) in diagram.connectors.into_iter().enumerate() {
+        let conn_path = connectors_path.index(idx);
+        let bound_connector = match connector {
+            ValidatedConnector::Edge(edge) => BoundConnector::Edge(BoundEdgeConnector {
+                from: edge.from,
+                to: edge.to,
+                route: edge.route,
+                stroke: bind_stroke_side(
+                    &edge.stroke,
+                    theme_id,
+                    colors,
+                    conn_path.field("stroke"),
+                )?,
+                start_arrow: edge.start_arrow,
+                end_arrow: edge.end_arrow,
+                labels: edge.labels,
+            }),
+            ValidatedConnector::Bus(bus) => BoundConnector::Bus(BoundBusConnector {
+                from: bus.from,
+                branches: bus.branches,
+                bend: bus.bend,
+                stroke: bind_stroke_side(&bus.stroke, theme_id, colors, conn_path.field("stroke"))?,
+                start_arrow: bus.start_arrow,
+                end_arrow: bus.end_arrow,
+                labels: bus.labels,
+            }),
+        };
+        connectors.push(bound_connector);
+    }
+    Ok(BoundDiagram {
+        child: diagram.child,
+        connectors,
     })
 }
 
@@ -729,6 +802,8 @@ fn bind_rule(
         weight: rule.weight,
         color,
         style: rule.style,
+        start_arrow: rule.start_arrow,
+        end_arrow: rule.end_arrow,
     })
 }
 

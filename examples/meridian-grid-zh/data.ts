@@ -41,6 +41,7 @@ export const COMPANY = {
   date: "2026年12月",
   memoId: "IC-2026-4Q-18",
   author: "北桥机构研究",
+  analyst: "Michael Hu, CFA",
   contactEmail: "research@northbridge.example",
   contactUrl: "https://northbridge.example/research/mgs-fy26",
   spotPrice: 84.5,
@@ -417,6 +418,33 @@ export const REGIONAL_MIX_FY26E = [
   },
 ] as const;
 
+export interface IsoMarketRow {
+  readonly code: string;
+  readonly label: string;
+  readonly region: "na" | "eu" | "apac";
+  readonly revM: number;
+  readonly backlogGwh: number;
+}
+
+export const ISO_MARKETS_FY26E = [
+  // 北美地区：$315M + $210M + $130M = $655M | 4.1 + 2.8 + 1.7 = 8.6 GWh
+  { code: "ERCOT", label: "ERCOT (北美)", region: "na", revM: 315, backlogGwh: 4.1 },
+  { code: "CAISO", label: "CAISO (北美)", region: "na", revM: 210, backlogGwh: 2.8 },
+  { code: "PJM", label: "PJM (北美)", region: "na", revM: 130, backlogGwh: 1.7 },
+  // 欧洲及英国：$198M + $130M = $328M | 2.6 + 1.7 = 4.3 GWh
+  { code: "ENTSO-E", label: "ENTSO-E (欧洲)", region: "eu", revM: 198, backlogGwh: 2.6 },
+  {
+    code: "National Grid",
+    label: "National Grid (英国)",
+    region: "eu",
+    revM: 130,
+    backlogGwh: 1.7,
+  },
+  // 亚太及澳洲：$96M + $51M = $147M | 1.2 + 0.7 = 1.9 GWh
+  { code: "NEM (澳洲)", label: "NEM (澳洲)", region: "apac", revM: 96, backlogGwh: 1.2 },
+  { code: "JEPX (日本)", label: "JEPX (日本)", region: "apac", revM: 51, backlogGwh: 0.7 },
+] as const satisfies readonly IsoMarketRow[];
+
 export interface ValuationRange {
   readonly label: string;
   readonly shortLabel: string;
@@ -522,4 +550,4 @@ export const VALUATION_RANGES: readonly ValuationRange[] = [
 ] as const;
 
 export const DISCLAIMER_TEXT =
-  "仅供机构投资委员会内部审阅。本文件所载数据系专为演示 f10 文档编译器而构建的虚构示例，不构成任何证券的出售要约、认购邀请或投资建议。过往业绩不代表未来表现。";
+  "虚构示例（Michael Hu, CFA）：子午电网系统（MGS）、北桥机构研究、可比公司及全部财务数据均为虚构，仅供演示参考，不构成任何证券的出售要约、认购邀请或投资建议。";

@@ -22,7 +22,7 @@ use crate::charts::marks::{
     collect_fixed_mark_marker_obstacles, collect_mark_domain_values,
     finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
-use crate::charts::scales::validate_categories;
+use crate::charts::scales::{CompensatedSum, validate_categories};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartSegmentLabelStats, ChartStroke,
     ChartViewport, pt_from_f64, pt_non_neg_from_f64,
@@ -176,6 +176,7 @@ pub fn render_stacked_horizontal_bars(
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
@@ -273,8 +274,8 @@ pub fn render_stacked_horizontal_bars(
                 let bar_bottom = pt_from_f64("separator.y1", f64::from(bar_y.get()) + bar_h_f64)?;
 
                 let row_obs_start = series_obstacles.rects.len();
-                let mut pos_cursor = 0.0_f64;
-                let mut neg_cursor = 0.0_f64;
+                let mut pos_cursor = CompensatedSum::default();
+                let mut neg_cursor = CompensatedSum::default();
                 let mut prev_pos_drawn_hi: Option<f64> = None;
                 let mut prev_neg_drawn_lo: Option<f64> = None;
                 let mut outermost_pos_drawn: Option<DrawnSegment> = None;
@@ -290,15 +291,23 @@ pub fn render_stacked_horizontal_bars(
                     }
 
                     let (seg_lo, seg_hi, sign) = if val > 0.0 {
-                        let lo = pos_cursor;
-                        let hi = pos_cursor + val;
-                        pos_cursor = hi;
-                        (lo, hi, StackSign::Positive)
+                        let lo = pos_cursor.total();
+                        let hi = pos_cursor.add(val).ok_or_else(|| ChartError::InvalidInput {
+                            field: "series",
+                            message: format!(
+                                "series[{s_idx}].values[{c_idx}] causes cumulative positive sum overflow at category {c_idx}"
+                            ),
+                        })?;
+                        (lo, hi.max(lo), StackSign::Positive)
                     } else {
-                        let hi = neg_cursor;
-                        let lo = neg_cursor + val;
-                        neg_cursor = lo;
-                        (lo, hi, StackSign::Negative)
+                        let hi = neg_cursor.total();
+                        let lo = neg_cursor.add(val).ok_or_else(|| ChartError::InvalidInput {
+                            field: "series",
+                            message: format!(
+                                "series[{s_idx}].values[{c_idx}] causes cumulative negative sum overflow at category {c_idx}"
+                            ),
+                        })?;
+                        (lo.min(hi), hi, StackSign::Negative)
                     };
 
                     if has_explicit_xlim && (seg_lo < bounds.d_min || seg_hi > bounds.d_max) {

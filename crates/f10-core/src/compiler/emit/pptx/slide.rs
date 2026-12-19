@@ -4,8 +4,8 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListMarker,
-    BoundNode, BoundPage, BoundRule, BoundStrokeSide, BoundText,
+    BoundBox, BoundBoxStroke, BoundConnector, BoundDiagram, BoundDocument, BoundFill, BoundImage,
+    BoundList, BoundListMarker, BoundNode, BoundPage, BoundRule, BoundStrokeSide, BoundText,
 };
 use crate::compiler::emit::common::{
     SharedTextShaper, clamp_radius, collect_bound_list_items, is_degenerate_uniform_stroke,
@@ -14,7 +14,8 @@ use crate::compiler::emit::pptx::chart::{ChartEmitContext, emit_chart};
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
 use crate::compiler::emit::pptx::image::{ImageEmitRequest, MediaRegistry, emit_image};
 use crate::compiler::emit::pptx::style::{
-    StrokeAlign, resolve_stack_primary_family, write_fill, write_ln, write_no_ln,
+    CustomGeomFill, EmuPathCmd, StrokeAlign, resolve_stack_primary_family, write_cust_geom,
+    write_emu_xfrm, write_fill, write_ln, write_ln_with_arrows, write_no_ln,
     write_rect_or_round_rect_geom, write_rect_xfrm, write_solid_fill, write_srgb_clr,
 };
 use crate::compiler::emit::pptx::table::emit_table;
@@ -26,20 +27,22 @@ use crate::compiler::emit::pptx::units::{Emu, HundredthsPt};
 use crate::compiler::emit::pptx::xml::XmlWriter;
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::layout::{
-    LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
+    LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker,
+    LaidOutNodeKind, LaidOutPage,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
-use crate::geometry::{Pt, Rect};
+use crate::geometry::{Point, Pt, Rect};
 use crate::id::NodeId;
-use crate::spec::{Align, Direction, ImageFit, Rgba, TextAlign};
+use crate::spec::{Align, ArrowHead, Direction, ImageFit, Rgba, TextAlign};
 use crate::text::{PhysicalTextAlign, ShapedParagraph, resolve_physical_align};
 
 const XMLNS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const XMLNS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const XMLNS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 
-const ANTI_WRAP_SLACK_PT: f64 = 4.0;
+const ANTI_WRAP_MIN_SLACK_PT: f64 = 4.0;
+const ANTI_WRAP_SLACK_RATIO: f64 = 0.08;
 const STRETCH_WIDTH_EPS_PT: f32 = 1e-3;
 const ROUNDED_IMAGE_RECT_EPS_PT: f32 = 1e-3;
 const ROUND_RECT_PAD_EPS_PT: f64 = 1e-6;
@@ -206,6 +209,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -261,6 +265,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
@@ -283,6 +288,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
@@ -318,6 +324,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Image { .. }
@@ -346,6 +353,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -370,6 +378,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -378,7 +387,331 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                     reason: format!("layout kind mismatch for chart node {node_id}"),
                 }),
             },
+            BoundNode::Diagram(bound_diagram) => match &laid_out_node.kind {
+                LaidOutNodeKind::Diagram(laid_out_diagram) => self.emit_diagram(
+                    w,
+                    node_id,
+                    bound_diagram,
+                    laid_out_diagram,
+                    inherited_opacity,
+                ),
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
+                | LaidOutNodeKind::Rule => Err(F10Error::PptxEmitFailed {
+                    reason: format!("layout kind mismatch for diagram node {node_id}"),
+                }),
+            },
         }
+    }
+
+    fn emit_diagram(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        bound_diagram: &BoundDiagram,
+        laid_out_diagram: &LaidOutDiagram,
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        if bound_diagram.connectors.len() != laid_out_diagram.connectors.len() {
+            return Err(F10Error::PptxEmitFailed {
+                reason: format!(
+                    "diagram node {node_id} connector count mismatch (bound={}, laid_out={})",
+                    bound_diagram.connectors.len(),
+                    laid_out_diagram.connectors.len()
+                ),
+            });
+        }
+
+        // Uniform paint z-order: 1. child -> 2. connector strokes/arrowheads -> 3. connector labels.
+        self.emit_node(w, bound_diagram.child, inherited_opacity)?;
+
+        for (bound_conn, laid_out_conn) in bound_diagram
+            .connectors
+            .iter()
+            .zip(&laid_out_diagram.connectors)
+        {
+            match (bound_conn, laid_out_conn) {
+                (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
+                    self.emit_diagram_edge(
+                        w,
+                        node_id,
+                        render_points,
+                        edge.stroke,
+                        (edge.start_arrow, edge.end_arrow),
+                        inherited_opacity,
+                    )?;
+                }
+                (
+                    BoundConnector::Bus(bus),
+                    LaidOutConnector::Bus {
+                        trunk,
+                        crossbar,
+                        drops,
+                        ..
+                    },
+                ) => {
+                    if let Some(seg) = *trunk {
+                        self.emit_diagram_bus_segment(
+                            w,
+                            node_id,
+                            seg,
+                            bus.stroke,
+                            (bus.start_arrow, ArrowHead::None),
+                            inherited_opacity,
+                        )?;
+                    }
+                    if let Some(seg) = *crossbar {
+                        self.emit_diagram_bus_segment(
+                            w,
+                            node_id,
+                            seg,
+                            bus.stroke,
+                            (ArrowHead::None, ArrowHead::None),
+                            inherited_opacity,
+                        )?;
+                    }
+                    for &seg in drops.iter().flatten() {
+                        self.emit_diagram_bus_segment(
+                            w,
+                            node_id,
+                            seg,
+                            bus.stroke,
+                            (ArrowHead::None, bus.end_arrow),
+                            inherited_opacity,
+                        )?;
+                    }
+                }
+                (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+                | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+                    return Err(F10Error::PptxEmitFailed {
+                        reason: format!("diagram connector kind mismatch for node {node_id}"),
+                    });
+                }
+            }
+        }
+
+        for laid_out_conn in &laid_out_diagram.connectors {
+            match laid_out_conn {
+                LaidOutConnector::Edge { label_nodes, .. } => {
+                    for &label_node_id in label_nodes {
+                        self.emit_node(w, label_node_id, inherited_opacity)?;
+                    }
+                }
+                LaidOutConnector::Bus {
+                    trunk_label_nodes,
+                    branch_label_nodes,
+                    ..
+                } => {
+                    for &label_node_id in trunk_label_nodes {
+                        self.emit_node(w, label_node_id, inherited_opacity)?;
+                    }
+                    for branch_labels in branch_label_nodes {
+                        for &label_node_id in branch_labels {
+                            self.emit_node(w, label_node_id, inherited_opacity)?;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn emit_straight_connector(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        endpoints: ((i64, i64), (i64, i64)),
+        side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        let ((x0, y0), (x1, y1)) = endpoints;
+        if !side.weight.is_positive() || (x0 == x1 && y0 == y1) {
+            return Ok(());
+        }
+        let off_x = x0.min(x1);
+        let off_y = y0.min(y1);
+        let max_x = x0.max(x1);
+        let max_y = y0.max(y1);
+        let cx = max_x
+            .checked_sub(off_x)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector width overflow for diagram node {node_id}"),
+            })?;
+        let cy = max_y
+            .checked_sub(off_y)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector height overflow for diagram node {node_id}"),
+            })?;
+        let cx = Emu::from_raw_non_negative("connector cx", cx)?.get();
+        let cy = Emu::from_raw_non_negative("connector cy", cy)?.get();
+        let flip_h = x1 < x0;
+        let flip_v = y1 < y0;
+        let (start_arrow, end_arrow) = arrows;
+
+        let shape_id = self.slide_ctx.next_shape_id()?;
+        let id_str = shape_id.to_string();
+        let name = format!("Connector {shape_id}");
+        w.elem("p:cxnSp", &[], |w| {
+            w.elem("p:nvCxnSpPr", &[], |w| {
+                w.empty(
+                    "p:cNvPr",
+                    &[("id", id_str.as_str()), ("name", name.as_str())],
+                )?;
+                w.empty("p:cNvCxnSpPr", &[])?;
+                w.empty("p:nvPr", &[])
+            })?;
+            w.elem("p:spPr", &[], |w| {
+                write_emu_xfrm(w, off_x, off_y, cx, cy, flip_h, flip_v)?;
+                w.elem("a:prstGeom", &[("prst", "straightConnector1")], |w| {
+                    w.empty("a:avLst", &[])
+                })?;
+                write_ln_with_arrows(
+                    w,
+                    side,
+                    inherited_opacity,
+                    StrokeAlign::Center,
+                    start_arrow,
+                    end_arrow,
+                )
+            })
+        })
+    }
+
+    fn emit_diagram_bus_segment(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        segment: (Point, Point),
+        side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        if !side.weight.is_positive() {
+            return Ok(());
+        }
+        let (a, b) = segment;
+        let start = (
+            Emu::from_pt("connector x", a.x)?.get(),
+            Emu::from_pt("connector y", a.y)?.get(),
+        );
+        let end = (
+            Emu::from_pt("connector x", b.x)?.get(),
+            Emu::from_pt("connector y", b.y)?.get(),
+        );
+        self.emit_straight_connector(w, node_id, (start, end), side, arrows, inherited_opacity)
+    }
+
+    fn emit_diagram_edge(
+        &mut self,
+        w: &mut XmlWriter,
+        node_id: NodeId,
+        render_points: &[Point],
+        side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
+        inherited_opacity: f64,
+    ) -> Result<(), F10Error> {
+        if !side.weight.is_positive() || render_points.len() < 2 {
+            return Ok(());
+        }
+
+        let mut emu_pts = Vec::with_capacity(render_points.len());
+        for pt in render_points {
+            let ex = Emu::from_pt("connector x", pt.x)?.get();
+            let ey = Emu::from_pt("connector y", pt.y)?.get();
+            emu_pts.push((ex, ey));
+        }
+        let emu_pts = collapse_emu_polyline(emu_pts);
+        if emu_pts.len() < 2 {
+            return Ok(());
+        }
+
+        if let &[start, end] = emu_pts.as_slice() {
+            return self.emit_straight_connector(
+                w,
+                node_id,
+                (start, end),
+                side,
+                arrows,
+                inherited_opacity,
+            );
+        }
+
+        let (start_arrow, end_arrow) = arrows;
+
+        let mut min_x = i64::MAX;
+        let mut min_y = i64::MAX;
+        let mut max_x = i64::MIN;
+        let mut max_y = i64::MIN;
+        for &(ex, ey) in &emu_pts {
+            min_x = min_x.min(ex);
+            min_y = min_y.min(ey);
+            max_x = max_x.max(ex);
+            max_y = max_y.max(ey);
+        }
+        if min_x == max_x && min_y == max_y {
+            return Ok(());
+        }
+
+        let raw_w = max_x
+            .checked_sub(min_x)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector path width overflow for diagram node {node_id}"),
+            })?;
+        let raw_h = max_y
+            .checked_sub(min_y)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("connector path height overflow for diagram node {node_id}"),
+            })?;
+        let w_emu = Emu::from_raw_non_negative("connector path w", raw_w.max(1))?.get();
+        let h_emu = Emu::from_raw_non_negative("connector path h", raw_h.max(1))?.get();
+
+        let mut cmds = Vec::with_capacity(emu_pts.len());
+        for (idx, &(ex, ey)) in emu_pts.iter().enumerate() {
+            let px = ex - min_x;
+            let py = ey - min_y;
+            if idx == 0 {
+                cmds.push(EmuPathCmd::MoveTo(px, py));
+            } else {
+                cmds.push(EmuPathCmd::LineTo(px, py));
+            }
+        }
+
+        let shape_id = self.slide_ctx.next_shape_id()?;
+        let id_str = shape_id.to_string();
+        let name = format!("Connector {shape_id}");
+        w.elem("p:sp", &[], |w| {
+            w.elem("p:nvSpPr", &[], |w| {
+                w.empty(
+                    "p:cNvPr",
+                    &[("id", id_str.as_str()), ("name", name.as_str())],
+                )?;
+                w.empty("p:cNvSpPr", &[])?;
+                w.empty("p:nvPr", &[])
+            })?;
+            w.elem("p:spPr", &[], |w| {
+                write_emu_xfrm(w, min_x, min_y, w_emu, h_emu, false, false)?;
+                write_cust_geom(w, w_emu, h_emu, CustomGeomFill::None, &cmds)?;
+                w.empty("a:noFill", &[])?;
+                write_ln_with_arrows(
+                    w,
+                    side,
+                    inherited_opacity,
+                    StrokeAlign::Center,
+                    start_arrow,
+                    end_arrow,
+                )
+            })
+        })
     }
 
     fn emit_box(
@@ -537,28 +870,52 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                     && top.weight.is_positive()
                 {
                     let y_line = y + f64::from(top.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x, y_line, wf, 0.0], top, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x, y_line, wf, 0.0],
+                        top,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 if let Some(right) = sides.right
                     && height > 0.0
                     && right.weight.is_positive()
                 {
                     let x_line = x + wf - f64::from(right.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x_line, y, 0.0, hf], right, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x_line, y, 0.0, hf],
+                        right,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 if let Some(bottom) = sides.bottom
                     && width > 0.0
                     && bottom.weight.is_positive()
                 {
                     let y_line = y + hf - f64::from(bottom.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x, y_line, wf, 0.0], bottom, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x, y_line, wf, 0.0],
+                        bottom,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 if let Some(left) = sides.left
                     && height > 0.0
                     && left.weight.is_positive()
                 {
                     let x_line = x + f64::from(left.weight.get()) * 0.5;
-                    self.emit_connector_line(w, [x_line, y, 0.0, hf], left, effective_opacity)?;
+                    self.emit_connector_line(
+                        w,
+                        [x_line, y, 0.0, hf],
+                        left,
+                        (ArrowHead::None, ArrowHead::None),
+                        effective_opacity,
+                    )?;
                 }
                 Ok(())
             }
@@ -949,6 +1306,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
             color: rule.color,
             style: rule.style,
         };
+        let arrows = (rule.start_arrow, rule.end_arrow);
         match rule.direction {
             Direction::Horizontal => {
                 if wf > 0.0 {
@@ -956,6 +1314,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                         w,
                         [x, y + hf * 0.5, wf, 0.0],
                         side,
+                        arrows,
                         inherited_opacity,
                     )?;
                 }
@@ -966,6 +1325,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                         w,
                         [x + wf * 0.5, y, 0.0, hf],
                         side,
+                        arrows,
                         inherited_opacity,
                     )?;
                 }
@@ -979,9 +1339,16 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
         w: &mut XmlWriter,
         geom_pt: [f64; 4],
         side: BoundStrokeSide,
+        arrows: (ArrowHead, ArrowHead),
         inherited_opacity: f64,
     ) -> Result<(), F10Error> {
         let [x_pt, y_pt, cx_pt, cy_pt] = geom_pt;
+        let (start_arrow, end_arrow) = arrows;
+        let prst = if start_arrow.is_none() && end_arrow.is_none() {
+            "line"
+        } else {
+            "straightConnector1"
+        };
         let shape_id = self.slide_ctx.next_shape_id()?;
         let id_str = shape_id.to_string();
         let name = format!("Line {shape_id}");
@@ -1004,10 +1371,15 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                     w.empty("a:off", &[("x", x.as_str()), ("y", y.as_str())])?;
                     w.empty("a:ext", &[("cx", cx.as_str()), ("cy", cy.as_str())])
                 })?;
-                w.elem("a:prstGeom", &[("prst", "line")], |w| {
-                    w.empty("a:avLst", &[])
-                })?;
-                write_ln(w, side, inherited_opacity, StrokeAlign::Center)
+                w.elem("a:prstGeom", &[("prst", prst)], |w| w.empty("a:avLst", &[]))?;
+                write_ln_with_arrows(
+                    w,
+                    side,
+                    inherited_opacity,
+                    StrokeAlign::Center,
+                    start_arrow,
+                    end_arrow,
+                )
             })
         })
     }
@@ -1421,9 +1793,18 @@ fn write_list_marker_ppr(
     }
 }
 
+/// Disables PowerPoint word-wrapping (`wrap="none"`) when `paragraph` never soft-wrapped
+/// (every shaped line comes from an explicit `\n` break, matching `<a:p>` count) and horizontal
+/// headroom is below `max(4pt, 8% of paragraph width)` so slight fallback-font growth cannot
+/// trigger an unexpected wrap.
 fn should_disable_wrap(paragraph: &ShapedParagraph, effective_text_w: f64) -> bool {
-    paragraph.lines.len() <= 1
-        && (effective_text_w - f64::from(paragraph.width.get())) < ANTI_WRAP_SLACK_PT
+    let explicit_paragraphs = paragraph.text.bytes().filter(|&b| b == b'\n').count() + 1;
+    if paragraph.lines.len() > explicit_paragraphs {
+        return false;
+    }
+    let text_w = f64::from(paragraph.width.get());
+    let threshold = ANTI_WRAP_MIN_SLACK_PT.max(text_w * ANTI_WRAP_SLACK_RATIO);
+    (effective_text_w - text_w) < threshold
 }
 
 fn rects_match(a: Rect, b: Rect, eps: f32) -> bool {
@@ -1431,4 +1812,28 @@ fn rects_match(a: Rect, b: Rect, eps: f32) -> bool {
         && (a.y().get() - b.y().get()).abs() <= eps
         && (a.width().get() - b.width().get()).abs() <= eps
         && (a.height().get() - b.height().get()).abs() <= eps
+}
+
+/// Drops consecutive coincident EMU points and merges strictly forward collinear EMU triples
+/// using exact `i128` cross/dot products so flat sub-EMU bends emit `straightConnector1`.
+fn collapse_emu_polyline(mut pts: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    pts.dedup();
+    let mut collapsed: Vec<(i64, i64)> = Vec::with_capacity(pts.len());
+    for pt in pts {
+        while let [.., a, b] = collapsed.as_slice() {
+            let v1x = i128::from(b.0) - i128::from(a.0);
+            let v1y = i128::from(b.1) - i128::from(a.1);
+            let v2x = i128::from(pt.0) - i128::from(b.0);
+            let v2y = i128::from(pt.1) - i128::from(b.1);
+            let cross = v1x * v2y - v1y * v2x;
+            let dot = v1x * v2x + v1y * v2y;
+            if cross == 0 && dot > 0 {
+                collapsed.pop();
+            } else {
+                break;
+            }
+        }
+        collapsed.push(pt);
+    }
+    collapsed
 }

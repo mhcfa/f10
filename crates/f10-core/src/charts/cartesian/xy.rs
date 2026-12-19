@@ -3,9 +3,9 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::legend::{
-    FrameMargins, FrameSpacing, LEGEND_WEIGHT, LegendEntry, LegendGridLayout, SWATCH_LABEL_GAP_PT,
-    ViewportDensity, clamp_plot_box, format_chart_too_small_message, measured_line_height,
-    validate_legend_entries,
+    ExternalLegendBox, FrameMargins, FrameSpacing, LEGEND_WEIGHT, LegendEntry, LegendGridEmitEnv,
+    LegendGridLayout, SWATCH_LABEL_GAP_PT, ViewportDensity, clamp_plot_box, emit_legend_grid_at,
+    format_chart_too_small_message, measured_line_height, validate_legend_entries,
 };
 use crate::charts::scales::{
     LinearScale, NiceLinearDomain, format_ticks, validate_chart_text, validate_optional_chart_text,
@@ -29,7 +29,8 @@ use super::axis::{
 };
 use super::layout::{measure_legend_grid, measure_value_ticks, validate_frame_pads};
 use super::legend::{
-    LegendRenderEnv, compute_corner_legend_card, emit_legend, external_legend_origin_x_for_width,
+    LegendRenderEnv, build_cartesian_legend_stats, compute_corner_legend_card, emit_legend,
+    external_legend_origin_x_for_width,
 };
 use super::{
     AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, COMPACT_MAX_TICKS, ChartLegendLoc, REGULAR_MAX_TICKS,
@@ -103,8 +104,9 @@ pub(crate) struct XyPlotContext<'a> {
     pub x_scale: &'a LinearScale,
     pub y_scale: &'a LinearScale,
     pub legend_card_box: Option<Rect>,
-    pub external_legend_boxes: &'a [Rect],
+    pub external_legend_boxes: &'a [ExternalLegendBox],
     pub frame_label_boxes: &'a [Rect],
+    pub corner_legend_overlaps_series: bool,
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
@@ -169,12 +171,29 @@ struct MeasuredXyFrameMetrics {
     legend_label_metrics: Vec<TextBoxMetrics>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SharedLegendEdge {
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ExternalLegendPairing {
+    Stacked,
+    SharedRow {
+        edge: SharedLegendEdge,
+        combined_w: f64,
+        row_h: f64,
+    },
+}
+
 struct InternalXyPlotBox {
     solved: SolvedXyPlotBox,
     missing_glyphs: Vec<MissingGlyph>,
     metrics: MeasuredXyFrameMetrics,
     legend_grid: Option<LegendGridLayout>,
     size_legend_layout: Option<MeasuredSizeLegendLayout>,
+    legend_pairing: ExternalLegendPairing,
 }
 
 /// Solves exact `FontMeasurer`-driven dual-linear XY margins and `plotBox` bounds.
@@ -265,8 +284,14 @@ where
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
+                category_ticks: None,
+                legend: None,
                 segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
                 polar: None,
+                sankey: None,
+                treemap: None,
             },
             diagnostics,
         });
@@ -314,47 +339,100 @@ where
 
     let mut legend_primitives = Vec::new();
     let mut external_legend_boxes = Vec::new();
-    let size_bottom_offset = match solved.size_legend_loc {
-        BubbleSizeLegendLoc::Bottom => internal
-            .size_legend_layout
-            .as_ref()
-            .map_or(0.0, |layout| layout.total_height + spacing.legend_gap),
-        BubbleSizeLegendLoc::Top | BubbleSizeLegendLoc::None => 0.0,
-    };
-    if let Some(legend_grid) = &internal.legend_grid {
-        emit_legend(
-            &mut legend_primitives,
-            &mut external_legend_boxes,
-            &LegendRenderEnv {
-                entries: &spec.legend_entries,
-                loc: solved.legend_loc,
-                grid: legend_grid,
-                label_metrics: &internal.metrics.legend_label_metrics,
-                plot_box,
-                viewport,
-                card_box: solved.legend_card_box,
-                bottom_offset_y: size_bottom_offset,
-                legend_size: solved.resolved_viewport.typography.legend_size,
-                spacing,
-                theme,
-            },
-        )?;
-    }
-    if let Some(size_layout) = &internal.size_legend_layout {
-        emit_bubble_size_legend(
-            &mut legend_primitives,
-            &mut external_legend_boxes,
-            size_layout,
-            solved.size_legend_loc,
-            &SizeLegendEmitEnv {
-                plot_box,
-                viewport,
-                series_top_h: internal.metrics.series_top_h,
-                legend_size: solved.resolved_viewport.typography.legend_size,
-                spacing,
-                theme,
-            },
-        )?;
+    match internal.legend_pairing {
+        ExternalLegendPairing::SharedRow {
+            edge,
+            combined_w,
+            row_h,
+        } => {
+            if let (Some(legend_grid), Some(size_layout)) =
+                (&internal.legend_grid, &internal.size_legend_layout)
+            {
+                let band_origin_x =
+                    external_legend_origin_x_for_width(combined_w, plot_box, spacing);
+                let band_origin_y = match edge {
+                    SharedLegendEdge::Top => spacing.pad_outer,
+                    SharedLegendEdge::Bottom => {
+                        let vh = f64::from(viewport.height().get());
+                        (vh - spacing.pad_outer - row_h).max(0.0)
+                    }
+                };
+                let series_origin_y = band_origin_y + 0.5 * (row_h - legend_grid.total_height);
+                emit_legend_grid_at(
+                    &mut legend_primitives,
+                    Some(&mut external_legend_boxes),
+                    &LegendGridEmitEnv {
+                        entries: &spec.legend_entries,
+                        grid: legend_grid,
+                        label_metrics: &internal.metrics.legend_label_metrics,
+                        origin_x: band_origin_x,
+                        origin_y: series_origin_y,
+                        legend_size: solved.resolved_viewport.typography.legend_size,
+                        spacing,
+                        theme,
+                    },
+                )?;
+                let size_origin_x =
+                    band_origin_x + legend_grid.total_width + spacing.legend_col_gap;
+                let size_origin_y = band_origin_y + 0.5 * (row_h - size_layout.total_height);
+                emit_bubble_size_legend_at(
+                    &mut legend_primitives,
+                    &mut external_legend_boxes,
+                    &SizeLegendGridEmitEnv {
+                        layout: size_layout,
+                        origin_x: size_origin_x,
+                        origin_y: size_origin_y,
+                        legend_size: solved.resolved_viewport.typography.legend_size,
+                        spacing,
+                        theme,
+                    },
+                )?;
+            }
+        }
+        ExternalLegendPairing::Stacked => {
+            let size_bottom_offset = match solved.size_legend_loc {
+                BubbleSizeLegendLoc::Bottom => internal
+                    .size_legend_layout
+                    .as_ref()
+                    .map_or(0.0, |layout| layout.total_height + spacing.legend_gap),
+                BubbleSizeLegendLoc::Top | BubbleSizeLegendLoc::None => 0.0,
+            };
+            if let Some(legend_grid) = &internal.legend_grid {
+                emit_legend(
+                    &mut legend_primitives,
+                    &mut external_legend_boxes,
+                    &LegendRenderEnv {
+                        entries: &spec.legend_entries,
+                        loc: solved.legend_loc,
+                        grid: legend_grid,
+                        label_metrics: &internal.metrics.legend_label_metrics,
+                        plot_box,
+                        viewport,
+                        card_box: solved.legend_card_box,
+                        bottom_offset_y: size_bottom_offset,
+                        legend_size: solved.resolved_viewport.typography.legend_size,
+                        spacing,
+                        theme,
+                    },
+                )?;
+            }
+            if let Some(size_layout) = &internal.size_legend_layout {
+                emit_bubble_size_legend(
+                    &mut legend_primitives,
+                    &mut external_legend_boxes,
+                    size_layout,
+                    solved.size_legend_loc,
+                    &SizeLegendEmitEnv {
+                        plot_box,
+                        viewport,
+                        series_top_h: internal.metrics.series_top_h,
+                        legend_size: solved.resolved_viewport.typography.legend_size,
+                        spacing,
+                        theme,
+                    },
+                )?;
+            }
+        }
     }
 
     let mut ctx = XyPlotContext {
@@ -365,6 +443,7 @@ where
         legend_card_box: solved.legend_card_box,
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,
+        corner_legend_overlaps_series: false,
         theme,
         fonts,
         clipped_primitives: Vec::new(),
@@ -446,6 +525,12 @@ where
     // 5. Series legend (external or corner card) and inline bubble size legend.
     primitives.extend(legend_primitives);
 
+    let legend = build_cartesian_legend_stats(
+        solved.legend_loc,
+        internal.legend_grid.as_ref(),
+        ctx.corner_legend_overlaps_series,
+    );
+
     Ok(ChartOutput {
         scene: ChartScene {
             viewport,
@@ -455,8 +540,14 @@ where
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
             domains: Some(domains),
+            category_ticks: None,
+            legend,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
+            sankey: None,
+            treemap: None,
         },
         diagnostics,
     })
@@ -575,6 +666,7 @@ fn solve_xy_plot_box_internal(
         (fonts, &mut missing_glyphs),
     );
 
+    let external_avail_w = (vw - 2.0 * spacing.pad_outer).max(0.0);
     let size_legend_layout = match size_legend_loc {
         BubbleSizeLegendLoc::Top | BubbleSizeLegendLoc::Bottom => {
             spec.size_legend.as_ref().map(|sl| {
@@ -582,7 +674,7 @@ fn solve_xy_plot_box_internal(
                     sl,
                     &family_refs,
                     typo.legend_size,
-                    (vw - 2.0 * spacing.pad_outer).max(0.0),
+                    external_avail_w,
                     spacing,
                     (fonts, &mut missing_glyphs),
                 )
@@ -591,40 +683,90 @@ fn solve_xy_plot_box_internal(
         BubbleSizeLegendLoc::None => None,
     };
 
+    let shared_edge = match legend_loc {
+        ChartLegendLoc::Top => match size_legend_loc {
+            BubbleSizeLegendLoc::Top => Some(SharedLegendEdge::Top),
+            BubbleSizeLegendLoc::Bottom | BubbleSizeLegendLoc::None => None,
+        },
+        ChartLegendLoc::Bottom => match size_legend_loc {
+            BubbleSizeLegendLoc::Bottom => Some(SharedLegendEdge::Bottom),
+            BubbleSizeLegendLoc::Top | BubbleSizeLegendLoc::None => None,
+        },
+        ChartLegendLoc::UpperLeft
+        | ChartLegendLoc::UpperRight
+        | ChartLegendLoc::LowerLeft
+        | ChartLegendLoc::LowerRight
+        | ChartLegendLoc::None => None,
+    };
+    let legend_pairing = if let (Some(edge), Some(grid), Some(size)) =
+        (shared_edge, &legend_grid, &size_legend_layout)
+        && grid.rows.get() == 1
+        && size.rows.len() == 1
+    {
+        let combined_w = grid.total_width + spacing.legend_col_gap + size.total_width;
+        if combined_w <= external_avail_w {
+            ExternalLegendPairing::SharedRow {
+                edge,
+                combined_w,
+                row_h: grid.total_height.max(size.total_height),
+            }
+        } else {
+            ExternalLegendPairing::Stacked
+        }
+    } else {
+        ExternalLegendPairing::Stacked
+    };
+
     let legend_block_h = legend_grid.as_ref().map_or(0.0, |grid| grid.total_height);
     let size_block_h = size_legend_layout
         .as_ref()
         .map_or(0.0, |layout| layout.total_height);
 
-    let series_top_h = match legend_loc {
-        ChartLegendLoc::Top => legend_block_h + spacing.legend_gap,
-        ChartLegendLoc::Bottom
-        | ChartLegendLoc::UpperLeft
-        | ChartLegendLoc::UpperRight
-        | ChartLegendLoc::LowerLeft
-        | ChartLegendLoc::LowerRight
-        | ChartLegendLoc::None => 0.0,
+    let (series_top_h, top_legend_stack_h, bottom_legend_stack_h) = match legend_pairing {
+        ExternalLegendPairing::SharedRow {
+            edge: SharedLegendEdge::Top,
+            row_h,
+            ..
+        } => (0.0, row_h + spacing.legend_gap, 0.0),
+        ExternalLegendPairing::SharedRow {
+            edge: SharedLegendEdge::Bottom,
+            row_h,
+            ..
+        } => (0.0, 0.0, spacing.legend_gap + row_h),
+        ExternalLegendPairing::Stacked => {
+            let series_top_h = match legend_loc {
+                ChartLegendLoc::Top => legend_block_h + spacing.legend_gap,
+                ChartLegendLoc::Bottom
+                | ChartLegendLoc::UpperLeft
+                | ChartLegendLoc::UpperRight
+                | ChartLegendLoc::LowerLeft
+                | ChartLegendLoc::LowerRight
+                | ChartLegendLoc::None => 0.0,
+            };
+            let size_top_h = match size_legend_loc {
+                BubbleSizeLegendLoc::Top => size_block_h + spacing.legend_gap,
+                BubbleSizeLegendLoc::Bottom | BubbleSizeLegendLoc::None => 0.0,
+            };
+            let series_bottom_h = match legend_loc {
+                ChartLegendLoc::Bottom => spacing.legend_gap + legend_block_h,
+                ChartLegendLoc::Top
+                | ChartLegendLoc::UpperLeft
+                | ChartLegendLoc::UpperRight
+                | ChartLegendLoc::LowerLeft
+                | ChartLegendLoc::LowerRight
+                | ChartLegendLoc::None => 0.0,
+            };
+            let size_bottom_h = match size_legend_loc {
+                BubbleSizeLegendLoc::Bottom => spacing.legend_gap + size_block_h,
+                BubbleSizeLegendLoc::Top | BubbleSizeLegendLoc::None => 0.0,
+            };
+            (
+                series_top_h,
+                series_top_h + size_top_h,
+                series_bottom_h + size_bottom_h,
+            )
+        }
     };
-    let size_top_h = match size_legend_loc {
-        BubbleSizeLegendLoc::Top => size_block_h + spacing.legend_gap,
-        BubbleSizeLegendLoc::Bottom | BubbleSizeLegendLoc::None => 0.0,
-    };
-    let top_legend_stack_h = series_top_h + size_top_h;
-
-    let series_bottom_h = match legend_loc {
-        ChartLegendLoc::Bottom => spacing.legend_gap + legend_block_h,
-        ChartLegendLoc::Top
-        | ChartLegendLoc::UpperLeft
-        | ChartLegendLoc::UpperRight
-        | ChartLegendLoc::LowerLeft
-        | ChartLegendLoc::LowerRight
-        | ChartLegendLoc::None => 0.0,
-    };
-    let size_bottom_h = match size_legend_loc {
-        BubbleSizeLegendLoc::Bottom => spacing.legend_gap + size_block_h,
-        BubbleSizeLegendLoc::Top | BubbleSizeLegendLoc::None => 0.0,
-    };
-    let bottom_legend_stack_h = series_bottom_h + size_bottom_h;
 
     let y_axis_label_band = if spec.y_axis_label.is_some() {
         y_axis_label_h + spacing.axis_label_gap
@@ -702,6 +844,7 @@ fn solve_xy_plot_box_internal(
         },
         legend_grid,
         size_legend_layout,
+        legend_pairing,
     })
 }
 
@@ -848,9 +991,18 @@ struct SizeLegendEmitEnv<'a> {
     theme: &'a ChartTheme,
 }
 
+struct SizeLegendGridEmitEnv<'a> {
+    layout: &'a MeasuredSizeLegendLayout,
+    origin_x: f64,
+    origin_y: f64,
+    legend_size: Pt,
+    spacing: FrameSpacing,
+    theme: &'a ChartTheme,
+}
+
 fn emit_bubble_size_legend(
     primitives: &mut Vec<ChartPrimitive>,
-    external_boxes: &mut Vec<Rect>,
+    external_boxes: &mut Vec<ExternalLegendBox>,
     layout: &MeasuredSizeLegendLayout,
     loc: BubbleSizeLegendLoc,
     env: &SizeLegendEmitEnv<'_>,
@@ -865,6 +1017,26 @@ fn emit_bubble_size_legend(
     };
     let origin_x =
         external_legend_origin_x_for_width(layout.total_width, env.plot_box, env.spacing);
+    emit_bubble_size_legend_at(
+        primitives,
+        external_boxes,
+        &SizeLegendGridEmitEnv {
+            layout,
+            origin_x,
+            origin_y,
+            legend_size: env.legend_size,
+            spacing: env.spacing,
+            theme: env.theme,
+        },
+    )
+}
+
+fn emit_bubble_size_legend_at(
+    primitives: &mut Vec<ChartPrimitive>,
+    external_boxes: &mut Vec<ExternalLegendBox>,
+    env: &SizeLegendGridEmitEnv<'_>,
+) -> Result<(), ChartError> {
+    let layout = env.layout;
     let stroke_w = f64::from(layout.stroke_width.get());
     let ring_stroke = ChartStroke {
         color: env.theme.muted_label_color,
@@ -872,10 +1044,10 @@ fn emit_bubble_size_legend(
         style: StrokeStyle::Solid,
     };
 
-    let mut row_top = origin_y;
+    let mut row_top = env.origin_y;
     for row in &layout.rows {
         let center_y = row_top + 0.5 * row.height;
-        let mut cursor_x = origin_x;
+        let mut cursor_x = env.origin_x;
         let Some(slice) = layout.items.get(row.item_range.clone()) else {
             continue;
         };
@@ -894,7 +1066,10 @@ fn emit_bubble_size_legend(
                         ChartTextBaseline::CapCenter,
                         *metrics,
                     )?;
-                    external_boxes.push(aabb);
+                    external_boxes.push(ExternalLegendBox {
+                        rect: aabb,
+                        label: text.clone(),
+                    });
                     primitives.push(ChartPrimitive::Text(ChartText {
                         content: text.clone(),
                         position: pos,
@@ -940,12 +1115,15 @@ fn emit_bubble_size_legend(
                     let t = (center_y - outer_r).min(tt);
                     let rr = (cursor_x + 2.0 * outer_r).max(tr);
                     let b = (center_y + outer_r).max(tb);
-                    external_boxes.push(Rect::new(
-                        pt_from_f64("size_legend.box.x", l)?,
-                        pt_from_f64("size_legend.box.y", t)?,
-                        pt_non_neg_from_f64("size_legend.box.width", (rr - l).max(0.0))?,
-                        pt_non_neg_from_f64("size_legend.box.height", (b - t).max(0.0))?,
-                    )?);
+                    external_boxes.push(ExternalLegendBox {
+                        rect: Rect::new(
+                            pt_from_f64("size_legend.box.x", l)?,
+                            pt_from_f64("size_legend.box.y", t)?,
+                            pt_non_neg_from_f64("size_legend.box.width", (rr - l).max(0.0))?,
+                            pt_non_neg_from_f64("size_legend.box.height", (b - t).max(0.0))?,
+                        )?,
+                        label: label.clone(),
+                    });
                     primitives.push(ChartPrimitive::Text(ChartText {
                         content: label.clone(),
                         position: label_pos,

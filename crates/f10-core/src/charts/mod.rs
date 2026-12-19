@@ -12,12 +12,15 @@ pub(crate) mod legend;
 pub(crate) mod marks;
 pub(crate) mod multi_scenario_lines;
 pub(crate) mod polar;
+pub(crate) mod sankey;
 pub(crate) mod scales;
 pub(crate) mod scene;
+pub(crate) mod stacked_area;
 pub(crate) mod stacked_horizontal_bars;
 pub(crate) mod stacked_timeline_bars;
 pub(crate) mod theme;
 pub(crate) mod timeline_bars;
+pub(crate) mod treemap;
 pub(crate) mod variance_bridge;
 pub(crate) mod xy;
 
@@ -29,8 +32,9 @@ use crate::text::FontMeasurer;
 #[cfg(test)]
 pub(crate) use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
-    MarkLabelPlacement, PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode,
-    SliceLabelPlacement, XyAxis,
+    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, TreemapLabelMode,
+    TreemapLegendLoc, TreemapSort, XyAxis,
 };
 pub(crate) use bars::BarSeriesInput;
 #[cfg(test)]
@@ -74,19 +78,30 @@ pub(crate) use multi_scenario_lines::{
     LineSeriesInput, MultiScenarioLinesInput, render_multi_scenario_lines,
 };
 pub(crate) use polar::{DonutInput, PieInput, PieSliceInput, render_donut, render_pie};
+#[cfg(test)]
+pub(crate) use sankey::DEFAULT_SANKEY_FILL_OPACITY;
+pub(crate) use sankey::{
+    SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, render_sankey,
+};
 pub(crate) use scales::format_ticks;
 #[cfg(test)]
 pub(crate) use scales::{BandScale, LinearScale};
 pub(crate) use scene::{
-    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartError, ChartOutput, ChartPrimitive,
-    ChartResolvedDomains, ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartViewport,
-    PathCommand, resolve_baseline_y,
+    ChartAxisBounds, ChartClipState, ChartCompactMode, ChartCornerLegendLoc, ChartError,
+    ChartExternalLegendLoc, ChartLegendStats, ChartOutput, ChartPrimitive, ChartResolvedDomains,
+    ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTreemapLabelBreakdown, ChartViewport,
+    CollisionDetailList, MAX_COLLISION_TEXT_CHARS, PathCommand, quote_collision_text,
+    resolve_baseline_y, truncate_inline_text,
 };
 #[cfg(test)]
 pub(crate) use scene::{
-    ChartDiagnostic, ChartMarkerShape, ChartPolarStats, ChartSegmentLabelStats,
-    ChartSliceLabelStats, ChartTextBaseline,
+    ChartCategoryTickStats, ChartDiagnostic, ChartEndLabelStats, ChartMarkerShape, ChartPolarStats,
+    ChartSankeyDisplacedStats, ChartSankeyStats, ChartSegmentLabelStats, ChartSliceLabelStats,
+    ChartStackedAreaStats, ChartTextBaseline, ChartTreemapOmittedLabel, ChartTreemapStats,
 };
+#[cfg(test)]
+pub(crate) use stacked_area::DEFAULT_STACKED_AREA_FILL_OPACITY;
+pub(crate) use stacked_area::{StackedAreaInput, render_stacked_area};
 #[cfg(test)]
 pub(crate) use stacked_horizontal_bars::STACKED_HORIZONTAL_BARS_BAND_PADDING;
 pub(crate) use stacked_horizontal_bars::{
@@ -101,6 +116,10 @@ pub(crate) use theme::{
 #[cfg(test)]
 pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;
 pub(crate) use timeline_bars::{TimelineBarsInput, render_timeline_bars};
+pub(crate) use treemap::{
+    GroupedTreemapInput, TreemapGroupInput, TreemapInput, TreemapItemInput, render_grouped_treemap,
+    render_treemap,
+};
 pub(crate) use variance_bridge::{
     VarianceBridgeInput, VarianceBridgeStepInput, render_variance_bridge,
 };
@@ -116,6 +135,7 @@ pub enum ChartRenderSpec {
     StackedTimelineBars(StackedTimelineBarsInput),
     GroupedBars(GroupedBarsInput),
     MultiScenarioLines(MultiScenarioLinesInput),
+    StackedArea(StackedAreaInput),
     VarianceBridge(VarianceBridgeInput),
     HorizontalBars(HorizontalBarsInput),
     GroupedHorizontalBars(GroupedHorizontalBarsInput),
@@ -125,6 +145,9 @@ pub enum ChartRenderSpec {
     Bubble(BubbleInput),
     Pie(PieInput),
     Donut(DonutInput),
+    Sankey(SankeyInput),
+    Treemap(TreemapInput),
+    GroupedTreemap(GroupedTreemapInput),
 }
 
 impl ChartRenderSpec {
@@ -135,6 +158,7 @@ impl ChartRenderSpec {
             Self::StackedTimelineBars(_) => "stackedTimelineBars",
             Self::GroupedBars(_) => "groupedBars",
             Self::MultiScenarioLines(_) => "multiScenarioLines",
+            Self::StackedArea(_) => "stackedArea",
             Self::VarianceBridge(_) => "varianceBridge",
             Self::HorizontalBars(_) => "horizontalBars",
             Self::GroupedHorizontalBars(_) => "groupedHorizontalBars",
@@ -144,6 +168,9 @@ impl ChartRenderSpec {
             Self::Bubble(_) => "bubble",
             Self::Pie(_) => "pie",
             Self::Donut(_) => "donut",
+            Self::Sankey(_) => "sankey",
+            Self::Treemap(_) => "treemap",
+            Self::GroupedTreemap(_) => "groupedTreemap",
         }
     }
 }
@@ -164,6 +191,7 @@ pub fn render_chart(
         ChartRenderSpec::MultiScenarioLines(input) => {
             render_multi_scenario_lines(input, viewport, theme, fonts)
         }
+        ChartRenderSpec::StackedArea(input) => render_stacked_area(input, viewport, theme, fonts),
         ChartRenderSpec::VarianceBridge(input) => {
             render_variance_bridge(input, viewport, theme, fonts)
         }
@@ -183,5 +211,10 @@ pub fn render_chart(
         ChartRenderSpec::Bubble(input) => render_bubble(input, viewport, theme, fonts),
         ChartRenderSpec::Pie(input) => render_pie(input, viewport, theme, fonts),
         ChartRenderSpec::Donut(input) => render_donut(input, viewport, theme, fonts),
+        ChartRenderSpec::Sankey(input) => render_sankey(input, viewport, theme, fonts),
+        ChartRenderSpec::Treemap(input) => render_treemap(input, viewport, theme, fonts),
+        ChartRenderSpec::GroupedTreemap(input) => {
+            render_grouped_treemap(input, viewport, theme, fonts)
+        }
     }
 }

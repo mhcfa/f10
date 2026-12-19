@@ -13,7 +13,7 @@ use crate::charts::marks::{
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, chart_text_aabb,
+    LabeledRect, TextBoxMetrics, chart_text_aabb,
 };
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Point, Rect};
@@ -249,7 +249,7 @@ pub(super) fn place_perimeter_point_label(
     offset: f64,
     env: PointLabelEnv<'_>,
     hard_obstacles: &mut Vec<Aabb>,
-    primary_label_boxes: &mut Vec<Rect>,
+    primary_label_boxes: &mut Vec<LabeledRect>,
 ) -> Result<(), ChartError> {
     let is_compact = ctx.resolved_viewport.is_compact;
     let value_size = ctx.resolved_viewport.typography.value_size;
@@ -305,7 +305,10 @@ pub(super) fn place_perimeter_point_label(
         } else {
             text_rect
         };
-        primary_label_boxes.push(recorded_rect);
+        primary_label_boxes.push(LabeledRect {
+            rect: recorded_rect,
+            text: label.text.clone(),
+        });
         hard_obstacles.push(Aabb::from_rect(recorded_rect));
         ctx.unclipped_primitives
             .push(ChartPrimitive::Text(ChartText {

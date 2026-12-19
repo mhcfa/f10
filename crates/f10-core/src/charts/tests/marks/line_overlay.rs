@@ -99,6 +99,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
             y_lim: None,
             domain_mode: None,
             end_labels: mode,
+            category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![ChartMark::LineOverlay(sec.clone())],
@@ -128,6 +129,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec)],
@@ -175,6 +177,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(prim)],
@@ -354,6 +357,7 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,
@@ -492,6 +496,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
@@ -591,6 +596,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         y_lim: None,
         show_totals: false,
         segment_labels: crate::spec::SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
@@ -620,6 +626,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         value_fmt: None,
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
@@ -661,6 +668,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         value_fmt: None,
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
@@ -714,6 +722,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
@@ -749,6 +758,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         value_fmt: None,
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec_oob)],
@@ -799,6 +809,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -837,6 +848,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         value_fmt: None,
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(extreme_sec)],
@@ -891,6 +903,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         value_fmt: None,
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec_in_bounds)],
@@ -935,6 +948,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         }),
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,
@@ -1027,6 +1041,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((0.0, 120.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![
@@ -1139,6 +1154,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec_no_fmt)],
@@ -1204,6 +1220,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(occluded)],
@@ -1254,6 +1271,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(clear_ov)],
@@ -1329,6 +1347,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(unmarked)],
@@ -1384,6 +1403,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(top_pt)],
@@ -1421,6 +1441,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -1539,6 +1560,7 @@ fn c07_scenario_8_active_obstacles_merges_line_overlay_segments_and_marker_rects
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,
@@ -1701,6 +1723,7 @@ fn c07_scenario_9c_crowded_line_overlay_value_labels_emit_chart_label_collision(
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
@@ -1736,6 +1759,7 @@ fn c07_scenario_10_noop_parity_without_line_overlay() {
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1778,6 +1802,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov)],
@@ -1857,6 +1882,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(adj_ov)],
@@ -1908,6 +1934,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -2020,6 +2047,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
@@ -2138,6 +2166,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_resolvable)],
@@ -2179,6 +2208,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
             value_fmt: Some(ValueFormatSpec::parse("${:.2f}M").unwrap()),
             y_lim: Some((0.0, 100.0)),
             show_values: true,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::LineOverlay(ov)],
@@ -2256,7 +2286,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
     assert!(
         diag_one
             .message
-            .contains("1 label overlapping lineOverlay markers"),
+            .contains("1 label overlapping lineOverlay markers [\"$88.00M\"]"),
         "unexpected message: {}",
         diag_one.message
     );
@@ -2305,7 +2335,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
     assert!(
         diag_two
             .message
-            .contains("2 labels overlapping lineOverlay markers"),
+            .contains("2 labels overlapping lineOverlay markers [\"$88.00M\", \"$88.00M\"]"),
         "unexpected message: {}",
         diag_two.message
     );
@@ -2371,6 +2401,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -2465,6 +2496,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((-100.0, 0.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_neg)],
@@ -2499,6 +2531,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         y_lim: Some((0.0, 100.0)),
         show_totals: true,
         segment_labels: crate::spec::SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_stk.clone())],
@@ -2553,6 +2586,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_gb.clone())],
@@ -2592,6 +2626,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_gb)],
@@ -2620,6 +2655,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_m1), ChartMark::LineOverlay(ov_m2)],
@@ -2694,6 +2730,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((-100.0, 0.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_neg_short)],
@@ -2747,6 +2784,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::Name,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -2818,6 +2856,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: Vec::new(),
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -2933,8 +2972,8 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             }),
         ];
         let mut boxes = [
-            crate::charts::marks::PrimaryLabelEntry::new(rect0, base_idx),
-            crate::charts::marks::PrimaryLabelEntry::new(rect1, base_idx + 1),
+            crate::charts::marks::PrimaryLabelEntry::new(rect0, base_idx, "LBL0".to_owned()),
+            crate::charts::marks::PrimaryLabelEntry::new(rect1, base_idx + 1, "LBL1".to_owned()),
         ];
         finalize_overlay_marks_and_collisions(
             ctx,
@@ -3044,7 +3083,9 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             color: theme.label_color,
         })];
         let mut boxes = [crate::charts::marks::PrimaryLabelEntry::new(
-            rect0, lbl0_idx,
+            rect0,
+            lbl0_idx,
+            "LBL0".to_owned(),
         )];
         finalize_overlay_marks_and_collisions(
             ctx,
@@ -3132,9 +3173,10 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                     rect0,
                     lbl0_idx,
                     crate::charts::marks::LabelBackdrop::PreEmitted,
+                    "LBL0".to_owned(),
                 )
             } else {
-                crate::charts::marks::PrimaryLabelEntry::new(rect0, lbl0_idx)
+                crate::charts::marks::PrimaryLabelEntry::new(rect0, lbl0_idx, "LBL0".to_owned())
             };
             let mut boxes = [entry];
             finalize_overlay_marks_and_collisions(
@@ -3251,6 +3293,7 @@ fn line_overlay_relocation_rejects_candidate_b_overlapping_adjacent_taller_bars(
         value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
         y_lim: Some((0.0, 2000.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -3323,5 +3366,95 @@ fn line_overlay_relocation_rejects_candidate_b_overlapping_adjacent_taller_bars(
         out_wide.diagnostics.is_empty(),
         "expected wide groupedBars + lineOverlay to relocate cleanly, got {:?}",
         out_wide.diagnostics
+    );
+}
+
+#[test]
+fn line_overlay_value_label_prefers_clearance_margin_over_near_kiss_bar_label() {
+    use crate::charts::marks::expand_label_backdrop;
+    use crate::charts::tests::measure_chart_text_aabb;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(433.5), pt(264.0)).unwrap();
+
+    // Mirrors Meridian Grid Slide 7 Exhibit 4: groupedBars (`Gross Profit` vs `Adj. EBITDA`) +
+    // primary `lineOverlay` (`Free Cash Flow`) with `showValues: true`. At FY24 (`$204` / `$74` /
+    // `$18`), the `NE` slot kisses `$74` at <0.5pt while `NW` sits cleanly over the `$204` bar.
+    let input = GroupedBarsInput {
+        categories: ["FY24", "FY25", "FY26E", "FY27E", "FY28E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            BarSeriesInput {
+                name: "Gross Profit".to_owned(),
+                values: vec![204.0, 290.0, 432.0, 567.0, 742.0],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "Adj. EBITDA".to_owned(),
+                values: vec![74.0, 128.0, 220.0, 315.0, 420.0],
+                color: None,
+            },
+        ],
+        axis_label: Some("USD Millions".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![
+                Some(18.0),
+                Some(58.0),
+                Some(126.0),
+                Some(205.0),
+                Some(288.0),
+            ],
+            axis: LineOverlayAxis::Primary,
+            label: Some("Free Cash Flow".to_owned()),
+            color: Some(rgb(23, 120, 108)),
+            line_style: Some(StrokeStyle::Dashed),
+            marker: SeriesMarker::Diamond,
+            show_values: true,
+        })],
+    };
+
+    let out = render_grouped_bars(&input, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics, got {:?}",
+        out.diagnostics
+    );
+
+    let find_text = |content: &str| {
+        out.scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == content => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text `{content}`"))
+    };
+    let bar_74 = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        find_text("$74"),
+    ));
+    let fcf_18_raw = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        find_text("$18"),
+    ));
+    let fcf_18_pill = expand_label_backdrop(fcf_18_raw, false);
+
+    // Must maintain >= 2.0pt clearance (expanded pill does not overlap `$74`).
+    assert!(
+        !fcf_18_pill.expand(2.0, 2.0).overlaps(bar_74),
+        "$18 pill {fcf_18_pill:?} must maintain >= 2.0pt clearance from $74 {bar_74:?}"
     );
 }

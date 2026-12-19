@@ -1,4 +1,5 @@
 import {
+  areaSeries,
   assetFile,
   barSeries,
   box,
@@ -25,6 +26,7 @@ import {
   gridItem,
   groupedBars,
   groupedHorizontalBars,
+  groupedTreemap,
   growthArrow,
   horizontalBars,
   hRule,
@@ -44,12 +46,16 @@ import {
   pt,
   referenceLine,
   row,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
   scatter,
   scatterSeries,
   solidBorder,
-  span,
   spring,
   stack,
+  stackedArea,
   stackedHorizontalBars,
   stackedTimelineBars,
   strong,
@@ -61,6 +67,9 @@ import {
   tableRow,
   text,
   timelineBars,
+  treemap,
+  treemapGroup,
+  treemapItem,
   valueBand,
   varianceBridge,
   vRule,
@@ -72,13 +81,15 @@ import {
   yBand,
   yReferenceLine,
 } from "f10-engine";
-import type { BuiltDocument, NodeSpec, TableRowSpec, TextStylePatch } from "f10-engine";
+import type { BuiltDocument, NodeSpec, TableRowSpec } from "f10-engine";
+import { buildMeridianLandscapeDiagram, withDeckDiagramTheme } from "./architecture-diagram.ts";
 import {
   ANNUAL,
   ANNUAL_CASH_FLOW,
   COMPANY,
   DISCLAIMER_TEXT,
   FY26E_TAX_AND_WC_M,
+  ISO_MARKETS_FY26E,
   KEY_RISKS,
   PEER_COMPS,
   PEER_MEDIAN,
@@ -101,7 +112,7 @@ import {
   takeawayBox,
   twoColPanels,
 } from "./layout.ts";
-import { DECK_DARK_THEME, DECK_LIGHT_THEME } from "./themes.ts";
+import { DECK_LIGHT_THEME } from "./themes.ts";
 
 // ── Derived metrics from data.ts (single source of truth) ─────────────────────
 const idxFy22 = 0;
@@ -138,9 +149,11 @@ const gmFy26Pct = (ANNUAL.grossProfit[idxFy26] / revFy26) * 100;
 const gmFy28Pct = (ANNUAL.grossProfit[idxFy28] / revFy28) * 100;
 const gmExpansionBps = Math.round((gmFy26Pct - gmFy25Pct) * 100);
 
+const ebitdaFy24 = ANNUAL.ebitda[idxFy24];
 const ebitdaFy25 = ANNUAL.ebitda[idxFy25];
 const ebitdaFy26 = ANNUAL.ebitda[idxFy26];
 const ebitdaFy28 = ANNUAL.ebitda[idxFy28];
+const ebitdaMarginFy24Pct = (ebitdaFy24 / revFy24) * 100;
 const ebitdaMarginFy25Pct = (ebitdaFy25 / revFy25) * 100;
 const ebitdaMarginFy26Pct = (ebitdaFy26 / revFy26) * 100;
 const ebitdaMarginFy28Pct = (ebitdaFy28 / revFy28) * 100;
@@ -160,10 +173,6 @@ const recGmFy26Pct =
   ANNUAL.recurringSubtotal[idxFy26];
 
 const subjectPeer = PEER_COMPS.find((p) => p.isSubject === true) ?? PEER_COMPS[0];
-const totalRegRevM = REGIONAL_MIX_FY26E.reduce((sum, r) => sum + r.revM, 0);
-const totalRegBacklogGwh = REGIONAL_MIX_FY26E.reduce((sum, r) => sum + r.backlogGwh, 0);
-const weightedRegYoyPct =
-  REGIONAL_MIX_FY26E.reduce((sum, r) => sum + r.revM * r.yoyPct, 0) / totalRegRevM;
 
 const bullSeries = SCENARIOS.series[0];
 const bullFy28 = bullSeries.values[idxFy28];
@@ -223,12 +232,44 @@ const cogsDeltaFy26M = cogsLine.fy26e - cogsLine.fy25;
 const rdDeltaFy26M = rdLine.fy26e - rdLine.fy25;
 const sgaDeltaFy26M = sgaLine.fy26e - sgaLine.fy25;
 const revDeltaFy26M = revFy26 - revFy25;
+const gridOsRatioFy24to28 = gridOsShareFy24to28.map((pct) => pct / 100);
+const omRatioFy24to28 = omShareFy24to28.map((pct) => pct / 100);
+const sicRatioFy24to28 = sicShareFy24to28.map((pct) => pct / 100);
+const lfpRatioFy24to28 = lfpShareFy24to28.map((pct) => pct / 100);
 const segGpFy26M = SEGMENTS.map((s) => Math.round((s.fy26e * s.grossMarginFy26e) / 100));
+const segCogsFy26M = SEGMENTS.map((s, i) => s.fy26e - (segGpFy26M[i] ?? 0));
 const totalGpFy26M = segGpFy26M.reduce((sum, v) => sum + v, 0);
+const totalCogsFy26M = Math.abs(cogsLine.fy26e);
+const rdFy26M = Math.abs(rdLine.fy26e);
+const sgaFy26M = Math.abs(sgaLine.fy26e);
+const capexFy26M = Math.abs(capexLine.fy26e);
+const taxWcFy26M = Math.abs(FY26E_TAX_AND_WC_M);
 const recGpFy26M = (segGpFy26M[2] ?? 0) + (segGpFy26M[3] ?? 0);
 const recGpShareFy26Pct = (recGpFy26M / totalGpFy26M) * 100;
 const gridOsRevShareFy26Pct = (SEGMENTS[2].fy26e / revFy26) * 100;
 const gridOsGpShareFy26Pct = ((segGpFy26M[2] ?? 0) / totalGpFy26M) * 100;
+const opexFy26M = rdFy26M + sgaFy26M;
+const totalIsoBacklogGwh = ISO_MARKETS_FY26E.reduce((sum, m) => sum + m.backlogGwh, 0);
+const naTopTwoBacklogGwh =
+  (ISO_MARKETS_FY26E[0]?.backlogGwh ?? 0) + (ISO_MARKETS_FY26E[1]?.backlogGwh ?? 0);
+const ISO_REGION_COLORS: Readonly<Record<(typeof ISO_MARKETS_FY26E)[number]["code"], string>> = {
+  ERCOT: "series1",
+  CAISO: "secondary",
+  PJM: "series2",
+  "ENTSO-E": "forecast",
+  "National Grid": "positive",
+  "NEM (AU)": "warning",
+  "JEPX (JP)": "series3",
+};
+const ISO_SHORT_CODE: Readonly<Record<(typeof ISO_MARKETS_FY26E)[number]["code"], string>> = {
+  ERCOT: "ERCOT",
+  CAISO: "CAISO",
+  PJM: "PJM",
+  "ENTSO-E": "ENTSO-E",
+  "National Grid": "National Grid",
+  "NEM (AU)": "NEM",
+  "JEPX (JP)": "JEPX",
+};
 
 const peersByEvEbitda = [...PEER_COMPS].toSorted((a, b) => b.evEbitdaFy26e - a.evEbitdaFy26e);
 const mgsEvEbitdaIdx = peersByEvEbitda.findIndex((p) => p.isSubject === true);
@@ -254,266 +295,246 @@ const fmtPct = (n: number, decimals = 1): string => `${n.toFixed(decimals)}%`;
 const fmtSignedPct = (n: number, decimals = 1): string =>
   `${n >= 0 ? "+" : ""}${n.toFixed(decimals)}%`;
 
-// ── Themes (extended from local 16:9 light & dark base themes) ───────────────
-const sharedCardTextStyles: Readonly<Record<string, TextStylePatch>> = {
-  monoSmall: {
-    fontRole: "mono",
-    size: 7.5,
-    weight: 400,
-    leading: 10.5,
-    color: "muted",
-    tnum: true,
-  },
-  cardKicker: {
-    fontRole: "sans",
-    size: 7.5,
-    weight: 600,
-    leading: 9.5,
-    color: "secondary",
-    letterSpacing: 0.8,
-  },
-  cardMetric: {
-    fontRole: "sans",
-    size: 14,
-    weight: 600,
-    leading: 17,
-    color: "primary",
-    tnum: true,
-  },
-  cardBody: {
-    fontRole: "sans",
-    size: 8.5,
-    weight: 400,
-    leading: 12,
-    color: "body",
-    tnum: true,
-    strongWeight: 600,
-  },
-};
-
-const lightTheme = extendTheme(DECK_LIGHT_THEME, {
-  colors: {
-    accentTint: "#EBF2F8",
-    forecastTint: "#EEF6F5",
-    gradStart: "#D7E8F7",
-    gradEnd: "#E6F4F1",
-    coverTeal: "#3FB6A8",
-    coverSky: "#7CB7EE",
-  },
-  textStyles: {
-    body: {
-      size: 8.0,
-      leading: 10.6,
+// ── Single light institutional theme (extended from local 16:9 base) ─────────
+const lightTheme = withDeckDiagramTheme(
+  extendTheme(DECK_LIGHT_THEME, {
+    colors: {
+      accentTint: "#EBF2F8",
+      forecastTint: "#EEF6F5",
+      coverTeal: "#3FB6A8",
+      coverSky: "#7CB7EE",
     },
-    coverSerifTitle: {
-      fontRole: "serif",
-      size: 38,
-      weight: 400,
-      leading: 42.5,
-      color: "#FFFFFF",
-      letterSpacing: -0.5,
-      strongWeight: 700,
+    textStyles: {
+      body: {
+        size: 8,
+        leading: 10.8,
+      },
+      metaSmall: {
+        fontRole: "sans",
+        size: 7.5,
+        weight: 400,
+        leading: 10.4,
+        color: "muted",
+        tnum: true,
+      },
+      cardKicker: {
+        fontRole: "sans",
+        size: 7.5,
+        weight: 600,
+        leading: 9.5,
+        color: "secondary",
+        letterSpacing: 0.75,
+        tnum: true,
+      },
+      cardMetric: {
+        fontRole: "sans",
+        size: 14,
+        weight: 600,
+        leading: 17,
+        color: "primary",
+        tnum: true,
+      },
+      cardBody: {
+        fontRole: "sans",
+        size: 8.5,
+        weight: 400,
+        leading: 12,
+        color: "body",
+        tnum: true,
+        strongWeight: 600,
+      },
+      listTiny: {
+        extends: "cardBody",
+        size: 8,
+        leading: 10.8,
+        color: "lead",
+      },
+      coverSerifTitle: {
+        fontRole: "serif",
+        size: 38,
+        weight: 400,
+        leading: 42.5,
+        color: "#FFFFFF",
+        letterSpacing: -0.5,
+        strongWeight: 700,
+        tnum: true,
+      },
+      coverSerifSubtitle: {
+        extends: "coverSerifTitle",
+        size: 14.5,
+        leading: 20.5,
+        color: "#DCE7F3",
+        letterSpacing: null,
+        strongWeight: null,
+        italic: true,
+      },
+      coverKicker: {
+        extends: "cardKicker",
+        size: 8.5,
+        leading: 11,
+        color: "#7CB7EE",
+        letterSpacing: 1.4,
+      },
+      coverBadge: {
+        extends: "cardKicker",
+        size: 7.5,
+        weight: 700,
+        leading: 10,
+        color: "#061422",
+        letterSpacing: 0.7,
+      },
+      coverMetaLabel: {
+        extends: "cardKicker",
+        size: 7.5,
+        weight: 600,
+        leading: 9.5,
+        color: "#9EB7D0",
+        letterSpacing: 0.7,
+      },
+      coverMetaValue: {
+        extends: "cardMetric",
+        size: 10,
+        leading: 13,
+        color: "#FFFFFF",
+      },
+      tblSeg: {
+        extends: "cardBody",
+        size: 8.5,
+        leading: 11.2,
+        color: "ink",
+      },
+      tblSegHeader: {
+        extends: "tblSeg",
+        size: 8,
+        weight: 600,
+        leading: 10.5,
+        color: "primary",
+        strongWeight: null,
+      },
+      tblSegSection: {
+        extends: "tblSegHeader",
+        letterSpacing: 0.3,
+      },
+      tblSegSub: {
+        extends: "tblSeg",
+        weight: 600,
+        strongWeight: null,
+      },
+      tblSegTotal: {
+        extends: "tblSegSub",
+        size: 8.5,
+        weight: 700,
+        leading: 11.5,
+      },
+      tblSched: {
+        extends: "tblSeg",
+        size: 8,
+        leading: 10.2,
+      },
+      tblSchedHeader: {
+        extends: "tblSegHeader",
+        size: 7.5,
+        leading: 10,
+      },
+      tblSchedSection: {
+        extends: "tblSchedHeader",
+        size: 7.5,
+        leading: 9.8,
+        letterSpacing: 0.4,
+      },
+      tblSchedSub: {
+        extends: "tblSched",
+        weight: 600,
+        strongWeight: null,
+      },
+      tblSchedTotal: {
+        extends: "tblSchedSub",
+        size: 8,
+        weight: 700,
+        leading: 10.5,
+      },
+      tblCompact: {
+        extends: "cardBody",
+        size: 8,
+        leading: 10.6,
+        color: "ink",
+      },
+      tblCompactHeader: {
+        extends: "tblCompact",
+        size: 7.5,
+        weight: 600,
+        leading: 9.8,
+        color: "primary",
+        strongWeight: null,
+      },
+      tblCompactSub: {
+        extends: "tblCompact",
+        weight: 600,
+        strongWeight: null,
+      },
     },
-    coverSerifSubtitle: {
-      extends: "coverSerifTitle",
-      size: 14.5,
-      leading: 20.5,
-      color: "#DCE7F3",
-      letterSpacing: null,
-      strongWeight: null,
-      italic: true,
+    tableStyles: {
+      regular: {
+        cellPadding: [4.8, 4.5],
+        headerPadding: [4.2, 4.5],
+        textStyle: "tblSeg",
+        headerTextStyle: "tblSegHeader",
+        sectionTextStyle: "tblSegSection",
+        subtotalTextStyle: "tblSegSub",
+        totalTextStyle: "tblSegTotal",
+        valign: "center",
+        headerFill: "surface",
+        stripeFill: "cardFill",
+        sectionFill: "accentTint",
+        subtotalFill: "surface",
+        totalFill: "accentTint",
+        topRule: solidBorder(1.1, "primary"),
+        bottomRule: doubleBorder(0.7, 1.5, "primary"),
+        headerRowRule: dashedBorder(0.5, "borderStrong"),
+        headerBottom: solidBorder(0.75, "primary"),
+        rowRule: solidBorder(0.35, "borderLight"),
+        sectionTop: solidBorder(0.55, "borderStrong"),
+        sectionBottom: solidBorder(0.45, "borderStrong"),
+        subtotalTop: dashedBorder(0.6, "secondary"),
+        subtotalBottom: solidBorder(0.45, "borderStrong"),
+        totalTop: solidBorder(0.8, "primary"),
+        colRule: solidBorder(0.35, "borderLight"),
+      },
+      schedule: {
+        extends: "regular",
+        cellPadding: [3.2, 4.5],
+        headerPadding: [3.8, 4.5],
+        textStyle: "tblSched",
+        headerTextStyle: "tblSchedHeader",
+        sectionTextStyle: "tblSchedSection",
+        subtotalTextStyle: "tblSchedSub",
+        totalTextStyle: "tblSchedTotal",
+        rowRule: solidBorder(0.3, "borderLight"),
+        sectionBottom: solidBorder(0.4, "borderStrong"),
+        subtotalTop: dashedBorder(0.55, "borderStrong"),
+        subtotalBottom: solidBorder(0.4, "borderLight"),
+        totalTop: solidBorder(0.75, "primary"),
+      },
+      scenarioTable: {
+        cellPadding: [2.2, 4.5],
+        headerPadding: [2.8, 4.5],
+        textStyle: "tblCompact",
+        headerTextStyle: "tblCompactHeader",
+        subtotalTextStyle: "tblCompactSub",
+        valign: "center",
+        headerFill: "surface",
+        stripeFill: "cardFill",
+        subtotalFill: "accentTint",
+        topRule: solidBorder(0.95, "primary"),
+        bottomRule: doubleBorder(0.65, 1.3, "primary"),
+        headerBottom: solidBorder(0.65, "primary"),
+        rowRule: solidBorder(0.35, "borderLight"),
+        subtotalTop: dashedBorder(0.5, "secondary"),
+        colRule: solidBorder(0.35, "borderLight"),
+      },
     },
-    coverKicker: {
-      extends: "cardKicker",
-      size: 8.5,
-      leading: 11,
-      color: "#7CB7EE",
-      letterSpacing: 1.5,
-    },
-    coverBadge: {
-      extends: "monoSmall",
-      weight: 700,
-      leading: 10,
-      color: "#061422",
-      letterSpacing: 0.7,
-    },
-    coverMetaLabel: {
-      extends: "monoSmall",
-      size: 7.2,
-      leading: 9.5,
-      color: "#9EB7D0",
-      letterSpacing: 0.7,
-      tnum: null,
-    },
-    coverMetaValue: {
-      extends: "cardMetric",
-      size: 10,
-      leading: 13,
-      color: "#FFFFFF",
-    },
-    ...sharedCardTextStyles,
-    captionBadge: {
-      extends: "coverBadge",
-      size: 7.2,
-      leading: 9.5,
-      color: "#FFFFFF",
-      letterSpacing: 0.5,
-    },
-    tblSeg: {
-      extends: "cardBody",
-      size: 8.3,
-      leading: 11.2,
-      color: "ink",
-    },
-    tblSegHeader: {
-      extends: "tblSeg",
-      size: 8,
-      weight: 600,
-      leading: 10.5,
-      color: "primary",
-      strongWeight: null,
-    },
-    tblSegSection: {
-      extends: "tblSegHeader",
-      letterSpacing: 0.3,
-    },
-    tblSegSub: {
-      extends: "tblSeg",
-      weight: 600,
-      strongWeight: null,
-    },
-    tblSegTotal: {
-      extends: "tblSegSub",
-      size: 8.5,
-      weight: 700,
-      leading: 11.5,
-    },
-    tblSched: {
-      extends: "tblSeg",
-      size: 7.9,
-      leading: 10.2,
-    },
-    tblSchedHeader: {
-      extends: "tblSegHeader",
-      size: 7.8,
-      leading: 10,
-    },
-    tblSchedSection: {
-      extends: "tblSchedHeader",
-      size: 7.6,
-      leading: 9.8,
-      letterSpacing: 0.4,
-    },
-    tblSchedSub: {
-      extends: "tblSched",
-      weight: 600,
-      strongWeight: null,
-    },
-    tblSchedTotal: {
-      extends: "tblSchedSub",
-      size: 8.1,
-      weight: 700,
-      leading: 10.5,
-    },
-  },
-  tableStyles: {
-    regular: {
-      cellPadding: [4.8, 4.5],
-      headerPadding: [4.2, 4.5],
-      textStyle: "tblSeg",
-      headerTextStyle: "tblSegHeader",
-      sectionTextStyle: "tblSegSection",
-      subtotalTextStyle: "tblSegSub",
-      totalTextStyle: "tblSegTotal",
-      valign: "center",
-      headerFill: "surface",
-      stripeFill: "cardFill",
-      sectionFill: "accentTint",
-      subtotalFill: "surface",
-      totalFill: "accentTint",
-      topRule: solidBorder(1.1, "primary"),
-      bottomRule: doubleBorder(0.7, 1.5, "primary"),
-      headerRowRule: dashedBorder(0.5, "borderStrong"),
-      headerBottom: solidBorder(0.75, "primary"),
-      rowRule: solidBorder(0.35, "borderLight"),
-      sectionTop: solidBorder(0.55, "borderStrong"),
-      sectionBottom: solidBorder(0.45, "borderStrong"),
-      subtotalTop: dashedBorder(0.6, "secondary"),
-      subtotalBottom: solidBorder(0.45, "borderStrong"),
-      totalTop: solidBorder(0.8, "primary"),
-      colRule: solidBorder(0.35, "borderLight"),
-    },
-    schedule: {
-      extends: "regular",
-      cellPadding: [3.2, 4.5],
-      headerPadding: [3.8, 4.5],
-      textStyle: "tblSched",
-      headerTextStyle: "tblSchedHeader",
-      sectionTextStyle: "tblSchedSection",
-      subtotalTextStyle: "tblSchedSub",
-      totalTextStyle: "tblSchedTotal",
-      rowRule: solidBorder(0.3, "borderLight"),
-      sectionBottom: solidBorder(0.4, "borderStrong"),
-      subtotalTop: dashedBorder(0.55, "borderStrong"),
-      subtotalBottom: solidBorder(0.4, "borderLight"),
-      totalTop: solidBorder(0.75, "primary"),
-    },
-  },
-});
-
-const darkTheme = extendTheme(DECK_DARK_THEME, {
-  colors: {
-    accentTint: "#1E2E3F",
-    forecastTint: "#183330",
-    gradStart: "#1F354D",
-    gradEnd: "#193A36",
-  },
-  textStyles: {
-    ...sharedCardTextStyles,
-    darkListTiny: {
-      extends: "cardBody",
-      size: 7.8,
-      leading: 10.5,
-      color: "lead",
-    },
-    tblDark: {
-      extends: "cardBody",
-      size: 7.9,
-      leading: 10.5,
-      color: "ink",
-    },
-    tblDarkHeader: {
-      extends: "tblDark",
-      size: 7.4,
-      weight: 600,
-      leading: 9.5,
-      color: "primary",
-      strongWeight: null,
-    },
-    tblDarkSub: {
-      extends: "tblDark",
-      weight: 600,
-      strongWeight: null,
-    },
-  },
-  tableStyles: {
-    scenarioTable: {
-      cellPadding: [2.3, 4.5],
-      headerPadding: [2.8, 4.5],
-      textStyle: "tblDark",
-      headerTextStyle: "tblDarkHeader",
-      subtotalTextStyle: "tblDarkSub",
-      valign: "center",
-      headerFill: "surface",
-      stripeFill: "cardFill",
-      topRule: solidBorder(0.9, "primary"),
-      bottomRule: doubleBorder(0.6, 1.2, "primary"),
-      headerBottom: solidBorder(0.6, "primary"),
-      rowRule: solidBorder(0.35, "borderLight"),
-      colRule: solidBorder(0.35, "borderLight"),
-    },
-  },
-});
+  }),
+);
 
 // ── Shared chrome & TOC helpers ──────────────────────────────────────────────
 const deckTop = (sectionLabel: string) => ({
@@ -525,12 +546,13 @@ const deckFooter = (cite: string, note?: string) => ({
   kind: "footer" as const,
   ...(note !== undefined ? { note } : {}),
   cite,
+  credit: COMPANY.analyst,
   pageNumber: "pageOfTotal" as const,
 });
 
 const statRow = (label: string, value: string, valueColor = "ink"): NodeSpec =>
   row({ justify: "space-between", valign: "center", gap: 6 }, [
-    text("monoSmall", label),
+    text("metaSmall", label),
     text("cardBody", strong(value), { color: valueColor, align: "end" }),
   ]);
 
@@ -561,7 +583,7 @@ const buildToc = (entries: readonly TocEntry[]): NodeSpec => {
         const isLast = idx === colEntries.length - 1;
         return box(
           {
-            padding: [9, 4.5],
+            padding: [8.5, 4.5],
             stroke: {
               bottom: isLast
                 ? { weight: 1.2, color: "primary" }
@@ -630,7 +652,6 @@ const coverPage = page(
             {
               fill: "#3FB6A8",
               padding: [4, 9],
-              radius: 2,
               label: "cover-rating-pill",
             },
             text("coverBadge", `${COMPANY.rating}  |  PT ${fmtPrice(COMPANY.targetPrice12m, 0)}`),
@@ -640,7 +661,6 @@ const coverPage = page(
               fill: "#071626CC",
               stroke: { weight: 0.6, color: "#7CB7EE80" },
               padding: [4, 9],
-              radius: 2,
             },
             text("coverMetaLabel", COMPANY.memoId, { color: "#DCE7F3" }),
           ),
@@ -648,7 +668,7 @@ const coverPage = page(
       ]),
     ),
     layerItem(
-      { align: "stretch", valign: "end", inset: [0, 36, 30, 36] },
+      { align: "stretch", valign: "end", inset: [0, 36, 18, 36] },
       stack({ gap: 14, align: "stretch", label: "cover-copy-stack" }, [
         box(
           { maxWidth: 640, label: "cover-headline-box" },
@@ -663,53 +683,60 @@ const coverPage = page(
           ]),
         ),
         vSpacer(8),
-        box(
-          {
-            fill: "#061321D9",
-            stroke: {
-              top: { weight: 0.9, color: "#3FB6A8" },
-              right: { weight: 0.4, color: "#7CB7EE40" },
-              bottom: { weight: 0.4, color: "#7CB7EE40" },
-              left: { weight: 0.4, color: "#7CB7EE40" },
+        stack({ gap: 8, align: "stretch" }, [
+          box(
+            {
+              fill: "#061321D9",
+              stroke: {
+                top: { weight: 0.9, color: "#3FB6A8" },
+                right: { weight: 0.4, color: "#7CB7EE40" },
+                bottom: { weight: 0.4, color: "#7CB7EE40" },
+                left: { weight: 0.4, color: "#7CB7EE40" },
+              },
+              padding: [11, 18],
+              label: "cover-meta-strip",
             },
-            padding: [11, 18],
-            label: "cover-meta-strip",
-          },
-          row({ justify: "space-between", valign: "stretch", gap: 18 }, [
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "TICKER"),
-              text("coverMetaValue", COMPANY.ticker),
+            row({ justify: "space-between", valign: "stretch", gap: 18 }, [
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "TICKER"),
+                text("coverMetaValue", COMPANY.ticker),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "RATING / SPOT"),
+                text("coverMetaValue", `${COMPANY.rating} (${fmtPrice(COMPANY.spotPrice)})`),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "12M TARGET / UPSIDE"),
+                text(
+                  "coverMetaValue",
+                  `${fmtPrice(COMPANY.targetPrice12m)} (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
+                ),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "DATE"),
+                text("coverMetaValue", COMPANY.date),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "MEMO ID"),
+                text("coverMetaValue", COMPANY.memoId),
+              ]),
+              vRule({ weight: 0.5, color: "#7CB7EE40" }),
+              stack({ gap: 2 }, [
+                text("coverMetaLabel", "LEAD ANALYST"),
+                text("coverMetaValue", COMPANY.analyst),
+              ]),
             ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "RATING / SPOT"),
-              text("coverMetaValue", `${COMPANY.rating} (${fmtPrice(COMPANY.spotPrice)})`),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "12M TARGET / UPSIDE"),
-              text(
-                "coverMetaValue",
-                `${fmtPrice(COMPANY.targetPrice12m)} (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
-              ),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "DATE"),
-              text("coverMetaValue", COMPANY.date),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "MEMO ID"),
-              text("coverMetaValue", COMPANY.memoId),
-            ]),
-            vRule({ weight: 0.5, color: "#7CB7EE40" }),
-            stack({ gap: 2 }, [
-              text("coverMetaLabel", "AUTHOR"),
-              text("coverMetaValue", COMPANY.author),
-            ]),
-          ]),
-        ),
+          ),
+          text(
+            "metaSmall",
+            `Illustrative example authored by ${COMPANY.analyst} — Meridian Grid Systems, Northbridge Institutional Research, and all figures presented herein are fictional.`,
+            { color: "#9EB7D0" },
+          ),
+        ]),
       ]),
     ),
   ]),
@@ -724,15 +751,15 @@ const tocPage = slidePage(
     bookmark: "Contents",
     top: {
       left: { kind: "branding", title: COMPANY.name, subtitle: "Investment Committee Memorandum" },
-      right: COMPANY.memoId,
+      right: `CONTENTS  ·  ${COMPANY.memoId}`,
     },
     bottom: {
       kind: "footer",
-      note: "Section titles and page references are interactive internal links.",
+      note: `Figures reflect ${COMPANY.author} estimates as of ${COMPANY.date}.`,
       cite: COMPANY.author,
+      credit: COMPANY.analyst,
       pageNumber: "page",
     },
-    eyebrow: "Contents",
     title: "Committee Briefing Structure & Valuation Snapshot",
     lead: `${COMPANY.sector} — ${COMPANY.date} quarterly underwriting update (${COMPANY.ticker}).`,
   },
@@ -744,29 +771,34 @@ const tocPage = slidePage(
         title: "Document Roadmap",
         subtitle: "Click any section title or printed page number to jump directly.",
         footer:
-          "Covers FY\u00A02022–FY\u00A02028E historicals, model forecasts, 13 chart exhibits, peer matrix, and valuation summary.",
+          "Covers FY\u00A02022–FY\u00A02028E historicals, model forecasts, 23 financial exhibits, peer matrix, and architecture map.",
         label: "toc-list-module",
       },
       buildToc([
-        { number: "01", title: "Investment Thesis Divider", target: "sec-exec" },
+        { number: "—", title: "Section 01: Investment Thesis", target: "sec-exec" },
         { number: "01", title: "Executive Summary & KPIs", target: "exec-summary" },
         { number: "02", title: "Segment Mix & P&L Tables", target: "sec-financials" },
         { number: "03", title: "Revenue & FCF Trajectory", target: "sec-trajectory" },
-        { number: "04", title: "Stacked Mix & Profit Pools", target: "sec-mix-margins" },
-        { number: "05", title: "EBITDA & Cash Flow Bridges", target: "sec-bridges" },
-        { number: "06", title: "Mix Share & Margin Structure", target: "sec-margin-mix" },
-        { number: "07", title: "FY26E Revenue & Profit Pools", target: "sec-profit-pool" },
-        { number: "08", title: "5-Case Scenario Paths (Dark)", target: "sec-scenarios" },
-        { number: "09", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
-        { number: "10", title: "Peer Positioning & Scale Matrix", target: "sec-peer-matrix" },
-        { number: "11", title: "Football Field Range (Dark)", target: "sec-valuation-range" },
-        { number: "12", title: "Platform Architecture & Ops", target: "sec-architecture" },
+        { number: "04", title: "Segment Mix & Profit Pools", target: "sec-mix-margins" },
+        { number: "05", title: "Cumulative Scale & Mix", target: "sec-revenue-composition" },
+        { number: "06", title: "EBITDA & Cash Flow Bridges", target: "sec-bridges" },
+        { number: "07", title: "Mix Share & Margin Structure", target: "sec-margin-mix" },
+        { number: "08", title: "FY26E Revenue & Profit Pools", target: "sec-profit-pool" },
+        { number: "09", title: "Segment Margin Capture Flow", target: "sec-margin-flow" },
+        { number: "10", title: "FY26E P&L-to-FCF Flow", target: "sec-pnl-flow" },
+        { number: "11", title: "Cost Allocation & Backlog Map", target: "sec-allocation-map" },
+        { number: "12", title: "5-Case Scenario Paths", target: "sec-scenarios" },
+        { number: "13", title: "Peer Multiples & Ops Profile", target: "sec-peers" },
+        { number: "14", title: "Peer Positioning & Scale Matrix", target: "sec-peer-matrix" },
+        { number: "15", title: "Football Field Valuation", target: "sec-valuation-range" },
+        { number: "16", title: "Platform Architecture & Value Chain", target: "sec-architecture" },
         { number: "—", title: "Closing & Disclosures", target: "closing" },
       ]),
     ),
     panel(
       {
         fill: "surface",
+        stroke: { top: { weight: 1.5, color: "primary" } },
         tag: "Quick Reference",
         title: "Security Profile",
         subtitle: `${COMPANY.legalName} (${COMPANY.ticker})`,
@@ -777,9 +809,11 @@ const tocPage = slidePage(
         box(
           {
             fill: "canvas",
-            stroke: { weight: 0.6, color: "borderStrong" },
+            stroke: {
+              top: { weight: 1.5, color: "primary" },
+              bottom: { weight: 0.5, color: "borderStrong" },
+            },
             padding: [8, 11],
-            radius: 3,
           },
           row({ justify: "space-between", valign: "center" }, [
             stack({ gap: 1 }, [
@@ -829,12 +863,11 @@ const tocPage = slidePage(
   ),
 );
 
-// ── Page 3: Section Divider (dark hero) ──────────────────────────────────────
+// ── Page 3: Section Divider (light architectural editorial hero + photo) ─────
 const sectionExecPage = slidePage(
   "16:9",
   {
     id: "sec-exec",
-    theme: "dark",
     bookmark: "01 Investment Thesis",
     top: {
       left: { kind: "tracker", text: "Section 01  |  Investment Thesis" },
@@ -842,34 +875,78 @@ const sectionExecPage = slidePage(
     },
     bottom: deckFooter(`${COMPANY.author}; company model estimates`),
   },
-  heroBlock("16:9", {
-    valign: "optical",
-    eyebrow: "Investment Committee Review",
-    numeral: "01",
-    title: "Investment Thesis & Margin Inflection",
-    titleScale: "display",
-    subtitle: `High-attach GridOS software and SiC power electronics transition ${COMPANY.name} from capital-intensive hardware builder to cash-generative grid platform.`,
-    meta: [
-      { label: "Rating", value: strong(COMPANY.rating) },
-      {
-        label: "Spot / Target",
-        value: `${fmtPrice(COMPANY.spotPrice)} / ${fmtPrice(COMPANY.targetPrice12m)}`,
-      },
-      {
-        label: "FY 2026E Revenue",
-        value: `${fmtDollarM(revFy26)} (${fmtSignedPct(revYoyFy26Pct)})`,
-      },
-      {
-        label: "Backlog",
-        value: `$${COMPANY.backlogB.toFixed(1)}B (+${COMPANY.backlogYoyPct.toFixed(0)}% YoY)`,
-      },
-    ],
-    note: `Next: Executive Summary KPI matrix, segment P&L schedule, full 13-preset chart exhibits, scenario paths, and football field valuation.`,
-    label: "sec-exec-hero",
-  }),
+  row({ gap: 28, valign: "stretch", label: "sec-exec-split" }, [
+    flex(
+      1.68,
+      heroBlock("16:9", {
+        valign: "optical",
+        eyebrow: "Investment Committee Review",
+        numeral: "01",
+        title: "Investment Thesis &\nMargin Inflection",
+        titleScale: "display",
+        subtitle: `High-attach GridOS software and SiC power electronics transition ${COMPANY.name} from capital-intensive hardware builder to cash-generative grid platform.`,
+        meta: [
+          { label: "Rating", value: strong(COMPANY.rating) },
+          {
+            label: "Spot / Target",
+            value: `${fmtPrice(COMPANY.spotPrice)} / ${fmtPrice(COMPANY.targetPrice12m)}`,
+          },
+          {
+            label: "FY 2026E Revenue",
+            value: `${fmtDollarM(revFy26)} (${fmtSignedPct(revYoyFy26Pct)})`,
+          },
+          {
+            label: "Backlog",
+            value: `$${COMPANY.backlogB.toFixed(1)}B (+${COMPANY.backlogYoyPct.toFixed(0)}% YoY)`,
+          },
+        ],
+        note: `Next: Executive Summary KPI matrix, segment P&L schedule, 23 financial exhibits, scenario paths, valuation triangulation, and platform architecture.`,
+        label: "sec-exec-hero",
+      }),
+    ),
+    flex(
+      1,
+      box(
+        {
+          padding: [28, 0, 26, 0],
+          align: "stretch",
+          valign: "stretch",
+          label: "sec-exec-photo-wrap",
+        },
+        stack({ gap: 7, align: "stretch" }, [
+          flex(
+            1,
+            box(
+              {
+                stroke: { weight: 0.6, color: "borderStrong" },
+                align: "stretch",
+                valign: "stretch",
+                label: "sec-exec-photo-frame",
+              },
+              image("inverterModule", { fit: "cover", label: "inverter-photo" }),
+            ),
+          ),
+          box(
+            {
+              padding: { top: 5, right: 0, bottom: 0, left: 0 },
+              stroke: { top: { weight: 1.5, color: "primary" } },
+              align: "stretch",
+            },
+            stack({ gap: 2, align: "stretch" }, [
+              text("cardKicker", `MODULAR SiC INVERTER CABINET  ·  ${COMPANY.deployedSites} SITES`),
+              text(
+                "metaSmall",
+                `Houston & Rotterdam lines at 84% Q3 utilization · ${fmtPct(COMPANY.availabilityPct)} fleet uptime across North America, Europe & APAC.`,
+              ),
+            ]),
+          ),
+        ]),
+      ),
+    ),
+  ]),
 );
 
-// ── Page 4: Executive Summary (dense 12x6 hairline grid) ─────────────────────
+// ── Page 4: Executive Summary (tight KPI strip + 3-column institutional body) ─
 const execSummaryPage = slidePage(
   "16:9",
   {
@@ -880,29 +957,35 @@ const execSummaryPage = slidePage(
       `${COMPANY.author} estimates; FY\u00A02026E–FY\u00A02028E projections`,
       "Non-GAAP figures exclude stock-based compensation; grid uptime measured over trailing 12 months.",
     ),
-    eyebrow: "01  |  Executive Summary",
     title: `Software-Attached Scale Unlocks +${ebitdaMarginLiftBps} bps EBITDA Leverage`,
     lead: `Contracted $${COMPANY.backlogB.toFixed(1)}B backlog (${COMPANY.backlogGwh.toFixed(1)} GWh) covers ${backlogCoverageX.toFixed(1)}x FY\u00A02026E revenue while GridOS NDR reaches ${COMPANY.gridOsNdrPct}%.`,
     titleBand: "auto",
   },
   stack({ gap: 9, align: "stretch", label: "exec-body-stack" }, [
-    flex(
-      1,
+    // Tight KPI strip (no excess vertical whitespace)
+    box(
+      {
+        height: 100,
+        stroke: { bottom: { weight: 0.75, color: "borderStrong" } },
+        padding: { top: 0, right: 0, bottom: 5, left: 0 },
+        align: "stretch",
+        valign: "stretch",
+        label: "exec-kpi-band",
+      },
       grid(
         {
-          columns: Array.from({ length: 12 }, () => fr(1)),
-          rows: Array.from({ length: 6 }, () => fr(1)),
+          columns: [fr(1), fr(1), fr(1), fr(1)],
+          rows: [fr(1)],
           align: "stretch",
           valign: "stretch",
-          label: "exec-slide-grid",
+          label: "exec-kpi-grid",
         },
         [
-          // Row 0..1: 4 KPI modules (exercising both inline and below deltaLayout)
           gridItem(
-            { col: 0, row: 0, colSpan: 3, rowSpan: 2 },
+            { col: 0, row: 0 },
             panel(
               {
-                dividers: ["right", "bottom"],
+                dividers: ["right"],
                 footer: `FY\u00A02022–FY\u00A02028E CAGR: ${fmtPct(revCagr22to28Pct)}`,
                 label: "kpi-revenue-mod",
               },
@@ -911,17 +994,17 @@ const execSummaryPage = slidePage(
                 value: fmtDollarM(revFy26),
                 delta: `${fmtSignedPct(revYoyFy26Pct)} YoY`,
                 deltaTone: "positive",
-                deltaLayout: "inline",
+                deltaLayout: "below",
                 note: `Hardware ${fmtPct(hwShareFy26Pct)} / recurring ${fmtPct(recShareFy26Pct)}.`,
                 nodeLabel: "kpi-revenue",
               }),
             ),
           ),
           gridItem(
-            { col: 3, row: 0, colSpan: 3, rowSpan: 2 },
+            { col: 1, row: 0 },
             panel(
               {
-                dividers: ["left", "right", "bottom"],
+                dividers: ["left", "right"],
                 footer: `Recurring mix reaches ${fmtPct(recShareFy28Pct)} by FY\u00A02028E`,
                 label: "kpi-arr-mod",
               },
@@ -937,10 +1020,10 @@ const execSummaryPage = slidePage(
             ),
           ),
           gridItem(
-            { col: 6, row: 0, colSpan: 3, rowSpan: 2 },
+            { col: 2, row: 0 },
             panel(
               {
-                dividers: ["left", "right", "bottom"],
+                dividers: ["left", "right"],
                 footer: `FCF margin: ${fmtPct(fcfMarginFy26Pct)} (vs ${fmtPct(fcfMarginFy24Pct)} FY24)`,
                 label: "kpi-fcf-mod",
               },
@@ -949,17 +1032,17 @@ const execSummaryPage = slidePage(
                 value: fmtDollarM(fcfFy26),
                 delta: `${fmtSignedPct(fcfYoyFy26Pct)} YoY`,
                 deltaTone: "positive",
-                deltaLayout: "inline",
+                deltaLayout: "below",
                 note: `Post ${fmtDollarM(fcfFy22)} / ${fmtDollarM(fcfFy23)} peak buildout.`,
                 nodeLabel: "kpi-fcf",
               }),
             ),
           ),
           gridItem(
-            { col: 9, row: 0, colSpan: 3, rowSpan: 2 },
+            { col: 3, row: 0 },
             panel(
               {
-                dividers: ["left", "bottom"],
+                dividers: ["left"],
                 footer: `Spot ${fmtPrice(COMPANY.spotPrice)}  |  EV ${fmtDollarM(COMPANY.enterpriseValueM)}`,
                 label: "kpi-target-mod",
               },
@@ -974,13 +1057,26 @@ const execSummaryPage = slidePage(
               }),
             ),
           ),
-
-          // Row 2..5: T-junctions at (3,2), (5,2), (6,2) & 4-way hairline join at (9,2)
+        ],
+      ),
+    ),
+    // Main 3-column thesis / risks / valuation synthesis
+    flex(
+      1,
+      grid(
+        {
+          columns: [fr(5), fr(4), fr(3)],
+          rows: [fr(1)],
+          align: "stretch",
+          valign: "stretch",
+          label: "exec-slide-grid",
+        },
+        [
           gridItem(
-            { col: 0, row: 2, colSpan: 5, rowSpan: 4 },
+            { col: 0, row: 0 },
             panel(
               {
-                dividers: ["top", "right"],
+                dividers: ["right"],
                 title: "Three Pillars Supporting Overweight",
                 footer: [
                   sup("1"),
@@ -1008,32 +1104,32 @@ const execSummaryPage = slidePage(
                     body: THESIS_PILLARS[2].body,
                   },
                 ],
-                { marker: "square", itemGap: 2.5, label: "thesis-bullets" },
+                { marker: "square", itemGap: 4, label: "thesis-bullets" },
               ),
             ),
           ),
 
           gridItem(
-            { col: 5, row: 2, colSpan: 4, rowSpan: 4 },
+            { col: 1, row: 0 },
             panel(
               {
-                dividers: ["left", "top", "right"],
+                dividers: ["left", "right"],
                 title: "Key Risks & 2027 Sequence",
                 footer: `Scenario range: ${fmtPrice(bearFy28, 0)}–${fmtPrice(bullFy28, 0)}\u2060/\u2060sh by FY\u00A02028E.`,
                 label: "exec-risks-mod",
               },
-              stack({ gap: 2.0, align: "stretch" }, [
-                text("cardKicker", "UNDERWRITING RISKS (DASH)"),
+              stack({ gap: 4, align: "stretch" }, [
+                text("cardKicker", "UNDERWRITING RISKS"),
                 bulletList(
                   "16:9",
                   KEY_RISKS.map((r) => ({
                     lead: r.lead,
                     body: r.body,
                   })),
-                  { marker: "dash", itemGap: 1.2, markerColor: "accent", label: "risk-bullets" },
+                  { marker: "dash", itemGap: 2.5, markerColor: "accent", label: "risk-bullets" },
                 ),
                 hRule({ weight: 0.4, color: "borderLight", style: "dashed" }),
-                text("cardKicker", "CATALYST SEQUENCE (NUMBER)"),
+                text("cardKicker", "CATALYST SEQUENCE"),
                 bulletList(
                   "16:9",
                   [
@@ -1043,7 +1139,7 @@ const execSummaryPage = slidePage(
                   ],
                   {
                     marker: "number",
-                    itemGap: 1.0,
+                    itemGap: 2,
                     markerColor: "secondary",
                     label: "catalyst-bullets",
                   },
@@ -1052,32 +1148,31 @@ const execSummaryPage = slidePage(
             ),
           ),
 
-          // Scoped dark callout module inside light slide (verifies stroke isolation)
+          // Light institutional valuation column (sharp top rule, zero SaaS cards)
           gridItem(
-            { col: 9, row: 2, colSpan: 3, rowSpan: 4 },
+            { col: 2, row: 0 },
             panel(
               {
-                theme: "dark",
-                fill: "canvas",
+                fill: "surface",
+                stroke: { top: { weight: 2, color: "primary" } },
                 title: "Valuation & Position",
-                footer: `Full ${PEER_COMPS.length}-name peer set in Sec. 09–10.`,
-                label: "exec-dark-callout",
+                footer: `Full ${PEER_COMPS.length}-name peer set in Sec. 13–14.`,
+                label: "exec-valuation-callout",
               },
-              stack({ gap: 2.5, align: "stretch" }, [
+              stack({ gap: 3.5, align: "stretch" }, [
                 box(
                   {
-                    fill: "accentTint",
-                    stroke: { weight: 0.6, color: "secondary" },
-                    padding: [5, 8],
-                    radius: 3,
+                    fill: "canvas",
+                    stroke: { left: { weight: 2.5, color: "positive" } },
+                    padding: [6, 9],
                   },
-                  stack({ gap: 1 }, [
+                  stack({ gap: 1.5 }, [
                     text("cardKicker", "RECOMMENDATION"),
                     text("cardMetric", `${COMPANY.rating}  @  ${fmtPrice(COMPANY.spotPrice)}`, {
                       color: "positive",
                     }),
                     text(
-                      "darkListTiny",
+                      "listTiny",
                       `12M target ${fmtPrice(COMPANY.targetPrice12m)} (+\u2060$${COMPANY.targetUpsideDollar.toFixed(2)}\u2060/\u2060sh)`,
                     ),
                   ]),
@@ -1119,14 +1214,7 @@ const execSummaryPage = slidePage(
 );
 
 // ── Page 5: Financial Tables (paired regular + schedule) ─────────────────────
-const highlightGradient = linearGradient({
-  start: { x: 0, y: 0 },
-  end: { x: 1, y: 1 },
-  stops: [
-    { offset: 0, color: "gradStart" },
-    { offset: 1, color: "gradEnd" },
-  ],
-});
+const highlightTint = "accentTint";
 
 const segmentTableRows: TableRowSpec[] = [
   tableRow([tableCell("HARDWARE SYSTEMS", { colSpan: 7 })], { kind: "section" }),
@@ -1160,7 +1248,7 @@ const segmentTableRows: TableRowSpec[] = [
       fmtDollarMCell(s.fy24),
       fmtDollarMCell(s.fy25),
       tableCell(fmtDollarMCell(s.fy26e), {
-        fill: s.name.startsWith("GridOS") ? highlightGradient : undefined,
+        fill: s.name.startsWith("GridOS") ? highlightTint : undefined,
       }),
       fmtDollarMCell(s.fy27e),
       fmtDollarMCell(s.fy28e),
@@ -1186,7 +1274,7 @@ const segmentTableRows: TableRowSpec[] = [
       "Total Revenue ($M)",
       fmtDollarMCell(revFy24, true),
       fmtDollarMCell(revFy25, true),
-      tableCell(fmtDollarMCell(revFy26, true), { fill: highlightGradient }),
+      tableCell(fmtDollarMCell(revFy26, true), { fill: highlightTint }),
       fmtDollarMCell(revFy27, true),
       fmtDollarMCell(revFy28, true),
       fmtPct(gmFy26Pct),
@@ -1206,7 +1294,7 @@ const scheduleTableRows: TableRowSpec[] = [
         formatScheduleCell(line.fy24, line.format),
         formatScheduleCell(line.fy25, line.format),
         tableCell(formatScheduleCell(line.fy26e, line.format), {
-          fill: line.label.startsWith("Gross Profit") ? highlightGradient : undefined,
+          fill: line.label.startsWith("Gross Profit") ? highlightTint : undefined,
           color: kind !== "data" ? "primary" : undefined,
         }),
         formatScheduleCell(line.fy27e, line.format),
@@ -1225,7 +1313,7 @@ const scheduleTableRows: TableRowSpec[] = [
         formatScheduleCell(line.fy24, line.format),
         formatScheduleCell(line.fy25, line.format),
         tableCell(formatScheduleCell(line.fy26e, line.format), {
-          fill: line.label.startsWith("Adjusted EBITDA") ? highlightGradient : undefined,
+          fill: line.label.startsWith("Adjusted EBITDA") ? highlightTint : undefined,
           color: kind !== "data" ? "primary" : undefined,
         }),
         formatScheduleCell(line.fy27e, line.format),
@@ -1251,7 +1339,7 @@ const scheduleTableRows: TableRowSpec[] = [
         formatScheduleCell(line.fy24, line.format),
         formatScheduleCell(line.fy25, line.format),
         tableCell(formatScheduleCell(line.fy26e, line.format), {
-          fill: kind === "total" ? highlightGradient : undefined,
+          fill: kind === "total" ? highlightTint : undefined,
           color: kind !== "data" ? "primary" : undefined,
         }),
         formatScheduleCell(line.fy27e, line.format),
@@ -1270,9 +1358,8 @@ const financialsPage = slidePage(
     top: deckTop("02 Financial Summary  |  Segment Mix & P&L"),
     bottom: deckFooter(
       `${COMPANY.author} financial model; FY\u00A02024–FY\u00A02025 actuals, FY\u00A02026E–FY\u00A02028E estimates`,
-      "Parentheses denote outflows / expenses. Double bottom rules mark audited-style terminal totals.",
+      "Parentheses denote outflows / expenses. All dollar figures in millions except per-share data.",
     ),
-    eyebrow: "02  |  Financial Summary",
     title: "Recurring Mix Expansion Drives Gross & EBITDA Margin Lift",
     lead: `Revenue compounds at ${fmtPct(revCagr24to28Pct)} (FY\u00A02024–FY\u00A02028E) while gross margin rises from ${fmtPct(gmFy25Pct)} to ${fmtPct(gmFy28Pct)}.`,
   },
@@ -1280,10 +1367,10 @@ const financialsPage = slidePage(
     panel(
       {
         dividers: ["right"],
-        tag: "Regular Table  |  Segment Mix",
+        tag: "Table 1  |  Segment Mix",
         title: "Revenue Breakdown by Segment ($M)",
         subtitle:
-          "Grouped Actual vs Forecast headers; FY26E column tinted; dashed subtotal & double total rules.",
+          "Historical actuals (FY24–FY25) and projected segment revenue (FY26E–FY28E), with FY26E highlighted.",
         footer: `GridOS FY\u00A02026E GM of ${fmtPct(SEGMENTS[2].grossMarginFy26e)} lifts blended recurring GM to ${fmtPct(recGmFy26Pct)} (vs ${fmtPct(hwGmFy26Pct)} hardware).`,
         label: "segment-table-mod",
       },
@@ -1323,40 +1410,37 @@ const financialsPage = slidePage(
           box(
             {
               fill: "surface",
-              stroke: { weight: 0.45, color: "borderLight" },
+              stroke: { top: { weight: 1.5, color: "primary" } },
               padding: [7, 9],
-              radius: 3,
             },
             stack({ gap: 2 }, [
               text("cardKicker", "FY24–FY28E CAGR"),
               text("cardMetric", fmtPct(revCagr24to28Pct)),
-              text("monoSmall", `${fmtDollarM(revFy24)} to ${fmtDollarM(revFy28)}`),
+              text("metaSmall", `${fmtDollarM(revFy24)} to ${fmtDollarM(revFy28)}`),
             ]),
           ),
           box(
             {
               fill: "forecastTint",
-              stroke: { weight: 0.45, color: "borderLight" },
+              stroke: { top: { weight: 1.5, color: "positive" } },
               padding: [7, 9],
-              radius: 3,
             },
             stack({ gap: 2 }, [
               text("cardKicker", "RECURRING MIX FY26E"),
               text("cardMetric", fmtPct(recShareFy26Pct), { color: "positive" }),
-              text("monoSmall", `${fmtDollarM(ANNUAL.recurringSubtotal[idxFy26])} total`),
+              text("metaSmall", `${fmtDollarM(ANNUAL.recurringSubtotal[idxFy26])} total`),
             ]),
           ),
           box(
             {
               fill: "accentTint",
-              stroke: { weight: 0.45, color: "borderLight" },
+              stroke: { top: { weight: 1.5, color: "secondary" } },
               padding: [7, 9],
-              radius: 3,
             },
             stack({ gap: 2 }, [
               text("cardKicker", "RECURRING MIX FY28E"),
               text("cardMetric", fmtPct(recShareFy28Pct)),
-              text("monoSmall", `${fmtDollarM(ANNUAL.recurringSubtotal[idxFy28])} total`),
+              text("metaSmall", `${fmtDollarM(ANNUAL.recurringSubtotal[idxFy28])} total`),
             ]),
           ),
         ]),
@@ -1365,10 +1449,9 @@ const financialsPage = slidePage(
     panel(
       {
         dividers: ["left"],
-        tag: "Schedule Table  |  Income & Cash Flow",
+        tag: "Table 2  |  Income & Cash Flow",
         title: "Summary P&L & Free Cash Flow ($M)",
-        subtitle:
-          "Tabular numerals ('tnum' 1), row indents, parentheses & gradient FY26E focus cells.",
+        subtitle: "Consolidated Non-GAAP P&L, capital expenditures, free cash flow & diluted EPS.",
         footer: `FY\u00A02026E diluted share count: ${COMPANY.dilutedSharesM.toFixed(1)}M; FY\u00A02028E EBITDA reaches ${fmtDollarM(ebitdaFy28)} (${fmtPct(ebitdaMarginFy28Pct)}).`,
         label: "schedule-table-mod",
       },
@@ -1416,7 +1499,6 @@ const trajectoryPage = slidePage(
       `${COMPANY.author} estimates; FY\u00A02022–FY\u00A02025 actuals, FY\u00A02026E–FY\u00A02028E forecasts`,
       "Shaded regions denote forecast periods (FY\u00A02026E onward).",
     ),
-    eyebrow: "03  |  Growth & Cash Flow",
     title: "Revenue Crosses $1B Milestone as Free Cash Flow Inflects",
     lead: `Six-year revenue trajectory compounds at ${fmtPct(revCagr22to28Pct)} CAGR while annual FCF swings by +$${fmtInt(fcfFy28 - fcfFy22)}M from FY\u00A02022 trough to FY\u00A02028E.`,
   },
@@ -1549,12 +1631,11 @@ const mixMarginsPage = slidePage(
   {
     id: "sec-mix-margins",
     bookmark: "04 Segment Mix & Margins",
-    top: deckTop("04 Segment Mix & Profitability  |  Stacked & Grouped Exhibits"),
+    top: deckTop("04 Segment Mix & Profitability  |  Revenue Mix & Profit Pools"),
     bottom: deckFooter(
       `${COMPANY.author} segment model; FY\u00A02024–FY\u00A02025 actuals, FY\u00A02026E–FY\u00A02028E estimates`,
-      "Stacked segments preserve palette colors across the shaded forecast zone; primary overlay shares the left USD scale.",
+      "Shaded zone marks forecast periods (FY\u00A02026E onward); free cash flow plotted on left USD scale.",
     ),
-    eyebrow: "04  |  Segment Mix & Profitability",
     title: "Recurring Mix Shifts Margin Profile Higher Across FY24–FY28E",
     lead: `GridOS & Lifecycle O&M expand from ${fmtDollarM(ANNUAL.recurringSubtotal[idxFy24])} (FY\u00A02024) to ${fmtDollarM(ANNUAL.recurringSubtotal[idxFy28])} (${fmtPct(recShareFy28Pct)} share) by FY\u00A02028E, lifting EBITDA margin to ${fmtPct(ebitdaMarginFy28Pct)}.`,
   },
@@ -1567,10 +1648,10 @@ const mixMarginsPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 3  |  Revenue Mix & Margin (Stacked)",
+              tag: "Exhibit 3  |  Revenue Mix & Margin",
               title: "Revenue by Line of Business ($M) vs. EBITDA Margin",
               subtitle:
-                "4-segment stack with net column totals and secondary right-axis EBITDA margin overlay.",
+                "Annual revenue by line of business ($M) alongside right-axis Adj. EBITDA margin (%).",
               body: chart(
                 stackedTimelineBars({
                   categories: fy24to28Categories,
@@ -1636,7 +1717,7 @@ const mixMarginsPage = slidePage(
                 }),
                 { label: "chart-stacked-segments" },
               ),
-              source: `Totals reconcile to Table 1 (${fmtDollarM(revFy24)} FY24 → ${fmtDollarM(revFy28)} FY28E). 0.5pt separator rules isolate segments.`,
+              source: `Annual totals: FY24 ${fmtDollarM(revFy24)} → FY28E ${fmtDollarM(revFy28)}.`,
               label: "exhibit-stacked-segments",
             }),
           ),
@@ -1646,10 +1727,9 @@ const mixMarginsPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 4  |  Operating Leverage (Grouped)",
+              tag: "Exhibit 4  |  Operating Leverage",
               title: "Gross Profit vs. Adj. EBITDA & FCF Overlay ($M)",
-              subtitle:
-                "Clustered annual profit pools with primary-axis FCF overlay & forecast divider.",
+              subtitle: "Annual gross profit and Adj. EBITDA ($M) with free cash flow trajectory.",
               body: chart(
                 groupedBars({
                   categories: fy24to28Categories,
@@ -1711,18 +1791,179 @@ const mixMarginsPage = slidePage(
   ]),
 );
 
-// ── Page 8: varianceBridge + Diverging stackedTimelineBars ───────────────────
+// ── Page 8: stackedArea Cumulative Revenue & 100% Mix Shift ─────────────────
+const revenueCompositionPage = slidePage(
+  "16:9",
+  {
+    id: "sec-revenue-composition",
+    bookmark: "05 Cumulative Scale & Mix",
+    top: deckTop("05 Cumulative Scale & Mix  |  Multi-Year Revenue Composition"),
+    bottom: deckFooter(
+      `${COMPANY.author} segment model; FY\u00A02024–FY\u00A02025 actuals, FY\u00A02026E–FY\u00A02028E forecasts`,
+      "Recurring streams (GridOS Software and Lifecycle O&M) anchored at baseline to highlight mix expansion.",
+    ),
+    title: `Revenue Scales ${(revFy28 / revFy24).toFixed(1)}x While Recurring Share Expands +${(recShareFy28Pct - (ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100).toFixed(1)}pp`,
+    lead: `Consolidated revenue climbs from ${fmtDollarM(revFy24)} (FY\u00A02024) to ${fmtDollarM(revFy28)} (FY\u00A02028E) as GridOS & O&M widen from ${fmtPct((ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100)} to ${fmtPct(recShareFy28Pct)} of total mix.`,
+  },
+  stack({ gap: 9, align: "stretch", label: "revenue-composition-stack" }, [
+    flex(
+      1,
+      twoColPanels(
+        panel(
+          { dividers: ["right"], label: "area-scale-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "Exhibit 5  |  Cumulative Revenue Scale ($M)",
+              title: "Revenue Growth by Line of Business (FY24–FY28E)",
+              subtitle:
+                "Cumulative annual revenue ($M) with recurring streams anchored at the bottom baseline.",
+              body: chart(
+                stackedArea({
+                  categories: fy24to28Categories,
+                  forecastStart: 2,
+                  axisLabel: "USD Millions",
+                  valueFmt: "${:,.0f}",
+                  endLabels: "nameAndValue",
+                  series: [
+                    areaSeries(
+                      "GridOS",
+                      [
+                        SEGMENTS[2].fy24,
+                        SEGMENTS[2].fy25,
+                        SEGMENTS[2].fy26e,
+                        SEGMENTS[2].fy27e,
+                        SEGMENTS[2].fy28e,
+                      ],
+                      { color: "forecast" },
+                    ),
+                    areaSeries(
+                      "O&M",
+                      [
+                        SEGMENTS[3].fy24,
+                        SEGMENTS[3].fy25,
+                        SEGMENTS[3].fy26e,
+                        SEGMENTS[3].fy27e,
+                        SEGMENTS[3].fy28e,
+                      ],
+                      { color: "series3" },
+                    ),
+                    areaSeries(
+                      "Power Elec.",
+                      [
+                        SEGMENTS[1].fy24,
+                        SEGMENTS[1].fy25,
+                        SEGMENTS[1].fy26e,
+                        SEGMENTS[1].fy27e,
+                        SEGMENTS[1].fy28e,
+                      ],
+                      { color: "series2" },
+                    ),
+                    areaSeries(
+                      "Storage (LFP)",
+                      [
+                        SEGMENTS[0].fy24,
+                        SEGMENTS[0].fy25,
+                        SEGMENTS[0].fy26e,
+                        SEGMENTS[0].fy27e,
+                        SEGMENTS[0].fy28e,
+                      ],
+                      { color: "series1" },
+                    ),
+                  ],
+                  marks: [
+                    referenceLine(1000, {
+                      label: "$1B milestone",
+                      labelPlacement: "legend",
+                      lineStyle: "dashed",
+                    }),
+                    growthArrow({
+                      startIndex: 0,
+                      endIndex: 4,
+                      startValue: revFy24,
+                      endValue: revFy28,
+                      label: `+${fmtPct(revCagr24to28Pct)} CAGR`,
+                    }),
+                  ],
+                }),
+                { label: "chart-area-scale" },
+              ),
+              source: `Revenue grows +$${fmtInt(revFy28 - revFy24)}M (${fmtDollarM(revFy24)} → ${fmtDollarM(revFy28)}); end labels show FY28E segment totals.`,
+              label: "exhibit-area-scale",
+            }),
+          ),
+        ),
+        panel(
+          { dividers: ["left"], label: "area-mix-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "Exhibit 6  |  100% Revenue Mix Evolution",
+              title: "Normalized Revenue Share by Segment (FY24–FY28E)",
+              subtitle:
+                "100% stacked composition highlighting recurring revenue crossing the 20% threshold in FY 2026E.",
+              body: chart(
+                stackedArea({
+                  categories: fy24to28Categories,
+                  forecastStart: 2,
+                  axisLabel: "Share of Annual Revenue",
+                  valueFmt: "{:.0%}",
+                  endLabels: "nameAndValue",
+                  series: [
+                    areaSeries("GridOS", gridOsRatioFy24to28, { color: "forecast" }),
+                    areaSeries("O&M", omRatioFy24to28, { color: "series3" }),
+                    areaSeries("Power Elec.", sicRatioFy24to28, { color: "series2" }),
+                    areaSeries("Storage (LFP)", lfpRatioFy24to28, { color: "series1" }),
+                  ],
+                  marks: [
+                    referenceLine(0.2, {
+                      label: "20% recurring gate",
+                      labelPlacement: "legend",
+                      color: "positive",
+                      lineStyle: "dashed",
+                    }),
+                    pointMarker({
+                      categoryIndex: 4,
+                      value: recShareFy28Pct / 100,
+                      shape: "diamond",
+                      label: `FY28E recur. (${fmtPct(recShareFy28Pct)})`,
+                      labelPlacement: "legend",
+                      color: "positive",
+                    }),
+                  ],
+                }),
+                { label: "chart-area-mix" },
+              ),
+              source: `GridOS alone lifts from ${fmtPct((SEGMENTS[2].fy24 / revFy24) * 100)} (FY24) to ${fmtPct((SEGMENTS[2].fy28e / revFy28) * 100)} (FY28E) while LFP hardware moderates to ${fmtPct((SEGMENTS[0].fy28e / revFy28) * 100)}.`,
+              label: "exhibit-area-mix",
+            }),
+          ),
+        ),
+        { label: "revenue-composition-grid" },
+      ),
+    ),
+    takeawayBox(
+      "16:9",
+      [
+        strong("Compounding revenue quality: "),
+        `Recurring software and O&M compound at ${fmtPct(((ANNUAL.recurringSubtotal[idxFy28] / ANNUAL.recurringSubtotal[idxFy24]) ** (1 / 4) - 1) * 100)} CAGR (FY\u00A02024–FY\u00A02028E) — nearly double hardware growth (${fmtPct(((ANNUAL.hardwareSubtotal[idxFy28] / ANNUAL.hardwareSubtotal[idxFy24]) ** (1 / 4) - 1) * 100)}), structurally raising consolidated margin visibility.`,
+      ],
+      { tone: "positive", label: "revenue-composition-takeaway" },
+    ),
+  ]),
+);
+
+// ── Page 9: varianceBridge + Diverging stackedTimelineBars ───────────────────
 const bridgesPage = slidePage(
   "16:9",
   {
     id: "sec-bridges",
-    bookmark: "05 EBITDA & Cash Bridges",
-    top: deckTop("05 EBITDA & Cash Flow Bridges  |  Waterfall & Diverging Stacks"),
+    bookmark: "06 EBITDA & Cash Bridges",
+    top: deckTop("06 EBITDA & Cash Flow Bridges  |  Earnings & Cash Conversion"),
     bottom: deckFooter(
-      `${COMPANY.author} estimates; reconciled strictly to P&L schedule`,
+      `${COMPANY.author} estimates`,
       `FY\u00A02026E tax, interest & working capital (${fmtDollarM(FY26E_TAX_AND_WC_M)}) bridges Adj. EBITDA (${fmtDollarM(ebitdaFy26)}) to Operating CF (${fmtDollarM(ANNUAL_CASH_FLOW.operatingCashFlow[idxFy26] ?? 0)}).`,
     ),
-    eyebrow: "05  |  EBITDA & Cash Flow Bridges",
     title: `Top-Line Scale Lifts FY26E EBITDA +$${fmtInt(ebitdaDeltaFy26M)}M as OCF Funds Capex`,
     lead: `Revenue growth (${fmtDollarM(revDeltaFy26M)}) more than offsets incremental COGS and engineering spend; operating cash flow covers FY\u00A02026E capex by ${((ANNUAL_CASH_FLOW.operatingCashFlow[idxFy26] ?? 0) / Math.abs(ANNUAL_CASH_FLOW.capex[idxFy26] ?? 1)).toFixed(1)}x.`,
   },
@@ -1735,10 +1976,10 @@ const bridgesPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 5  |  YoY Earnings Bridge (Waterfall)",
+              tag: "Exhibit 7  |  YoY Earnings Bridge",
               title: "FY25 → FY26E Adjusted EBITDA Bridge ($M)",
               subtitle:
-                "Signed delta steps with dotted running-cursor connectors and explicit bridge legend.",
+                "Revenue, COGS, R&D and SG&A drivers bridging FY 2025 to FY 2026E Adj. EBITDA.",
               body: chart(
                 varianceBridge({
                   axisLabel: "USD Millions",
@@ -1778,10 +2019,10 @@ const bridgesPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 6  |  Diverging Stacked Cash Flow",
+              tag: "Exhibit 8  |  Cash Flow Decomposition",
               title: "Operating CF vs. Capex → Net FCF ($M, FY22–FY28E)",
               subtitle:
-                "Positive inflows stack above $0 and capex below $0; bold labels display net annual FCF.",
+                "Operating cash inflows above $0 vs. capex outflows below $0; bold labels show net FCF.",
               body: chart(
                 stackedTimelineBars({
                   categories: ANNUAL.categories,
@@ -1814,7 +2055,7 @@ const bridgesPage = slidePage(
                 }),
                 { label: "chart-fcf-diverging" },
               ),
-              source: `FY22 both negative (net ${fmtDollarM(fcfFy22)} below bar); FY23–FY28E diverge across zero separator.`,
+              source: `FY22 operating CF (-$14M) and capex (-$70M) total ${fmtDollarM(fcfFy22)} net FCF; positive FCF from FY24 onward.`,
               label: "exhibit-fcf-diverging",
             }),
           ),
@@ -1833,18 +2074,17 @@ const bridgesPage = slidePage(
   ]),
 );
 
-// ── Page 9: stackedHorizontalBars Exhibit (100% Mix + Diverging Margin) ──────
+// ── Page 10: stackedHorizontalBars Exhibit (100% Mix + Diverging Margin) ──────
 const marginMixPage = slidePage(
   "16:9",
   {
     id: "sec-margin-mix",
-    bookmark: "06 Mix & Margin Structure",
-    top: deckTop("06 Mix & Margin Structure  |  Stacked Horizontal Exhibits"),
+    bookmark: "07 Mix & Margin Structure",
+    top: deckTop("07 Mix & Margin Structure  |  Revenue Mix & Margin Bridge"),
     bottom: deckFooter(
       `${COMPANY.author} segment & P&L model; FY\u00A02024–FY\u00A02025 actuals, FY\u00A02026E–FY\u00A02028E forecasts`,
-      "Inside-segment labels auto-fit with WCAG contrast selection; diverging rows print net Adjusted EBITDA margin at bar end.",
+      "Recurring revenue comprises GridOS Software and Lifecycle O&M; right-hand labels show net Adj. EBITDA margin.",
     ),
-    eyebrow: "06  |  Mix Share & Margin Structure",
     title: `Recurring Mix Crosses 20% as OpEx Leverage Doubles EBITDA Margin`,
     lead: `GridOS & O&M expand from ${fmtPct((ANNUAL.recurringSubtotal[idxFy24] / revFy24) * 100)} (FY\u00A02024) to ${fmtPct(recShareFy28Pct)} (FY\u00A02028E) while gross margin rises +${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp and OpEx ratio tightens from ${fmtPct(opexRatioFy24Pct)} to ${fmtPct(opexRatioFy28Pct)}.`,
   },
@@ -1857,10 +2097,10 @@ const marginMixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 7  |  100% Composition (Stacked Horizontal)",
+              tag: "Exhibit 9  |  Revenue Composition (%)",
               title: "Revenue Share by Line of Business (% of Total)",
               subtitle:
-                "Recurring streams anchored at 0% with inside-segment labels crossing the 20% gate in FY26E.",
+                "Recurring streams anchored at left axis, crossing the 20% revenue threshold in FY 2026E.",
               body: chart(
                 stackedHorizontalBars({
                   categories: fy24to28Categories,
@@ -1904,7 +2144,7 @@ const marginMixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 8  |  Diverging Margin Structure (Stacked Horizontal)",
+              tag: "Exhibit 10  |  Margin Structure (% of Revenue)",
               title: "Gross Margin (+) vs. OpEx (-) → Adj. EBITDA Margin (%)",
               subtitle:
                 "Positive gross margin stacks right of 0% and R&D / SG&A left; bold labels show net EBITDA margin.",
@@ -1935,14 +2175,14 @@ const marginMixPage = slidePage(
                       endIndex: 4,
                       startValue: gmFy24Pct,
                       endValue: gmFy28Pct,
-                      label: `+${(gmFy28Pct - gmFy24Pct).toFixed(1)}pp GM`,
+                      label: `+${(ebitdaMarginFy28Pct - ebitdaMarginFy24Pct).toFixed(1)}pp EBITDA`,
                       color: "positive",
                     }),
                   ],
                 }),
                 { label: "chart-margin-decomp-hstacked" },
               ),
-              source: `Net totals reconcile to Schedule Table EBITDA Margin (${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} FY24 → ${fmtPct(ebitdaMarginFy28Pct)} FY28E).`,
+              source: `Net Adj. EBITDA margin: FY24 ${fmtPct((ANNUAL.ebitda[idxFy24] / revFy24) * 100)} → FY28E ${fmtPct(ebitdaMarginFy28Pct)}.`,
               label: "exhibit-margin-decomp-hstacked",
             }),
           ),
@@ -1961,18 +2201,17 @@ const marginMixPage = slidePage(
   ]),
 );
 
-// ── Page 10: pie + donut Polar Mix Breakdown ─────────────────────────────────
+// ── Page 11: pie + donut Polar Mix Breakdown ─────────────────────────────────
 const profitPoolPage = slidePage(
   "16:9",
   {
     id: "sec-profit-pool",
-    bookmark: "07 Revenue & Profit Pools",
-    top: deckTop("07 Revenue & Profit Pools  |  Polar Pie & Donut Exhibits"),
+    bookmark: "08 Revenue & Profit Pools",
+    top: deckTop("08 Revenue & Profit Pools  |  Segment Mix & Gross Profit"),
     bottom: deckFooter(
       `${COMPANY.author} segment model; FY\u00A02026E revenue (${fmtDollarM(revFy26)}) & gross profit (${fmtDollarM(totalGpFy26M)})`,
-      "Pie places WCAG-contrasting labels inside with right legend; donut pairs center KPI readout with outside elbow leaders.",
+      "FY\u00A02026E segment gross profit reflects projected segment revenue and estimated segment gross margins.",
     ),
-    eyebrow: "07  |  FY 2026E Revenue & Profit Pools",
     title: `Recurring Streams Drive ${fmtPct(recGpShareFy26Pct, 0)} of Gross Profit on ${fmtPct(recShareFy26Pct, 0)} of Revenue`,
     lead: `In FY\u00A02026E, GridOS Software & Lifecycle O&M contribute ${fmtDollarM(ANNUAL.recurringSubtotal[idxFy26])} (${fmtPct(recShareFy26Pct)}) of revenue yet generate ${fmtDollarM(recGpFy26M)} (${fmtPct(recGpShareFy26Pct)}) of gross profit — led by GridOS at ${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin.`,
   },
@@ -1985,10 +2224,10 @@ const profitPoolPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 9  |  FY26E Revenue Mix (Pie)",
+              tag: "Exhibit 11  |  FY26E Revenue Mix",
               title: `FY 2026E Revenue by Line of Business (${fmtDollarM(revFy26)})`,
               subtitle:
-                "Clockwise segment share with WCAG-contrasting inside labels and right-side swatch legend.",
+                "Projected FY 2026E revenue contribution across hardware and recurring segments.",
               body: chart(
                 pie({
                   percentFmt: "{:.1%}",
@@ -2014,10 +2253,10 @@ const profitPoolPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 10  |  FY26E Gross Profit Pool (Donut)",
+              tag: "Exhibit 12  |  FY26E Gross Profit Pool",
               title: `FY 2026E Gross Profit by Line of Business (${fmtDollarM(totalGpFy26M)})`,
               subtitle:
-                "Center KPI readout with auto-promoted name-and-percent labels and radial elbow leaders.",
+                "Projected FY 2026E gross profit contribution highlighting GridOS software profit density.",
               body: chart(
                 donut({
                   innerRadiusRatio: 0.58,
@@ -2054,7 +2293,440 @@ const profitPoolPage = slidePage(
   ]),
 );
 
-// ── Page 11: multiScenarioLines Exhibit (dark theme) ─────────────────────────
+// ── Page 12: Light 4-Stage Segment Margin Capture Flow (sankey) ──────────────
+const marginFlowPage = slidePage(
+  "16:9",
+  {
+    id: "sec-margin-flow",
+    bookmark: "09 Segment Margin Capture",
+    top: deckTop("09 Segment Margin Capture  |  Unit Economics & Profit Flow"),
+    bottom: deckFooter(
+      `${COMPANY.author} FY\u00A02026E segment & P&L model`,
+      "Percentages denote share of FY\u00A02026E total revenue ($1,130M); segment ribbons split directly into gross profit and COGS.",
+    ),
+    title: `GridOS Routes ${fmtPct(SEGMENTS[2].grossMarginFy26e, 0)} of Revenue to Gross Profit vs. ${fmtPct(SEGMENTS[0].grossMarginFy26e, 1)} for LFP`,
+    lead: `Tracing each business line directly into gross profit (${fmtDollarM(totalGpFy26M)}) vs. COGS (${fmtDollarM(totalCogsFy26M)}) illustrates how ${fmtDollarM(SEGMENTS[2].fy26e)} of software revenue anchors ${fmtDollarM(fcfFy26)} in Free Cash Flow.`,
+  },
+  stack({ gap: 9, align: "stretch", label: "margin-flow-stack" }, [
+    flex(
+      1,
+      exhibitCard("16:9", {
+        tag: "Exhibit 13  |  FY26E Segment-to-Cash Margin Capture ($M, % of Revenue)",
+        title: "Direct Line-of-Business Split into Gross Profit, COGS, Operating Profit & FCF",
+        subtitle:
+          "Each segment's FY 2026E revenue divides directly into its gross profit contribution and direct COGS before funding OpEx, Capex, and FCF.",
+        body: chart(
+          sankey({
+            valueFmt: "${:,.0f}M",
+            percentFmt: "{:.1%}",
+            nodeLabels: "nameValueAndPercent",
+            linkColorMode: "source",
+            fillOpacity: 0.36,
+            stages: [
+              sankeyStage(
+                [
+                  sankeyNode("lfp", "Storage (LFP)", { color: "series1" }),
+                  sankeyNode("sic", "Power Elec. (SiC)", { color: "series2" }),
+                  sankeyNode("gridos", "GridOS Software", { color: "forecast" }),
+                  sankeyNode("om", "Lifecycle O&M", { color: "series3" }),
+                ],
+                { label: "Lines of Business" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("gp", "Gross Profit", { color: "positive" }),
+                  sankeyNode("cogs", "Cost of Goods Sold", { color: "negative" }),
+                ],
+                { label: "Margin Split" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("ebitda", "Adj. EBITDA", { color: "positive" }),
+                  sankeyNode("rd", "R&D Engineering", { color: "warning" }),
+                  sankeyNode("sga", "SG&A & Field Ops", { color: "negative" }),
+                ],
+                { label: "Operating Earnings" },
+              ),
+              sankeyStage(
+                [
+                  sankeyNode("fcf", "Free Cash Flow", { color: "positive" }),
+                  sankeyNode("capex", "Capex", { color: "warning" }),
+                  sankeyNode("taxwc", "Tax & WC", { color: "series5" }),
+                ],
+                { label: "Cash Conversion" },
+              ),
+            ],
+            links: [
+              sankeyLink("lfp", "gp", segGpFy26M[0] ?? 0),
+              sankeyLink("lfp", "cogs", segCogsFy26M[0] ?? 0),
+              sankeyLink("sic", "gp", segGpFy26M[1] ?? 0),
+              sankeyLink("sic", "cogs", segCogsFy26M[1] ?? 0),
+              sankeyLink("gridos", "gp", segGpFy26M[2] ?? 0),
+              sankeyLink("gridos", "cogs", segCogsFy26M[2] ?? 0),
+              sankeyLink("om", "gp", segGpFy26M[3] ?? 0),
+              sankeyLink("om", "cogs", segCogsFy26M[3] ?? 0),
+              sankeyLink("gp", "ebitda", ebitdaFy26, { color: "positive" }),
+              sankeyLink("gp", "rd", rdFy26M, { color: "warning" }),
+              sankeyLink("gp", "sga", sgaFy26M, { color: "negative" }),
+              sankeyLink("ebitda", "fcf", fcfFy26, { color: "positive" }),
+              sankeyLink("ebitda", "capex", capexFy26M, { color: "warning" }),
+              sankeyLink("ebitda", "taxwc", taxWcFy26M, { color: "series5" }),
+            ],
+          }),
+          { label: "chart-margin-capture-sankey" },
+        ),
+        label: "exhibit-margin-capture-sankey",
+      }),
+    ),
+    hRule({ weight: 0.5, color: "borderLight" }),
+    grid({ cols: 4, gap: 10, align: "stretch", valign: "stretch" }, [
+      box(
+        {
+          fill: "surface",
+          stroke: { top: { weight: 2, color: "series1" } },
+          padding: [6, 9],
+        },
+        stack({ gap: 1.5 }, [
+          text("cardKicker", "STORAGE (LFP)  ·  FY26E GM"),
+          row({ justify: "space-between", valign: "end" }, [
+            text("cardMetric", fmtPct(SEGMENTS[0].grossMarginFy26e)),
+            text("metaSmall", `${fmtDollarM(segGpFy26M[0] ?? 0)} GP`, { align: "end" }),
+          ]),
+          text(
+            "metaSmall",
+            `${fmtDollarM(SEGMENTS[0].fy26e)} rev · ${fmtDollarM(segCogsFy26M[0] ?? 0)} COGS`,
+          ),
+        ]),
+      ),
+      box(
+        {
+          fill: "surface",
+          stroke: { top: { weight: 2, color: "series2" } },
+          padding: [6, 9],
+        },
+        stack({ gap: 1.5 }, [
+          text("cardKicker", "POWER ELEC. (SiC)  ·  FY26E GM"),
+          row({ justify: "space-between", valign: "end" }, [
+            text("cardMetric", fmtPct(SEGMENTS[1].grossMarginFy26e)),
+            text("metaSmall", `${fmtDollarM(segGpFy26M[1] ?? 0)} GP`, { align: "end" }),
+          ]),
+          text(
+            "metaSmall",
+            `${fmtDollarM(SEGMENTS[1].fy26e)} rev · ${fmtDollarM(segCogsFy26M[1] ?? 0)} COGS`,
+          ),
+        ]),
+      ),
+      box(
+        {
+          fill: "forecastTint",
+          stroke: { top: { weight: 2, color: "forecast" } },
+          padding: [6, 9],
+        },
+        stack({ gap: 1.5 }, [
+          text("cardKicker", "GRIDOS SOFTWARE  ·  FY26E GM"),
+          row({ justify: "space-between", valign: "end" }, [
+            text("cardMetric", fmtPct(SEGMENTS[2].grossMarginFy26e), { color: "positive" }),
+            text("metaSmall", `${fmtDollarM(segGpFy26M[2] ?? 0)} GP`, {
+              color: "positive",
+              align: "end",
+            }),
+          ]),
+          text(
+            "metaSmall",
+            `${fmtDollarM(SEGMENTS[2].fy26e)} rev · ${fmtDollarM(segCogsFy26M[2] ?? 0)} COGS`,
+          ),
+        ]),
+      ),
+      box(
+        {
+          fill: "surface",
+          stroke: { top: { weight: 2, color: "series3" } },
+          padding: [6, 9],
+        },
+        stack({ gap: 1.5 }, [
+          text("cardKicker", "LIFECYCLE O&M  ·  FY26E GM"),
+          row({ justify: "space-between", valign: "end" }, [
+            text("cardMetric", fmtPct(SEGMENTS[3].grossMarginFy26e)),
+            text("metaSmall", `${fmtDollarM(segGpFy26M[3] ?? 0)} GP`, { align: "end" }),
+          ]),
+          text(
+            "metaSmall",
+            `${fmtDollarM(SEGMENTS[3].fy26e)} rev · ${fmtDollarM(segCogsFy26M[3] ?? 0)} COGS`,
+          ),
+        ]),
+      ),
+    ]),
+  ]),
+);
+
+// ── Page 13: 5-Stage Consolidated P&L-to-FCF Flow + Per-$100 Unit Ledger ─────
+const per100 = (n: number): string => `$${((Math.abs(n) / revFy26) * 100).toFixed(2)}`;
+
+const pnlFlowPage = slidePage(
+  "16:9",
+  {
+    id: "sec-pnl-flow",
+    bookmark: "10 FY26E P&L-to-FCF Flow",
+    top: deckTop("10 FY26E P&L-to-FCF Flow  |  Consolidated Earnings Conversion"),
+    bottom: deckFooter(
+      `${COMPANY.author} FY\u00A02026E financial model`,
+      "Percentages reflect share of FY\u00A02026E consolidated revenue ($1,130M); green bands denote profit/cash retention, warm/red bands denote costs & outflows.",
+    ),
+    title: `Consolidated ${fmtDollarM(revFy26)} Revenue Converts to ${fmtDollarM(ebitdaFy26)} EBITDA & ${fmtDollarM(fcfFy26)} FCF`,
+    lead: `Five-stage FY\u00A02026E earnings flow bridges four revenue lines through ${fmtPct(gmFy26Pct)} gross margin and ${fmtPct(ebitdaMarginFy26Pct)} EBITDA margin into ${fmtPct(fcfMarginFy26Pct)} self-funded Free Cash Flow.`,
+  },
+  stack({ gap: 9, align: "stretch", label: "pnl-flow-stack" }, [
+    flex(
+      1,
+      twoColPanels(
+        panel(
+          { dividers: ["right"], label: "pnl-sankey-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "Exhibit 14  |  FY 2026E Consolidated Income & Cash Flow ($M)",
+              title: "End-to-End Revenue, Cost Structure, EBITDA & Free Cash Flow Walk",
+              subtitle:
+                "Consolidated FY 2026E dollar flow across segments, total revenue ($1,130M), gross profit ($432M), Adj. EBITDA ($220M), and FCF ($126M).",
+              body: chart(
+                sankey({
+                  valueFmt: "${:,.0f}M",
+                  percentFmt: "{:.1%}",
+                  nodeLabels: "nameValueAndPercent",
+                  linkColorMode: "target",
+                  fillOpacity: 0.36,
+                  stages: [
+                    sankeyStage(
+                      [
+                        sankeyNode("lfp", "Storage (LFP)", { color: "series1" }),
+                        sankeyNode("sic", "Power Elec. (SiC)", { color: "series2" }),
+                        sankeyNode("gridos", "GridOS Software", { color: "forecast" }),
+                        sankeyNode("om", "Lifecycle O&M", { color: "series3" }),
+                      ],
+                      { label: "Lines of Business" },
+                    ),
+                    sankeyStage([sankeyNode("rev", "Total Revenue", { color: "primary" })], {
+                      label: "Consolidated",
+                    }),
+                    sankeyStage(
+                      [
+                        sankeyNode("gp", "Gross Profit", { color: "positive" }),
+                        sankeyNode("cogs", "Cost of Goods Sold", { color: "negative" }),
+                      ],
+                      { label: "Gross Margin" },
+                    ),
+                    sankeyStage(
+                      [
+                        sankeyNode("ebitda", "Adj. EBITDA", { color: "positive" }),
+                        sankeyNode("rd", "R&D Engineering", { color: "warning" }),
+                        sankeyNode("sga", "SG&A & Field Ops", { color: "negative" }),
+                      ],
+                      { label: "Operating" },
+                    ),
+                    sankeyStage(
+                      [
+                        sankeyNode("fcf", "Free Cash Flow", { color: "positive" }),
+                        sankeyNode("capex", "Capex", { color: "warning" }),
+                        sankeyNode("taxwc", "Tax & WC", { color: "series5" }),
+                      ],
+                      { label: "Cash Conversion" },
+                    ),
+                  ],
+                  links: [
+                    sankeyLink("lfp", "rev", SEGMENTS[0].fy26e, { color: "series1" }),
+                    sankeyLink("sic", "rev", SEGMENTS[1].fy26e, { color: "series2" }),
+                    sankeyLink("gridos", "rev", SEGMENTS[2].fy26e, { color: "forecast" }),
+                    sankeyLink("om", "rev", SEGMENTS[3].fy26e, { color: "series3" }),
+                    sankeyLink("rev", "gp", totalGpFy26M),
+                    sankeyLink("rev", "cogs", totalCogsFy26M),
+                    sankeyLink("gp", "ebitda", ebitdaFy26),
+                    sankeyLink("gp", "rd", rdFy26M),
+                    sankeyLink("gp", "sga", sgaFy26M),
+                    sankeyLink("ebitda", "fcf", fcfFy26),
+                    sankeyLink("ebitda", "capex", capexFy26M),
+                    sankeyLink("ebitda", "taxwc", taxWcFy26M),
+                  ],
+                }),
+                { label: "chart-pnl-flow-sankey" },
+              ),
+              label: "exhibit-pnl-flow-sankey",
+            }),
+          ),
+        ),
+        panel(
+          {
+            dividers: ["left"],
+            tag: "Unit Economics",
+            title: "Per-$100 Revenue Walk",
+            subtitle: "FY 2026E dollar conversion",
+            footer: `Basis: FY 2026E consolidated revenue ($1,130M).`,
+            label: "pnl-unit-econ-mod",
+          },
+          stack({ gap: 4.2, align: "stretch" }, [
+            statRow("Consolidated Revenue", "$100.00", "primary"),
+            hRule({ weight: 0.4, color: "borderStrong" }),
+            statRow("Direct COGS", `-${per100(totalCogsFy26M)}`, "negative"),
+            hRule({ weight: 0.35, color: "borderLight" }),
+            statRow("Gross Profit", per100(totalGpFy26M), "positive"),
+            hRule({ weight: 0.4, color: "borderStrong" }),
+            statRow("R&D Engineering", `-${per100(rdFy26M)}`, "warning"),
+            hRule({ weight: 0.35, color: "borderLight" }),
+            statRow("SG&A & Field Ops", `-${per100(sgaFy26M)}`, "negative"),
+            hRule({ weight: 0.35, color: "borderLight" }),
+            statRow("Adjusted EBITDA", per100(ebitdaFy26), "positive"),
+            hRule({ weight: 0.4, color: "borderStrong" }),
+            statRow("Capital Expenditures", `-${per100(capexFy26M)}`, "warning"),
+            hRule({ weight: 0.35, color: "borderLight" }),
+            statRow("Cash Tax & WC", `-${per100(taxWcFy26M)}`, "muted"),
+            hRule({ weight: 0.75, color: "primary" }),
+            statRow("Free Cash Flow", per100(fcfFy26), "positive"),
+            vSpacer(4),
+            box(
+              {
+                fill: "forecastTint",
+                stroke: { top: { weight: 1.5, color: "positive" } },
+                padding: [6, 9],
+              },
+              stack({ gap: 1.5 }, [
+                text("cardKicker", "EBITDA → FCF CONVERSION"),
+                text("cardMetric", fmtPct((fcfFy26 / ebitdaFy26) * 100), { color: "positive" }),
+                text(
+                  "metaSmall",
+                  `${fmtDollarM(fcfFy26)} net after ${fmtDollarM(capexFy26M)} capex`,
+                ),
+              ]),
+            ),
+          ]),
+        ),
+        { weights: [7.6, 2.4], label: "pnl-flow-grid" },
+      ),
+    ),
+    takeawayBox(
+      "16:9",
+      [
+        strong("End-to-end cash conversion: "),
+        `Every $100 of FY\u00A02026E revenue retains $${gmFy26Pct.toFixed(2)} in gross profit, converts $${ebitdaMarginFy26Pct.toFixed(2)} into Adjusted EBITDA after $${(((rdFy26M + sgaFy26M) / revFy26) * 100).toFixed(2)} of R&D and SG&A, and delivers $${fcfMarginFy26Pct.toFixed(2)} of self-funded Free Cash Flow (${fmtPct((fcfFy26 / ebitdaFy26) * 100)} of EBITDA).`,
+      ],
+      { tone: "positive", label: "pnl-flow-takeaway" },
+    ),
+  ]),
+);
+
+// ── Page 14: groupedTreemap + treemap Allocation & Backlog Footprint ─────────
+const allocationMapPage = slidePage(
+  "16:9",
+  {
+    id: "sec-allocation-map",
+    bookmark: "11 Cost Allocation & Backlog",
+    top: deckTop("11 Cost Allocation & Backlog Map  |  P&L Pool & Power Markets"),
+    bottom: deckFooter(
+      `${COMPANY.author} FY\u00A02026E financial & regional model`,
+      "Left exhibit tiles all $1,130M of FY\u00A02026E revenue by P&L & cash tier; right exhibit maps 14.8 GWh backlog across seven power markets.",
+    ),
+    title: `Direct COGS Takes ${fmtPct((totalCogsFy26M / revFy26) * 100)} While North America Anchors ${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100, 0)} of Backlog`,
+    lead: `Area tiling splits FY\u00A02026E revenue (${fmtDollarM(revFy26)}) across COGS, EBITDA, and OpEx alongside ${totalIsoBacklogGwh.toFixed(1)} GWh of global utility backlog.`,
+  },
+  stack({ gap: 9, align: "stretch", label: "allocation-map-stack" }, [
+    flex(
+      1,
+      twoColPanels(
+        panel(
+          { dividers: ["right"], label: "pnl-grouped-treemap-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "Exhibit 15  |  FY26E Revenue Allocation ($M, % of Total)",
+              title: `FY 2026E Cost, OpEx & Cash Pool (${fmtDollarM(revFy26)})`,
+              subtitle:
+                "Two-level allocation grouping direct segment COGS, Adj. EBITDA uses, and operating expenses.",
+              body: chart(
+                groupedTreemap({
+                  valueFmt: "${:,.0f}M",
+                  percentFmt: "{:.1%}",
+                  groupLabels: "nameValueAndPercent",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "none",
+                  groups: [
+                    treemapGroup(
+                      "Direct COGS",
+                      [
+                        treemapItem("Storage (LFP)", segCogsFy26M[0] ?? 0, { color: "series1" }),
+                        treemapItem("Power Elec. (SiC)", segCogsFy26M[1] ?? 0, {
+                          color: "secondary",
+                        }),
+                        treemapItem("O&M", segCogsFy26M[3] ?? 0, { color: "series2" }),
+                        treemapItem("GridOS", segCogsFy26M[2] ?? 0, { color: "series3" }),
+                      ],
+                      { color: "series1" },
+                    ),
+                    treemapGroup(
+                      "Adj. EBITDA",
+                      [
+                        treemapItem("Free Cash Flow", fcfFy26, { color: "positive" }),
+                        treemapItem("Capex", capexFy26M, { color: "forecast" }),
+                        treemapItem("Tax/WC", taxWcFy26M, { color: "series5" }),
+                      ],
+                      { color: "positive" },
+                    ),
+                    treemapGroup(
+                      "Operating Expenses",
+                      [
+                        treemapItem("R&D", rdFy26M, { color: "warning" }),
+                        treemapItem("SG&A", sgaFy26M, { color: "negative" }),
+                      ],
+                      { color: "warning" },
+                    ),
+                  ],
+                }),
+                { label: "chart-pnl-grouped-treemap" },
+              ),
+              source: `Totals ${fmtDollarM(revFy26)} (Direct COGS ${fmtPct((totalCogsFy26M / revFy26) * 100)} · Adj. EBITDA ${fmtPct(ebitdaMarginFy26Pct)} · OpEx ${fmtPct((opexFy26M / revFy26) * 100)}).`,
+              label: "exhibit-pnl-grouped-treemap",
+            }),
+          ),
+        ),
+        panel(
+          { dividers: ["left"], label: "backlog-treemap-mod" },
+          flex(
+            1,
+            exhibitCard("16:9", {
+              tag: "Exhibit 16  |  Contracted Utility Backlog (14.8 GWh)",
+              title: `Global Backlog Footprint by Power Market (${totalIsoBacklogGwh.toFixed(1)} GWh)`,
+              subtitle: "Seven ISO/TSO power markets: blues = NA, teals = EU/UK, amber/sky = APAC.",
+              body: chart(
+                treemap({
+                  valueFmt: "{:.1f} GWh",
+                  percentFmt: "{:.1%}",
+                  tileLabels: "nameValueAndPercent",
+                  legendLoc: "none",
+                  items: ISO_MARKETS_FY26E.map((m) =>
+                    treemapItem(ISO_SHORT_CODE[m.code], m.backlogGwh, {
+                      color: ISO_REGION_COLORS[m.code],
+                    }),
+                  ),
+                }),
+                { label: "chart-backlog-treemap" },
+              ),
+              source: `Contracted backlog ($${COMPANY.backlogB.toFixed(1)}B / ${COMPANY.backlogGwh.toFixed(1)} GWh): NA ${REGIONAL_MIX_FY26E[0].backlogGwh.toFixed(1)} GWh (${fmtPct((REGIONAL_MIX_FY26E[0].backlogGwh / totalIsoBacklogGwh) * 100)}) · EU/UK ${REGIONAL_MIX_FY26E[1].backlogGwh.toFixed(1)} GWh · APAC ${REGIONAL_MIX_FY26E[2].backlogGwh.toFixed(1)} GWh.`,
+              label: "exhibit-backlog-treemap",
+            }),
+          ),
+        ),
+        { weights: [5.6, 4.4], label: "allocation-map-grid" },
+      ),
+    ),
+    takeawayBox(
+      "16:9",
+      [
+        strong("Focused scale & cost discipline: "),
+        `LFP COGS (${fmtDollarM(segCogsFy26M[0] ?? 0)}, ${fmtPct(((segCogsFy26M[0] ?? 0) / revFy26) * 100)}) is the largest block vs. ${fmtDollarM(segCogsFy26M[2] ?? 0)} GridOS COGS; ERCOT & CAISO hold ${naTopTwoBacklogGwh.toFixed(1)} GWh (${fmtPct((naTopTwoBacklogGwh / totalIsoBacklogGwh) * 100)}) of backlog.`,
+      ],
+      { tone: "primary", label: "allocation-map-takeaway" },
+    ),
+  ]),
+);
+
+// ── Page 15: multiScenarioLines Exhibit (dark theme) ─────────────────────────
 const scenarioDrivers: Readonly<Record<string, string>> = {
   Bull: "96% GridOS attach; ITC extended",
   "Policy+": "Domestic content bonus sustained",
@@ -2090,14 +2762,12 @@ const scenariosPage = slidePage(
   "16:9",
   {
     id: "sec-scenarios",
-    theme: "dark",
-    bookmark: "08 Scenario Valuation",
-    top: deckTop("08 Scenario Valuation  |  Five-Case Price Paths"),
+    bookmark: "12 Scenario Valuation",
+    top: deckTop("12 Scenario Valuation  |  Five-Case Price Paths"),
     bottom: deckFooter(
       `${COMPANY.author} scenario model; spot as of ${COMPANY.date}`,
-      "Policy+ omits Q2 25 sparse print (null gap). *Street consensus ends at FY\u00A02027E.",
+      "Policy+ reflects no interim Q2 25 mark. *Street consensus horizon ends at FY\u00A02027E.",
     ),
-    eyebrow: "08  |  Scenario Valuation",
     title: "Asymmetric Upside Across Five Valuation Scenarios",
     lead: `Clustered FY\u00A02028E Policy+ (${fmtPrice(policyFy28, 0)}) vs Base (${fmtPrice(baseFy28, 0)}) outcomes both deliver >75% upside vs ${fmtPrice(SCENARIOS.spotPrice)} spot; Bear (${fmtPrice(bearFy28, 0)}) limits downside.`,
   },
@@ -2117,10 +2787,10 @@ const scenariosPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 11  |  Multi-Scenario Price Paths (USD / Share)",
+              tag: "Exhibit 17  |  Multi-Scenario Price Paths (USD / Share)",
               title: "Implied Equity Value Trajectories (FY24–FY28E)",
               subtitle:
-                "5-series path with sparse null gap, early-ending Street series, PAV-relaxed endpoints & marks-only auto legend.",
+                "Implied share price trajectories through FY 2028E versus current spot ($84.50) and 12M target ($118).",
               body: chart(
                 multiScenarioLines({
                   categories: SCENARIOS.categories,
@@ -2176,12 +2846,6 @@ const scenariosPage = slidePage(
                       labelPlacement: "legend",
                       color: "positive",
                     }),
-                    callout({
-                      categoryIndex: idxFy28,
-                      value: bullFy28,
-                      text: `Bull FY28E: ${fmtPrice(bullFy28, 0)}`,
-                      color: "positive",
-                    }),
                   ],
                 }),
                 { label: "chart-scenarios-main" },
@@ -2221,7 +2885,7 @@ const scenariosPage = slidePage(
               rows: scenarioRows,
             }),
             text(
-              "monoSmall",
+              "metaSmall",
               `${SCENARIOS.series.map((s) => `${s.name}: ${scenarioDrivers[s.name]}`).join(" · ")}.`,
             ),
           ]),
@@ -2237,9 +2901,10 @@ const scenariosPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 12  |  Clipped Zoom",
-              title: "Forecast Window (yLim $70–$140)",
-              subtitle: "Explicit yLim clips Bull/Policy+/Base tails without OVERFLOW.",
+              tag: "Exhibit 18  |  Focused Price Window",
+              title: "Near-Term Range ($70–$140/sh)",
+              subtitle:
+                "Zoomed view around spot ($84.50) and 12-month target ($118) across forecast scenarios.",
               body: chart(
                 multiScenarioLines({
                   categories: SCENARIOS.categories,
@@ -2286,18 +2951,17 @@ const scenariosPage = slidePage(
   ),
 );
 
-// ── Page 12: horizontalBars + groupedHorizontalBars Exhibit ──────────────────
+// ── Page 16: horizontalBars + groupedHorizontalBars Exhibit ──────────────────
 const peersPage = slidePage(
   "16:9",
   {
     id: "sec-peers",
-    bookmark: "09 Peer Benchmarking",
-    top: deckTop("09 Peer Benchmarking  |  Multiples & Operating Profile"),
+    bookmark: "13 Peer Benchmarking",
+    top: deckTop("13 Peer Benchmarking  |  Multiples & Operating Profile"),
     bottom: deckFooter(
       `${COMPANY.author}; calendarized FY\u00A02026E consensus multiples`,
-      "Subject company MGS highlighted via highlightIndex; horizontal marks orient vertically across bar lanes.",
+      "Peer median excludes subject company MGS; multiples calendarized to FY\u00A02026E consensus.",
     ),
-    eyebrow: "09  |  Peer Benchmarking",
     title: `MGS Trades at a ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x Discount Despite Sector-Leading Growth`,
     lead: `Fastest FY\u00A02026E revenue growth (${fmtPct(subjectPeer.revGrowthFy26e)} vs ${fmtPct(PEER_MEDIAN.revGrowthFy26e)} median) and highest EBITDA margin (${fmtPct(subjectPeer.ebitdaMarginFy26e)}) at just ${subjectPeer.evEbitdaFy26e.toFixed(1)}x EV/EBITDA.`,
   },
@@ -2310,10 +2974,10 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 13  |  Valuation Multiples (Horizontal)",
+              tag: "Exhibit 19  |  Valuation Multiples",
               title: "EV / FY 2026E Adjusted EBITDA (x)",
               subtitle:
-                "Sorted descending with subject highlight, vertical median rule & horizontal discount bracket.",
+                "Ranked by FY 2026E EV/EBITDA multiple against the peer group median (19.4x).",
               body: chart(
                 horizontalBars({
                   categories: peersByEvEbitda.map(shortPeerLabel),
@@ -2339,12 +3003,6 @@ const peersPage = slidePage(
                       label: `${(subjectPeer.evEbitdaFy26e - PEER_MEDIAN.evEbitdaFy26e).toFixed(1)}x vs med.`,
                       color: "positive",
                     }),
-                    callout({
-                      categoryIndex: 0,
-                      value: peersByEvEbitda[0]?.evEbitdaFy26e ?? 22.6,
-                      text: "Sector high: 22.6x",
-                      color: "series1",
-                    }),
                   ],
                 }),
                 { label: "chart-peers-ev-ebitda" },
@@ -2359,10 +3017,10 @@ const peersPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 14  |  Operating Profile (Grouped Horizontal)",
+              tag: "Exhibit 20  |  Operating Profile",
               title: "FY 2026E Revenue Growth vs. EBITDA Margin (%)",
               subtitle:
-                "Clustered horizontal peers sorted by growth, with recurring-mix marker & median rule.",
+                "Peers ranked by FY 2026E revenue growth alongside EBITDA margin and MGS recurring share.",
               body: chart(
                 groupedHorizontalBars({
                   categories: peersByRevGrowth.map(shortPeerLabel),
@@ -2427,18 +3085,17 @@ const peersPage = slidePage(
   ]),
 );
 
-// ── Page 13: scatter + bubble Peer Positioning Matrix ──────────────────────────
+// ── Page 17: scatter + bubble Peer Positioning Matrix ──────────────────────────
 const peerMatrixPage = slidePage(
   "16:9",
   {
     id: "sec-peer-matrix",
-    bookmark: "10 Peer Positioning",
-    top: deckTop("10 Peer Positioning  |  Valuation Dispersion & Quality Matrix"),
+    bookmark: "14 Peer Positioning",
+    top: deckTop("14 Peer Positioning  |  Valuation Dispersion & Quality Matrix"),
     bottom: deckFooter(
       `${COMPANY.author}; calendarized FY\u00A02026E consensus multiples & market caps`,
-      "Dual-linear XY exhibits with direct point labels, quadrant reference lines, bands, target marker, and 1:1 bubble size legend.",
+      "Peer cohorts segmented by recurring revenue mix (Software-Led >= 18%); bubble area reflects equity market cap.",
     ),
-    eyebrow: "10  |  Peer Positioning Matrix",
     title: `Outlier Growth & Margin Profile Warrants Software-Led Re-Rating`,
     lead: `MGS occupies the top-right operating quadrant (${fmtPct(subjectPeer.revGrowthFy26e)} growth, ${fmtPct(subjectPeer.ebitdaMarginFy26e)} EBITDA margin) while trading below the peer median multiple; our ${fmtPrice(COMPANY.targetPrice12m, 0)} PT implies ${impliedEvEbitdaAtPt.toFixed(1)}x.`,
   },
@@ -2451,10 +3108,10 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 15  |  Valuation vs. Growth (Scatter)",
+              tag: "Exhibit 21  |  Valuation vs. Growth",
               title: "EV / FY 2026E EBITDA (x) vs. Revenue Growth (%)",
               subtitle:
-                "Peer cohorts by recurring mix with median crosshairs, re-rating band & $118 PT marker.",
+                "FY 2026E EV/EBITDA vs. revenue growth by cohort, showing implied multiple at $118 target.",
               body: chart(
                 scatter({
                   xAxisLabel: "FY 2026E Revenue Growth (%)",
@@ -2538,7 +3195,7 @@ const peerMatrixPage = slidePage(
           flex(
             1,
             exhibitCard("16:9", {
-              tag: "Exhibit 16  |  Quality & Scale Matrix (Bubble)",
+              tag: "Exhibit 22  |  Quality & Scale Matrix",
               title: "FY 2026E EBITDA Margin (%) vs. Revenue Growth (%)",
               subtitle:
                 "Bubble area scaled to market cap ($B) with 20%+ growth zone & Rule-of-40 callout.",
@@ -2550,8 +3207,8 @@ const peerMatrixPage = slidePage(
                   yValueFmt: "{:.0f}%",
                   sizeLabel: "Market Cap",
                   sizeFmt: "${:.1f}B",
-                  sizeLegendLoc: "bottom",
-                  legendLoc: "top",
+                  sizeLegendLoc: "top",
+                  legendLoc: "lowerRight",
                   series: [
                     bubbleSeries(
                       "Meridian (MGS)",
@@ -2633,7 +3290,7 @@ const peerMatrixPage = slidePage(
   ]),
 );
 
-// ── Page 14: footballField Valuation Summary (dark theme) ────────────────────
+// ── Page 18: footballField Valuation Summary (dark theme) ────────────────────
 const RANGE_TONE_COLOR: Readonly<Record<(typeof VALUATION_RANGES)[number]["tone"], string>> = {
   muted: "series5",
   primary: "series1",
@@ -2664,14 +3321,12 @@ const valuationRangePage = slidePage(
   "16:9",
   {
     id: "sec-valuation-range",
-    theme: "dark",
-    bookmark: "11 Valuation Summary",
-    top: deckTop("11 Valuation Summary  |  Football Field Triangulation"),
+    bookmark: "15 Valuation Summary",
+    top: deckTop("15 Valuation Summary  |  Football Field Triangulation"),
     bottom: deckFooter(
       `${COMPANY.author} valuation model; ${COMPANY.dilutedSharesM.toFixed(1)}M diluted shares, ${fmtDollarM(COMPANY.netCashM)} net cash`,
-      "Final row renders a degenerate point range (low == high == $118). Labels near vertical rules flip inside bar automatically.",
+      "Valuation ranges based on FY\u00A02026E–FY\u00A02027E estimates and peer multiples; 12M target reflects blended underwriting.",
     ),
-    eyebrow: "11  |  Valuation Triangulation",
     title: `Multi-Method Valuation Supports ${fmtPrice(COMPANY.targetPrice12m, 0)} Target (${fmtSignedPct(COMPANY.targetUpsidePct)})`,
     lead: `Six independent methodologies center on $104–$132\u2060/\u2060sh vs ${fmtPrice(COMPANY.spotPrice)} current spot, anchoring our ${fmtPrice(COMPANY.targetPrice12m)} 12-month underwriting price target.`,
   },
@@ -2681,10 +3336,10 @@ const valuationRangePage = slidePage(
       flex(
         1,
         exhibitCard("16:9", {
-          tag: "Exhibit 17  |  Valuation Football Field (USD / Diluted Share)",
+          tag: "Exhibit 23  |  Valuation Football Field (USD / Diluted Share)",
           title: "Implied Share Price Across Valuation Methodologies",
           subtitle:
-            "Auto-fit floating bars with midpoints, vertical Spot/Target rules, intrinsic divider & core band.",
+            "Trading, peer multiple, DCF, and SOTP ranges versus $84.50 spot and $118 target price.",
           body: chart(
             footballField({
               axisLabel: "USD per Share",
@@ -2742,13 +3397,14 @@ const valuationRangePage = slidePage(
     panel(
       {
         fill: "surface",
+        stroke: { top: { weight: 1.5, color: "primary" } },
         tag: "Synthesis",
         title: "Methodology Matrix ($/sh)",
         subtitle: `Midpoints vs. ${fmtPrice(COMPANY.spotPrice)} spot`,
-        footer: "Peer multiples & matrix in Sec. 09–10.",
+        footer: "Peer multiples & matrix in Sec. 13–14.",
         label: "football-summary-mod",
       },
-      stack({ gap: 4, align: "stretch" }, [
+      stack({ gap: 3.4, align: "stretch" }, [
         table({
           tableStyle: "scenarioTable",
           label: "football-summary-table",
@@ -2765,15 +3421,14 @@ const valuationRangePage = slidePage(
         }),
         box(
           {
-            fill: "accentTint",
-            stroke: { weight: 0.6, color: "secondary" },
+            fill: "canvas",
+            stroke: { left: { weight: 2, color: "primary" } },
             padding: [5, 8],
-            radius: 3,
           },
-          stack({ gap: 1.4 }, [
+          stack({ gap: 1.2 }, [
             text("cardKicker", "KEY ASSUMPTIONS"),
             ...VALUATION_RANGES.slice(2, 7).map((r) =>
-              text("darkListTiny", [strong(`${r.shortLabel}: `), r.basis]),
+              text("listTiny", [strong(`${r.shortLabel}: `), r.basis]),
             ),
           ]),
         ),
@@ -2799,278 +3454,43 @@ const valuationRangePage = slidePage(
   ),
 );
 
-// ── Page 15: Hybrid Operating Model & Hardware (raw f10 cards + SVG + photo) ──
-const tierCard = (
-  kicker: string,
-  titleStr: string,
-  revM: number,
-  gmPct: number,
-  detail: string,
-  ruleStyle: "dashed" | "dotted",
-  tint: string,
-): NodeSpec =>
-  box(
-    {
-      fill: tint,
-      stroke: { weight: 0.6, color: "borderStrong" },
-      radius: 6,
-      clip: true,
-      opacity: 0.96,
-      padding: [9, 11],
-      label: `tier-card-${kicker.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
-    },
-    stack({ gap: 4.5, align: "stretch" }, [
-      text("cardKicker", kicker),
-      text("cardBody", strong(titleStr), { color: "ink" }),
-      hRule({ weight: 0.55, color: "borderStrong", style: ruleStyle }),
-      row({ justify: "space-between", valign: "center" }, [
-        text("cardMetric", fmtDollarM(revM)),
-        text("monoSmall", `${fmtPct(gmPct)} GM`, { color: "positive", align: "end" }),
-      ]),
-      text("monoSmall", detail),
-    ]),
-  );
-
+// ── Page 19: Full-Width Platform Architecture & Value-Chain Schematic ────────
 const architecturePage = slidePage(
   "16:9",
   {
     id: "sec-architecture",
-    bookmark: "12 Platform Architecture",
-    top: deckTop("12 Platform Architecture  |  Hardware & GridOS Stack"),
+    bookmark: "16 Platform Architecture",
+    top: deckTop("16 Platform Architecture  |  Integrated Value Chain & Control Loop"),
     bottom: deckFooter(
-      `${COMPANY.name} technical briefings; ${COMPANY.author} regional mix estimates`,
-      "Diagram embedded as pure vector SVG referencing bundled Instrument Sans & JetBrains Mono.",
+      `${COMPANY.name} technical briefings; ${COMPANY.author} FY\u00A02026E financial & regional model`,
+      "All financial figures are on an FY\u00A02026E model basis (USD millions unless noted); site and interconnection metrics as of Q4 2026.",
     ),
-    eyebrow: "12  |  Platform Architecture",
-    title: "Vertically Integrated Stack Anchors High-Margin Software",
-    lead: `${COMPANY.deployedSites} commissioned utility sites operate at ${fmtPct(COMPANY.availabilityPct)} fleet availability across three core power markets.`,
+    title: "Vertically Integrated Stack Links Cell Supply to Self-Funded Cash Flow",
+    lead: `End-to-end schematic connecting LFP/SiC manufacturing, <8\u00A0ms grid-forming inverters, and 92%-attach GridOS telemetry across ${COMPANY.deployedSites} utility sites.`,
+    titleBand: "auto",
   },
-  row({ gap: 16, valign: "stretch", label: "arch-main-row" }, [
-    // Left column: SVG vector diagram card + 3 rounded layer cards
-    flex(
-      1.42,
-      stack({ gap: 12, align: "stretch", label: "arch-left-col" }, [
-        box(
-          {
-            fill: "cardFill",
-            stroke: { weight: 0.7, color: "borderStrong" },
-            radius: 8,
-            clip: true,
-            padding: [12, 14],
-            label: "svg-diagram-card",
-          },
-          stack({ gap: 8, align: "stretch" }, [
-            row({ justify: "space-between", valign: "center" }, [
-              stack({ gap: 1 }, [
-                text("cardKicker", "PURE-VECTOR SYSTEM DIAGRAM (SVG)"),
-                text("moduleTitle", "Three-Layer Grid-Forming Control Architecture"),
-              ]),
-              box(
-                {
-                  fill: "accentTint",
-                  stroke: { weight: 0.45, color: "secondary" },
-                  radius: 3,
-                  padding: [3, 7],
-                },
-                text("monoSmall", "< 8 ms inertia", { color: "primary" }),
-              ),
-            ]),
-            hRule({ weight: 0.5, color: "borderLight", style: "dashed" }),
-            box(
-              {
-                fill: "canvas",
-                radius: 4,
-                padding: [6, 8],
-                stroke: { weight: 0.4, color: "borderLight" },
-                align: "center",
-                valign: "center",
-              },
-              image("gridArchitecture", {
-                width: 396,
-                fit: "contain",
-                label: "grid-arch-svg",
-              }),
-            ),
-            text(
-              "monoSmall",
-              "Pure-vector SVG labels bound hermetically to bundled Instrument Sans & JetBrains Mono.",
-            ),
-          ]),
-        ),
-        flex(
-          1,
-          row({ gap: 10, valign: "stretch", label: "tier-cards-row" }, [
-            flex(
-              1,
-              tierCard(
-                "LAYER 01  |  CLOUD",
-                SEGMENTS[2].name,
-                SEGMENTS[2].fy26e,
-                SEGMENTS[2].grossMarginFy26e,
-                `92% attach; ${COMPANY.gridOsNdrPct}% NDR; 7.4-yr avg term`,
-                "dashed",
-                "forecastTint",
-              ),
-            ),
-            flex(
-              1,
-              tierCard(
-                "LAYER 02  |  EDGE",
-                SEGMENTS[1].name,
-                SEGMENTS[1].fy26e,
-                SEGMENTS[1].grossMarginFy26e,
-                "SiC inverters; sub-8 ms synthetic inertia",
-                "dotted",
-                "accentTint",
-              ),
-            ),
-            flex(
-              1,
-              tierCard(
-                "LAYER 03  |  STORAGE",
-                SEGMENTS[0].name,
-                SEGMENTS[0].fy26e,
-                SEGMENTS[0].grossMarginFy26e,
-                "Modular LFP enclosures; cell pass-through",
-                "dashed",
-                "surface",
-              ),
-            ),
-          ]),
-        ),
-      ]),
-    ),
-
-    // Right column: Rounded-clipped inverter photo + regional mix card
+  stack({ gap: 8, align: "stretch", label: "arch-main-stack" }, [
     flex(
       1,
-      stack({ gap: 12, align: "stretch", label: "arch-right-col" }, [
-        box(
-          {
-            fill: "cardFill",
-            stroke: { weight: 0.7, color: "borderStrong" },
-            radius: 8,
-            clip: true,
-            label: "inverter-photo-card",
-          },
-          stack({ align: "stretch" }, [
-            box(
-              { height: 142, align: "stretch", valign: "stretch", label: "inverter-photo-slot" },
-              layer([
-                layerItem(
-                  { align: "stretch", valign: "stretch" },
-                  image("inverterModule", { fit: "cover", label: "inverter-photo" }),
-                ),
-                layerItem(
-                  { align: "start", valign: "end", inset: [0, 10, 8, 10] },
-                  box(
-                    {
-                      fill: "#0B1E33CC",
-                      radius: 3,
-                      padding: [3, 7],
-                      opacity: 0.92,
-                    },
-                    text(
-                      "captionBadge",
-                      `MODULAR SiC INVERTER CABINET  |  ${COMPANY.deployedSites} SITES`,
-                    ),
-                  ),
-                ),
-              ]),
-            ),
-            box(
-              { padding: [7, 11], fill: "surface" },
-              row({ justify: "space-between", valign: "center" }, [
-                text("monoSmall", `Houston & Rotterdam: 84% line util.`),
-                text("monoSmall", `${fmtPct(COMPANY.availabilityPct)} uptime`, {
-                  color: "positive",
-                  align: "end",
-                }),
-              ]),
-            ),
-          ]),
-        ),
-        flex(
-          1,
-          box(
-            {
-              fill: "cardFill",
-              stroke: { weight: 0.65, color: "borderStrong" },
-              radius: 8,
-              clip: true,
-              padding: [11, 13],
-              label: "regional-mix-card",
-            },
-            stack({ gap: 5, align: "stretch" }, [
-              row({ justify: "space-between", valign: "center" }, [
-                text("cardKicker", "FY 2026E REGIONAL REVENUE MIX"),
-                text("monoSmall", `${totalRegBacklogGwh.toFixed(1)} GWh backlog`, {
-                  align: "end",
-                }),
-              ]),
-              hRule({ weight: 0.5, color: "borderLight", style: "dotted" }),
-              ...REGIONAL_MIX_FY26E.map((r) =>
-                stack({ gap: 2.5, align: "stretch" }, [
-                  row({ justify: "space-between", valign: "center" }, [
-                    text("cardBody", strong(r.region)),
-                    text("monoSmall", `${fmtDollarM(r.revM)} (${fmtPct(r.sharePct, 0)})`, {
-                      color: "primary",
-                      align: "end",
-                    }),
-                  ]),
-                  box(
-                    {
-                      height: 5.5,
-                      fill: "borderLight",
-                      radius: 2,
-                      clip: true,
-                      align: "stretch",
-                      valign: "stretch",
-                    },
-                    row({ valign: "stretch" }, [
-                      r.sharePct > 0 &&
-                        flex(
-                          r.sharePct,
-                          box({
-                            fill:
-                              r.sharePct > 50
-                                ? "primary"
-                                : r.sharePct > 20
-                                  ? "forecast"
-                                  : "series2",
-                          }),
-                        ),
-                      r.sharePct < 100 && flex(100 - r.sharePct, box({})),
-                    ]),
-                  ),
-                  row({ justify: "space-between" }, [
-                    text("monoSmall", `Backlog: ${r.backlogGwh.toFixed(1)} GWh`),
-                    text("monoSmall", `${fmtSignedPct(r.yoyPct)} YoY`, {
-                      color: "positive",
-                      align: "end",
-                    }),
-                  ]),
-                ]),
-              ),
-              spring(1),
-              hRule({ weight: 0.45, color: "borderStrong", style: "dotted" }),
-              row({ justify: "space-between", valign: "center" }, [
-                text("cardBody", strong("Global Total (FY 2026E)")),
-                text(
-                  "cardBody",
-                  strong(`${fmtDollarM(totalRegRevM)}  |  ${fmtSignedPct(weightedRegYoyPct)}`),
-                  { color: "primary", align: "end" },
-                ),
-              ]),
-            ]),
-          ),
-        ),
-      ]),
+      exhibitCard("16:9", {
+        tag: "Exhibit 24  |  Platform Architecture, Telemetry Loop & Cash Conversion Map",
+        title: "Four-Layer Supply, Edge Control, Recurring Software & Value-Creation Schematic",
+        body: buildMeridianLandscapeDiagram(),
+        label: "exhibit-architecture-map",
+      }),
+    ),
+    takeawayBox(
+      "16:9",
+      [
+        strong("Closed-loop moat: "),
+        `Pass-through cell contracts and 84%-utilized Houston/Rotterdam lines feed <8\u00A0ms SiC/LFP units that pull in 92%-attach GridOS software (${fmtPct(SEGMENTS[2].grossMarginFy26e)} GM, ${COMPANY.gridOsNdrPct}% NDR)—converting $${COMPANY.backlogB.toFixed(1)}B backlog into ${fmtDollarM(fcfFy26)} FY\u00A02026E Free Cash Flow (${fmtPct((fcfFy26 / ebitdaFy26) * 100)} of EBITDA).`,
+      ],
+      { tone: "primary", label: "arch-takeaway" },
     ),
   ]),
 );
 
-// ── Page 16: Closing & Disclosures ──────────────────────────────────────────
+// ── Page 20: Closing & Disclosures ──────────────────────────────────────────
 const closingPage = slidePage(
   "16:9",
   {
@@ -3086,19 +3506,23 @@ const closingPage = slidePage(
     },
     bottom: { kind: "disclaimer", runs: DISCLAIMER_TEXT },
   },
-  stack({ gap: 16, align: "center", justify: "center", label: "closing-center-stack" }, [
+  stack({ gap: 18, align: "center", justify: "center", label: "closing-center-stack" }, [
     spring(0.85),
     image("markDark", { height: 41, label: "closing-logo" }),
     box(
       { maxWidth: 680, align: "center" },
       heroBlock("16:9", {
         align: "center",
-        valign: "top",
+        valign: "compact",
         eyebrow: COMPANY.author,
         title: `${COMPANY.legalName} — Research Contact`,
         titleScale: "section",
         subtitle: `For underlying model spreadsheets, utility interconnection datasets, or analyst briefings on ${COMPANY.ticker}, contact the power infrastructure research desk.`,
         meta: [
+          {
+            label: "Lead Analyst",
+            value: COMPANY.analyst,
+          },
           {
             label: "Research Portal",
             value: link(COMPANY.contactUrl, "northbridge.example/research/mgs-fy26"),
@@ -3109,7 +3533,7 @@ const closingPage = slidePage(
           },
           {
             label: "Memo Reference",
-            value: span({ fontRole: "mono" }, COMPANY.memoId),
+            value: COMPANY.memoId,
           },
         ],
         note: [
@@ -3119,6 +3543,8 @@ const closingPage = slidePage(
           link("#toc", "Contents"),
           "  ·  ",
           link("#exec-summary", "Executive Summary"),
+          "  ·  ",
+          link("#sec-pnl-flow", "P&L Flow"),
           "  ·  ",
           link("#sec-valuation-range", "Football Field"),
           "  ·  ",
@@ -3135,14 +3561,13 @@ const closingPage = slidePage(
 const spec = document({
   metadata: {
     title: `${COMPANY.name} (${COMPANY.ticker}) — Investment Committee Deck`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: `${COMPANY.sector} — ${COMPANY.memoId}`,
-    keywords: ["Meridian Grid Systems", "MGS", "Grid Storage", "Equity Research", "f10"],
+    keywords: ["Meridian Grid Systems", "MGS", "Grid Storage", "Equity Research"],
   },
   defaultPageSize: FORMAT_METRICS["16:9"].pageSize,
   themes: {
     light: lightTheme,
-    dark: darkTheme,
   },
   defaultTheme: "light",
   pages: [
@@ -3153,9 +3578,13 @@ const spec = document({
     financialsPage,
     trajectoryPage,
     mixMarginsPage,
+    revenueCompositionPage,
     bridgesPage,
     marginMixPage,
     profitPoolPage,
+    marginFlowPage,
+    pnlFlowPage,
+    allocationMapPage,
     scenariosPage,
     peersPage,
     peerMatrixPage,
@@ -3172,7 +3601,6 @@ const doc: BuiltDocument = builtDocument({
     inverterModule: assetFile("assets/inverter-module.jpg"),
     markLight: assetFile("assets/meridian-mark-light.svg"),
     markDark: assetFile("assets/meridian-mark-dark.svg"),
-    gridArchitecture: assetFile("assets/grid-architecture.svg"),
   },
 });
 

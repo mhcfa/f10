@@ -30,8 +30,9 @@ use krilla::{Document, SerializeSettings};
 use crate::compiler::bind::ImageAssetId;
 use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundDocument, BoundFill, BoundImage, BoundList, BoundListMarker,
-    BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
+    BoundBox, BoundBoxStroke, BoundConnector, BoundDiagram, BoundDocument, BoundFill, BoundImage,
+    BoundList, BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide,
+    BoundText,
 };
 use crate::compiler::emit::common::{
     ClassifiedFill, SharedTextShaper, clamp_radius, classify_fill, collect_bound_list_items,
@@ -44,14 +45,15 @@ use crate::compiler::emit::pdf::svg::{SvgDrawRequest, paint_svg_image};
 use crate::compiler::ingest::{ValidatedGridItems, ValidatedLinkTarget, ValidatedMetadata};
 use crate::compiler::layout::table::LaidOutTable;
 use crate::compiler::layout::{
-    LaidOutDocument, LaidOutList, LaidOutListMarker, LaidOutNodeKind, LaidOutPage,
+    LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker,
+    LaidOutNodeKind, LaidOutPage,
 };
 use crate::error::{EmitTarget, F10Error};
 use crate::fonts::{FontSet, FontVariationCoord};
 use crate::geometry::Rect;
 use crate::id::{FontBlobId, NodeId};
 use crate::images::{DecodedImagePayload, ExifOrientation};
-use crate::spec::{Direction, ImageFit, Rgba, StrokeStyle};
+use crate::spec::{ArrowDimensions, ArrowHead, Direction, ImageFit, Rgba, StrokeStyle};
 use crate::text::{ShapedGlyphRun, ShapedParagraph, TextShaper};
 
 /// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
@@ -474,6 +476,24 @@ impl EmitContext<'_, '_, '_, '_> {
                 }
                 Ok(())
             }
+            BoundNode::Diagram(bound_diagram) => match &laid_out_node.kind {
+                LaidOutNodeKind::Diagram(laid_out_diagram) => {
+                    self.paint_diagram(node_id, bound_diagram, laid_out_diagram, clip_bounds)
+                }
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
+                | LaidOutNodeKind::Rule => Err(F10Error::PdfEmitFailed {
+                    reason: format!("layout kind mismatch for diagram node {node_id}"),
+                }),
+            },
             BoundNode::Text(bound_text) => match &laid_out_node.kind {
                 LaidOutNodeKind::Text(paragraph) => {
                     self.paint_text(bound_text, paragraph, laid_out_node.rect, clip_bounds)
@@ -483,6 +503,7 @@ impl EmitContext<'_, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
@@ -504,6 +525,7 @@ impl EmitContext<'_, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::Table(_)
                 | LaidOutNodeKind::Image { .. }
@@ -525,6 +547,7 @@ impl EmitContext<'_, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Image { .. }
@@ -542,6 +565,7 @@ impl EmitContext<'_, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -577,6 +601,7 @@ impl EmitContext<'_, '_, '_, '_> {
                 | LaidOutNodeKind::Row
                 | LaidOutNodeKind::Grid(_)
                 | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
                 | LaidOutNodeKind::Text(_)
                 | LaidOutNodeKind::List(_)
                 | LaidOutNodeKind::Table(_)
@@ -587,6 +612,117 @@ impl EmitContext<'_, '_, '_, '_> {
             },
             BoundNode::Rule(bound_rule) => paint_rule(self.surface, bound_rule, laid_out_node.rect),
         }
+    }
+
+    fn paint_diagram(
+        &mut self,
+        node_id: NodeId,
+        bound_diagram: &BoundDiagram,
+        laid_out_diagram: &LaidOutDiagram,
+        clip_bounds: ClipBounds,
+    ) -> Result<(), F10Error> {
+        if bound_diagram.connectors.len() != laid_out_diagram.connectors.len() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "diagram connector count mismatch for node {node_id}: bound has {}, layout has {}",
+                    bound_diagram.connectors.len(),
+                    laid_out_diagram.connectors.len()
+                ),
+            });
+        }
+
+        // Uniform paint z-order: child -> all connector strokes/arrowheads -> all connector labels.
+        self.paint_node(bound_diagram.child, clip_bounds)?;
+
+        for (bound_conn, laid_out_conn) in bound_diagram
+            .connectors
+            .iter()
+            .zip(&laid_out_diagram.connectors)
+        {
+            match (bound_conn, laid_out_conn) {
+                (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
+                    paint_connector_polyline(
+                        self.surface,
+                        render_points,
+                        edge.stroke,
+                        edge.start_arrow,
+                        edge.end_arrow,
+                    )?;
+                }
+                (
+                    BoundConnector::Bus(bus),
+                    LaidOutConnector::Bus {
+                        trunk,
+                        crossbar,
+                        drops,
+                        ..
+                    },
+                ) => {
+                    if let Some((a, b)) = *trunk {
+                        draw_arrowed_segment(
+                            self.surface,
+                            (a.x.get(), a.y.get()),
+                            (b.x.get(), b.y.get()),
+                            bus.stroke,
+                            bus.start_arrow,
+                            ArrowHead::None,
+                        )?;
+                    }
+                    if let Some((a, b)) = *crossbar {
+                        draw_arrowed_segment(
+                            self.surface,
+                            (a.x.get(), a.y.get()),
+                            (b.x.get(), b.y.get()),
+                            bus.stroke,
+                            ArrowHead::None,
+                            ArrowHead::None,
+                        )?;
+                    }
+                    for &(a, b) in drops.iter().flatten() {
+                        draw_arrowed_segment(
+                            self.surface,
+                            (a.x.get(), a.y.get()),
+                            (b.x.get(), b.y.get()),
+                            bus.stroke,
+                            ArrowHead::None,
+                            bus.end_arrow,
+                        )?;
+                    }
+                }
+                (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+                | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+                    return Err(F10Error::PdfEmitFailed {
+                        reason: format!("diagram connector kind mismatch for node {node_id}"),
+                    });
+                }
+            }
+        }
+
+        for laid_out_conn in &laid_out_diagram.connectors {
+            match laid_out_conn {
+                LaidOutConnector::Edge { label_nodes, .. } => {
+                    for &label_node in label_nodes {
+                        self.paint_node(label_node, clip_bounds)?;
+                    }
+                }
+                LaidOutConnector::Bus {
+                    trunk_label_nodes,
+                    branch_label_nodes,
+                    ..
+                } => {
+                    for &label_node in trunk_label_nodes {
+                        self.paint_node(label_node, clip_bounds)?;
+                    }
+                    for branch_labels in branch_label_nodes {
+                        for &label_node in branch_labels {
+                            self.paint_node(label_node, clip_bounds)?;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(())
     }
 
     fn paint_box(
@@ -1840,13 +1976,27 @@ fn paint_rule(surface: &mut Surface<'_>, rule: &BoundRule, rect: Rect) -> Result
         Direction::Horizontal => {
             if w > 0.0 {
                 let y_mid = y + h * 0.5;
-                draw_line_segment(surface, (x, y_mid), (x + w, y_mid), side)?;
+                draw_arrowed_segment(
+                    surface,
+                    (x, y_mid),
+                    (x + w, y_mid),
+                    side,
+                    rule.start_arrow,
+                    rule.end_arrow,
+                )?;
             }
         }
         Direction::Vertical => {
             if h > 0.0 {
                 let x_mid = x + w * 0.5;
-                draw_line_segment(surface, (x_mid, y), (x_mid, y + h), side)?;
+                draw_arrowed_segment(
+                    surface,
+                    (x_mid, y),
+                    (x_mid, y + h),
+                    side,
+                    rule.start_arrow,
+                    rule.end_arrow,
+                )?;
             }
         }
     }
@@ -1973,6 +2123,316 @@ fn draw_line_segment(
     };
     surface.set_fill(None);
     surface.set_stroke(Some(krilla_stroke));
+    surface.draw_path(&path);
+    Ok(())
+}
+
+fn draw_arrowed_segment(
+    surface: &mut Surface<'_>,
+    start: (f32, f32),
+    end: (f32, f32),
+    side: BoundStrokeSide,
+    start_arrow: ArrowHead,
+    end_arrow: ArrowHead,
+) -> Result<(), F10Error> {
+    if start_arrow.is_none() && end_arrow.is_none() {
+        return draw_line_segment(surface, start, end, side);
+    }
+
+    let (x1, y1) = start;
+    let (x2, y2) = end;
+    if !side.weight.is_positive() {
+        return Ok(());
+    }
+    if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("non-finite arrowed segment endpoints ({x1}, {y1}) -> ({x2}, {y2})"),
+        });
+    }
+
+    let x1_f64 = f64::from(x1);
+    let y1_f64 = f64::from(y1);
+    let x2_f64 = f64::from(x2);
+    let y2_f64 = f64::from(y2);
+    let dx = x2_f64 - x1_f64;
+    let dy = y2_f64 - y1_f64;
+    let segment_len = dx.hypot(dy);
+    if !segment_len.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "arrowed segment length overflows finite range ({x1}, {y1}) -> ({x2}, {y2})"
+            ),
+        });
+    }
+    if segment_len <= 0.0 {
+        return Ok(());
+    }
+
+    let ux = dx / segment_len;
+    let uy = dy / segment_len;
+    let weight_f64 = f64::from(side.weight.get());
+    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    if !start_trim.is_finite() || !end_trim.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "arrowhead dimensions overflow finite range for weight {}pt",
+                side.weight.get()
+            ),
+        });
+    }
+
+    if segment_len > start_trim + end_trim {
+        let sx1 = (x1_f64 + ux * start_trim) as f32;
+        let sy1 = (y1_f64 + uy * start_trim) as f32;
+        let sx2 = (x2_f64 - ux * end_trim) as f32;
+        let sy2 = (y2_f64 - uy * end_trim) as f32;
+        if !sx1.is_finite() || !sy1.is_finite() || !sx2.is_finite() || !sy2.is_finite() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!(
+                    "trimmed arrowed shaft coordinates overflow f32 ({sx1}, {sy1}) -> ({sx2}, {sy2})"
+                ),
+            });
+        }
+        draw_line_segment(surface, (sx1, sy1), (sx2, sy2), side)?;
+    }
+
+    draw_arrowhead(
+        surface,
+        start_arrow,
+        (x1_f64, y1_f64),
+        (-ux, -uy),
+        weight_f64,
+        side.color,
+    )?;
+    draw_arrowhead(
+        surface,
+        end_arrow,
+        (x2_f64, y2_f64),
+        (ux, uy),
+        weight_f64,
+        side.color,
+    )?;
+    Ok(())
+}
+
+fn paint_connector_polyline(
+    surface: &mut Surface<'_>,
+    render_points: &[crate::geometry::Point],
+    side: BoundStrokeSide,
+    start_arrow: ArrowHead,
+    end_arrow: ArrowHead,
+) -> Result<(), F10Error> {
+    if !side.weight.is_positive() || render_points.len() < 2 {
+        return Ok(());
+    }
+    if let [p0, p1] = render_points {
+        return draw_arrowed_segment(
+            surface,
+            (p0.x.get(), p0.y.get()),
+            (p1.x.get(), p1.y.get()),
+            side,
+            start_arrow,
+            end_arrow,
+        );
+    }
+
+    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(render_points.len());
+    for pt in render_points {
+        let x = f64::from(pt.x.get());
+        let y = f64::from(pt.y.get());
+        if !x.is_finite() || !y.is_finite() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!("non-finite diagram connector point ({x}, {y})"),
+            });
+        }
+        pts.push((x, y));
+    }
+
+    let weight_f64 = f64::from(side.weight.get());
+    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    if !start_trim.is_finite() || !end_trim.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!(
+                "connector arrowhead dimensions overflow finite range for weight {}pt",
+                side.weight.get()
+            ),
+        });
+    }
+
+    let [p0, p1, ..] = pts.as_slice() else {
+        return Ok(());
+    };
+    let [.., pm, pn] = pts.as_slice() else {
+        return Ok(());
+    };
+    let p0 = *p0;
+    let p1 = *p1;
+    let pm = *pm;
+    let pn = *pn;
+
+    let sdx = p1.0 - p0.0;
+    let sdy = p1.1 - p0.1;
+    let s_len = sdx.hypot(sdy);
+    if !s_len.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: "connector start segment length overflows finite range".to_owned(),
+        });
+    }
+
+    let edx = pn.0 - pm.0;
+    let edy = pn.1 - pm.1;
+    let e_len = edx.hypot(edy);
+    if !e_len.is_finite() {
+        return Err(F10Error::PdfEmitFailed {
+            reason: "connector end segment length overflows finite range".to_owned(),
+        });
+    }
+
+    let mut shaft = pts;
+    if start_trim > 0.0 {
+        if start_trim >= s_len {
+            shaft.remove(0);
+        } else if s_len > 0.0
+            && let Some(first) = shaft.first_mut()
+        {
+            *first = (
+                p0.0 + (sdx / s_len) * start_trim,
+                p0.1 + (sdy / s_len) * start_trim,
+            );
+        }
+    }
+    if end_trim > 0.0 {
+        if end_trim >= e_len {
+            shaft.pop();
+        } else if e_len > 0.0
+            && let Some(last) = shaft.last_mut()
+        {
+            *last = (
+                pn.0 - (edx / e_len) * end_trim,
+                pn.1 - (edy / e_len) * end_trim,
+            );
+        }
+    }
+
+    let mut distinct_f32: Vec<(f32, f32)> = Vec::with_capacity(shaft.len());
+    for (x, y) in shaft {
+        let xf = x as f32;
+        let yf = y as f32;
+        if !xf.is_finite() || !yf.is_finite() {
+            return Err(F10Error::PdfEmitFailed {
+                reason: format!("diagram connector shaft coordinate ({xf}, {yf}) overflows f32"),
+            });
+        }
+        if distinct_f32.last().copied() != Some((xf, yf)) {
+            distinct_f32.push((xf, yf));
+        }
+    }
+
+    if let [first, rest @ ..] = distinct_f32.as_slice()
+        && !rest.is_empty()
+    {
+        let krilla_stroke = make_stroke(side)?;
+        let mut pb = PathBuilder::new();
+        pb.move_to(first.0, first.1);
+        for &(x, y) in rest {
+            pb.line_to(x, y);
+        }
+        if let Some(path) = pb.finish() {
+            surface.set_fill(None);
+            surface.set_stroke(Some(krilla_stroke));
+            surface.draw_path(&path);
+        }
+    }
+
+    if !start_arrow.is_none() && s_len > 0.0 {
+        draw_arrowhead(
+            surface,
+            start_arrow,
+            p0,
+            (-sdx / s_len, -sdy / s_len),
+            weight_f64,
+            side.color,
+        )?;
+    }
+    if !end_arrow.is_none() && e_len > 0.0 {
+        draw_arrowhead(
+            surface,
+            end_arrow,
+            pn,
+            (edx / e_len, edy / e_len),
+            weight_f64,
+            side.color,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn draw_arrowhead(
+    surface: &mut Surface<'_>,
+    head: ArrowHead,
+    tip: (f64, f64),
+    dir: (f64, f64),
+    weight_f64: f64,
+    color: Rgba,
+) -> Result<(), F10Error> {
+    match head {
+        ArrowHead::None => Ok(()),
+        ArrowHead::Triangle => {
+            let Some(dims) = head.dimensions(weight_f64) else {
+                return Ok(());
+            };
+            draw_triangle_arrowhead(surface, tip, dir, dims, color)
+        }
+    }
+}
+
+fn draw_triangle_arrowhead(
+    surface: &mut Surface<'_>,
+    tip: (f64, f64),
+    dir: (f64, f64),
+    dims: ArrowDimensions,
+    color: Rgba,
+) -> Result<(), F10Error> {
+    let (tx, ty) = tip;
+    let (dx, dy) = dir;
+    let half_w = dims.width * 0.5;
+    let bx = tx - dx * dims.length;
+    let by = ty - dy * dims.length;
+    let px = -dy;
+    let py = dx;
+
+    let v0x = tx as f32;
+    let v0y = ty as f32;
+    let v1x = (bx + px * half_w) as f32;
+    let v1y = (by + py * half_w) as f32;
+    let v2x = (bx - px * half_w) as f32;
+    let v2y = (by - py * half_w) as f32;
+
+    if !v0x.is_finite()
+        || !v0y.is_finite()
+        || !v1x.is_finite()
+        || !v1y.is_finite()
+        || !v2x.is_finite()
+        || !v2y.is_finite()
+    {
+        return Err(F10Error::PdfEmitFailed {
+            reason: format!("arrowhead triangle coordinates overflow f32 at tip ({tx}, {ty})"),
+        });
+    }
+
+    let mut pb = PathBuilder::new();
+    pb.move_to(v0x, v0y);
+    pb.line_to(v1x, v1y);
+    pb.line_to(v2x, v2y);
+    pb.close();
+    let Some(path) = pb.finish() else {
+        return Ok(());
+    };
+    surface.set_stroke(None);
+    surface.set_fill(Some(solid_fill(color)));
     surface.draw_path(&path);
     Ok(())
 }
@@ -2132,11 +2592,16 @@ fn alpha_to_normalized(alpha: u8) -> NormalizedF32 {
 #[cfg(test)]
 mod tests {
     use f10_fonts::DEFAULT_LATIN_FONTS;
+    use krilla::Document;
 
+    use crate::compiler::bind::BoundStrokeSide;
     use crate::compiler::emit::pdf::{
-        VariableFontCache, VariableFontLookupKey, resolve_krilla_font,
+        VariableFontCache, VariableFontLookupKey, draw_arrowed_segment, resolve_krilla_font,
     };
+    use crate::error::ErrorCode;
     use crate::fonts::{FontSet, FontVariationCoord};
+    use crate::geometry::Pt;
+    use crate::spec::{ArrowHead, Rgba, StrokeStyle};
     use crate::test_support::font_fixtures::{
         VariableAxisSpec, VariableTtfSpec, build_variable_ttf,
     };
@@ -2181,5 +2646,68 @@ mod tests {
         let default_font = resolve_krilla_font(&fonts, &mut cache, blob_id, 0, &[]).unwrap();
         assert_eq!(cache.len(), 1);
         assert_ne!(first, default_font);
+    }
+
+    #[test]
+    fn draw_arrowed_segment_rejects_non_finite_endpoints_and_overflowing_arrow_coords() {
+        let mut doc = Document::new();
+        let mut page = doc.start_page();
+        let mut surface = page.surface();
+
+        let color = Rgba {
+            r: 17,
+            g: 24,
+            b: 39,
+            a: 255,
+        };
+        let normal_side = BoundStrokeSide {
+            weight: Pt::new("w", 1.5).unwrap(),
+            color,
+            style: StrokeStyle::Solid,
+        };
+
+        // Non-finite endpoint returns PdfEmitFailed.
+        let err = draw_arrowed_segment(
+            &mut surface,
+            (0.0, 0.0),
+            (f32::INFINITY, 0.0),
+            normal_side,
+            ArrowHead::None,
+            ArrowHead::Triangle,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+
+        // Weight large enough to overflow scaled triangle vertex coords into f32::INFINITY returns PdfEmitFailed.
+        let huge_side = BoundStrokeSide {
+            weight: Pt::new("w", f32::MAX * 0.5).unwrap(),
+            color,
+            style: StrokeStyle::Solid,
+        };
+        let err = draw_arrowed_segment(
+            &mut surface,
+            (0.0, 0.0),
+            (10.0, 0.0),
+            huge_side,
+            ArrowHead::None,
+            ArrowHead::Triangle,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::PdfEmitFailed);
+
+        // Zero-length arrowed segment returns Ok without error.
+        draw_arrowed_segment(
+            &mut surface,
+            (10.0, 10.0),
+            (10.0, 10.0),
+            normal_side,
+            ArrowHead::Triangle,
+            ArrowHead::Triangle,
+        )
+        .unwrap();
+
+        surface.finish();
+        page.finish();
+        let _ = doc.finish().unwrap();
     }
 }

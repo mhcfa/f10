@@ -3,12 +3,9 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use crate::charts::bars::VerticalLabelPlacement;
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation, SecondaryValueAxisSpec};
 use crate::charts::marks::bar_label::{
-    BarLabelHost, BarLabelPlacement, LabelBackdrop, PrimaryLabelPlacementState, PrimaryLabelTable,
-    RelocatedLabel, RelocationCandidate, RelocationEnv, try_relocate_bar_label_crown,
-    validate_relocation_candidate,
+    LabelBackdrop, PrimaryLabelTable, RelocationEnv, try_relocate_bar_label_off_markers,
 };
 use crate::charts::marks::common::{
     InlineLabelColor, InlineLabelRequest, MarkRenderEnv, PlotCanvas, mark_label_gap_pt,
@@ -30,11 +27,11 @@ use crate::charts::multi_scenario_lines::series::{
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
-    ChartTextBaseline, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
+    ChartTextBaseline, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::format_number;
-use crate::geometry::{Point, Rect};
+use crate::geometry::Point;
 use crate::spec::{Rgba, StrokeStyle, ValueDomainMode};
 
 /// Resolved stroke and marker styling shared across secondary-axis tinting, legend entries,
@@ -299,85 +296,6 @@ pub(super) struct LineOverlayRenderOutput {
     pub(super) segments: Vec<Segment2D>,
 }
 
-fn try_relocate_vertical_bar_label(
-    host: BarLabelHost,
-    raw_rect: Rect,
-    self_obs_idx: usize,
-    env: RelocationEnv<'_>,
-) -> Result<Option<(RelocatedLabel, PrimaryLabelPlacementState)>, ChartError> {
-    // Candidate A: inside bar crown (when the host bar/outermost segment drew).
-    if let Some(relocated) = try_relocate_bar_label_crown(host, self_obs_idx, env)? {
-        return Ok(Some((
-            relocated,
-            PrimaryLabelPlacementState::RelocatedCrown,
-        )));
-    }
-
-    let (placement, x) = match host.placement {
-        BarLabelPlacement::Vertical { placement, x } => (placement, x),
-        BarLabelPlacement::Horizontal { .. } => return Ok(None),
-    };
-
-    // Candidate B: iterative outward shift past all colliding marker(s).
-    let is_compact = env.resolved_vp.is_compact;
-    let cap_h = f64::from(host.metrics.cap_height.get());
-    let asc = f64::from(host.metrics.ascent.get()).max(cap_h);
-    let desc = f64::from(host.metrics.descent.get());
-    let shift_gap = mark_label_gap_pt(is_compact);
-    let mut cur_rect = raw_rect;
-    let mut cur_aabb = Aabb::from_rect(cur_rect);
-    let mut cur_placement: Option<(Point, ChartTextBaseline)> = None;
-    for _ in 0..env.marker_obstacles.len() {
-        let mut min_top = f64::INFINITY;
-        let mut max_bottom = f64::NEG_INFINITY;
-        let mut hit_any = false;
-        for &m in env.marker_obstacles {
-            if cur_aabb.overlaps(m) {
-                hit_any = true;
-                min_top = min_top.min(m.top);
-                max_bottom = max_bottom.max(m.bottom);
-            }
-        }
-        if !hit_any {
-            break;
-        }
-        let (y_f64, baseline) = match placement {
-            VerticalLabelPlacement::Above => {
-                (min_top - shift_gap - desc, ChartTextBaseline::Alphabetic)
-            }
-            VerticalLabelPlacement::Below => (
-                max_bottom + shift_gap + (asc - cap_h),
-                ChartTextBaseline::Hanging,
-            ),
-        };
-        let pos = Point {
-            x,
-            y: pt_from_f64("value_label.y", y_f64)?,
-        };
-        cur_rect = chart_text_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
-        cur_aabb = Aabb::from_rect(cur_rect);
-        cur_placement = Some((pos, baseline));
-    }
-    if let Some((pos, baseline)) = cur_placement {
-        return Ok(validate_relocation_candidate(
-            RelocationCandidate {
-                position: pos,
-                anchor: ChartTextAnchor::Middle,
-                baseline,
-                base_color: host.color,
-                host_color: host.color,
-                cand_rect: cur_rect,
-            },
-            self_obs_idx,
-            host.own_rects,
-            env,
-        )?
-        .map(|relocated| (relocated, PrimaryLabelPlacementState::RelocatedOutward)));
-    }
-
-    Ok(None)
-}
-
 /// Checks preset primary labels strictly against `lineOverlay` polylines and optical markers:
 /// relocates vertical bar labels off overlapping markers (inside bar crown, else outward shift),
 /// counts unresolvable marker overlaps without backing, and records deferred `calloutFill`
@@ -491,7 +409,7 @@ fn protect_primary_labels_over_overlays(
             .get(i)
             .and_then(|slot| slot.host.zip(primary_labels.text_prim_idx(i)))
         {
-            Some((host, _)) => try_relocate_vertical_bar_label(
+            Some((host, _)) => try_relocate_bar_label_off_markers(
                 host,
                 raw_rect,
                 primary_labels.obs_idx(i),
@@ -508,7 +426,10 @@ fn protect_primary_labels_over_overlays(
                 hard_obstacles,
             );
         } else {
-            outcome.primary_overlay_marker_overlap_count += 1;
+            let label_text = primary_labels.text(i).unwrap_or("");
+            outcome
+                .primary_overlay_marker_overlaps
+                .record(|| quote_collision_text(label_text));
         }
     }
 

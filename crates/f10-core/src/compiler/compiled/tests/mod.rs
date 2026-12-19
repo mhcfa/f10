@@ -536,8 +536,9 @@ fn scenario_2_consulting_12x6_hairline_slide_collapsed_and_expanded() {
         .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
         .unwrap();
 
-    // Unlabeled wrapper boxes collapse; grid sits directly at root depth 0.
-    assert!(!collapsed.contains("`box`"));
+    // Unpainted root wrapper collapses so grid sits directly at root depth 0; stroked cell boxes
+    // stay visible with `inner:` and slack (without double-reporting on children), while the
+    // unpainted right cell wrapper still collapses cleanly.
     assert!(collapsed.contains("# Q4 Operating Review\n"));
     assert!(collapsed.contains("Pages: 1 | Nodes: 8 | Errors: 0 | Warnings: 0 | Emit PDF: ok\n"));
     assert!(collapsed.contains("## Page 1 (`consulting-slide`)\n"));
@@ -545,26 +546,51 @@ fn scenario_2_consulting_12x6_hairline_slide_collapsed_and_expanded() {
     assert!(collapsed.contains(
         "- `grid` [36,36 888x468pt] | cols: 12x74pt | rows: 6x78pt | align: stretch | valign: stretch\n"
     ));
+    assert!(!collapsed.contains("- `box` [0,0 960x540pt]"));
 
-    // Promoted text children retain grid slot tags, exact coordinates, line counts, previews, and carried slack.
     let lines: Vec<&str> = collapsed.lines().collect();
-    let header_line = lines
+    let header_box_line = lines
         .iter()
         .copied()
         .find(|line| line.contains("[0,0 12x1]"))
         .expect("expected header slot line");
-    assert!(header_line.starts_with("  - [0,0 12x1] `text` [44,44 "));
-    assert!(header_line.contains(
-        "x20pt] | heading | 1L | slack: +41.5pt v | \"Q4 Operating Performance Across Regions\""
-    ));
+    assert_eq!(
+        header_box_line,
+        "  - [0,0 12x1] `box` [36,36 888x78pt] | inner: 872x61.5pt | slack: +41.5pt v"
+    );
+    let header_text_line = lines
+        .iter()
+        .copied()
+        .find(|line| line.contains("\"Q4 Operating Performance Across Regions\""))
+        .expect("expected header text line");
+    assert!(header_text_line.starts_with("    - `text` [44,44 "));
+    assert!(
+        header_text_line
+            .contains("x20pt] | heading | 1L | \"Q4 Operating Performance Across Regions\"")
+    );
+    assert!(!header_text_line.contains("slack:"));
 
-    let left_line = lines
+    let left_box_line = lines
         .iter()
         .copied()
         .find(|line| line.contains("[0,1 6x5]"))
         .expect("expected left panel slot line");
-    assert!(left_line.starts_with("  - [0,1 6x5] `text` [44,124 "));
-    assert!(left_line.contains("x28pt] | body | 2L | slack: +342pt v | \"Left exhibit panel: North America enterprise sof...\""));
+    assert_eq!(
+        left_box_line,
+        "  - [0,1 6x5] `box` [36,114 444x390pt] | inner: 423.5x370pt | slack: +342pt v"
+    );
+    let left_text_line = lines
+        .iter()
+        .copied()
+        .find(|line| line.contains("\"Left exhibit panel: North America enterprise sof...\""))
+        .expect("expected left panel text line");
+    assert!(left_text_line.starts_with("    - `text` [44,124 "));
+    assert!(
+        left_text_line.contains(
+            "x28pt] | body | 2L | \"Left exhibit panel: North America enterprise sof...\""
+        )
+    );
+    assert!(!left_text_line.contains("slack:"));
 
     let right_line = lines
         .iter()
@@ -616,8 +642,20 @@ fn scenario_2_consulting_12x6_hairline_slide_collapsed_and_expanded() {
     let md_start = compiled_start
         .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
         .unwrap();
-    assert!(md_start.contains("[0,1 6x5] `text`"));
-    assert!(md_start.contains("| slack: +342pt v |"));
+    let start_collapsed_left = md_start
+        .lines()
+        .find(|l| l.contains("[0,1 6x5] `box`"))
+        .expect("expected painted [0,1 6x5] box to stay visible under start alignment");
+    assert!(
+        start_collapsed_left.contains("| slack: +342pt v"),
+        "expected +342pt v on painted start-aligned box, got: {start_collapsed_left}"
+    );
+    let start_collapsed_left_text = md_start
+        .lines()
+        .find(|l| l.contains("Left exhibit panel:"))
+        .expect("expected left panel text under painted box");
+    assert!(!start_collapsed_left_text.contains("slack:"));
+    assert!(md_start.contains("[6,1 6x5] `text`"));
     assert!(md_start.contains("| slack: +356pt v |"));
 
     let md_start_expanded = compiled_start
@@ -2956,6 +2994,1232 @@ fn blank_metadata_title_normalizes_to_none_in_summary_and_defaults_markdown_head
         .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
         .unwrap();
     assert!(md.starts_with("#   Q4 Brief  \n"));
+}
+
+#[test]
+fn painted_single_child_boxes_stay_visible_under_collapsed_wrappers() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let filled_cell = json!({
+        "col": 0,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "fill": { "type": "solid", "color": "surface" },
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "stack",
+                "gap": 4.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "KPI" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "heading",
+                            "runs": [{ "type": "text", "text": "$4.2M" }]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    let uniform_stroke_cell = json!({
+        "col": 1,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "top": { "weight": 1.0, "color": "ink" },
+                "right": { "weight": 1.0, "color": "ink" },
+                "bottom": { "weight": 1.0, "color": "ink" },
+                "left": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Uniform" }]
+            }
+        }
+    });
+    let per_side_stroke_cell = json!({
+        "col": 2,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "bottom": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "PerSide" }]
+            }
+        }
+    });
+    let unpainted_cell = json!({
+        "col": 3,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Plain" }]
+            }
+        }
+    });
+    let spec = json!({
+        "metadata": { "title": "Painted Wrappers" },
+        "defaultPageSize": { "width": 600.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "cards",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "grid",
+                    "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 4],
+                    "rows": [json!({ "type": "fr", "weight": 1.0 })],
+                    "align": "start",
+                    "valign": "start",
+                    "children": [filled_cell, uniform_stroke_cell, per_side_stroke_cell, unpainted_cell]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(compiled.diagnostics().is_empty());
+
+    let collapsed = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    // Unpainted root padding box collapses; grid sits directly at root depth 0.
+    assert!(collapsed.contains("- `grid` [20,20 560x160pt] | cols: 4x140pt | rows: 160pt\n"));
+    assert!(!collapsed.contains("- `box` [0,0 600x200pt]"));
+
+    let lines: Vec<&str> = collapsed.lines().collect();
+
+    // Col 0: filled shrink-wrapped KPI box stays visible with outer/inner dims and vertical slack; child stack does not double-report slack.
+    let col0_box = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[0,0] `box`"))
+        .expect("filled single-child box must stay visible in Collapsed");
+    assert!(col0_box.starts_with("  - [0,0] `box` [20,20 "));
+    assert!(col0_box.contains("x54pt] | inner: "));
+    assert!(col0_box.contains("x38pt | slack: +106pt v"));
+    let col0_stack = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("`stack` [28,28 "))
+        .expect("expected child stack under filled box");
+    assert!(col0_stack.starts_with("    - `stack` [28,28 "));
+    assert!(!col0_stack.contains("slack:"));
+
+    // Col 1: uniform-stroked single-child box stays visible; child text does not double-report slack.
+    let col1_box = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[1,0] `box`"))
+        .expect("uniform-stroked single-child box must stay visible in Collapsed");
+    assert!(col1_box.starts_with("  - [1,0] `box` [160,20 "));
+    assert!(col1_box.contains("x28pt] | inner: "));
+    assert!(col1_box.contains("x14pt | slack: +132pt v"));
+    let col1_text = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("\"Uniform\""))
+        .expect("expected Uniform text under uniform-stroked box");
+    assert!(col1_text.starts_with("    - `text` [167,27 "));
+    assert!(!col1_text.contains("slack:"));
+
+    // Col 2: per-side-stroked single-child box stays visible; child text does not double-report slack.
+    let col2_box = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[2,0] `box`"))
+        .expect("per-side-stroked single-child box must stay visible in Collapsed");
+    assert!(col2_box.starts_with("  - [2,0] `box` [300,20 "));
+    assert!(col2_box.contains("x27pt] | inner: "));
+    assert!(col2_box.contains("x14pt | slack: +133pt v"));
+    let col2_text = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("\"PerSide\""))
+        .expect("expected PerSide text under per-side-stroked box");
+    assert!(col2_text.starts_with("    - `text` [306,26 "));
+    assert!(!col2_text.contains("slack:"));
+
+    // Col 3: unpainted padding-only wrapper still collapses directly to `[3,0] `text`` with carried slack.
+    assert!(
+        !collapsed.contains("[3,0] `box`"),
+        "unpainted wrapper must collapse in Collapsed mode:\n{collapsed}"
+    );
+    let col3_text = lines
+        .iter()
+        .copied()
+        .find(|l| l.contains("[3,0] `text`"))
+        .expect("unpainted wrapper child must be promoted to [3,0] text");
+    assert!(col3_text.starts_with("  - [3,0] `text` [448,28 "));
+    assert!(col3_text.contains("| slack: +130pt v | \"Plain\""));
+}
+
+#[test]
+fn to_markdown_layout_renders_rule_arrow_cues_before_diagnostic_suffixes() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "Rule Arrows Audit" },
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "align": "stretch",
+                "children": [
+                    {
+                        "node": {
+                            "type": "rule",
+                            "label": "plain",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "style": "dashed"
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "rule",
+                            "label": "start-only",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "startArrow": "triangle"
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "rule",
+                            "label": "end-only",
+                            "direction": "horizontal",
+                            "weight": 1.5,
+                            "color": "ink",
+                            "style": "dashed",
+                            "endArrow": "triangle"
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 20.0,
+                            "height": 40.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "both-arrows",
+                                "direction": "vertical",
+                                "weight": 2.0,
+                                "color": "ink",
+                                "style": "dotted",
+                                "startArrow": "triangle",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 4.0,
+                            "child": {
+                                "type": "rule",
+                                "label": "overflow-arrow",
+                                "direction": "horizontal",
+                                "weight": 1.5,
+                                "color": "ink",
+                                "endArrow": "triangle"
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let line_for = |label: &str| -> &str {
+        md.lines()
+            .find(|l| l.contains(&format!("`rule` (`{label}`)")))
+            .unwrap_or_else(|| panic!("missing rule line for `{label}` in:\n{md}"))
+    };
+
+    assert_eq!(
+        line_for("plain"),
+        "  - `rule` (`plain`) [0,0 200x1.5pt] | horizontal 1.5pt dashed"
+    );
+    assert_eq!(
+        line_for("start-only"),
+        "  - `rule` (`start-only`) [0,1.5 200x5.6pt] | horizontal 1.5pt | arrows: start=triangle"
+    );
+    assert_eq!(
+        line_for("end-only"),
+        "  - `rule` (`end-only`) [0,7.1 200x5.6pt] | horizontal 1.5pt dashed | arrows: end=triangle"
+    );
+    assert_eq!(
+        line_for("both-arrows"),
+        "  - `rule` (`both-arrows`) [0,12.7 5.6x40pt] | vertical 2pt dotted | arrows: start=triangle, end=triangle"
+    );
+    assert_eq!(
+        line_for("overflow-arrow"),
+        "  - `rule` (`overflow-arrow`) [0,52.7 80x5.6pt] | horizontal 1.5pt | arrows: end=triangle | !OVERFLOW"
+    );
+}
+
+#[test]
+fn scenario_3_and_7_diagram_markdown_layout_anchor_collapse_guard_and_slack_forwarding() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Includes:
+    // - Standalone unpainted anchored box outside any diagram (must NOT collapse under WrapperDisplay::Collapsed!).
+    // - Diagram wrapping a row with slack (enclosing_avail forwarded unchanged through diagram to child!).
+    // - Anchored boxes inside diagram, plus connector label subtree emitted under `[conn i label j]`.
+    let diagram_node = json!({
+        "type": "diagram",
+        "label": "arch-flow",
+        "child": {
+            "type": "row",
+            "label": "inner-row",
+            "gap": 40.0,
+            "children": [
+                {
+                    "node": {
+                        "type": "box",
+                        "anchor": "svc-a",
+                        "width": 60.0,
+                        "height": 30.0,
+                        "fill": { "type": "solid", "color": "surface" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "A" }]
+                        }
+                    }
+                },
+                {
+                    "node": {
+                        "type": "box",
+                        "anchor": "svc-b",
+                        "width": 60.0,
+                        "height": 30.0,
+                        "fill": { "type": "solid", "color": "surface" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "B" }]
+                        }
+                    }
+                }
+            ]
+        },
+        "connectors": [
+            {
+                "type": "edge",
+                "from": { "anchor": "svc-a", "side": "right" },
+                "to": { "anchor": "svc-b", "side": "left" },
+                "stroke": { "weight": 1.5, "color": "ink" },
+                "endArrow": "triangle",
+                "labels": [{
+                    "node": {
+                        "type": "box",
+                        "label": "pill-lbl",
+                        "fill": { "type": "solid", "color": "surface" },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "RPC" }]
+                        }
+                    }
+                }]
+            }
+        ]
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 200.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 10.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "anchor": "standalone-card",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Standalone" }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "height": 100.0,
+                            "child": diagram_node
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "diagnostics: {:?}",
+        compiled.diagnostics()
+    );
+
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    // Standalone unpainted anchored box is NOT collapsed under default WrapperDisplay::Collapsed.
+    assert!(
+        md.contains("`box` [") && md.contains("| anchor=standalone-card"),
+        "expected standalone anchored box preserved in markdown:\n{md}"
+    );
+    // Diagram line reports `connectors: 1`.
+    assert!(
+        md.contains("`diagram` (`arch-flow`) [") && md.contains("| connectors: 1"),
+        "expected diagram line with connectors count in:\n{md}"
+    );
+    // Anchored boxes inside diagram show `| anchor=...`.
+    assert!(
+        md.contains("| anchor=svc-a"),
+        "missing anchor=svc-a in:\n{md}"
+    );
+    assert!(
+        md.contains("| anchor=svc-b"),
+        "missing anchor=svc-b in:\n{md}"
+    );
+    // Inner row still reports horizontal slack because `diagram` forwards `enclosing_avail` unchanged.
+    let inner_row_line = md
+        .lines()
+        .find(|l| l.contains("`row` (`inner-row`)"))
+        .unwrap_or_else(|| panic!("missing inner-row in:\n{md}"));
+    assert!(
+        inner_row_line.contains("slack: +70pt v, +140pt h"),
+        "expected forwarded horizontal/vertical slack on inner-row, got: {inner_row_line}"
+    );
+    // Connector label subtree appears with `[conn 0 label 0]` slot tag and no bogus slack.
+    let conn_lbl_line = md
+        .lines()
+        .find(|l| l.contains("[conn 0 label 0] `box` (`pill-lbl`)"))
+        .unwrap_or_else(|| panic!("missing [conn 0 label 0] line in:\n{md}"));
+    assert!(
+        !conn_lbl_line.contains("slack:"),
+        "connector label must not report bogus enclosing slack: {conn_lbl_line}"
+    );
+}
+
+#[test]
+fn bus_scenario_8_markdown_and_debug_pdf_cover_edge_and_bus_trunk_branch_labels() {
+    use crate::DebugPdfOptions;
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "diagram",
+                "label": "mixed-diag",
+                "child": {
+                    "type": "box",
+                    "width": 320.0,
+                    "height": 220.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 130.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 30.0 }, "node": { "type": "box", "anchor": "a", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 230.0 }, "node": { "type": "box", "anchor": "b", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } }
+                        ]
+                    }
+                },
+                "connectors": [
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right" },
+                        "to": { "anchor": "b", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "label": "edge-lbl",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "peer" }]
+                            }
+                        }]
+                    },
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "branches": [
+                            {
+                                "to": { "anchor": "a", "side": "top" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "text",
+                                        "label": "br0-lbl",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "left" }]
+                                    }
+                                }]
+                            },
+                            {
+                                "to": { "anchor": "b", "side": "top" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "text",
+                                        "label": "br1-lbl",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "right" }]
+                                    }
+                                }]
+                            }
+                        ],
+                        "stroke": { "weight": 1.5, "color": "ink" },
+                        "endArrow": "triangle",
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "label": "trunk-lbl",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "bus" }]
+                            }
+                        }]
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "diagnostics: {:?}",
+        compiled.diagnostics()
+    );
+
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(
+        md.contains("`diagram` (`mixed-diag`) [") && md.contains("| connectors: 2"),
+        "expected connectors: 2 in:\n{md}"
+    );
+    let idx_edge = md
+        .find("[conn 0 label 0] `text` (`edge-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 0 label 0] in:\n{md}"));
+    let idx_trunk = md
+        .find("[conn 1 label 0] `text` (`trunk-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 1 label 0] in:\n{md}"));
+    let idx_br0 = md
+        .find("[conn 1 branch 0 label 0] `text` (`br0-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 1 branch 0 label 0] in:\n{md}"));
+    let idx_br1 = md
+        .find("[conn 1 branch 1 label 0] `text` (`br1-lbl`)")
+        .unwrap_or_else(|| panic!("missing [conn 1 branch 1 label 0] in:\n{md}"));
+    assert!(
+        idx_edge < idx_trunk && idx_trunk < idx_br0 && idx_br0 < idx_br1,
+        "expected deterministic connector label order in markdown:\n{md}"
+    );
+
+    let debug_pdf = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert!(
+        debug_pdf.starts_with(b"%PDF-"),
+        "expected valid PDF bytes from emit_debug_pdf"
+    );
+    let debug_pdf_2 = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(debug_pdf, debug_pdf_2, "debug PDF must be deterministic");
+}
+
+#[test]
+fn diagram_collision_scenario_1_advisory_contract_and_emit_non_blocking() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Warnings-only colliding diagram (segment pierces `blocker`).
+    let warn_only_spec = json!({
+        "metadata": { "title": "Advisory Collision" },
+        "defaultPageSize": { "width": 320.0, "height": 140.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p-warn",
+            "root": {
+                "type": "diagram",
+                "label": "warn-diag",
+                "child": {
+                    "type": "box",
+                    "width": 320.0,
+                    "height": 140.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            { "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 20.0 }, "node": { "type": "box", "anchor": "a", "width": 50.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 130.0 }, "node": { "type": "box", "anchor": "blocker", "width": 50.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } },
+                            { "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 240.0 }, "node": { "type": "box", "anchor": "b", "width": 50.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } } }
+                        ]
+                    }
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&warn_only_spec, &fonts, &images);
+    assert_eq!(compiled.diagnostics().len(), 1);
+    let diag = &compiled.diagnostics()[0];
+    assert_eq!(diag.code, DiagnosticCode::ConnectorCollision);
+    assert_eq!(diag.code.as_str(), "CONNECTOR_COLLISION");
+    assert_eq!(diag.severity, Severity::Warning);
+    assert!(!diag.is_error());
+    assert!(!compiled.has_errors());
+
+    let summary = compiled.summary();
+    assert_eq!(summary.error_count, 0);
+    assert_eq!(summary.warning_count, 1);
+    assert!(summary.can_emit_pdf);
+    assert_eq!(
+        summary
+            .diagnostics_by_code
+            .get(&DiagnosticCode::ConnectorCollision),
+        Some(&1)
+    );
+    assert_eq!(summary.pages[0].error_count, 0);
+    assert_eq!(summary.pages[0].warning_count, 1);
+
+    let pdf = compiled
+        .emit_pdf()
+        .expect("warning-only emit_pdf must succeed");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    #[cfg(feature = "pptx")]
+    {
+        let pptx = compiled
+            .emit_pptx(&crate::PptxOptions::default())
+            .expect("warning-only emit_pptx must succeed");
+        assert!(pptx.starts_with(b"PK"));
+    }
+
+    // Pairing with a hard OVERFLOW error preserves canonical diagnosticsByCode order
+    // (OVERFLOW before CONNECTOR_COLLISION) and blocks strict PDF/PPTX emission.
+    let mut paired_spec = warn_only_spec;
+    paired_spec["pages"][0]["root"]["connectors"][0]["labels"] = json!([{
+        "at": 0.5,
+        "offset": { "x": 0.0, "y": -200.0 },
+        "node": { "type": "box", "label": "oob-lbl", "width": 30.0, "height": 12.0 }
+    }]);
+    let paired = compile_value(&paired_spec, &fonts, &images);
+    assert!(paired.has_errors());
+    let paired_summary = paired.summary();
+    assert_eq!(paired_summary.error_count, 1);
+    assert_eq!(paired_summary.warning_count, 1);
+    assert!(!paired_summary.can_emit_pdf);
+    let keys: Vec<DiagnosticCode> = paired_summary.diagnostics_by_code.keys().copied().collect();
+    assert_eq!(
+        keys,
+        vec![DiagnosticCode::Overflow, DiagnosticCode::ConnectorCollision]
+    );
+    assert_eq!(
+        paired.emit_pdf().unwrap_err().code(),
+        ErrorCode::EmitBlocked
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        paired
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap_err()
+            .code(),
+        ErrorCode::EmitBlocked
+    );
+}
+
+#[test]
+fn diagram_collision_scenario_8_markdown_telemetry_and_determinism() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let layer_item = |x: f64, y: f64, node: Value| -> Value {
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": node
+        })
+    };
+    let card = |anchor: &str, w: f64, h: f64| -> Value {
+        json!({
+            "type": "box",
+            "anchor": anchor,
+            "width": w,
+            "height": h,
+            "fill": { "type": "solid", "color": "surface" }
+        })
+    };
+
+    // Page 1: rich edge + bus telemetry (straight, projected, elbow, elbow(ratio), elbow(offset),
+    // corridor, collapsed, 1-branch collinear bus without crossbar, multi-branch bus with crossbar,
+    // > 6-branch bus preview cap, collapsed trunk/drop, arrows, colliding edge, indented labels).
+    // Page 2: LabelObstacle-only diagram verifying `| collisions: 1` without `!CONNECTOR_COLLISION`
+    // on diagram, while the unpainted/unlabeled label root stays uncollapsed with `!CONNECTOR_COLLISION`.
+    let page1 = json!({
+        "type": "page",
+        "id": "telemetry",
+        "root": {
+            "type": "diagram",
+            "label": "full-telemetry",
+            "child": {
+                "type": "box",
+                "width": 600.0,
+                "height": 420.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        // Edge anchors
+                        layer_item(10.0, 20.0, card("e1", 40.0, 60.0)),
+                        layer_item(120.0, 20.0, card("e2", 40.0, 20.0)),
+                        layer_item(220.0, 20.0, card("e3", 40.0, 20.0)),
+                        layer_item(320.0, 60.0, card("e4", 40.0, 20.0)),
+                        layer_item(420.0, 20.0, card("e5", 40.0, 20.0)),
+                        layer_item(460.0, 20.0, card("e6", 40.0, 20.0)),
+                        // Obstacle for colliding straight edge e7 -> e8
+                        layer_item(10.0, 120.0, card("e7", 40.0, 20.0)),
+                        layer_item(90.0, 120.0, card("mid-hit", 40.0, 20.0)),
+                        layer_item(170.0, 120.0, card("e8", 40.0, 20.0)),
+                        // 1-branch collinear bus (no crossbar)
+                        layer_item(260.0, 110.0, card("b1-hub", 40.0, 20.0)),
+                        layer_item(260.0, 170.0, card("b1-dst", 40.0, 20.0)),
+                        // Horizontal bus (bar x=...)
+                        layer_item(360.0, 120.0, card("bh-hub", 30.0, 20.0)),
+                        layer_item(460.0, 100.0, card("bh-a", 30.0, 20.0)),
+                        layer_item(460.0, 140.0, card("bh-b", 30.0, 20.0)),
+                        // Colliding bus cb-hub -> [cb-dst] piercing cb-mid
+                        layer_item(10.0, 170.0, card("cb-hub", 30.0, 20.0)),
+                        layer_item(80.0, 170.0, card("cb-mid", 30.0, 20.0)),
+                        layer_item(150.0, 170.0, card("cb-dst", 30.0, 20.0)),
+                        // 8-branch bus (preview cap at 6 + `+2 more`) + Ratio(0.0) collapsed trunk
+                        layer_item(260.0, 230.0, card("fan-hub", 60.0, 20.0)),
+                        layer_item(10.0, 320.0, card("f0", 30.0, 20.0)),
+                        layer_item(80.0, 320.0, card("f1", 30.0, 20.0)),
+                        layer_item(150.0, 320.0, card("f2", 30.0, 20.0)),
+                        layer_item(220.0, 320.0, card("f3", 30.0, 20.0)),
+                        layer_item(290.0, 320.0, card("f4", 30.0, 20.0)),
+                        layer_item(360.0, 320.0, card("f5", 30.0, 20.0)),
+                        layer_item(430.0, 320.0, card("f6", 30.0, 20.0)),
+                        layer_item(500.0, 320.0, card("f7", 30.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [
+                // conn 0: overlap-projected straight edge (e1 height=60, e2 height=20 -> y=30, projected!)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e1", "side": "right" },
+                    "to": { "anchor": "e2", "side": "left" },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "endArrow": "triangle",
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "text", "label": "edge0-lbl", "textStyle": "body", "runs": [{ "type": "text", "text": "P" }] }
+                    }]
+                },
+                // conn 1: elbow perpendicular (2 segs via corner) with explicit @0.25
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e3", "side": "right", "at": 0.25 },
+                    "to": { "anchor": "e4", "side": "top" },
+                    "route": { "type": "elbow" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 2: elbow(ratio=0.5) (3 segs via 2 corners)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e3", "side": "right", "at": 0.75 },
+                    "to": { "anchor": "e4", "side": "left" },
+                    "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.5 } },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 3: elbow(offset=15pt)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e1", "side": "right", "at": 0.75 },
+                    "to": { "anchor": "e4", "side": "left", "at": 0.75 },
+                    "route": { "type": "elbow", "bend": { "type": "offset", "value": 15.0 } },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 4: corridor(12pt) with start+end arrows
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e2", "side": "top" },
+                    "to": { "anchor": "e3", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 12.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "startArrow": "triangle",
+                    "endArrow": "triangle"
+                },
+                // conn 5: collapsed zero-length edge (e5.right == e6.left at x=460)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e5", "side": "right" },
+                    "to": { "anchor": "e6", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 6: colliding straight edge (pierces mid-hit)
+                {
+                    "type": "edge",
+                    "from": { "anchor": "e7", "side": "right" },
+                    "to": { "anchor": "e8", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 7: 1-branch collinear bus (no crossbar -> 2/3 segs)
+                {
+                    "type": "bus",
+                    "from": { "anchor": "b1-hub", "side": "bottom" },
+                    "branches": [{ "to": { "anchor": "b1-dst", "side": "top" } }],
+                    "bend": { "type": "ratio", "value": 0.5 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 8: horizontal multi-branch bus (bar x=... [lo..hi], 4/4 segs, trunk + branch labels)
+                {
+                    "type": "bus",
+                    "from": { "anchor": "bh-hub", "side": "right" },
+                    "branches": [
+                        {
+                            "to": { "anchor": "bh-a", "side": "left" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": { "type": "text", "label": "bh-a-lbl", "textStyle": "body", "runs": [{ "type": "text", "text": "A" }] }
+                            }]
+                        },
+                        { "to": { "anchor": "bh-b", "side": "left" } }
+                    ],
+                    "bend": { "type": "offset", "value": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" },
+                    "endArrow": "triangle",
+                    "labels": [{
+                        "at": 0.5,
+                        "node": { "type": "text", "label": "bh-tr-lbl", "textStyle": "body", "runs": [{ "type": "text", "text": "T" }] }
+                    }]
+                },
+                // conn 9: 8-branch bus (capped at 6 + `+2 more`) with Ratio(0.0) collapsed trunk (9/10 segs)
+                {
+                    "type": "bus",
+                    "from": { "anchor": "fan-hub", "side": "bottom" },
+                    "branches": [
+                        { "to": { "anchor": "f0", "side": "top" } },
+                        { "to": { "anchor": "f1", "side": "top" } },
+                        { "to": { "anchor": "f2", "side": "top" } },
+                        { "to": { "anchor": "f3", "side": "top" } },
+                        { "to": { "anchor": "f4", "side": "top" } },
+                        { "to": { "anchor": "f5", "side": "top" } },
+                        { "to": { "anchor": "f6", "side": "top" } },
+                        { "to": { "anchor": "f7", "side": "top" } }
+                    ],
+                    "bend": { "type": "ratio", "value": 0.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                // conn 10: colliding bus piercing cb-mid
+                {
+                    "type": "bus",
+                    "from": { "anchor": "cb-hub", "side": "right" },
+                    "branches": [{ "to": { "anchor": "cb-dst", "side": "left" } }],
+                    "bend": { "type": "ratio", "value": 0.5 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }
+    });
+    let page2 = json!({
+        "type": "page",
+        "id": "lbl-obs-only",
+        "root": {
+            "type": "diagram",
+            "label": "lbl-only-diag",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 140.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        layer_item(10.0, 20.0, card("lo-a", 40.0, 20.0)),
+                        layer_item(210.0, 20.0, card("lo-b", 40.0, 20.0)),
+                        layer_item(100.0, 70.0, card("lo-card", 60.0, 30.0))
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "lo-a", "side": "right" },
+                "to": { "anchor": "lo-b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "at": 0.5,
+                    "offset": { "x": 0.0, "y": 55.0 },
+                    "node": {
+                        "type": "box",
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "HitCard" }]
+                        }
+                    }
+                }]
+            }]
+        }
+    });
+    let page3 = json!({
+        "type": "page",
+        "id": "clean-diag",
+        "root": {
+            "type": "diagram",
+            "label": "clean-telemetry",
+            "child": {
+                "type": "box",
+                "width": 300.0,
+                "height": 100.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        layer_item(10.0, 20.0, card("ca", 40.0, 20.0)),
+                        layer_item(140.0, 20.0, card("cb", 40.0, 20.0))
+                    ]
+                }
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "ca", "side": "right" },
+                "to": { "anchor": "cb", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }
+    });
+    let spec = json!({
+        "metadata": { "title": "Diagram Telemetry" },
+        "defaultPageSize": { "width": 600.0, "height": 420.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [page1, page2, page3]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md_a = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let md_b = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert_eq!(md_a, md_b, "to_markdown(\"layout\") must be deterministic");
+
+    // Page 1 diagram header: connectors (11), anchors (26), collisions (2), and !CONNECTOR_COLLISION.
+    let diag1_line = md_a
+        .lines()
+        .find(|l| l.contains("`diagram` (`full-telemetry`)"))
+        .unwrap_or_else(|| panic!("missing full-telemetry diagram line in:\n{md_a}"));
+    assert!(
+        diag1_line
+            .contains("| connectors: 11 | anchors: 26 | collisions: 2 | !CONNECTOR_COLLISION"),
+        "unexpected diagram 1 telemetry line: {diag1_line}"
+    );
+
+    // Edge lines & indented label under [conn 0].
+    assert!(
+        md_a.contains(
+            "  - [conn 0] `edge` e1.right -> e2.left | straight (projected) | (50,30) -> (120,30) | 1 seg | arrows: end=triangle\n    - [conn 0 label 0] `text` (`edge0-lbl`)"
+        ),
+        "missing expected conn 0 projected edge + indented label in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 1] `edge` e3.right@0.25 -> e4.top | elbow | (260,25) -> (340,60) | 2 segs via (340,25)\n"),
+        "missing conn 1 elbow line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 2] `edge` e3.right@0.75 -> e4.left | elbow(ratio=0.5) | (260,35) -> (320,70) | 3 segs via (290,35), (290,70)\n"),
+        "missing conn 2 elbow(ratio) line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 3] `edge` e1.right@0.75 -> e4.left@0.75 | elbow(offset=15pt) | (50,65) -> (320,75) | 3 segs via (65,65), (65,75)\n"),
+        "missing conn 3 elbow(offset) line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 4] `edge` e2.top -> e3.top | corridor(12pt) | (140,20) -> (240,20) | 3 segs via (140,8), (240,8) | arrows: start=triangle, end=triangle\n"),
+        "missing conn 4 corridor line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 5] `edge` e5.right -> e6.left | straight | (460,30) -> (460,30) | collapsed\n"),
+        "missing conn 5 collapsed edge line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 6] `edge` e7.right -> e8.left | straight | (50,130) -> (170,130) | 1 seg | !CONNECTOR_COLLISION\n"),
+        "missing conn 6 colliding edge line in:\n{md_a}"
+    );
+
+    // Bus lines: collinear (no crossbar span), horizontal bar x= + indented trunk/branch labels, >6 preview cap + collapsed trunk.
+    assert!(
+        md_a.contains("  - [conn 7] `bus` b1-hub.bottom -> [b1-dst.top] | ratio=0.5 | (280,130) bar y=150pt | 2/3 segs\n"),
+        "missing conn 7 collinear 1-branch bus line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains(
+            "  - [conn 8] `bus` bh-hub.right -> [bh-a.left, bh-b.left] | offset=20pt | (390,130) bar x=410pt [110..150] | 4/4 segs | arrows: end=triangle\n    - [conn 8 label 0] `text` (`bh-tr-lbl`)"
+        ),
+        "missing conn 8 horizontal bus + indented trunk label in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("    - [conn 8 branch 0 label 0] `text` (`bh-a-lbl`)"),
+        "missing conn 8 indented branch label in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 9] `bus` fan-hub.bottom -> [f0.top, f1.top, f2.top, f3.top, f4.top, f5.top, +2 more] | ratio=0 | (290,250) bar y=250pt [25..515] | 9/10 segs\n"),
+        "missing conn 9 8-branch capped bus line in:\n{md_a}"
+    );
+    assert!(
+        md_a.contains("  - [conn 10] `bus` cb-hub.right -> [cb-dst.left] | ratio=0.5 | (40,180) bar x=95pt | 2/3 segs | !CONNECTOR_COLLISION\n"),
+        "missing conn 10 colliding bus line with !CONNECTOR_COLLISION in:\n{md_a}"
+    );
+
+    // Page 2: LabelObstacle-only diagram shows `| collisions: 1` WITHOUT `!CONNECTOR_COLLISION` on diagram,
+    // while unpainted/unlabeled label root box stays uncollapsed with `!CONNECTOR_COLLISION`.
+    let diag2_line = md_a
+        .lines()
+        .find(|l| l.contains("`diagram` (`lbl-only-diag`)"))
+        .unwrap_or_else(|| panic!("missing lbl-only-diag line in:\n{md_a}"));
+    assert!(
+        diag2_line.contains("| connectors: 1 | anchors: 3 | collisions: 1"),
+        "expected collisions: 1 on LabelObstacle-only diagram: {diag2_line}"
+    );
+    assert!(
+        !diag2_line.contains("!CONNECTOR_COLLISION"),
+        "LabelObstacle attaches to label root, not diagram node: {diag2_line}"
+    );
+    let lbl_root_line = md_a
+        .lines()
+        .find(|l| l.contains("    - [conn 0 label 0] `box` ["))
+        .unwrap_or_else(|| {
+            panic!("expected uncollapsed unpainted/unlabeled label root in:\n{md_a}")
+        });
+    assert!(
+        lbl_root_line.contains("| !CONNECTOR_COLLISION"),
+        "expected !CONNECTOR_COLLISION on offending label root: {lbl_root_line}"
+    );
+
+    // Page 3: Clean diagram omits `| collisions:` and `!CONNECTOR_COLLISION`.
+    let diag3_line = md_a
+        .lines()
+        .find(|l| l.contains("`diagram` (`clean-telemetry`)"))
+        .unwrap_or_else(|| panic!("missing clean-telemetry line in:\n{md_a}"));
+    assert!(
+        diag3_line.contains("| connectors: 1 | anchors: 2"),
+        "expected connectors: 1 | anchors: 2 on clean diagram: {diag3_line}"
+    );
+    assert!(
+        !diag3_line.contains("| collisions:"),
+        "clean diagram must omit `| collisions:` when 0: {diag3_line}"
+    );
+    assert!(
+        !diag3_line.contains("!CONNECTOR_COLLISION"),
+        "clean diagram must omit `!CONNECTOR_COLLISION`: {diag3_line}"
+    );
+}
+
+#[test]
+fn diagram_markdown_inline_connector_overflow_and_label_label_cues() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let card = |anchor: &str, w: f64, h: f64| {
+        json!({
+            "type": "box",
+            "anchor": anchor,
+            "width": w,
+            "height": h,
+            "fill": { "type": "solid", "color": "surface" }
+        })
+    };
+    let layer_item = |x: f64, y: f64, node: serde_json::Value| {
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": node
+        })
+    };
+
+    let spec = json!({
+        "metadata": { "title": "Diagram Inline Cues" },
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "inline-cues",
+            "root": {
+                "type": "diagram",
+                "label": "cues-diag",
+                "child": {
+                    "type": "box",
+                    "width": 320.0,
+                    "height": 220.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            // conn 0: corridor overflowing top of diagram (y < 0)
+                            layer_item(20.0, 10.0, card("c-a", 40.0, 20.0)),
+                            layer_item(140.0, 10.0, card("c-b", 40.0, 20.0)),
+                            // conn 1: bus overflowing right of diagram AND piercing `bus-mid`
+                            layer_item(140.0, 80.0, card("b-hub", 40.0, 20.0)),
+                            layer_item(220.0, 80.0, card("bus-mid", 30.0, 20.0)),
+                            layer_item(270.0, 80.0, card("b-dst", 40.0, 20.0)),
+                            // conn 2: edge with two overlapping unpainted/unlabeled labels (LabelLabel)
+                            layer_item(20.0, 150.0, card("l-a", 40.0, 20.0)),
+                            layer_item(220.0, 150.0, card("l-b", 40.0, 20.0))
+                        ]
+                    }
+                },
+                "connectors": [
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "c-a", "side": "top" },
+                        "to": { "anchor": "c-b", "side": "top" },
+                        "route": { "type": "corridor", "clearance": 24.0 },
+                        "stroke": { "weight": 1.0, "color": "ink" }
+                    },
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "b-hub", "side": "right" },
+                        "branches": [{ "to": { "anchor": "b-dst", "side": "left" } }],
+                        "bend": { "type": "offset", "value": 170.0 },
+                        "stroke": { "weight": 1.0, "color": "ink" }
+                    },
+                    {
+                        "type": "edge",
+                        "from": { "anchor": "l-a", "side": "right" },
+                        "to": { "anchor": "l-b", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [
+                            {
+                                "at": 0.48,
+                                "node": {
+                                    "type": "box",
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Alpha" }]
+                                    }
+                                }
+                            },
+                            {
+                                "at": 0.52,
+                                "node": {
+                                    "type": "box",
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Beta" }]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile_value(&spec, &fonts, &images);
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    // [conn 0]: overflow-only edge prints `| !OVERFLOW`.
+    let conn0 = md
+        .lines()
+        .find(|l| l.contains("- [conn 0] `edge` c-a.top -> c-b.top"))
+        .unwrap_or_else(|| panic!("missing conn 0 line in:\n{md}"));
+    assert!(
+        conn0.ends_with("| !OVERFLOW"),
+        "expected inline !OVERFLOW on overflowing edge: {conn0}"
+    );
+
+    // [conn 1]: bus both overflowing and colliding prints `| !OVERFLOW, !CONNECTOR_COLLISION`.
+    let conn1 = md
+        .lines()
+        .find(|l| l.contains("- [conn 1] `bus` b-hub.right -> [b-dst.left]"))
+        .unwrap_or_else(|| panic!("missing conn 1 line in:\n{md}"));
+    assert!(
+        conn1.ends_with("| !OVERFLOW, !CONNECTOR_COLLISION"),
+        "expected canonical `!OVERFLOW, !CONNECTOR_COLLISION` on conn 1: {conn1}"
+    );
+
+    // [conn 2]: both colliding unpainted/unlabeled LabelLabel roots stay uncollapsed with `| !CONNECTOR_COLLISION`.
+    let lbl0 = md
+        .lines()
+        .find(|l| l.contains("- [conn 2 label 0] `box` ["))
+        .unwrap_or_else(|| panic!("missing uncollapsed conn 2 label 0 line in:\n{md}"));
+    assert!(
+        lbl0.ends_with("| !CONNECTOR_COLLISION"),
+        "expected inline !CONNECTOR_COLLISION on conn 2 label 0: {lbl0}"
+    );
+    let lbl1 = md
+        .lines()
+        .find(|l| l.contains("- [conn 2 label 1] `box` ["))
+        .unwrap_or_else(|| panic!("missing uncollapsed conn 2 label 1 line in:\n{md}"));
+    assert!(
+        lbl1.ends_with("| !CONNECTOR_COLLISION"),
+        "expected inline !CONNECTOR_COLLISION on conn 2 label 1: {lbl1}"
+    );
 }
 
 mod charts;

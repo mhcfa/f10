@@ -6,7 +6,9 @@ use crate::charts::marks::band::{
     BandStripOrientation, ResolvedBand, emit_resolved_bands_background, render_band_inline_labels,
     splice_band_edge_segments,
 };
-use crate::charts::marks::callout::{ResolvedCallout, render_resolved_callouts};
+use crate::charts::marks::callout::{
+    CalloutHardObstacles, ResolvedCallout, render_resolved_callouts,
+};
 use crate::charts::marks::collision::detect_chart_label_collisions;
 use crate::charts::marks::common::{CanvasMarkEnv, PlotCanvas, inline_label};
 use crate::charts::marks::geom::{Aabb, AxisSpanOrientation, SeriesObstacles};
@@ -14,6 +16,7 @@ use crate::charts::marks::point_marker::{ResolvedPointMarker, render_resolved_po
 use crate::charts::marks::reference_line::{
     ResolvedReferenceLine, render_resolved_reference_lines, splice_reference_line_segments,
 };
+use crate::charts::marks::scoring::compute_series_overlap_score;
 use crate::charts::marks::{
     AxisLimitKind, DEFAULT_BAND_OPACITY, DEFAULT_POINT_MARKER_SHAPE, OverlayMarksOutcome,
     PresetLegendDefault, band_legend_entry, point_marker_legend_entry, reference_line_legend_entry,
@@ -22,9 +25,9 @@ use crate::charts::marks::{
     validate_mark_finite_f64, validate_mark_label_and_placement, validate_numeric_band_span,
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
+use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, LabeledRect};
 use crate::charts::theme::ChartTheme;
-use crate::geometry::{Pt, Rect};
+use crate::geometry::Pt;
 use crate::spec::{MarkLabelPlacement, Rgba, StrokeStyle, XyAxis};
 
 /// Bound span covered by a dual-linear XY `band` overlay mark along either `x` or `y`.
@@ -265,7 +268,7 @@ fn render_xy_overlay_marks(
     y_scale: LinearScale,
     marks: &[XyChartMark],
     limits: XyAxisLimitKinds,
-    primary_label_boxes: &[Rect],
+    primary_label_boxes: &[LabeledRect],
     series_obstacles: &SeriesObstacles,
 ) -> Result<OverlayMarksOutcome, ChartError> {
     if marks.is_empty() {
@@ -300,7 +303,7 @@ fn render_xy_overlay_marks(
         }
     }
 
-    let mut hard_obstacles = canvas.collect_hard_obstacles(
+    let (mut hard_obstacles, hard_ranges) = canvas.collect_hard_obstacles(
         primary_label_boxes,
         ref_lines.len() + bands.len() + point_markers.len() + callouts.len(),
     );
@@ -435,7 +438,7 @@ fn render_xy_overlay_marks(
         ref_line_insert_idx,
         pending_ref_lines,
         plot_aabb,
-        primary_label_boxes.iter(),
+        primary_label_boxes.iter().map(|entry| &entry.rect),
         &outcome.mark_label_boxes,
     )?;
     splice_band_edge_segments(
@@ -443,7 +446,7 @@ fn render_xy_overlay_marks(
         &pending_band_edges,
         &band_own_labels,
         plot_aabb,
-        primary_label_boxes.iter(),
+        primary_label_boxes.iter().map(|entry| &entry.rect),
         &outcome.mark_label_boxes,
     )?;
 
@@ -473,7 +476,10 @@ fn render_xy_overlay_marks(
         &resolved_callouts,
         env,
         active_obstacles.as_ref().unwrap_or(series_obstacles),
-        &mut hard_obstacles,
+        CalloutHardObstacles {
+            obstacles: &mut hard_obstacles,
+            ranges: hard_ranges,
+        },
         &mut outcome,
     )?;
 
@@ -487,11 +493,14 @@ pub(crate) fn finalize_xy_overlay_marks_and_collisions(
     marks: &[XyChartMark],
     limits: XyAxisLimitKinds,
     collision_prefix: &str,
-    primary_label_boxes: &[Rect],
+    primary_label_boxes: &[LabeledRect],
     series_obstacles: &SeriesObstacles,
 ) -> Result<(), ChartError> {
     let x_scale = *ctx.x_scale;
     let y_scale = *ctx.y_scale;
+    ctx.corner_legend_overlaps_series = ctx.legend_card_box.is_some_and(|card| {
+        compute_series_overlap_score(Aabb::from_rect(card), series_obstacles) > 0.0
+    });
     let mut canvas = PlotCanvas::from_xy(ctx);
     let marks_outcome = render_xy_overlay_marks(
         &mut canvas,
@@ -509,7 +518,9 @@ pub(crate) fn finalize_xy_overlay_marks_and_collisions(
     if let Some(collision_diag) = detect_chart_label_collisions(
         &canvas,
         collision_prefix,
-        primary_label_boxes.iter().copied(),
+        primary_label_boxes
+            .iter()
+            .map(|entry| (entry.rect, entry.text.as_str())),
         None,
         &marks_outcome,
     ) {

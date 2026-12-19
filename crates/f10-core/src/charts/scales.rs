@@ -405,6 +405,42 @@ pub(crate) fn normalize_f64_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
 
+/// Neumaier compensated `f64` running sum eliminating sequential ULP drift.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct CompensatedSum {
+    sum: f64,
+    comp: f64,
+}
+
+impl CompensatedSum {
+    /// Adds `val` using Neumaier's improved Kahan–Babuška algorithm, returning the current
+    /// `-0.0`-normalized finite total or `None` when the sum overflows finite `f64` range.
+    pub(crate) fn add(&mut self, val: f64) -> Option<f64> {
+        let t = self.sum + val;
+        if !t.is_finite() {
+            return None;
+        }
+        let delta = if self.sum.abs() >= val.abs() {
+            (self.sum - t) + val
+        } else {
+            (val - t) + self.sum
+        };
+        let next_comp = self.comp + delta;
+        let total = t + next_comp;
+        if !next_comp.is_finite() || !total.is_finite() {
+            return None;
+        }
+        self.sum = t;
+        self.comp = next_comp;
+        Some(normalize_f64_zero(total))
+    }
+
+    /// Returns the current `-0.0`-normalized compensated total.
+    pub(crate) fn total(self) -> f64 {
+        normalize_f64_zero(self.sum + self.comp)
+    }
+}
+
 fn validate_max_ticks(max_ticks: usize) -> Result<(), ChartError> {
     if max_ticks < 2 {
         return Err(ChartError::InvalidInput {
@@ -1167,5 +1203,47 @@ mod tests {
             validate_optional_chart_text("axis_label", Some("Revenue\n($M)")),
             validate_chart_text("axis_label", "axis_label", "Revenue\n($M)")
         );
+    }
+
+    #[test]
+    fn compensated_sum_eliminates_unit_partition_drift_and_detects_overflow() {
+        use super::CompensatedSum;
+
+        for partition in [
+            [41.0, 23.0, 17.0, 13.0, 4.0, 3.0]
+                .into_iter()
+                .map(|v| v / 101.0)
+                .collect::<Vec<_>>(),
+            [5.0, 2.0, 2.0, 1.0, 0.0, 3.0]
+                .into_iter()
+                .map(|v| v / 13.0)
+                .collect::<Vec<_>>(),
+            vec![0.33, 0.56, 0.11],
+        ] {
+            let mut acc = CompensatedSum::default();
+            for v in partition {
+                acc.add(v).unwrap();
+            }
+            assert_eq!(acc.total(), 1.0);
+        }
+
+        let mut neg = CompensatedSum::default();
+        for v in [-0.33, -0.56, -0.11] {
+            neg.add(v).unwrap();
+        }
+        assert_eq!(neg.total(), -1.0);
+
+        let mut zero = CompensatedSum::default();
+        assert_eq!(zero.add(-0.0), Some(0.0));
+        assert!(zero.total().is_sign_positive());
+
+        let mut ov = CompensatedSum::default();
+        assert!(ov.add(1.0e308).is_some());
+        assert_eq!(ov.add(1.0e308), None);
+        assert_eq!(ov.total(), 1.0e308);
+
+        // Strict enclosing invariant in compute_nice_linear_domain remains intact on 1-ULP spans.
+        let one_ulp = compute_nice_linear_domain(1.0, 1.0_f64.next_up(), 2).unwrap();
+        assert!(one_ulp.min <= 1.0 && one_ulp.max >= 1.0_f64.next_up());
     }
 }

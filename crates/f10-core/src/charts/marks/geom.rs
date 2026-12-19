@@ -134,11 +134,109 @@ pub(crate) struct Segment2D {
     pub y2: f64,
 }
 
+/// Vertical trapezoid in `f64` viewport-local top-left `pt` coordinates (`x0 < x1`,
+/// `top_y <= bot_y`), representing a filled area envelope between `[top_y(x), bot_y(x)]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AreaTrapezoid {
+    pub x0: f64,
+    pub x1: f64,
+    pub top_y0: f64,
+    pub top_y1: f64,
+    pub bot_y0: f64,
+    pub bot_y1: f64,
+}
+
+impl AreaTrapezoid {
+    /// Exact closed-form intersection area between this vertical trapezoid and `rect` (`0.0` on
+    /// boundary-only touch, degenerate spans, or non-finite inputs).
+    pub(crate) fn overlap_area(self, rect: Aabb) -> f64 {
+        if !self.x0.is_finite()
+            || !self.x1.is_finite()
+            || !self.top_y0.is_finite()
+            || !self.top_y1.is_finite()
+            || !self.bot_y0.is_finite()
+            || !self.bot_y1.is_finite()
+            || !rect.left.is_finite()
+            || !rect.top.is_finite()
+            || !rect.right.is_finite()
+            || !rect.bottom.is_finite()
+        {
+            return 0.0;
+        }
+        let dx = self.x1 - self.x0;
+        if dx <= 0.0 || rect.right <= rect.left || rect.bottom <= rect.top {
+            return 0.0;
+        }
+        let x_lo = self.x0.max(rect.left);
+        let x_hi = self.x1.min(rect.right);
+        if x_hi <= x_lo {
+            return 0.0;
+        }
+
+        let top_dy = self.top_y1 - self.top_y0;
+        let bot_dy = self.bot_y1 - self.bot_y0;
+
+        // Collect all x-breakpoints inside `(x_lo, x_hi)` where any pair among
+        // `{top(x), bot(x), rect.top, rect.bottom}` crosses; between consecutive knots the
+        // vertical overlap height `h(x) = max(0, min(bot(x), rect.bottom) - max(top(x), rect.top))`
+        // is strictly linear, making the trapezoidal rule exact.
+        let mut knots = [0.0_f64; 7];
+        knots[0] = x_lo;
+        knots[1] = x_hi;
+        let mut len = 2_usize;
+
+        let mut push_crossing = |t: f64| {
+            if t > 0.0 && t < 1.0 {
+                let x = self.x0 + t * dx;
+                if x > x_lo && x < x_hi && len < knots.len() {
+                    knots[len] = x;
+                    len += 1;
+                }
+            }
+        };
+
+        if top_dy != 0.0 {
+            push_crossing((rect.top - self.top_y0) / top_dy);
+            push_crossing((rect.bottom - self.top_y0) / top_dy);
+        }
+        if bot_dy != 0.0 {
+            push_crossing((rect.top - self.bot_y0) / bot_dy);
+            push_crossing((rect.bottom - self.bot_y0) / bot_dy);
+        }
+        let diff_0 = self.top_y0 - self.bot_y0;
+        let diff_dy = top_dy - bot_dy;
+        if diff_dy != 0.0 {
+            push_crossing(-diff_0 / diff_dy);
+        }
+
+        let active = &mut knots[..len];
+        active.sort_by(f64::total_cmp);
+
+        let height_at = |x: f64| -> f64 {
+            let u = (x - self.x0) / dx;
+            let top_y = self.top_y0 + u * top_dy;
+            let bot_y = self.bot_y0 + u * bot_dy;
+            (bot_y.min(rect.bottom) - top_y.max(rect.top)).max(0.0)
+        };
+
+        let mut area = 0.0_f64;
+        for pair in active.windows(2) {
+            if let [a, b] = *pair
+                && b > a
+            {
+                area += 0.5 * (height_at(a) + height_at(b)) * (b - a);
+            }
+        }
+        area
+    }
+}
+
 /// Series geometry obstacles supplied by Cartesian presets to label and callout placement.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SeriesObstacles {
     pub rects: Vec<Aabb>,
     pub segments: Vec<Segment2D>,
+    pub areas: Vec<AreaTrapezoid>,
 }
 
 /// Liang–Barsky parametric segment-AABB intersection returning `Some((t0, t1))` in `[0, 1]`.
@@ -400,7 +498,7 @@ pub(super) fn break_axis_aligned_intervals(
 
 #[cfg(test)]
 mod tests {
-    use super::{Aabb, AxisSpanOrientation, break_axis_aligned_intervals};
+    use super::{Aabb, AreaTrapezoid, AxisSpanOrientation, break_axis_aligned_intervals};
     use crate::geometry::Pt;
 
     fn pt(v: f32) -> Pt {
@@ -648,5 +746,141 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn area_trapezoid_overlap_area_exact_across_sloped_clipped_boundary_and_degenerate_cases() {
+        // Horizontal rectangle-equivalent trapezoid: x in [10, 50], y in [20, 60] (area = 40 * 40 = 1600).
+        let rect_trap = AreaTrapezoid {
+            x0: 10.0,
+            x1: 50.0,
+            top_y0: 20.0,
+            top_y1: 20.0,
+            bot_y0: 60.0,
+            bot_y1: 60.0,
+        };
+        // Fully enclosing AABB -> full area.
+        assert!(
+            (rect_trap.overlap_area(Aabb::from_ltrb(0.0, 0.0, 100.0, 100.0)) - 1600.0).abs() < 1e-9
+        );
+        // AABB fully inside trapezoid -> AABB area.
+        assert!(
+            (rect_trap.overlap_area(Aabb::from_ltrb(20.0, 30.0, 35.0, 45.0)) - 225.0).abs() < 1e-9
+        );
+        // Disjoint & boundary-only touches on all 4 sides -> exactly 0.0.
+        for touch in [
+            Aabb::from_ltrb(0.0, 20.0, 10.0, 60.0),
+            Aabb::from_ltrb(50.0, 20.0, 70.0, 60.0),
+            Aabb::from_ltrb(10.0, 0.0, 50.0, 20.0),
+            Aabb::from_ltrb(10.0, 60.0, 50.0, 80.0),
+            Aabb::from_ltrb(60.0, 70.0, 90.0, 90.0),
+        ] {
+            assert_eq!(rect_trap.overlap_area(touch), 0.0);
+        }
+
+        // Sloped top edge rising from y=60 at x=0 to y=20 at x=40 (slope = -1), flat bottom y=80.
+        // Total area = 40 * (20 + 60) / 2 = 1600.
+        let sloped = AreaTrapezoid {
+            x0: 0.0,
+            x1: 40.0,
+            top_y0: 60.0,
+            top_y1: 20.0,
+            bot_y0: 80.0,
+            bot_y1: 80.0,
+        };
+        assert!(
+            (sloped.overlap_area(Aabb::from_ltrb(-10.0, 0.0, 50.0, 100.0)) - 1600.0).abs() < 1e-9
+        );
+
+        // Diagonal slice through AABB [0, 40] x [30, 50]:
+        // top(x) = 60 - x hits y=50 at x=10, hits y=30 at x=30.
+        // - x in [0, 10]: h = 0 (area = 0)
+        // - x in [10, 30]: triangle from h=0 to h=20 (area = 0.5 * 20 * 20 = 200)
+        // - x in [30, 40]: full rect height 20 (area = 10 * 20 = 200)
+        // Total = 400.0.
+        let diag_box = Aabb::from_ltrb(0.0, 30.0, 40.0, 50.0);
+        assert!((sloped.overlap_area(diag_box) - 400.0).abs() < 1e-9);
+
+        // Right-triangle pinch: x in [0, 20], top=bot=50 at x=0, top=10, bot=50 at x=20 (area = 400).
+        // Intersected with [10, 20] x [30, 50]: at x=10 top=30 -> full 10x20 rect = 200.
+        let tri = AreaTrapezoid {
+            x0: 0.0,
+            x1: 20.0,
+            top_y0: 50.0,
+            top_y1: 10.0,
+            bot_y0: 50.0,
+            bot_y1: 50.0,
+        };
+        assert!((tri.overlap_area(Aabb::from_ltrb(0.0, 0.0, 20.0, 100.0)) - 400.0).abs() < 1e-9);
+        assert!((tri.overlap_area(Aabb::from_ltrb(10.0, 30.0, 20.0, 50.0)) - 200.0).abs() < 1e-9);
+
+        // Both top and bottom sloped (crossing interior of AABB [5, 35] x [25, 55]):
+        // Verify exact closed-form integral against fine midpoint quadrature.
+        let general = AreaTrapezoid {
+            x0: 0.0,
+            x1: 40.0,
+            top_y0: 50.0,
+            top_y1: 10.0,
+            bot_y0: 70.0,
+            bot_y1: 40.0,
+        };
+        let probe = Aabb::from_ltrb(5.0, 25.0, 35.0, 55.0);
+        let exact = general.overlap_area(probe);
+        let steps = 20_000_usize;
+        let dx = (probe.right - probe.left) / (steps as f64);
+        let mut numeric = 0.0_f64;
+        for i in 0..steps {
+            let x = probe.left + ((i as f64) + 0.5) * dx;
+            let u = (x - general.x0) / (general.x1 - general.x0);
+            let ty = general.top_y0 + u * (general.top_y1 - general.top_y0);
+            let by = general.bot_y0 + u * (general.bot_y1 - general.bot_y0);
+            numeric += (by.min(probe.bottom) - ty.max(probe.top)).max(0.0) * dx;
+        }
+        assert!(
+            (exact - numeric).abs() < 1e-4,
+            "exact={exact} vs numeric={numeric}"
+        );
+
+        // Degenerate / inverted / non-finite trapezoids and AABBs return 0.0.
+        let inverted_x = AreaTrapezoid {
+            x0: 50.0,
+            x1: 10.0,
+            top_y0: 10.0,
+            top_y1: 10.0,
+            bot_y0: 50.0,
+            bot_y1: 50.0,
+        };
+        assert_eq!(
+            inverted_x.overlap_area(Aabb::from_ltrb(0.0, 0.0, 100.0, 100.0)),
+            0.0
+        );
+        let zero_height = AreaTrapezoid {
+            x0: 10.0,
+            x1: 50.0,
+            top_y0: 30.0,
+            top_y1: 30.0,
+            bot_y0: 30.0,
+            bot_y1: 30.0,
+        };
+        assert_eq!(
+            zero_height.overlap_area(Aabb::from_ltrb(0.0, 0.0, 100.0, 100.0)),
+            0.0
+        );
+        let nan_trap = AreaTrapezoid {
+            x0: f64::NAN,
+            x1: 50.0,
+            top_y0: 10.0,
+            top_y1: 10.0,
+            bot_y0: 50.0,
+            bot_y1: 50.0,
+        };
+        assert_eq!(
+            nan_trap.overlap_area(Aabb::from_ltrb(0.0, 0.0, 100.0, 100.0)),
+            0.0
+        );
+        assert_eq!(
+            rect_trap.overlap_area(Aabb::from_ltrb(0.0, 0.0, f64::INFINITY, 100.0)),
+            0.0
+        );
     }
 }

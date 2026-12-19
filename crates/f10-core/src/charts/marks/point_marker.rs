@@ -3,18 +3,21 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::charts::cartesian::CartesianPlotContext;
+use crate::charts::marks::bar_label::{
+    PrimaryLabelTable, RelocationEnv, try_relocate_bar_label_off_markers,
+};
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, PlotCanvas, inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MarkRenderEnv, PlotCanvas, inline_label,
     mark_label_gap_pt, place_scored_inline_label, resolve_mark_anchor,
     resolve_raw_label_candidates,
 };
-use crate::charts::marks::geom::{Aabb, SeriesObstacles};
+use crate::charts::marks::geom::{Aabb, Segment2D, SeriesObstacles};
 use crate::charts::marks::{
     DEFAULT_POINT_MARKER_SHAPE, OverlayMarksOutcome, PointMarkerMark, resolve_point_marker_color,
 };
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    marker_optical_half_extent, marker_primitive, pt_non_neg_from_f64,
+    marker_optical_half_extent, marker_primitive, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::geometry::{Point, Pt};
 use crate::spec::{Rgba, StrokeStyle};
@@ -253,6 +256,82 @@ pub(super) fn resolve_point_markers<'a>(
     Ok((resolved, obstacle_aabbs))
 }
 
+/// Read-only obstacle slices consumed by `protect_primary_labels_over_point_markers`.
+#[derive(Clone, Copy)]
+pub(super) struct PointMarkerProtectionObstacles<'a> {
+    pub(super) point_marker_aabbs: &'a [Aabb],
+    pub(super) marker_obstacles: &'a [Aabb],
+    pub(super) line_overlay_segments: &'a [Segment2D],
+}
+
+/// Relocates primary bar labels overlapping pre-resolved `pointMarker` optical AABBs (inside the
+/// host bar crown, else shifted outward past colliding markers) and records any unresolvable
+/// `pointMarker` overlaps for unified `CHART_LABEL_COLLISION` auditing.
+pub(super) fn protect_primary_labels_over_point_markers(
+    ctx: &mut CartesianPlotContext<'_>,
+    env: &MarkRenderEnv<'_>,
+    obstacles: PointMarkerProtectionObstacles<'_>,
+    primary_labels: &mut PrimaryLabelTable<'_>,
+    hard_obstacles: &mut [Aabb],
+    outcome: &mut OverlayMarksOutcome,
+) -> Result<(), ChartError> {
+    if primary_labels.is_empty() || obstacles.point_marker_aabbs.is_empty() {
+        return Ok(());
+    }
+
+    for i in 0..primary_labels.len() {
+        let Some(raw_rect) = primary_labels.rect(i) else {
+            continue;
+        };
+        let cand = Aabb::from_rect(raw_rect);
+        if !obstacles
+            .point_marker_aabbs
+            .iter()
+            .any(|&m| cand.overlaps(m))
+        {
+            continue;
+        }
+        let reloc_env = RelocationEnv {
+            resolved_vp: ctx.resolved_viewport,
+            theme: ctx.theme,
+            viewport_aabb: env.viewport_aabb,
+            marker_obstacles: obstacles.marker_obstacles,
+            line_overlay_segments: obstacles.line_overlay_segments,
+            hard_obstacles,
+            series_bar_rects: &env.series_obstacles.rects,
+        };
+        let relocated = match primary_labels
+            .slots
+            .get(i)
+            .and_then(|slot| slot.host.zip(primary_labels.text_prim_idx(i)))
+        {
+            Some((host, _)) => try_relocate_bar_label_off_markers(
+                host,
+                raw_rect,
+                primary_labels.obs_idx(i),
+                reloc_env,
+            )?,
+            None => None,
+        };
+        if let Some((relocated, state)) = relocated {
+            primary_labels.apply_relocation(
+                i,
+                relocated,
+                state,
+                &mut ctx.unclipped_primitives,
+                hard_obstacles,
+            );
+        } else {
+            let label_text = primary_labels.text(i).unwrap_or("");
+            outcome
+                .primary_point_marker_overlaps
+                .record(|| quote_collision_text(label_text));
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +368,7 @@ mod tests {
                 secondary_axis: None,
                 forecast_start: None,
                 forecast_tick_color: None,
+                category_tick_step: None,
                 legend_entries: Vec::new(),
                 legend_loc: None,
                 legend_ncol: None,

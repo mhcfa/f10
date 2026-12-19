@@ -1229,3 +1229,464 @@ fn c10_scenario_9_pie_and_donut_pass3_unbounded_too_small_collision_and_error_pr
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }
+
+#[test]
+fn c11_stacked_area_pass3_layout_unbounded_too_small_collision_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Unbounded `stackedArea` inside `stack` recovers to 0pt height without cascading
+    //    `CHART_TOO_SMALL`, and blocks both PDF and PPTX emission.
+    let unbounded_doc = chart_base_doc(
+        440.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "id": "unbounded-area",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-stacked-area",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2", "Q3"],
+                            "series": [
+                                { "name": "Core", "values": [40.0, 45.0, 50.0] },
+                                { "name": "Cloud", "values": [20.0, 30.0, 40.0] }
+                            ]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert_eq!(out_u.diagnostics.len(), 1);
+    assert_eq!(out_u.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    let area_node = node_by_label(&bound_u, &out_u, "unbounded-stacked-area");
+    assert_eq!(area_node.rect.width(), pt(440.0));
+    assert_eq!(area_node.rect.height(), Pt::ZERO);
+    assert!(matches!(area_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+    #[cfg(feature = "pptx")]
+    assert!(matches!(
+        compiled_u.emit_pptx(&crate::PptxOptions::default()),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pptx,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+
+    // 2. Tiny slot -> `CHART_TOO_SMALL`; cramped 9-series slot -> `CHART_LABEL_COLLISION`.
+    let many_series: Vec<Value> = (0..9)
+        .map(|i| json!({ "name": format!("Band {i}"), "values": [10.0, 10.0] }))
+        .collect();
+    let diag_doc = chart_base_doc(
+        420.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "tiny-area",
+                "root": {
+                    "type": "box",
+                    "width": 95.0,
+                    "height": 65.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "small-area",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2"],
+                            "series": [{ "name": "Core", "values": [40.0, 60.0] }]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "crowded-area",
+                "root": {
+                    "type": "box",
+                    "width": 360.0,
+                    "height": 92.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-area-chart",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2"],
+                            "series": many_series
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let compiled_d =
+        crate::compile(&serde_json::to_string(&diag_doc).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(compiled_d.diagnostics().len(), 2);
+    assert_eq!(
+        compiled_d.diagnostics()[0].code,
+        DiagnosticCode::ChartTooSmall
+    );
+    assert_eq!(
+        compiled_d.diagnostics()[1].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+
+    // 3. Mutated invalid `BoundChart` (`ChartRenderSpec::StackedArea`) propagates `F10Error::InvalidChart`.
+    let area_doc = chart_base_doc(
+        400.0,
+        260.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "stackedArea",
+                        "categories": ["Q1", "Q2"],
+                        "series": [{ "name": "Core", "values": [10.0, 20.0] }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut area_bound = bind_value(&area_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = area_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::StackedArea(ref mut sa) = bc.spec else {
+        panic!("expected StackedArea");
+    };
+    sa.categories.truncate(1);
+    let err = layout_document(&area_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}
+
+#[test]
+fn sankey_pass3_layout_unbounded_too_small_collision_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Unbounded `sankey` inside `stack` recovers to 0pt height without cascading
+    //    `CHART_TOO_SMALL`, and blocks both PDF and PPTX emission.
+    let unbounded_doc = chart_base_doc(
+        440.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "id": "unbounded-sankey",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-sankey-chart",
+                        "spec": {
+                            "type": "sankey",
+                            "stages": [
+                                { "nodes": [{ "id": "a", "label": "Alpha" }] },
+                                { "nodes": [{ "id": "b", "label": "Beta" }] }
+                            ],
+                            "links": [{ "source": "a", "target": "b", "value": 100.0 }]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert_eq!(out_u.diagnostics.len(), 1);
+    assert_eq!(out_u.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    let sk_node = node_by_label(&bound_u, &out_u, "unbounded-sankey-chart");
+    assert_eq!(sk_node.rect.width(), pt(440.0));
+    assert_eq!(sk_node.rect.height(), Pt::ZERO);
+    assert!(matches!(sk_node.kind, LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty()));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+    #[cfg(feature = "pptx")]
+    assert!(matches!(
+        compiled_u.emit_pptx(&crate::PptxOptions::default()),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pptx,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+
+    // 2. Tiny slot -> `CHART_TOO_SMALL`; cramped 8-node slot -> `CHART_LABEL_COLLISION`.
+    let many_nodes: Vec<Value> = (0..8)
+        .map(|i| json!({ "id": format!("n{i}"), "label": format!("Node {i}") }))
+        .collect();
+    let many_links: Vec<Value> = (0..8)
+        .map(|i| json!({ "source": "root", "target": format!("n{i}"), "value": 10.0 }))
+        .collect();
+    let diag_doc = chart_base_doc(
+        460.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "tiny-sankey",
+                "root": {
+                    "type": "box",
+                    "width": 95.0,
+                    "height": 60.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "small-sankey",
+                        "spec": {
+                            "type": "sankey",
+                            "stages": [
+                                { "nodes": [{ "id": "a", "label": "Alpha" }] },
+                                { "nodes": [{ "id": "b", "label": "Beta" }] }
+                            ],
+                            "links": [{ "source": "a", "target": "b", "value": 50.0 }]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "crowded-sankey",
+                "root": {
+                    "type": "box",
+                    "width": 420.0,
+                    "height": 100.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "crowded-sankey-chart",
+                        "spec": {
+                            "type": "sankey",
+                            "stages": [
+                                { "nodes": [{ "id": "root", "label": "Root" }] },
+                                { "nodes": many_nodes }
+                            ],
+                            "links": many_links
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let compiled_d =
+        crate::compile(&serde_json::to_string(&diag_doc).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(compiled_d.diagnostics().len(), 2);
+    assert_eq!(
+        compiled_d.diagnostics()[0].code,
+        DiagnosticCode::ChartTooSmall
+    );
+    assert_eq!(
+        compiled_d.diagnostics()[1].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+
+    // 3. Mutated invalid `BoundChart` (`ChartRenderSpec::Sankey`) propagates `F10Error::InvalidChart`.
+    let sk_doc = chart_base_doc(
+        420.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "sankey",
+                        "stages": [
+                            { "nodes": [{ "id": "a", "label": "Alpha" }] },
+                            { "nodes": [{ "id": "b", "label": "Beta" }] }
+                        ],
+                        "links": [{ "source": "a", "target": "b", "value": 10.0 }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut sk_bound = bind_value(&sk_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = sk_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::Sankey(ref mut sk) = bc.spec else {
+        panic!("expected Sankey");
+    };
+    sk.stages.truncate(1);
+    let err = layout_document(&sk_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}
+
+#[test]
+fn treemap_scenario_9_layout_unbounded_too_small_legend_collision_and_error_propagation() {
+    let fonts = default_latin_fonts();
+    let images = crate::images::ImageAssets::new();
+
+    // 1. Unbounded height in stack -> UNBOUNDED_SIZE and blocked strict PDF/PPTX emission.
+    let unbounded_doc = chart_base_doc(
+        440.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "id": "unbounded-treemap",
+            "root": {
+                "type": "stack",
+                "children": [{
+                    "node": {
+                        "type": "chart",
+                        "label": "unbounded-tm",
+                        "spec": {
+                            "type": "treemap",
+                            "items": [
+                                { "label": "A", "value": 60.0 },
+                                { "label": "B", "value": 40.0 }
+                            ]
+                        }
+                    }
+                }]
+            }
+        }]),
+    );
+    let (bound_u, out_u) = layout_value(&unbounded_doc, &fonts);
+    assert_eq!(out_u.diagnostics.len(), 1);
+    assert_eq!(out_u.diagnostics[0].code, DiagnosticCode::UnboundedSize);
+    let tm_node = node_by_label(&bound_u, &out_u, "unbounded-tm");
+    assert_eq!(tm_node.rect.width(), pt(440.0));
+    assert_eq!(tm_node.rect.height(), Pt::ZERO);
+    assert!(matches!(
+        tm_node.kind,
+        LaidOutNodeKind::Chart(ref s) if s.primitives.is_empty() && s.treemap.is_none()
+    ));
+
+    let compiled_u = crate::compile(
+        &serde_json::to_string(&unbounded_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiled_u.emit_pdf(),
+        Err(crate::error::F10Error::EmitBlocked {
+            target: crate::error::EmitTarget::Pdf,
+            error_count,
+        }) if error_count.get() == 1
+    ));
+
+    // 2. Tiny slot -> CHART_TOO_SMALL; overflowing top legend -> CHART_LABEL_COLLISION.
+    let diag_doc = chart_base_doc(
+        460.0,
+        300.0,
+        json!([
+            {
+                "type": "page",
+                "id": "tiny-tm",
+                "root": {
+                    "type": "box",
+                    "width": 60.0,
+                    "height": 40.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "small-tm",
+                        "spec": {
+                            "type": "groupedTreemap",
+                            "groups": [
+                                { "label": "G1", "items": [{ "label": "A", "value": 60.0 }] }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "overflow-legend-tm",
+                "root": {
+                    "type": "box",
+                    "width": 140.0,
+                    "height": 140.0,
+                    "child": {
+                        "type": "chart",
+                        "label": "overflow-leg-tm",
+                        "spec": {
+                            "type": "treemap",
+                            "items": [
+                                { "label": "AnExtraordinarilyLongLegendLabelThatOverflowsTheViewport", "value": 70.0 },
+                                { "label": "Other", "value": 30.0 }
+                            ],
+                            "legendLoc": "top"
+                        }
+                    }
+                }
+            }
+        ]),
+    );
+    let compiled_d =
+        crate::compile(&serde_json::to_string(&diag_doc).unwrap(), &fonts, &images).unwrap();
+    assert_eq!(compiled_d.diagnostics().len(), 2);
+    assert_eq!(
+        compiled_d.diagnostics()[0].code,
+        DiagnosticCode::ChartTooSmall
+    );
+    assert_eq!(
+        compiled_d.diagnostics()[1].code,
+        DiagnosticCode::ChartLabelCollision
+    );
+
+    // 3. Mutated invalid BoundChart (`ChartRenderSpec::Treemap` empty items) propagates F10Error::InvalidChart.
+    let tm_doc = chart_base_doc(
+        420.0,
+        240.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "treemap",
+                        "items": [{ "label": "A", "value": 10.0 }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut tm_bound = bind_value(&tm_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = tm_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::Treemap(ref mut tm) = bc.spec else {
+        panic!("expected Treemap");
+    };
+    tm.items.clear();
+    let err = layout_document(&tm_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+}

@@ -1,11 +1,12 @@
 //! Cartesian external and corner-card legend placement delegating to `charts::legend`.
 
 use crate::charts::legend::{
-    FrameSpacing, LegendEntry, LegendGridEmitEnv, LegendGridLayout, emit_legend_grid_at,
+    ExternalLegendBox, FrameSpacing, LegendEntry, LegendGridEmitEnv, LegendGridLayout,
+    emit_legend_grid_at,
 };
 use crate::charts::scene::{
-    ChartError, ChartPrimitive, ChartStroke, ChartViewport, TextBoxMetrics, pt_from_f64,
-    pt_non_neg_from_f64,
+    ChartCornerLegendLoc, ChartError, ChartExternalLegendLoc, ChartLegendStats, ChartPrimitive,
+    ChartStroke, ChartViewport, TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Pt, Rect};
@@ -65,7 +66,7 @@ pub(super) struct LegendRenderEnv<'a> {
 
 pub(super) fn emit_legend(
     primitives: &mut Vec<ChartPrimitive>,
-    external_boxes: &mut Vec<Rect>,
+    external_boxes: &mut Vec<ExternalLegendBox>,
     env: &LegendRenderEnv<'_>,
 ) -> Result<(), ChartError> {
     if env.entries.is_empty() || env.loc == ChartLegendLoc::None {
@@ -151,4 +152,39 @@ pub(super) fn external_legend_origin_x_for_width(
 
 fn external_legend_origin_x(grid: &LegendGridLayout, plot_box: Rect, spacing: FrameSpacing) -> f64 {
     external_legend_origin_x_for_width(grid.total_width, plot_box, spacing)
+}
+
+pub(super) fn build_cartesian_legend_stats(
+    legend_loc: ChartLegendLoc,
+    legend_grid: Option<&LegendGridLayout>,
+    overlaps_series: bool,
+) -> Option<ChartLegendStats> {
+    let grid = legend_grid?;
+    match legend_loc {
+        ChartLegendLoc::Top => Some(ChartLegendStats::External {
+            loc: ChartExternalLegendLoc::Top,
+            rows: grid.rows,
+        }),
+        ChartLegendLoc::Bottom => Some(ChartLegendStats::External {
+            loc: ChartExternalLegendLoc::Bottom,
+            rows: grid.rows,
+        }),
+        ChartLegendLoc::UpperLeft => Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::UpperLeft,
+            overlaps_series,
+        }),
+        ChartLegendLoc::UpperRight => Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::UpperRight,
+            overlaps_series,
+        }),
+        ChartLegendLoc::LowerLeft => Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::LowerLeft,
+            overlaps_series,
+        }),
+        ChartLegendLoc::LowerRight => Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::LowerRight,
+            overlaps_series,
+        }),
+        ChartLegendLoc::None => None,
+    }
 }

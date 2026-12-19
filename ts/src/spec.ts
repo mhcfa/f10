@@ -12,6 +12,8 @@ export type Direction = "horizontal" | "vertical";
 
 export type StrokeStyle = "solid" | "dashed" | "dotted";
 
+export type ArrowHead = "none" | "triangle";
+
 export type ImageFit = "contain" | "cover" | "fill";
 
 export type TableRowKind = "data" | "section" | "subtotal" | "total";
@@ -158,6 +160,7 @@ export interface BoxSpec {
   readonly valign?: Align;
   readonly theme?: string;
   readonly label?: string;
+  readonly anchor?: string;
   readonly child?: NodeSpec;
 }
 
@@ -425,6 +428,10 @@ export interface BarSeriesSpec {
   readonly color?: string;
 }
 
+export type AreaSeriesSpec = BarSeriesSpec;
+
+export type StackMode = "absolute" | "percent";
+
 export interface LineSeriesSpec {
   readonly name: string;
   readonly values: readonly (number | null)[];
@@ -446,6 +453,7 @@ export interface TimelineBarsSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -461,6 +469,7 @@ export interface StackedTimelineBarsSpec {
   readonly yLim?: AxisLimitsSpec;
   readonly showTotals?: boolean;
   readonly segmentLabels?: SegmentLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -474,6 +483,7 @@ export interface GroupedBarsSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -489,6 +499,24 @@ export interface MultiScenarioLinesSpec {
   readonly yLim?: AxisLimitsSpec;
   readonly domainMode?: ValueDomainMode;
   readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly ChartMarkSpec[];
+}
+
+export interface StackedAreaSpec {
+  readonly type: "stackedArea";
+  readonly categories: readonly string[];
+  readonly series: readonly AreaSeriesSpec[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsSpec;
+  readonly fillOpacity?: number;
+  readonly stackMode?: StackMode;
+  readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -507,6 +535,7 @@ export interface VarianceBridgeSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -749,11 +778,97 @@ export interface DonutSpec {
   readonly legendNcol?: number;
 }
 
+export type SankeyLinkColorMode = "source" | "target" | "neutral";
+
+export type SankeyNodeLabelMode =
+  | "nameAndValue"
+  | "nameAndPercent"
+  | "nameValueAndPercent"
+  | "name"
+  | "none";
+
+export interface SankeyNodeSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly color?: string;
+  readonly value?: number;
+}
+
+export interface SankeyStageSpec {
+  readonly label?: string;
+  readonly nodes: readonly SankeyNodeSpec[];
+}
+
+export interface SankeyLinkSpec {
+  readonly source: string;
+  readonly target: string;
+  readonly value: number;
+  readonly color?: string;
+}
+
+export interface SankeySpec {
+  readonly type: "sankey";
+  readonly stages: readonly SankeyStageSpec[];
+  readonly links: readonly SankeyLinkSpec[];
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly nodeLabels?: SankeyNodeLabelMode;
+  readonly linkColorMode?: SankeyLinkColorMode;
+  readonly fillOpacity?: number;
+}
+
+export type TreemapSort = "descending" | "none";
+
+export type TreemapLabelMode =
+  | "nameAndPercent"
+  | "nameAndValue"
+  | "nameValueAndPercent"
+  | "name"
+  | "none";
+
+export type TreemapLegendLoc = "top" | "bottom" | "right" | "none";
+
+export interface TreemapItemSpec {
+  readonly label: string;
+  readonly value: number;
+  readonly color?: string;
+}
+
+export interface TreemapGroupSpec {
+  readonly label: string;
+  readonly items: readonly TreemapItemSpec[];
+  readonly color?: string;
+}
+
+export interface TreemapSpec {
+  readonly type: "treemap";
+  readonly items: readonly TreemapItemSpec[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
+}
+
+export interface GroupedTreemapSpec {
+  readonly type: "groupedTreemap";
+  readonly groups: readonly TreemapGroupSpec[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly groupLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
+}
+
 export type ChartSpec =
   | TimelineBarsSpec
   | StackedTimelineBarsSpec
   | GroupedBarsSpec
   | MultiScenarioLinesSpec
+  | StackedAreaSpec
   | VarianceBridgeSpec
   | HorizontalBarsSpec
   | GroupedHorizontalBarsSpec
@@ -762,7 +877,10 @@ export type ChartSpec =
   | ScatterSpec
   | BubbleSpec
   | PieSpec
-  | DonutSpec;
+  | DonutSpec
+  | SankeySpec
+  | TreemapSpec
+  | GroupedTreemapSpec;
 
 export interface ChartNodeSpec {
   readonly type: "chart";
@@ -776,6 +894,73 @@ export interface RuleSpec {
   readonly weight: number;
   readonly color: string;
   readonly style?: StrokeStyle;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
+  readonly label?: string;
+}
+
+export type PortSide = "top" | "right" | "bottom" | "left";
+
+export interface PortSpec {
+  readonly anchor: string;
+  readonly side: PortSide;
+  readonly at?: number;
+}
+
+export type ElbowBendSpec =
+  | { readonly type: "ratio"; readonly value: number }
+  | { readonly type: "offset"; readonly value: number };
+
+export type EdgeRouteSpec =
+  | { readonly type: "straight" }
+  | { readonly type: "elbow"; readonly bend?: ElbowBendSpec }
+  | { readonly type: "corridor"; readonly clearance: number };
+
+export interface OffsetSpec {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface ConnectorLabelSpec {
+  readonly node: NodeSpec;
+  readonly at?: number;
+  readonly segment?: number;
+  readonly offset?: OffsetSpec;
+}
+
+export interface EdgeConnectorSpec {
+  readonly type: "edge";
+  readonly from: PortSpec;
+  readonly to: PortSpec;
+  readonly route?: EdgeRouteSpec;
+  readonly stroke: StrokeSideSpec;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
+  readonly labels?: readonly ConnectorLabelSpec[];
+}
+
+export interface BusBranchSpec {
+  readonly to: PortSpec;
+  readonly labels?: readonly ConnectorLabelSpec[];
+}
+
+export interface BusConnectorSpec {
+  readonly type: "bus";
+  readonly from: PortSpec;
+  readonly branches: readonly BusBranchSpec[];
+  readonly bend?: ElbowBendSpec;
+  readonly stroke: StrokeSideSpec;
+  readonly startArrow?: ArrowHead;
+  readonly endArrow?: ArrowHead;
+  readonly labels?: readonly ConnectorLabelSpec[];
+}
+
+export type ConnectorSpec = EdgeConnectorSpec | BusConnectorSpec;
+
+export interface DiagramSpec {
+  readonly type: "diagram";
+  readonly child: NodeSpec;
+  readonly connectors: readonly ConnectorSpec[];
   readonly label?: string;
 }
 
@@ -785,6 +970,7 @@ export type NodeSpec =
   | RowSpec
   | GridSpec
   | LayerSpec
+  | DiagramSpec
   | TextSpec
   | ListSpec
   | TableSpec

@@ -5,17 +5,27 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
+  assertFiniteDocumentSpec,
   autoSlot,
   autoTrack,
   box,
+  bus,
+  busBranch,
+  chart,
+  connectorLabel,
+  corridorRoute,
   dashedBorder,
   dashMarker,
+  diagram,
   discMarker,
   document,
   dottedBorder,
   doubleBorder,
+  edge,
   edges,
+  elbowRoute,
   emph,
+  exhibit,
   flex,
   fr,
   grid,
@@ -31,12 +41,15 @@ import {
   listItem,
   noFill,
   numberMarker,
+  offsetBend,
   page,
   PAGE_SIZES,
   pageNumber,
   pageRef,
   pageSize,
+  port,
   pt,
+  ratioBend,
   row,
   rule,
   serializeDocumentSpec,
@@ -57,18 +70,27 @@ import {
   text,
   textRun,
   theme,
+  timelineBars,
   totalPages,
   vRule,
   vSpacer,
 } from "../src/index.js";
 import type {
+  ArrowHead,
   BoxSpec,
   BoxStrokeInput,
   ImageLeafOptions,
   ImageOptions,
   ImageSpec,
+  RuleOptions,
+  RuleSpec,
 } from "../src/index.js";
-import { assertNoUndefinedOwnProperties, expectF10Error } from "./helpers/assertions.js";
+import {
+  assertNoUndefinedOwnProperties,
+  expectF10Error,
+  expectInvalidValueAt,
+  invoke,
+} from "./helpers/assertions.js";
 
 function forwardPhoto(key: string, options?: ImageOptions) {
   return image(key, options);
@@ -1205,7 +1227,7 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
     expect(rowErr.message).not.toContain("[object Object]");
   });
 
-  it("projects strictly width/height/label in spacer() even when given a wider BoxOptions object", () => {
+  it("rejects extra BoxOptions keys on spacer() with F10Error INVALID_VALUE and expected-keys list", () => {
     const widerOpts = {
       width: 10,
       height: 20,
@@ -1214,16 +1236,15 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
       fill: "surface",
       child: box(),
     };
-    const result = spacer(widerOpts);
-    expect(result).toEqual({
-      type: "box",
-      width: 10,
-      height: 20,
-      label: "gap",
-    });
-    expect(Object.hasOwn(result, "padding")).toBe(false);
-    expect(Object.hasOwn(result, "fill")).toBe(false);
-    expect(Object.hasOwn(result, "child")).toBe(false);
+    const err = expectInvalidValueAt(() => spacer(widerOpts), "padding");
+    expect(err.message).toContain('unknown property "padding" in spacer');
+    expect(err.message).toContain("(expected one of: width, height, label)");
+
+    const fillErr = expectInvalidValueAt(
+      () => Reflect.apply(spacer, undefined, [{ width: 10, fill: "surface" }]),
+      "fill",
+    );
+    expect(fillErr.message).toContain("(expected one of: width, height, label)");
   });
 
   it("rejects duplicate child/root/items arguments and empty spacer({})", () => {
@@ -1390,6 +1411,948 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
     expect(tbl.columns[2]).toEqual({ width: { type: "auto" } });
     expect(Object.hasOwn(tbl.columns[2] ?? {}, "color")).toBe(false);
     expect(Object.hasOwn(tbl.columns[2] ?? {}, "textStyle")).toBe(false);
+  });
+
+  it("rejects unknown keys (including undefined-valued) across all core builders and nested sub-specs while keeping INVALID_BOX_STROKE and raw theme passthrough", () => {
+    const validTheme = theme({
+      colors: { ink: "#111827" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: { body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" } },
+    });
+    const validDocInput = {
+      defaultPageSize: { width: 100, height: 100 },
+      themes: { light: validTheme },
+      defaultTheme: "light",
+      pages: [],
+    };
+
+    const cases: readonly (readonly [() => unknown, string])[] = [
+      // Top-level & nested document/page/box/spacer
+      [invoke(document, { ...validDocInput, extra: 1 }), "extra"],
+      [invoke(document, { ...validDocInput, extra: undefined }), "extra"],
+      [
+        invoke(document, {
+          ...validDocInput,
+          defaultPageSize: { width: 100, height: 100, unit: "pt" },
+        }),
+        "defaultPageSize.unit",
+      ],
+      [
+        invoke(document, { ...validDocInput, metadata: { title: "T", extra: 1 } }),
+        "metadata.extra",
+      ],
+      [invoke(page, { margin: 12 }), "margin"],
+      [invoke(page, { size: { width: 100, height: 100, dpi: 72 } }), "size.dpi"],
+      [invoke(box, { margin: 12 }), "margin"],
+      [invoke(box, { margin: undefined }), "margin"],
+      [invoke(box, { "bad key": 1 }), '["bad key"]'],
+      [invoke(spacer, { width: 10, fill: "surface" }), "fill"],
+
+      // Containers, wrapper items, and tracks/slots
+      [invoke(stack, { valign: "center" }, []), "valign"],
+      [invoke(stack, [{ size: { type: "auto" }, node: box(), extra: 1 }]), "children[0].extra"],
+      [
+        invoke(stack, [{ size: { type: "auto", extra: 1 }, node: box() }]),
+        "children[0].size.extra",
+      ],
+      [
+        invoke(stack, [{ size: { type: "flex", weight: 1, extra: 1 }, node: box() }]),
+        "children[0].size.extra",
+      ],
+      [invoke(row, { align: "center" }, []), "align"],
+      [invoke(grid, { cols: 2, margin: 4 }), "margin"],
+      [invoke(grid, { columns: [{ type: "pt", value: 50, extra: 1 }] }), "columns[0].extra"],
+      [invoke(grid, { columns: [{ type: "fr", weight: 1, extra: 1 }] }), "columns[0].extra"],
+      [invoke(grid, { cols: 2, rows: [{ type: "auto", extra: 1 }] }), "rows[0].extra"],
+      [invoke(gridItem, { col: 0, row: 0, node: box() }, box()), "node"],
+      [invoke(grid, { cols: 2 }, [{ col: 0, row: 0, node: box(), extra: 1 }]), "children[0].extra"],
+      [invoke(layer, { gap: 4 }, []), "gap"],
+      [invoke(layerItem, { align: "center", node: box() }, box()), "node"],
+      [invoke(layer, [{ align: "center", node: box(), extra: 1 }]), "children[0].extra"],
+
+      // Fills & linearGradient type split
+      [
+        invoke(linearGradient, {
+          type: "linearGradient",
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          stops: [
+            { offset: 0, color: "ink" },
+            { offset: 1, color: "ink" },
+          ],
+        }),
+        "type",
+      ],
+      [
+        invoke(linearGradient, {
+          start: { x: 0, y: 0, z: 0 },
+          end: { x: 1, y: 1 },
+          stops: [
+            { offset: 0, color: "ink" },
+            { offset: 1, color: "ink" },
+          ],
+        }),
+        "start.z",
+      ],
+      [
+        invoke(linearGradient, {
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          stops: [{ offset: 0, color: "ink", alpha: 1 }],
+        }),
+        "stops[0].alpha",
+      ],
+      [invoke(box, { fill: { type: "solid", color: "ink", extra: 1 } }), "fill.extra"],
+      [
+        invoke(box, {
+          fill: {
+            type: "linearGradient",
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 1 },
+            stops: [],
+            extra: 1,
+          },
+        }),
+        "fill.extra",
+      ],
+
+      // Text, span, and all 9 InlineSpec variants
+      [invoke(text, "body", "hi", { textStyle: "dup" }), "textStyle"],
+      [invoke(span, { color: "ink", leading: 14 }, "hi"), "style.leading"],
+      [invoke(text, "body", { type: "text", text: "hi", extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "strong", runs: [], extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "emph", runs: [], extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "sup", runs: [], extra: 1 }), "runs[0].extra"],
+      [
+        invoke(text, "body", { type: "link", href: "https://x.test", runs: [], extra: 1 }),
+        "runs[0].extra",
+      ],
+      [invoke(text, "body", { type: "span", style: {}, runs: [], extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "pageNumber", extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "totalPages", extra: 1 }), "runs[0].extra"],
+      [invoke(text, "body", { type: "pageRef", targetId: "p1", extra: 1 }), "runs[0].extra"],
+
+      // List, markers, and numberMarker type split
+      [invoke(numberMarker, { type: "number", start: 1 }), "type"],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "disc", size: 4, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "square", size: 4, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "dash", width: 6, thickness: 1, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: { type: "number", start: 1, extra: 1 },
+          indent: 12,
+          subIndent: 12,
+        }),
+        "marker.extra",
+      ],
+      [
+        invoke(list, {
+          textStyle: "body",
+          marker: discMarker(4),
+          indent: 12,
+          subIndent: 12,
+          extra: 1,
+        }),
+        "extra",
+      ],
+      [
+        invoke(list, { textStyle: "body", marker: discMarker(4), indent: 12, subIndent: 12 }, [
+          { runs: "hi", extra: 1 },
+        ]),
+        "items[0].extra",
+      ],
+
+      // Table & pre-spread positional options
+      [invoke(tableColumn, pt(50), { width: pt(60) }), "width"],
+      [invoke(tableColumn, { type: "auto", extra: 1 }), "column.width.extra"],
+      [invoke(tableCell, "hi", { runs: "dup" }), "runs"],
+      [invoke(tableCell, "hi", { fill: { type: "none", extra: 1 } }), "cell.fill.extra"],
+      [invoke(tableHeaderRow, ["A"], { cells: [] }), "cells"],
+      [invoke(tableRow, ["A"], { cells: [] }), "cells"],
+      [
+        invoke(table, { tableStyle: "basic", columns: [tableColumn(autoTrack())], extra: 1 }),
+        "extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [{ width: autoTrack(), extra: 1 }],
+        }),
+        "columns[0].extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [tableColumn(autoTrack())],
+          headers: [{ cells: ["A"], extra: 1 }],
+        }),
+        "headers[0].extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [tableColumn(autoTrack())],
+          rows: [{ cells: ["A"], extra: 1 }],
+        }),
+        "rows[0].extra",
+      ],
+      [
+        invoke(table, {
+          tableStyle: "basic",
+          columns: [tableColumn(autoTrack())],
+          rows: [[{ runs: "A", extra: 1 }]],
+        }),
+        "rows[0].cells[0].extra",
+      ],
+
+      // Image & rules
+      [invoke(image, "hero", { key: "dup" }), "key"],
+      [invoke(rule, "horizontal", { weight: 1, color: "ink", direction: "vertical" }), "direction"],
+      [invoke(rule, "horizontal", { weight: 1, color: "ink", arrow: "triangle" }), "arrow"],
+      [invoke(hRule, { weight: 1, color: "ink", extra: 1 }), "extra"],
+      [invoke(hRule, { weight: 1, color: "ink", end_arrow: "triangle" }), "end_arrow"],
+      [invoke(vRule, { weight: 1, color: "ink", extra: 1 }), "extra"],
+      [invoke(vRule, { weight: 1, color: "ink", start_arrow: "triangle" }), "start_arrow"],
+    ];
+
+    for (const [fn, expectedPath] of cases) {
+      const err = expectInvalidValueAt(fn, expectedPath);
+      expect(err.message).toContain("(expected one of:");
+    }
+
+    // Known optional keys set to undefined remain valid no-ops.
+    expect(box({ width: undefined, padding: undefined, fill: undefined })).toEqual({ type: "box" });
+
+    // BoxStrokeInput continues throwing INVALID_BOX_STROKE.
+    expectF10Error(
+      invoke(box, { stroke: { weight: 1, color: "ink", extra: 1 } }),
+      "INVALID_BOX_STROKE",
+    );
+
+    // document().themes[*] preserves unknown keys for Rust Pass 1 `deny_unknown_fields`.
+    const rawThemeWithExtra = { ...validTheme, extraRawThemeKey: 123 };
+    const docWithRawTheme = document({
+      ...validDocInput,
+      themes: { light: rawThemeWithExtra },
+    });
+    expect(serializeDocumentSpec(docWithRawTheme)).toContain('"extraRawThemeKey":123');
+  });
+
+  it("throws structured F10Error INVALID_VALUE (never raw TypeError or silent coercion) on missing or malformed objects and arrays", () => {
+    // Nested invalid fields set exact field astPath.
+    expectInvalidValueAt(
+      invoke(document, { defaultTheme: "t", themes: {}, pages: [] }),
+      "defaultPageSize",
+    );
+    expectInvalidValueAt(
+      invoke(document, {
+        defaultPageSize: { width: 100, height: 100 },
+        defaultTheme: "t",
+        themes: {},
+        pages: [],
+        metadata: 42,
+      }),
+      "metadata",
+    );
+    expectInvalidValueAt(
+      invoke(document, {
+        defaultPageSize: { width: 100, height: 100 },
+        defaultTheme: "t",
+        themes: null,
+        pages: [],
+      }),
+      "themes",
+    );
+    expectInvalidValueAt(
+      invoke(document, {
+        defaultPageSize: { width: 100, height: 100 },
+        defaultTheme: "t",
+        themes: {},
+        pages: null,
+      }),
+      "pages",
+    );
+    expectInvalidValueAt(invoke(page, { size: null }), "size");
+    expectInvalidValueAt(invoke(grid, { columns: null }), "columns");
+    expectInvalidValueAt(invoke(grid, { cols: 2, rows: null }), "rows");
+    expectInvalidValueAt(invoke(grid, { cols: 2 }, null), "children");
+    expectInvalidValueAt(invoke(stack, {}, null), "children");
+    expectInvalidValueAt(invoke(row, {}, null), "children");
+    expectInvalidValueAt(invoke(layer, {}, null), "children");
+    expectInvalidValueAt(invoke(stack, [42]), "children[0]");
+    expectInvalidValueAt(invoke(listItem, "a", null), "children");
+    expectInvalidValueAt(
+      invoke(list, {
+        textStyle: "body",
+        marker: discMarker(4),
+        indent: 12,
+        subIndent: 12,
+        items: null,
+      }),
+      "items",
+    );
+    expectInvalidValueAt(
+      invoke(list, { textStyle: "body", marker: discMarker(4), indent: 12, subIndent: 12 }, null),
+      "items",
+    );
+    expectInvalidValueAt(invoke(table, { tableStyle: "t", columns: null }), "columns");
+    expectInvalidValueAt(invoke(table, { tableStyle: "t", columns: [], headers: null }), "headers");
+    expectInvalidValueAt(invoke(table, { tableStyle: "t", columns: [], rows: null }), "rows");
+    expectInvalidValueAt(invoke(tableHeaderRow, null), "cells");
+    expectInvalidValueAt(invoke(tableRow, null), "cells");
+
+    // Top-level non-object calls omit astPath (`undefined`) and never silently return `{}`.
+    const topLevelNonObjectCalls: readonly (() => unknown)[] = [
+      invoke(document, null),
+      invoke(page, null),
+      invoke(box, null),
+      invoke(spacer, null),
+      invoke(stack, null),
+      invoke(row, null),
+      invoke(grid, null),
+      invoke(gridItem, null, box()),
+      invoke(layer, null),
+      invoke(layerItem, null, box()),
+      invoke(text, "body", "hi", null),
+      invoke(list, null),
+      invoke(table, null),
+      invoke(tableColumn, pt(50), null),
+      invoke(tableCell, "hi", null),
+      invoke(tableHeaderRow, ["a"], null),
+      invoke(tableRow, ["a"], null),
+      invoke(image, "k", null),
+      invoke(rule, "horizontal", null),
+      invoke(hRule, null),
+      invoke(vRule, null),
+      invoke(linearGradient, null),
+      invoke(numberMarker, null),
+    ];
+    for (const call of topLevelNonObjectCalls) {
+      const err = expectF10Error(call, "INVALID_VALUE");
+      expect(Object.hasOwn(err, "astPath")).toBe(false);
+    }
+  });
+
+  it("emits canonical RuleSpec objects with startArrow/endArrow passthrough and exports ArrowHead", () => {
+    expectTypeOf<ArrowHead>().toEqualTypeOf<"none" | "triangle">();
+    expectTypeOf<RuleSpec["startArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+    expectTypeOf<RuleSpec["endArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+    expectTypeOf<RuleOptions["startArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+    expectTypeOf<RuleOptions["endArrow"]>().toEqualTypeOf<ArrowHead | undefined>();
+
+    const plain = hRule({ weight: 1.5, color: "ink" });
+    expect(plain).toEqual({
+      type: "rule",
+      direction: "horizontal",
+      weight: 1.5,
+      color: "ink",
+    });
+    expect(Object.hasOwn(plain, "startArrow")).toBe(false);
+    expect(Object.hasOwn(plain, "endArrow")).toBe(false);
+
+    const explicitNone = rule("horizontal", {
+      weight: 1.5,
+      color: "ink",
+      startArrow: "none",
+      endArrow: "none",
+    });
+    expect(explicitNone).toEqual({
+      type: "rule",
+      direction: "horizontal",
+      weight: 1.5,
+      color: "ink",
+      startArrow: "none",
+      endArrow: "none",
+    });
+
+    const endOnly = hRule({
+      weight: 1.5,
+      color: "ink",
+      style: "dashed",
+      endArrow: "triangle",
+      label: "flow-end",
+    });
+    expect(endOnly).toEqual({
+      type: "rule",
+      direction: "horizontal",
+      weight: 1.5,
+      color: "ink",
+      style: "dashed",
+      endArrow: "triangle",
+      label: "flow-end",
+    });
+    expect(Object.hasOwn(endOnly, "startArrow")).toBe(false);
+
+    const bothVertical = vRule({
+      weight: 2,
+      color: "accent",
+      startArrow: "triangle",
+      endArrow: "triangle",
+    });
+    expect(bothVertical).toEqual({
+      type: "rule",
+      direction: "vertical",
+      weight: 2,
+      color: "accent",
+      startArrow: "triangle",
+      endArrow: "triangle",
+    });
+
+    const omittedUndefined = hRule({
+      weight: 1,
+      color: "ink",
+      startArrow: undefined,
+      endArrow: undefined,
+    });
+    assertNoUndefinedOwnProperties(omittedUndefined);
+    expect(Object.hasOwn(omittedUndefined, "startArrow")).toBe(false);
+    expect(Object.hasOwn(omittedUndefined, "endArrow")).toBe(false);
+  });
+
+  it("Scenario 9: builds canonical diagram, edge, port, routes, bends, connectorLabel, box/image/chart/exhibit anchors, validates strictly, and walks finite f64 chart values", () => {
+    // 1. Anchor support on box, image, chart, and exhibit wrappers.
+    const anchoredBox = box({ anchor: "card-a", width: 80, height: 40 });
+    expect(anchoredBox.anchor).toBe("card-a");
+
+    const anchoredImg = image("logo", { anchor: "img-a", width: 60 });
+    expect(anchoredImg.type).toBe("box");
+    if (anchoredImg.type === "box") {
+      expect(anchoredImg.anchor).toBe("img-a");
+      expect(anchoredImg.child?.type).toBe("image");
+    }
+
+    const hugeF64 = 1e50;
+    const anchoredChart = chart(timelineBars({ categories: ["Q1"], values: [hugeF64] }), {
+      anchor: "chart-a",
+      width: 120,
+      height: 80,
+    });
+    expect(anchoredChart.type).toBe("box");
+    if (anchoredChart.type === "box") {
+      expect(anchoredChart.anchor).toBe("chart-a");
+      expect(anchoredChart.child?.type).toBe("chart");
+    }
+
+    const anchoredExhibit = exhibit({
+      anchor: "exh-a",
+      title: text("body", "Rev"),
+      body: box({ width: 100, height: 60 }),
+    });
+    expect(anchoredExhibit.type).toBe("box");
+    if (anchoredExhibit.type === "box") {
+      expect(anchoredExhibit.anchor).toBe("exh-a");
+      expect(anchoredExhibit.child?.type).toBe("stack");
+    }
+
+    // 2. Ports, bends, routes, connectorLabel partial offset shorthands, single vs array/empty labels.
+    expect(port("a", "right")).toEqual({ anchor: "a", side: "right" });
+    expect(Object.hasOwn(port("a", "right"), "at")).toBe(false);
+    expect(port("a", "left", -0)).toEqual({ anchor: "a", side: "left", at: 0 });
+    expect(ratioBend(0.4)).toEqual({ type: "ratio", value: 0.4 });
+    expect(offsetBend(12)).toEqual({ type: "offset", value: 12 });
+    expect(elbowRoute()).toEqual({ type: "elbow" });
+    expect(elbowRoute(ratioBend(0.3))).toEqual({
+      type: "elbow",
+      bend: { type: "ratio", value: 0.3 },
+    });
+    expect(corridorRoute(18)).toEqual({ type: "corridor", clearance: 18 });
+
+    const lblX = connectorLabel({ offset: { x: 4 } }, text("body", "X"));
+    expect(lblX).toEqual({ node: text("body", "X"), offset: { x: 4, y: 0 } });
+    const lblY = connectorLabel({ at: 0.25, segment: 1, offset: { y: -6 } }, text("body", "Y"));
+    expect(lblY).toEqual({
+      node: text("body", "Y"),
+      at: 0.25,
+      segment: 1,
+      offset: { x: 0, y: -6 },
+    });
+    assertNoUndefinedOwnProperties(lblX);
+    assertNoUndefinedOwnProperties(lblY);
+
+    const eSingleLabel = edge({
+      from: port("card-a", "right"),
+      to: port("chart-a", "left"),
+      route: "straight",
+      stroke: { weight: 1.5, color: "ink" },
+      endArrow: "triangle",
+      labels: text("body", "sync"),
+    });
+    expect(eSingleLabel).toEqual({
+      type: "edge",
+      from: { anchor: "card-a", side: "right" },
+      to: { anchor: "chart-a", side: "left" },
+      route: { type: "straight" },
+      stroke: { weight: 1.5, color: "ink" },
+      endArrow: "triangle",
+      labels: [{ node: text("body", "sync") }],
+    });
+    assertNoUndefinedOwnProperties(eSingleLabel);
+
+    const eEmptyLabels = edge({
+      from: port("card-a", "right"),
+      to: port("chart-a", "left"),
+      route: "elbow",
+      stroke: { weight: 1, color: "ink", style: "dashed" },
+      labels: [false, null, undefined],
+    });
+    expect(Object.hasOwn(eEmptyLabels, "labels")).toBe(false);
+    expect(eEmptyLabels.route).toEqual({ type: "elbow" });
+    assertNoUndefinedOwnProperties(eEmptyLabels);
+
+    const labelChartNode = chart(timelineBars({ categories: ["Q1"], values: [hugeF64] }), {
+      width: 80,
+      height: 40,
+    });
+    const eLabelWithChart = edge({
+      from: port("card-a", "top"),
+      to: port("chart-a", "top"),
+      route: corridorRoute(16),
+      stroke: { weight: 1, color: "ink", style: "dotted" },
+      startArrow: "triangle",
+      endArrow: "triangle",
+      labels: [null, { node: labelChartNode, offset: { y: -4 } }, false],
+    });
+    expect(eLabelWithChart.labels).toEqual([{ node: labelChartNode, offset: { x: 0, y: -4 } }]);
+
+    const diagViaArg = diagram(
+      { label: "arch", connectors: [eSingleLabel, null, false, eLabelWithChart] },
+      row({ gap: 20 }, [anchoredBox, anchoredChart]),
+    );
+    expect(diagViaArg.type).toBe("diagram");
+    expect(diagViaArg.label).toBe("arch");
+    expect(diagViaArg.connectors).toHaveLength(2);
+    assertNoUndefinedOwnProperties(diagViaArg);
+
+    const diagViaOption = diagram({
+      child: row([anchoredBox, anchoredChart]),
+      connectors: [eSingleLabel],
+    });
+    expect(diagViaOption.child.type).toBe("row");
+    expect(Object.hasOwn(diagViaOption, "label")).toBe(false);
+
+    // 3. assertFiniteDocumentSpec preserves chart f64 (> f32::MAX) inside BOTH diagram.child AND connector labels.
+    const docWithDiagramCharts = document({
+      defaultPageSize: { width: 600, height: 400 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, diagViaArg)],
+    });
+    expect(() => assertFiniteDocumentSpec(docWithDiagramCharts)).not.toThrow();
+    const serialized = serializeDocumentSpec(docWithDiagramCharts);
+    expect(serialized).toContain("1e+50");
+
+    // Non-chart diagram numeric fields still reject f32 overflow / NaN.
+    const badDiagramFloat = {
+      ...docWithDiagramCharts,
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "diagram",
+            child: box(),
+            connectors: [
+              {
+                type: "edge",
+                from: { anchor: "a", side: "right", at: 1e50 },
+                to: { anchor: "b", side: "left" },
+                stroke: { weight: 1, color: "ink" },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expectF10Error(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [badDiagramFloat]),
+      "INVALID_VALUE",
+    );
+
+    // 4. Strict upfront F10Error("INVALID_VALUE") checks (never INVALID_BOX_STROKE on edge.stroke).
+    expectInvalidValueAt(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink", extra: true },
+      }),
+      "stroke.extra",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink", style: "double" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: "ink",
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+        extra: 1,
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: { anchor: "a", side: "right", extra: 1 },
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        route: { type: "corridor", clearance: 10, extra: 1 },
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        route: { type: "elbow", bend: { type: "ratio", value: 0.5, extra: 1 } },
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+        endArrow: "open",
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      invoke(edge, {
+        from: port("a", "right"),
+        to: port("b", "left"),
+        stroke: { weight: 1, color: "ink" },
+        labels: [{ at: 0.5 }],
+      }),
+      "INVALID_VALUE",
+    );
+    expectF10Error(invoke(port, 42, "right"), "INVALID_VALUE");
+    expectF10Error(invoke(port, "a", "center"), "INVALID_VALUE");
+    expectF10Error(invoke(port, "a", "right", Number.NaN), "INVALID_VALUE");
+    expectF10Error(invoke(ratioBend, Number.POSITIVE_INFINITY), "INVALID_VALUE");
+    expectF10Error(invoke(offsetBend, "10"), "INVALID_VALUE");
+    expectF10Error(invoke(corridorRoute, Number.NaN), "INVALID_VALUE");
+    expectF10Error(invoke(elbowRoute, { type: "bad", value: 1 }), "INVALID_VALUE");
+    expectF10Error(invoke(connectorLabel, { extra: 1 }, box()), "INVALID_VALUE");
+    expectF10Error(invoke(connectorLabel, { offset: { x: 1, z: 2 } }, box()), "INVALID_VALUE");
+    expectF10Error(invoke(connectorLabel, {}, null), "INVALID_VALUE");
+    // Connector label `segment` must be a non-negative u32 integer (`0..=0xffff_ffff`).
+    expect(connectorLabel({ segment: -0 }, box())).toEqual({ node: box(), segment: 0 });
+    expect(connectorLabel({ segment: 0xffff_ffff }, box())).toEqual({
+      node: box(),
+      segment: 0xffff_ffff,
+    });
+    for (const badSegment of [-1, 1.5, 0x1_0000_0000, Number.NaN, Number.POSITIVE_INFINITY, "0"]) {
+      expectInvalidValueAt(invoke(connectorLabel, { segment: badSegment }, box()), "segment");
+      expectInvalidValueAt(
+        invoke(edge, {
+          from: port("a", "right"),
+          to: port("b", "left"),
+          stroke: { weight: 1, color: "ink" },
+          labels: [{ node: box(), segment: badSegment }],
+        }),
+        "labels[0].segment",
+      );
+    }
+
+    // diagram child duplicate / missing / non-object & connectors validation.
+    expectF10Error(invoke(diagram, { child: box(), connectors: [] }, box()), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { connectors: [] }), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { connectors: [] }, null), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { child: box(), connectors: "bad" }), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { child: box(), connectors: [42] }), "INVALID_VALUE");
+    expectF10Error(invoke(diagram, { child: box(), connectors: [], extra: 1 }), "INVALID_VALUE");
+  });
+
+  it("Scenario 11: builds canonical bus & busBranch specs, walks branch-label chart f64, validates strictly, and matches node/root export parity", async () => {
+    const hugeF64 = 1e50;
+    const branchChartNode = chart(timelineBars({ categories: ["Q1"], values: [hugeF64] }), {
+      width: 80,
+      height: 40,
+    });
+    const trunkChartNode = chart(timelineBars({ categories: ["Q2"], values: [hugeF64] }), {
+      width: 80,
+      height: 40,
+    });
+
+    // 1. busBranch with omitted / nullish / single / array labels.
+    const brBare = busBranch(port("b1", "top"));
+    expect(brBare).toEqual({ to: { anchor: "b1", side: "top" } });
+    expect(Object.hasOwn(brBare, "labels")).toBe(false);
+    assertNoUndefinedOwnProperties(brBare);
+
+    const brNullish = busBranch(port("b1", "top"), [null, false, undefined]);
+    expect(brNullish).toEqual({ to: { anchor: "b1", side: "top" } });
+    expect(Object.hasOwn(brNullish, "labels")).toBe(false);
+
+    const brSingle = busBranch(port("b1", "top", 0.25), text("body", "left"));
+    expect(brSingle).toEqual({
+      to: { anchor: "b1", side: "top", at: 0.25 },
+      labels: [{ node: text("body", "left") }],
+    });
+    assertNoUndefinedOwnProperties(brSingle);
+
+    const brMulti = busBranch(port("b2", "top"), [
+      null,
+      connectorLabel({ at: 0, offset: { y: -4 } }, branchChartNode),
+      false,
+    ]);
+    expect(brMulti).toEqual({
+      to: { anchor: "b2", side: "top" },
+      labels: [{ node: branchChartNode, at: 0, offset: { x: 0, y: -4 } }],
+    });
+    assertNoUndefinedOwnProperties(brMulti);
+
+    // 2. bus with bare PortSpec shorthand, object branches, busBranch(), nullish compaction, bends, arrows, and labels.
+    const minimalBus = bus({
+      from: port("hub", "bottom"),
+      branches: [port("b1", "top"), null, false, undefined, { to: port("b2", "top") }],
+      stroke: { weight: 1.5, color: "ink" },
+      labels: [null, false, undefined],
+    });
+    expect(minimalBus).toEqual({
+      type: "bus",
+      from: { anchor: "hub", side: "bottom" },
+      branches: [{ to: { anchor: "b1", side: "top" } }, { to: { anchor: "b2", side: "top" } }],
+      stroke: { weight: 1.5, color: "ink" },
+    });
+    expect(Object.keys(minimalBus)).toEqual(["type", "from", "branches", "stroke"]);
+    expect(Object.hasOwn(minimalBus, "bend")).toBe(false);
+    expect(Object.hasOwn(minimalBus, "startArrow")).toBe(false);
+    expect(Object.hasOwn(minimalBus, "endArrow")).toBe(false);
+    expect(Object.hasOwn(minimalBus, "labels")).toBe(false);
+    assertNoUndefinedOwnProperties(minimalBus);
+
+    const fullBus = bus({
+      from: port("hub", "bottom", 0.5),
+      branches: [
+        port("b1", "top"),
+        { to: port("b2", "top"), labels: text("body", "mid") },
+        brMulti,
+      ],
+      bend: ratioBend(0.4),
+      stroke: { weight: 1.25, color: "ink", style: "dashed" },
+      startArrow: "triangle",
+      endArrow: "triangle",
+      labels: trunkChartNode,
+    });
+    expect(Object.keys(fullBus)).toEqual([
+      "type",
+      "from",
+      "branches",
+      "bend",
+      "stroke",
+      "startArrow",
+      "endArrow",
+      "labels",
+    ]);
+    expect(fullBus.bend).toEqual({ type: "ratio", value: 0.4 });
+    expect(fullBus.branches).toHaveLength(3);
+    expect(fullBus.branches[1]?.labels).toEqual([{ node: text("body", "mid") }]);
+    expect(fullBus.labels).toEqual([{ node: trunkChartNode }]);
+    assertNoUndefinedOwnProperties(fullBus);
+
+    const offsetBus = bus({
+      from: port("hub", "right"),
+      branches: [port("b1", "left")],
+      bend: offsetBend(14),
+      stroke: { weight: 1, color: "ink", style: "dotted" },
+    });
+    expect(offsetBus.bend).toEqual({ type: "offset", value: 14 });
+
+    // 3. assertFiniteDocumentSpec preserves f64 chart values inside BOTH trunk labels AND branch labels.
+    const docWithBusCharts = document({
+      defaultPageSize: { width: 600, height: 400 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, diagram({ connectors: [fullBus] }, box()))],
+    });
+    expect(() => assertFiniteDocumentSpec(docWithBusCharts)).not.toThrow();
+    const serialized = serializeDocumentSpec(docWithBusCharts);
+    expect(serialized).toContain("1e+50");
+
+    // Non-chart bus numeric fields still reject f32 overflow (`branches[0].to.at`).
+    const badBusFloat = {
+      ...docWithBusCharts,
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "diagram",
+            child: box(),
+            connectors: [
+              {
+                type: "bus",
+                from: { anchor: "hub", side: "bottom" },
+                branches: [{ to: { anchor: "b1", side: "top", at: 1e50 } }],
+                stroke: { weight: 1, color: "ink" },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [badBusFloat]),
+      "pages[0].root.connectors[0].branches[0].to.at",
+    );
+
+    // 4. Strict upfront F10Error("INVALID_VALUE") + exact astPath checks on bus / busBranch.
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink" },
+        extra: 1,
+      }),
+      "extra",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: "not-an-array",
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [{ to: port("b1", "top"), extra: true }],
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches[0].extra",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [{ to: { anchor: "b1", side: "top", at: Number.NaN } }],
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches[0].to.at",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [{ to: port("b1", "top"), labels: [{ node: box(), segment: -1 }] }],
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "branches[0].labels[0].segment",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        bend: { type: "ratio", value: Number.POSITIVE_INFINITY },
+        stroke: { weight: 1, color: "ink" },
+      }),
+      "bend.value",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink", extra: 1 },
+      }),
+      "stroke.extra",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink" },
+        startArrow: "open",
+      }),
+      "startArrow",
+    );
+    expectInvalidValueAt(
+      invoke(bus, {
+        from: port("hub", "bottom"),
+        branches: [port("b1", "top")],
+        stroke: { weight: 1, color: "ink" },
+        endArrow: "diamond",
+      }),
+      "endArrow",
+    );
+    expectInvalidValueAt(invoke(busBranch, { anchor: "b1", side: "top", extra: 1 }), "to.extra");
+    expectInvalidValueAt(
+      invoke(busBranch, port("b1", "top"), [{ node: box(), segment: 1.5 }]),
+      "labels[0].segment",
+    );
+
+    // 5. Export parity between ts/src/index.ts and ts/src/node/root.ts.
+    const nodeRoot = await import("../src/node/root.js");
+    expect(nodeRoot.bus).toBe(bus);
+    expect(nodeRoot.busBranch).toBe(busBranch);
   });
 });
 

@@ -822,8 +822,14 @@ mod tests {
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Clipped,
             domains: None,
+            category_ticks: None,
+            legend: None,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
+            sankey: None,
+            treemap: None,
         };
         let mut pdf = KrillaDocument::new();
         let mut page = pdf.start_page_with(PageSettings::from_wh(page_w, page_h).unwrap());
@@ -1094,8 +1100,14 @@ mod tests {
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
             domains: None,
+            category_ticks: None,
+            legend: None,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
+            sankey: None,
+            treemap: None,
         };
 
         let mut pdf = KrillaDocument::new();

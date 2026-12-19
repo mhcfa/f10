@@ -121,6 +121,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -187,6 +188,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: false,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -295,6 +297,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((20.0, 150.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -364,6 +367,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -398,6 +402,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperRight),
         legend_ncol: None,
         marks: Vec::new(),
@@ -423,6 +428,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}元").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
@@ -507,6 +513,7 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -582,6 +589,7 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
         value_fmt: None,
         y_lim: Some((0.0, 1.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -667,6 +675,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -748,6 +757,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
@@ -786,6 +796,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -824,6 +835,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -871,11 +883,11 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
             "unexpected external_legend_boxes count for {loc:?}"
         );
         for b in &captured_boxes {
-            assert!(b.width().get() > 0.0 && b.height().get() > 0.0);
+            assert!(b.rect.width().get() > 0.0 && b.rect.height().get() > 0.0);
             if loc == ChartLegendLoc::Top {
-                assert!(b.y().get() + b.height().get() <= vp_reg.height().get());
+                assert!(b.rect.y().get() + b.rect.height().get() <= vp_reg.height().get());
             } else if loc == ChartLegendLoc::Bottom {
-                assert!(b.y().get() > 0.0);
+                assert!(b.rect.y().get() > 0.0);
             }
         }
     }
@@ -896,6 +908,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, 0.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Bottom),
         legend_ncol: None,
         marks: Vec::new(),
@@ -933,6 +946,7 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -973,6 +987,7 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((50.0, 150.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1034,6 +1049,7 @@ fn timeline_bars_explicit_ylim_missing_glyph_parity_under_chart_too_small() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1108,6 +1124,7 @@ fn polish_scenario_2_timeline_bars_zero_boundary_and_explicit_ylim_clearance() {
         value_fmt: None,
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1283,6 +1300,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),

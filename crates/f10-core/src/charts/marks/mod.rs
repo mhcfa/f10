@@ -21,10 +21,11 @@ use crate::charts::cartesian::{
     CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape};
+use crate::charts::scene::{
+    ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList, LabeledRect,
+};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::Rect;
 pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
 use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
@@ -40,7 +41,9 @@ pub(crate) use self::common::{
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;
-pub(crate) use self::geom::{Aabb, Segment2D, SeriesObstacles, segment_intersects_aabb};
+pub(crate) use self::geom::{
+    Aabb, AreaTrapezoid, Segment2D, SeriesObstacles, segment_intersects_aabb,
+};
 #[cfg(test)]
 pub(crate) use self::geom::{segment_interior_overlap_length, segments_intersect};
 pub(crate) use self::growth_arrow::{
@@ -225,11 +228,12 @@ pub(crate) struct PrimaryOverlayContext<'a> {
 /// Overlay mark rendering summary consumed by unified collision diagnostics.
 #[derive(Debug, Clone, Default)]
 pub(super) struct OverlayMarksOutcome {
-    pub mark_label_boxes: Vec<Rect>,
-    pub primary_overlay_marker_overlap_count: usize,
-    pub callout_overlap_count: usize,
-    pub callout_out_of_bounds_count: usize,
-    pub callout_leader_or_anchor_overlap_count: usize,
+    pub mark_label_boxes: Vec<LabeledRect>,
+    pub primary_overlay_marker_overlaps: CollisionDetailList,
+    pub primary_point_marker_overlaps: CollisionDetailList,
+    pub callout_overlaps: CollisionDetailList,
+    pub callout_out_of_bounds: CollisionDetailList,
+    pub callout_leader_or_anchor_overlaps: CollisionDetailList,
     pub clip_state: ChartClipState,
     pub secondary_clip_state: ChartClipState,
 }
@@ -991,6 +995,9 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
         ChartClipState::Clipped => ctx.clip_state = ChartClipState::Clipped,
         ChartClipState::Unclipped => {}
     }
+    ctx.corner_legend_overlaps_series = ctx.legend_card_box.is_some_and(|card| {
+        compute_series_overlap_score(Aabb::from_rect(card), series_obstacles) > 0.0
+    });
     let canvas = PlotCanvas::from_cartesian(ctx);
     let bar_collision_ctx = overlay_ctx
         .bar_label_hosts
@@ -1001,7 +1008,9 @@ pub(crate) fn finalize_overlay_marks_and_collisions(
     if let Some(collision_diag) = detect_chart_label_collisions(
         &canvas,
         collision_prefix,
-        primary_labels.iter().map(|entry| entry.rect),
+        primary_labels
+            .iter()
+            .map(|entry| (entry.rect, entry.text.as_str())),
         bar_collision_ctx,
         &marks_outcome,
     ) {
@@ -1053,6 +1062,7 @@ mod fixed_obstacle_and_pill_tests {
             }),
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
@@ -1216,6 +1226,7 @@ mod fixed_obstacle_and_pill_tests {
             secondary_axis: None,
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
@@ -1270,13 +1281,18 @@ mod fixed_obstacle_and_pill_tests {
                 marker: SeriesMarker::None,
                 show_values: false,
             })];
-            let mut label_boxes = vec![PrimaryLabelEntry::new(label_rect, text_idx)];
+            let mut label_boxes = vec![PrimaryLabelEntry::new(
+                label_rect,
+                text_idx,
+                "50%".to_owned(),
+            )];
             let label_hosts = vec![PrimaryBarLabelHost::FixedInside {
                 own_rects: BarObstacleSpan::new(0, 1),
             }];
             let series_obstacles = SeriesObstacles {
                 rects: vec![seg],
                 segments: Vec::new(),
+                areas: Vec::new(),
             };
             finalize_overlay_marks_and_collisions(
                 ctx,

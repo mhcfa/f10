@@ -6,10 +6,14 @@ import { document, page, pageSize } from "../src/builders.js";
 import { F10Error, isF10Error } from "../src/errors.js";
 import type { DocumentSpec, NodeSpec } from "../src/spec.js";
 import {
+  assertAllowedKeys,
   assertFiniteDocumentSpec,
   assertNeverTag,
+  assertObjectWithKeys,
+  assertOptionalObjectWithKeys,
   formatMapKey,
   isPlainRecord,
+  keysOf,
   normalizeFiniteNumber,
   serializeDocumentSpec,
 } from "../src/validate.js";
@@ -1239,5 +1243,95 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
       nullProtoEnumDoc,
     ]);
     expect(serializedNullProtoChart).toBe(JSON.stringify(clonedNullProtoChart));
+  });
+});
+
+describe("assertAllowedKeys, assertObjectWithKeys, and assertOptionalObjectWithKeys", () => {
+  it("lists deterministic expected keys, formats identifier & map-key paths, and rejects undefined-valued unknown keys", () => {
+    const allowed = keysOf<{ readonly alpha?: number; readonly beta?: string }>({
+      alpha: true,
+      beta: true,
+    });
+
+    // Valid object including known optional keys set to undefined.
+    expect(() =>
+      assertObjectWithKeys({ alpha: undefined, beta: "ok" }, allowed, "demo", ""),
+    ).not.toThrow();
+    expect(() => assertOptionalObjectWithKeys(undefined, allowed, "demo", "")).not.toThrow();
+
+    // Top-level astPath === "" yields exact key as astPath and lists expected keys in deterministic order.
+    const topErr = expectInvalidValueAt(
+      () => assertAllowedKeys({ alpha: 1, gamma: undefined }, allowed, "demo", ""),
+      "gamma",
+    );
+    expect(topErr.message).toBe(
+      'unknown property "gamma" in demo at `gamma` (expected one of: alpha, beta)',
+    );
+
+    // Non-identifier key formats safely via formatPropertyPath / formatMapKey.
+    const specialKeyErr = expectInvalidValueAt(
+      () => assertAllowedKeys({ "bad key": 1 }, allowed, "demo", ""),
+      '["bad key"]',
+    );
+    expect(specialKeyErr.message).toContain("(expected one of: alpha, beta)");
+
+    // Nested astPath formats dot-joined or bracket-escaped path.
+    const nestedErr = expectInvalidValueAt(
+      () => assertObjectWithKeys({ bogus: 1 }, allowed, "demo", "nested.obj"),
+      "nested.obj.bogus",
+    );
+    expect(nestedErr.message).toBe(
+      'unknown property "bogus" in demo at `nested.obj.bogus` (expected one of: alpha, beta)',
+    );
+
+    // Omitting astPath omits astPath on F10Error while keeping deterministic expected keys.
+    let withoutPath: unknown;
+    try {
+      assertAllowedKeys({ extra: 1 }, allowed, "demo");
+    } catch (err) {
+      withoutPath = err;
+    }
+    expect(withoutPath).toBeInstanceOf(F10Error);
+    if (isF10Error(withoutPath)) {
+      expect(withoutPath.code).toBe("INVALID_VALUE");
+      expect(Object.hasOwn(withoutPath, "astPath")).toBe(false);
+      expect(withoutPath.message).toBe(
+        'unknown property "extra" in demo (expected one of: alpha, beta)',
+      );
+    }
+
+    // Non-plain and null inputs omit astPath at top level ("") and set astPath when nested.
+    for (const bad of [null, undefined, 42, "str", [], new Date()]) {
+      let topNonObj: unknown;
+      try {
+        assertObjectWithKeys(bad, allowed, "demo", "");
+      } catch (err) {
+        topNonObj = err;
+      }
+      expect(topNonObj).toBeInstanceOf(F10Error);
+      if (isF10Error(topNonObj)) {
+        expect(topNonObj.code).toBe("INVALID_VALUE");
+        expect(Object.hasOwn(topNonObj, "astPath")).toBe(false);
+      }
+
+      if (bad !== undefined) {
+        let optNonObj: unknown;
+        try {
+          assertOptionalObjectWithKeys(bad, allowed, "demo", "");
+        } catch (err) {
+          optNonObj = err;
+        }
+        expect(optNonObj).toBeInstanceOf(F10Error);
+        if (isF10Error(optNonObj)) {
+          expect(optNonObj.code).toBe("INVALID_VALUE");
+          expect(Object.hasOwn(optNonObj, "astPath")).toBe(false);
+        }
+        expectInvalidValueAt(
+          () => assertOptionalObjectWithKeys(bad, allowed, "demo", "field"),
+          "field",
+        );
+      }
+      expectInvalidValueAt(() => assertObjectWithKeys(bad, allowed, "demo", "field"), "field");
+    }
   });
 });

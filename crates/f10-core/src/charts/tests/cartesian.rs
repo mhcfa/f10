@@ -220,6 +220,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         secondary_axis: None,
         forecast_start: Some(2),
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: vec![
             LegendEntry {
                 label: "Region".to_owned(),
@@ -736,6 +737,7 @@ fn regression_horizontal_left_tick_overhang_keeps_all_x_ticks_on_canvas() {
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,
@@ -898,6 +900,7 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries: Vec::new(),
         legend_loc: None,
         legend_ncol: None,
@@ -1147,7 +1150,7 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
     assert!((f64::from(diamond.0[3].x.get()) - (cx - diamond_ext)).abs() < 1e-3);
     assert!((f64::from(diamond.0[0].y.get()) - (cy - diamond_ext)).abs() < 1e-3);
     assert!((f64::from(diamond.0[2].y.get()) - (cy + diamond_ext)).abs() < 1e-3);
-    let entry_x = f64::from(ext_boxes[0].x().get());
+    let entry_x = f64::from(ext_boxes[0].rect.x().get());
     assert!((cx - (entry_x + 4.0)).abs() < 1e-3);
 
     let mid_label = out
@@ -1160,9 +1163,9 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
         })
         .expect("expected Midpoint legend label");
     assert!((f64::from(mid_label.position.x.get()) - (entry_x + 8.0 + 5.0)).abs() < 1e-3);
-    assert!(f64::from(ext_boxes[0].y().get()) <= cy - 3.375 + 1e-3);
+    assert!(f64::from(ext_boxes[0].rect.y().get()) <= cy - 3.375 + 1e-3);
     assert!(
-        f64::from(ext_boxes[0].y().get()) + f64::from(ext_boxes[0].height().get())
+        f64::from(ext_boxes[0].rect.y().get()) + f64::from(ext_boxes[0].rect.height().get())
             >= cy + 3.375 - 1e-3
     );
 
@@ -1183,7 +1186,9 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
     assert_eq!(circle.1, pt(3.0));
     assert_eq!(circle.2, Some(circle_fill));
     assert_eq!(circle.3, None);
-    assert!((f64::from(circle.0.x.get()) - (f64::from(ext_boxes[1].x().get()) + 4.0)).abs() < 1e-3);
+    assert!(
+        (f64::from(circle.0.x.get()) - (f64::from(ext_boxes[1].rect.x().get()) + 4.0)).abs() < 1e-3
+    );
 }
 
 #[test]
@@ -1504,12 +1509,13 @@ fn polish_scenario_8_band_legend_swatch_rendering() {
     assert_eq!(band_rects[1].3, pt(1.0));
     assert_eq!(ext_boxes.len(), 3);
     assert!(
-        (f64::from(ext_boxes[0].x().get()) - (f64::from(band_rects[0].0.x().get()) - 0.35)).abs()
+        (f64::from(ext_boxes[0].rect.x().get()) - (f64::from(band_rects[0].0.x().get()) - 0.35))
+            .abs()
             < 1e-3,
         "stroked Band external legend box left must include 0.35pt half-stroke"
     );
     assert!(
-        (f64::from(ext_boxes[2].x().get()) - f64::from(unstroked_rect.x().get())).abs() < 1e-3,
+        (f64::from(ext_boxes[2].rect.x().get()) - f64::from(unstroked_rect.x().get())).abs() < 1e-3,
         "unstroked Band external legend box left must match swatch x"
     );
 }
@@ -1925,10 +1931,15 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
         .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
         .expect("expected CHART_LABEL_COLLISION for overlapping primary/secondary axis labels");
     assert_eq!(coll.severity, Severity::Error);
+    assert_eq!(
+        coll.message,
+        "chart labels overlap (primary and secondary axis labels overlap)"
+    );
     assert!(
-        coll.message
-            .contains("primary and secondary axis labels overlap"),
-        "unexpected message: {}",
+        !coll
+            .message
+            .contains("primary and secondary axis labels overlap ["),
+        "boolean axis-label clause must not append culprit bracket suffix: {}",
         coll.message
     );
 }
@@ -2028,4 +2039,158 @@ fn cartesian_frame_populates_resolved_domains_across_orientations_secondary_and_
     );
     assert_eq!(horiz_small.scene.segment_labels, None);
     assert_eq!(horiz_small.scene.polar, None);
+}
+
+#[test]
+fn category_tick_step_rejects_horizontal_filters_rendering_skips_missing_glyphs_and_reports_stats()
+{
+    use std::num::NonZeroUsize;
+
+    use crate::charts::scene::ChartCategoryTickStats;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+    let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
+
+    // 1. Horizontal CartesianFrameSpec rejects `category_tick_step: Some(...)`.
+    let mut horiz = base_vertical_spec();
+    horiz.orientation = ChartOrientation::Horizontal;
+    horiz.category_tick_step = NonZeroUsize::new(2);
+    assert!(matches!(
+        solve_plot_box(&horiz, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "category_tick_step",
+            ..
+        })
+    ));
+    assert!(matches!(
+        render_cartesian_frame(&horiz, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "category_tick_step",
+            ..
+        })
+    ));
+
+    // 2. Vertical step = 3 on 6 categories renders only indices 0, 3; skips measurement & MISSING_GLYPH on skipped indices.
+    let mut stepped = base_vertical_spec();
+    stepped.categories = vec![
+        "M0".to_owned(),
+        "M1\u{4E2D}".to_owned(), // skipped: missing CJK glyph must NOT be measured or diagnosed
+        "M2\u{4E2D}".to_owned(), // skipped
+        "M3".to_owned(),
+        "M4\u{4E2D}".to_owned(), // skipped
+        "M5\u{4E2D}".to_owned(), // skipped
+    ];
+    stepped.category_tick_step = NonZeroUsize::new(3);
+    let recorder = RecordingMeasurer::new(&shaper);
+    let mut captured_tick_texts = Vec::new();
+    let out = render_cartesian_frame_with(&stepped, vp, &theme, &recorder, |ctx| {
+        captured_tick_texts = ctx
+            .category_tick_boxes
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect();
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "skipped ticks with missing glyphs must not emit diagnostics, got {:?}",
+        out.diagnostics
+    );
+    assert_eq!(captured_tick_texts, vec!["M0", "M3"]);
+    assert_eq!(
+        out.scene.category_ticks,
+        Some(ChartCategoryTickStats::new(2, 6).unwrap())
+    );
+    let measured: Vec<String> = recorder
+        .queries
+        .borrow()
+        .iter()
+        .map(|(text, _)| text.clone())
+        .collect();
+    assert!(measured.iter().any(|s| s == "M0"));
+    assert!(measured.iter().any(|s| s == "M3"));
+    assert!(
+        !measured.iter().any(|s| s.contains('\u{4E2D}')),
+        "skipped category ticks must not call fonts.measure_text: {measured:?}"
+    );
+    let plot_bottom = out.scene.plot_box.bottom().unwrap().get();
+    let rendered_cat_texts: Vec<&str> = out
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if !t.tnum && t.position.y.get() > plot_bottom => {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rendered_cat_texts, vec!["M0", "M3"]);
+
+    // 3. A rendered tick (idx 3) with a missing glyph DOES still emit MISSING_GLYPH.
+    let mut rendered_missing = stepped.clone();
+    rendered_missing.categories[3] = "M3\u{4E2D}".to_owned();
+    let out_missing = render_cartesian_frame(&rendered_missing, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_missing
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::MissingGlyph),
+        "rendered tick with missing glyph must still emit MISSING_GLYPH"
+    );
+
+    // 4. step > categories.len() renders only index 0 -> Some(1/6).
+    let mut huge_step = stepped.clone();
+    huge_step.categories = ["A", "B", "C", "D", "E", "F"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    huge_step.category_tick_step = NonZeroUsize::new(99);
+    let out_huge = render_cartesian_frame(&huge_step, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        out_huge.scene.category_ticks,
+        Some(ChartCategoryTickStats::new(1, 6).unwrap())
+    );
+    let huge_plot_bottom = out_huge.scene.plot_box.bottom().unwrap().get();
+    let huge_cat_texts: Vec<&str> = out_huge
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if !t.tnum && t.position.y.get() > huge_plot_bottom => {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(huge_cat_texts, vec!["A"]);
+
+    // 5. Omission invariants:
+    //    - step == 1 -> category_ticks: None
+    let mut step_one = huge_step.clone();
+    step_one.category_tick_step = NonZeroUsize::new(1);
+    let out_one = render_cartesian_frame(&step_one, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_one.scene.category_ticks, None);
+
+    //    - 1-category chart with step > 1 -> rendered == total == 1 -> category_ticks: None
+    let mut single_cat = huge_step.clone();
+    single_cat.categories = vec!["Only".to_owned()];
+    single_cat.forecast_start = None;
+    single_cat.category_tick_step = NonZeroUsize::new(3);
+    let out_single = render_cartesian_frame(&single_cat, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_single.scene.category_ticks, None);
+
+    //    - CHART_TOO_SMALL -> category_ticks: None (even when step < total)
+    let out_small = render_cartesian_frame(&huge_step, tiny_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_small
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert_eq!(out_small.scene.category_ticks, None);
 }

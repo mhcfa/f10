@@ -42,10 +42,10 @@ flowchart TD
 
 | Pass | Module | Input -> Output | Failure mode | Responsibilities |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Ingest & validate** | `compiler/ingest/` | UTF-8 JSON -> `ValidatedDocument` | `Err(F10Error)` with 0-based `astPath` | Strict `camelCase` tagged unions (`#[serde(tag = "type", rename_all = "camelCase")]`, `deny_unknown_fields`); pre-order `NodeId` arena; finite `-0.0`-normalized numbers; control-character hygiene; color, token, URL/`#pageId`, structural, table, format, and eager chart validation. |
+| **1. Ingest & validate** | `compiler/ingest/` | UTF-8 JSON -> `ValidatedDocument` | `Err(F10Error)` with 0-based `astPath` | Strict `camelCase` tagged unions (`#[serde(tag = "type", rename_all = "camelCase")]`, `deny_unknown_fields`); pre-order `NodeId` arena; finite `-0.0`-normalized numbers; control-character hygiene; color, token, URL/`#pageId`, lexically scoped `diagram` anchor/connector, structural, table, format, and eager chart validation. |
 | **2. Bind & hydrate** | `compiler/bind/` | `ValidatedDocument` + `FontSet` + `ImageAssets` -> `BoundDocument` | `Err(F10Error)` with 0-based `astPath` | Theme-free lowering; eager font-family checks across all `Document.themes`; lexical `ColorSpec -> Rgba` scoping; static one-pass `pageNumber`/`totalPages`/`pageRef(Page.id)`; WYSIWYG inline run flattening (no core text transforms); table style resolution; deterministic AST-order image sniffing/decoding (`PNG`, `JPEG` + EXIF `1..=8`, `WebP`, feature-gated vector-only `SVG`/`SVGZ` rejecting applied `<filter>`). |
-| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`, variable-font `wght`/`wdth`/`ital`/`slnt` + `MVAR` `cpht`); closed-form `Pt -> Auto -> Fr` table column sizing; `ChartScene` emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()` / `emit_pptx()`. |
-| **4. Audit & emit** | `compiler/{inspect,emit,compiled}/` | `CompiledDocument` -> text / JSON / PDF / PPTX bytes | `Err(F10Error)` (`InvalidPageSelector`, `InvalidPptxOptions`, `EmitBlocked`, `PdfEmitFailed`, `PptxEmitFailed`) | In-memory layout audit (`diagnostics`, `to_markdown`, `summary`), strict `krilla` PDF 1.7 emission (`emit_pdf`), permissive pasteboard X-ray PDF (`emit_debug_pdf`), and feature-gated pure-Rust OOXML `.pptx` emission (`emit_pptx`: uniform-size slides, flat containers + `box -> text` merge, native `<a:tbl>` tables, deduplicated media + `<asvg:svgBlip>`/`resvg` SVG fallback, grouped `<p:grpSp>` charts, and `PptxOptions.fontMap`). |
+| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver (Pass 3a) + two-phase post-place `diagram` connector routing, `Unbounded` label layout & unified collision audit (Pass 3b) in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`, variable-font `wght`/`wdth`/`ital`/`slnt` + auto-bound `opsz` + `MVAR` `cpht`); closed-form `Pt -> Auto -> Fr` table column sizing; `ChartScene` emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()` / `emit_pptx()` on `Error`-severity diagnostics. |
+| **4. Audit & emit** | `compiler/{inspect,emit,compiled}/` | `CompiledDocument` -> text / JSON / PDF / PPTX bytes | `Err(F10Error)` (`InvalidPageSelector`, `InvalidPptxOptions`, `EmitBlocked`, `PdfEmitFailed`, `PptxEmitFailed`) | In-memory layout audit (`diagnostics`, `to_markdown`, `summary`), strict `krilla` PDF 1.7 emission (`emit_pdf`), permissive pasteboard X-ray PDF (`emit_debug_pdf`), and feature-gated pure-Rust OOXML `.pptx` emission (`emit_pptx`: uniform-size slides, flat containers + `box -> text` merge, native `<a:tbl>` tables, deduplicated media + `<asvg:svgBlip>`/`resvg` SVG fallback, grouped `<p:grpSp>` charts, unglued native `straightConnector1` / `<p:sp>` `<a:custGeom>` diagram `edge`/`bus` connectors, and `PptxOptions.fontMap`). |
 
 - **Internal state:** `CompiledDocument` retains the validated AST alongside a `NodeId`-linked `LaidOutDocument` geometry tree without duplicating semantic payloads.
 - **Indexing convention:** User-facing APIs, `PageSelector`, `summary()`, and `Diagnostic.page` use **1-based** physical page numbers (`NonZeroU32`). JSON `astPath` strings use **0-based** indices (e.g., `pages[0].root`).
@@ -56,7 +56,7 @@ flowchart TD
 
 Core IR is closed, domain-agnostic, and governed by 6 laws:
 
-1. **Single ownership & zero IR sugar:** `box` solely owns sizing (`width`, `height`, `maxWidth`, `aspect`) and visual surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`). Parent slots solely own placement (`stack`/`row` `auto | flex`, `grid` 0-based coordinates/spans, `layer` `align`/`valign`/`inset`). Container `align`/`valign` always aligns children inside itself—never itself inside its parent. Ergonomic shorthands live strictly in outer SDKs.
+1. **Single ownership & zero IR sugar:** `box` solely owns sizing (`width`, `height`, `maxWidth`, `aspect`), visual surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), and optional diagram anchor IDs (`anchor`). `diagram` is a single-child identity pass-through container scoping post-layout `connectors` and composable `NodeSpec` labels without reserving layout space. Parent slots solely own placement (`stack`/`row` `auto | flex`, `grid` 0-based coordinates/spans, `layer` `align`/`valign`/`inset`). Container `align`/`valign` always aligns children inside itself—never itself inside its parent. Ergonomic shorthands live strictly in outer SDKs.
 2. **Mathematical identity defaults:** Omitted container geometry defaults strictly to identity (`0pt` padding, gaps, radius, inset, and page margins; no `margin` property; `None` fill/stroke; `1.0` opacity; `start` alignment). Zero hidden Rust magic defaults and zero core text transforms (`uppercase`, auto-NBSP).
 3. **Uniform axis boundedness:** Every layout call receives `BoxConstraints { width, height }` where each axis is independently `Tight(Pt)`, `Loose(Pt)`, or `Unbounded`. Violations emit `UNBOUNDED_SIZE`:
 
@@ -65,7 +65,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
    | **Both axes bounded** | `chart`, `layer` |
    | **Main axis bounded** | `rule`, `stack`/`row` (with `flex` child or `justify != start`), `grid` (with `fr` track on that axis), `table` (with `fr` column horizontally) |
    | **At least one axis bounded** | `image` (derives unbounded axis from natural aspect), `box(aspect)` |
-   | **Works unbounded** | `text`, `list`, `box` (explicit or intrinsic), all-`auto` `stack`/`row` (`justify: start`), `pt`/`auto`-only `grid`/`table` |
+   | **Works unbounded** | `text`, `list`, `box` (explicit or intrinsic), `diagram` (pass-through; inherits `child` requirements; connector labels measure `Unbounded x Unbounded`), all-`auto` `stack`/`row` (`justify: start`), `pt`/`auto`-only `grid`/`table` |
 
 4. **Slot `stretch` vs. explicit child size:** Containers use `start | center | end | stretch` (`text`/`table` use `start | center | end`). `stretch` passes `Tight` constraints only to unsized axes; explicitly sized child `box`es receive `Loose` bounds and align inside the slot (emitting `OVERFLOW` if larger).
 5. **Closed-form single-pass solving:** Zero fixpoint loops, zero Flexbox shrink negotiation, zero two-pass elastic cross-axis re-solving, and strictly proportional `fr` tracks in `grid` and `table`.
@@ -76,10 +76,10 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | Category | Variants |
 | :--- | :--- |
 | **Shell** | `Document`, `Page` (full-bleed `0pt` margin, per-page size/orientation, optional `id`, `fill`, `pageNumber` override, `bookmark`, `theme`) |
-| **Containers (5)** | `box`, `stack`, `row`, `grid`, `layer` |
+| **Containers (6)** | `box`, `stack`, `row`, `grid`, `layer`, `diagram` (lexical anchor scope + post-layout `edge`/`bus` connectors and composable labels) |
 | **Leaves (6)** | `text`, `list`, `table`, `image`, `chart`, `rule` |
 | **Inline runs** | `text`, `strong`, `emph`, `sup` (non-nested), `link` (non-nested; `http:`/`https:`/`mailto:` or `#pageId`), `span`, `pageNumber`, `totalPages`, `pageRef` |
-| **Chart presets (13)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble`, `pie`, `donut` (polar; no `marks` or axis domains) |
+| **Chart presets (17)** | `timelineBars`, `stackedTimelineBars`, `groupedBars`, `varianceBridge`, `multiScenarioLines`, `stackedArea`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`, `footballField`, `scatter`, `bubble`, `pie`, `donut` (polar; no `marks` or axis domains), `treemap`, `groupedTreemap` (squarified proportional area tiling; no `marks` or axis domains), `sankey` (staged forward-only flow DAG; no `marks`, legend, or axis domains) |
 | **Chart marks (7 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `categoryLine` (`start \| center \| end`, default `center`), `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
 
 - **Outer chart chrome:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot.
@@ -90,15 +90,15 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 ## 4. Diagnostics, audit facade & CLI
 
-- **Pass 3 diagnostics (`DiagnosticCode`, closed 7-variant enum):** `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION`. Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
-- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 35 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (35) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (39) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`). `F10Error::EmitBlocked` carries `EmitTarget::{Pdf, Pptx}`.
+- **Pass 3 diagnostics (`DiagnosticCode`, closed 8-variant enum):** Hard errors (`Severity::Error`): `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION` (aggregating deterministic capped culprit details across all chart families). Advisory warnings (`Severity::Warning`, non-blocking for `emit_pdf()`/`emit_pptx()` and `f10 check` exit code `0`): `CONNECTOR_COLLISION` (post-routing `diagram` segment-vs-obstacle, label-vs-obstacle, and label-vs-label intersections with capped culprits). Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
+- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 38 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (38) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (42) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`). `F10Error::EmitBlocked` carries `EmitTarget::{Pdf, Pptx}`.
 - **`CompiledDocument` facade (6 methods):**
   - `diagnostics()` — sorted Pass 3 diagnostics.
   - `summary()` — `DocumentSummary` with 1-based `PageSummary` entries, `canEmitPdf`, and `diagnosticsByCode`.
-  - `to_markdown("layout", options)` / `toMarkdown(...)` — token-efficient exact-geometry tree supporting `PageSelector` (`Number` / `Id`) and `WrapperDisplay` (`collapsed` default vs. `expanded`).
+  - `to_markdown("layout", options)` / `toMarkdown(...)` — token-efficient exact-geometry tree with solved chart layout telemetry (`plotBox` margins, `xTicks`, legends, `endLabels`, `stackedArea`, `polar`, `sankey`, `treemap`) and `diagram` anchor/collision counts, per-connector `[conn i]` telemetry (`edge`/`bus` resolved ports, projection, routes/crossbars, segment counts, arrows, inline `!OVERFLOW` / `!CONNECTOR_COLLISION` cues), `box.anchor`, and indented `[conn i label j]` / `[conn i branch b label j]` subtrees (including inline `!CONNECTOR_COLLISION` on colliding label pairs), supporting `PageSelector` (`Number` / `Id`) and `WrapperDisplay` (`collapsed` default—collapsing only unpainted unlabeled unanchored diagnostic-free single-child `box`es so painted `fill`/`stroke` and anchored wrappers stay visible—vs. `expanded`).
   - `emit_pdf()` — strict PDF 1.7 bytes; rejects documents with `Error`-severity diagnostics (`EMIT_BLOCKED`).
-  - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, and chart plot boxes.
-  - `emit_pptx(options)` — strict editable OOXML `.pptx` bytes with case-insensitive `PptxOptions.fontMap`; validates options (`INVALID_PPTX_OPTIONS`), rejects `Error`-severity diagnostics (`EMIT_BLOCKED`), and requires uniform page sizes within `72..=4032pt` (`PPTX_EMIT_FAILED`).
+  - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` collapse parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, chart plot boxes, and diagram X-ray overlays (teal scope frames, deduplicated port diamonds, `#<anchor>` pills, and amber colliding segment/obstacle/label/overlap highlights).
+  - `emit_pptx(options)` — strict editable OOXML `.pptx` bytes with case-insensitive `PptxOptions.fontMap`; validates options (`INVALID_PPTX_OPTIONS`), rejects `Error`-severity diagnostics (`EMIT_BLOCKED`), emits unglued vector diagram `edge` (`straightConnector1` / `<p:sp>` `<a:custGeom>`) and `bus` (`1 + 1 + N` `straightConnector1`) connectors (never `<a:stCxn>`/`<a:endCxn>`), and requires uniform page sizes within `72..=4032pt` (`PPTX_EMIT_FAILED`).
 - **CLI (`f10` -> `dist/node/bin.js`):** Zero-dependency Node CLI (`node:util` `parseArgs`) accepting `.json`, `-` (UTF-8 JSON stdin), and native Node ESM/CJS/TS modules exporting a `DocumentSpec`/`BuiltDocument` or zero-arg sync/async factory.
   - `f10 check` — `--format layout|summary|json`, `-p`/`--page`, `--wrappers collapsed|expanded`, `--font <path>`, `--font-dir <dir>`, `--no-bundled-fonts`, `--base-dir <dir>`.
   - `f10 render -o <path|->` — buffers strict PDF, `--debug` X-ray PDF, or editable PPTX fully in memory before creating missing parent directories and writing; `-f`/`--format <pdf|pptx>` (defaults to `pptx` when `-o` ends with `.pptx`, else `pdf`), repeatable `--font-map <from=to>` (PPTX only), and `--debug`/`-p`/`--wrappers` (PDF only).
@@ -114,7 +114,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 | Concern | Crates | Notes |
 | :--- | :--- | :--- |
-| **Schema & errors** | `serde`, `serde_json`, `thiserror`, `indexmap` | Strict JSON parsing, deterministic ordering, structured errors |
+| **Schema & errors** | `serde`, `serde_json` (`float_roundtrip`), `thiserror`, `indexmap` | Strict exact-float JSON parsing, deterministic ordering, structured errors |
 | **Text shaping** | `parley` (`default-features = false, features = ["std"]`), `skrifa` | Hermetic in-memory shaping (`system_fonts: false`), `fvar` validation, and `MVAR`-aware `cap_height_pt` |
 | **Layout & charts** | Internal `compiler/layout/` & `charts/` | Custom `measure` -> `place` solver + backend-neutral `ChartScene` |
 | **Default fonts** | `f10-fonts` (optional `bundled-fonts` feature) | 6 variable Latin `.ttf` faces (`Instrument Sans`, `JetBrains Mono`, `Newsreader`, ~1.68 MiB); `f10-core` stays font-free |
@@ -129,7 +129,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
   - Font and image bytes cross strictly as validated `Uint8Array` views (`FontSet` long-lived, `ImageAssets` per-compile).
   - Handles expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes and stateless numeric formatters: `hasBundledFonts()`, `hasPptxSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, `formatSignedDelta(value, format?)`.
 - **Root `f10-engine` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
-  - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node.
+  - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node. All TS builders and sub-spec normalizers strictly reject unknown own keys and malformed object/array inputs upfront (`F10Error("INVALID_VALUE")`, keeping `INVALID_BOX_STROKE` on box strokes), while `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `document()`'s `themes[*]` canonical passthrough preserve unknown keys for Rust Pass 1 `deny_unknown_fields`.
   - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` / `savePptx()` file writers.
   - Packaged TS agent skill: `ts/skills/f10-reporting/` (copied to `dist/skills/` on build).
 
@@ -152,12 +152,12 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   │   ├── images/                 # Raster/EXIF/SVG decoding & vector-only SVG validation
 │   │   ├── spec/                   # Canonical DocumentSpec AST, theme, color, table, chart DTOs
 │   │   ├── text/                   # Hermetic parley shaper & FontMeasurer
-│   │   ├── charts/                 # Grid-decoupled ChartScene engine (legend.rs, cartesian/, marks/, xy/, polar/, presets)
+│   │   ├── charts/                 # Grid-decoupled ChartScene engine (legend.rs, cartesian/, marks/, xy/, polar/, treemap/, sankey/, presets)
 │   │   └── compiler/               # pub(crate) 4-pass pipeline
 │   │       ├── mod.rs              # compile() orchestrator
 │   │       ├── ingest/             # Pass 1 JSON ingest, validation & NodeId indexing
 │   │       ├── bind/               # Pass 2 static pageRef, theme scoping, asset binding
-│   │       ├── layout/             # Pass 3 BoxConstraints solver
+│   │       ├── layout/             # Pass 3a BoxConstraints solver + Pass 3b `diagram.rs` connector/label layout
 │   │       ├── inspect.rs          # PageSelector, WrapperDisplay, slack/overflow inspection
 │   │       ├── emit/               # Pass 4 shared helpers (`common.rs`), `pdf/` (`krilla` + debug X-ray), `pptx/` (OOXML DAG)
 │   │       └── compiled/           # CompiledDocument facade
@@ -207,7 +207,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - Bundled opinionated document preset packages (compose document-local helpers directly on `f10-engine`).
 - Heuristic visual or authoring linters in core (`CompiledDocument` diagnostics stay closed to objective layout, glyph, and chart facts).
 - Automatic newspaper-style multi-column prose balancing (use explicit `grid` columns).
-- Bespoke non-chart diagram primitives (use vector SVG via `image`).
+- Freeform/non-rectangular bespoke diagram artwork, obstacle-avoiding auto-routing, or PPTX connector glue (compose rectangular schematics via `diagram` + `box.anchor` + `edge`/`bus`; use vector SVG via `image` for arbitrary illustration).
 - LaTeX math typesetting, complex magazine footnotes, or BibTeX citations.
 - CMYK / spot-color prepress workflows (`sRGB` + alpha only).
 - Live Excel-backed OOXML charts (`<c:chart>` + embedded `.xlsx`) or mixed page sizes inside one `.pptx` deck.

@@ -341,27 +341,42 @@ pub(super) fn validate_category_index(
         .transpose()
 }
 
-pub(super) fn validate_legend_ncol(
+fn validate_positive_u32_field(
     raw: Option<u32>,
+    field_name: &str,
     spec_path: &str,
 ) -> Result<Option<NonZeroUsize>, F10Error> {
     match raw {
         Some(0) => Err(F10Error::InvalidValue {
-            ast_path: format!("{spec_path}.legendNcol"),
-            reason: "chart `legendNcol` must be >= 1".to_owned(),
+            ast_path: format!("{spec_path}.{field_name}"),
+            reason: format!("chart `{field_name}` must be >= 1"),
         }),
         Some(val) => {
-            let ncol = usize::try_from(val)
+            let parsed = usize::try_from(val)
                 .ok()
                 .and_then(NonZeroUsize::new)
                 .ok_or_else(|| F10Error::InvalidValue {
-                    ast_path: format!("{spec_path}.legendNcol"),
-                    reason: format!("chart `legendNcol` ({val}) exceeds platform bounds"),
+                    ast_path: format!("{spec_path}.{field_name}"),
+                    reason: format!("chart `{field_name}` ({val}) exceeds platform bounds"),
                 })?;
-            Ok(Some(ncol))
+            Ok(Some(parsed))
         }
         None => Ok(None),
     }
+}
+
+pub(super) fn validate_legend_ncol(
+    raw: Option<u32>,
+    spec_path: &str,
+) -> Result<Option<NonZeroUsize>, F10Error> {
+    validate_positive_u32_field(raw, "legendNcol", spec_path)
+}
+
+pub(super) fn validate_category_tick_step(
+    raw: Option<u32>,
+    spec_path: &str,
+) -> Result<Option<NonZeroUsize>, F10Error> {
+    validate_positive_u32_field(raw, "categoryTickStep", spec_path)
 }
 
 pub(super) fn validate_explicit_lim(
@@ -510,7 +525,10 @@ pub(super) fn check_auto_domain_and_ticks(
     Ok(())
 }
 
-fn parse_value_format_spec(raw: &str, ast_path: &str) -> Result<ValueFormatSpec, F10Error> {
+pub(super) fn parse_value_format_spec(
+    raw: &str,
+    ast_path: &str,
+) -> Result<ValueFormatSpec, F10Error> {
     ValueFormatSpec::parse(raw).map_err(|err| match err {
         FormatError::ControlCharacter { code_point } => F10Error::ControlCharacter {
             ast_path: ast_path.to_owned(),

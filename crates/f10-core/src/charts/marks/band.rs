@@ -16,7 +16,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, pt_non_neg_from_f64,
+    LabeledRect, TextBoxMetrics, pt_non_neg_from_f64,
 };
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
@@ -133,7 +133,7 @@ pub(super) fn splice_band_edge_segments<'a>(
     band_own_labels: &[Option<usize>],
     plot_aabb: Aabb,
     primary_label_boxes: impl Iterator<Item = &'a Rect> + Clone,
-    mark_label_boxes: &'a [Rect],
+    mark_label_boxes: &'a [LabeledRect],
 ) -> Result<(), ChartError> {
     if pending_band_edges.is_empty() {
         return Ok(());
@@ -145,7 +145,7 @@ pub(super) fn splice_band_edge_segments<'a>(
         let other_mark_labels = mark_label_boxes
             .iter()
             .enumerate()
-            .filter_map(|(idx, rect)| (own_idx != Some(idx)).then_some(rect));
+            .filter_map(|(idx, entry)| (own_idx != Some(idx)).then_some(&entry.rect));
         emit_band_edge_segments(
             &mut edge_prims,
             edge,

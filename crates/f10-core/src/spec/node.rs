@@ -56,6 +56,45 @@ pub enum StrokeStyle {
     Dotted,
 }
 
+/// Endpoint arrowhead style for `rule` leaves and diagram connectors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowHead {
+    #[default]
+    None,
+    Triangle,
+}
+
+/// Resolved arrowhead geometry in PostScript points (`pt`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ArrowDimensions {
+    pub length: f64,
+    pub width: f64,
+}
+
+impl ArrowHead {
+    pub(crate) const fn is_none(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Triangle => false,
+        }
+    }
+
+    /// `None => None`; `Triangle => base = stroke_weight_pt.max(2.0), length = 3.0 * base, width = 2.8 * base`.
+    pub(crate) fn dimensions(self, stroke_weight_pt: f64) -> Option<ArrowDimensions> {
+        match self {
+            Self::None => None,
+            Self::Triangle => {
+                let base = stroke_weight_pt.max(2.0);
+                Some(ArrowDimensions {
+                    length: 3.0 * base,
+                    width: 2.8 * base,
+                })
+            }
+        }
+    }
+}
+
 /// Canonical 4-side edge insets in PostScript points (`pt`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -171,6 +210,7 @@ pub enum NodeSpec {
     Row(RowSpec),
     Grid(GridSpec),
     Layer(LayerSpec),
+    Diagram(DiagramSpec),
     Text(TextSpec),
     List(ListSpec),
     Table(TableSpec),
@@ -213,6 +253,8 @@ pub struct BoxSpec {
     pub valign: Align,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,6 +318,140 @@ pub struct LayerSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub children: Vec<LayerItemSpec>,
+}
+
+/// Side of an anchored `box` where a diagram connector attaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PortSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+/// Endpoint port referencing a lexically scoped `box.anchor`, side, and optional `[0, 1]` ratio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortSpec {
+    pub anchor: String,
+    pub side: PortSide,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<f32>,
+}
+
+/// Bend split specification for opposite-side `elbow` connectors.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ElbowBendSpec {
+    Ratio { value: f32 },
+    Offset { value: f32 },
+}
+
+/// Routing mode for a 1-to-1 `edge` connector.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EdgeRouteSpec {
+    Straight {},
+    Elbow {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bend: Option<ElbowBendSpec>,
+    },
+    Corridor {
+        clearance: f32,
+    },
+}
+
+impl Default for EdgeRouteSpec {
+    fn default() -> Self {
+        Self::Straight {}
+    }
+}
+
+/// Signed 2D point offset in PostScript points (`pt`) for connector labels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OffsetSpec {
+    pub x: f32,
+    pub y: f32,
+}
+
+const fn default_connector_label_at() -> f32 {
+    0.5
+}
+
+/// Composable node label placed along a diagram connector path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorLabelSpec {
+    pub node: NodeSpec,
+    #[serde(default = "default_connector_label_at")]
+    pub at: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<OffsetSpec>,
+}
+
+/// 1-to-1 directed edge connector between two anchored `box` ports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EdgeConnectorSpec {
+    pub from: PortSpec,
+    pub to: PortSpec,
+    #[serde(default)]
+    pub route: EdgeRouteSpec,
+    pub stroke: StrokeSideSpec,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub start_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub end_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ConnectorLabelSpec>,
+}
+
+/// Single branch target on a 1-to-N / N-to-1 `bus` connector.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BusBranchSpec {
+    pub to: PortSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ConnectorLabelSpec>,
+}
+
+/// Orthogonal 1-to-N fan-out or N-to-1 fan-in bus connector sharing one trunk and crossbar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BusConnectorSpec {
+    pub from: PortSpec,
+    pub branches: Vec<BusBranchSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend: Option<ElbowBendSpec>,
+    pub stroke: StrokeSideSpec,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub start_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub end_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ConnectorLabelSpec>,
+}
+
+/// Tagged connector specification inside `DiagramSpec.connectors`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ConnectorSpec {
+    Edge(EdgeConnectorSpec),
+    Bus(BusConnectorSpec),
+}
+
+/// Identity pass-through layout container owning scoped anchors and post-layout connectors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiagramSpec {
+    pub child: Box<NodeSpec>,
+    pub connectors: Vec<ConnectorSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// Styled rich-text leaf.
@@ -382,6 +558,10 @@ pub struct RuleSpec {
     pub color: String,
     #[serde(default)]
     pub style: StrokeStyle,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub start_arrow: ArrowHead,
+    #[serde(default, skip_serializing_if = "ArrowHead::is_none")]
+    pub end_arrow: ArrowHead,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }

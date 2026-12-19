@@ -79,3 +79,8 @@ define_spec_id! {
     /// Validated image asset key (`ImageSpec.key`).
     pub struct AssetKey;
 }
+
+define_spec_id! {
+    /// Validated box anchor identifier (`BoxSpec.anchor`; forbids `'#'` and whitespace).
+    pub struct AnchorId;
+}

@@ -18,8 +18,9 @@ use crate::error::F10Error;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    Align, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId, ImageFit, Justify,
-    PageId, Rgba, StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
+    Align, AnchorId, ArrowHead, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId,
+    ImageFit, Justify, PageId, PortSide, Rgba, StrokeStyle, TableStyleId, TextAlign, TextStyleId,
+    ThemeId,
 };
 
 /// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
@@ -176,6 +177,7 @@ pub(crate) enum ValidatedNode {
     Row(ValidatedRow),
     Grid(ValidatedGrid),
     Layer(ValidatedLayer),
+    Diagram(ValidatedDiagram),
     Text(ValidatedText),
     List(ValidatedList),
     Table(ValidatedTable),
@@ -242,6 +244,7 @@ pub(crate) struct ValidatedBox {
     pub align: Align,
     pub valign: Align,
     pub theme: Option<ThemeId>,
+    pub anchor: Option<AnchorId>,
     pub child: Option<NodeId>,
 }
 
@@ -391,6 +394,97 @@ pub(crate) struct ValidatedLayerItem {
     pub node: NodeId,
 }
 
+/// Validated connector port pre-resolved to its target anchored `box` `NodeId`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedPort {
+    pub anchor: AnchorId,
+    pub target_node: NodeId,
+    pub side: PortSide,
+    pub at: Option<f32>,
+}
+
+/// Validated bend split for opposite-side `elbow` connectors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedElbowBend {
+    Ratio(f32),
+    Offset(Pt),
+}
+
+/// Validated routing mode for a 1-to-1 `edge` connector.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ValidatedEdgeRoute {
+    Straight,
+    ElbowPerpendicular,
+    ElbowOpposite(ValidatedElbowBend),
+    Corridor { clearance: Pt },
+}
+
+impl ValidatedEdgeRoute {
+    /// Returns the number of uncollapsed logical segments for this route (`1`, `2`, or `3`).
+    pub(crate) const fn logical_segment_count(self) -> u32 {
+        match self {
+            Self::Straight => 1,
+            Self::ElbowPerpendicular => 2,
+            Self::ElbowOpposite(_) | Self::Corridor { .. } => 3,
+        }
+    }
+}
+
+/// Validated composable label attached along a connector's logical polyline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ValidatedConnectorLabel {
+    pub node: NodeId,
+    pub at: f32,
+    pub segment: Option<u32>,
+    pub offset_x: Pt,
+    pub offset_y: Pt,
+}
+
+/// Validated 1-to-1 edge connector.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedEdgeConnector {
+    pub from: ValidatedPort,
+    pub to: ValidatedPort,
+    pub route: ValidatedEdgeRoute,
+    pub stroke: ValidatedStrokeSide,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
+/// Validated single branch on a `bus` connector.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBusBranch {
+    pub to: ValidatedPort,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
+/// Validated 1-to-N / N-to-1 orthogonal bus connector.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedBusConnector {
+    pub from: ValidatedPort,
+    pub branches: Vec<ValidatedBusBranch>,
+    pub bend: ValidatedElbowBend,
+    pub stroke: ValidatedStrokeSide,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
+/// Validated connector inside a `diagram`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedConnector {
+    Edge(ValidatedEdgeConnector),
+    Bus(ValidatedBusConnector),
+}
+
+/// Validated `diagram` pass-through container with pre-resolved connectors.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedDiagram {
+    pub child: NodeId,
+    pub connectors: Vec<ValidatedConnector>,
+}
+
 /// Validated link destination shared across Pass 1, Pass 2, and Pass 4.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ValidatedLinkTarget {
@@ -490,4 +584,6 @@ pub(crate) struct ValidatedRule {
     pub weight: Pt,
     pub color: ColorSpec,
     pub style: StrokeStyle,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
 }

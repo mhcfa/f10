@@ -18,7 +18,7 @@ use krilla::text::KrillaGlyph;
 #[cfg(feature = "svg")]
 use crate::compiler::bind::ImageAssetId;
 use crate::compiler::bind::{
-    BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundStrokeSide,
+    BoundConnector, BoundDocument, BoundIndexedNode, BoundNode, BoundPage, BoundStrokeSide,
 };
 use crate::compiler::emit::common::SharedTextShaper;
 use crate::compiler::emit::pdf::{
@@ -29,17 +29,18 @@ use crate::compiler::emit::pdf::{
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::inspect::{
     AvailSize, CollapsedNode, DebugPdfOptions, OVERFLOW_THRESHOLD_PT, SLACK_THRESHOLD_PT,
-    SelectedPages, WrapperDisplay, bound_node_kind_str, collect_node_diag_codes,
-    format_positive_delta, laid_out_box_inner_rect, laid_out_chart_scene, laid_out_grid_payload,
+    SelectedPages, WrapperDisplay, collect_node_diag_codes, format_positive_delta,
+    laid_out_box_inner_rect, laid_out_chart_scene, laid_out_diagram_payload, laid_out_grid_payload,
     normalize_inline, resolve_box_inner_bounds, resolve_collapsed_node, resolve_selected_pages,
 };
 use crate::compiler::layout::{
-    LaidOutDocument, LaidOutGridItemPlacement, LaidOutGridRows, LaidOutNode, LaidOutPage,
+    LaidOutConnector, LaidOutConnectorCollision, LaidOutDiagram, LaidOutDocument,
+    LaidOutGridItemPlacement, LaidOutGridRows, LaidOutNode, LaidOutPage,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::F10Error;
 use crate::fonts::{FontFaceInfo, FontSet, FontSlant};
-use crate::geometry::{Pt, format_pt, format_pt_f64};
+use crate::geometry::{Point, Pt, Rect, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::spec::{Rgba, StrokeStyle, TextAlign};
 use crate::text::{
@@ -60,6 +61,7 @@ const OVERFLOW_HATCH_STEP_PT: f32 = 5.0;
 const MAX_HATCH_LINES: usize = 2000;
 const CROSSHAIR_ARM_PT: f32 = 8.0;
 const CROSSHAIR_DIAMOND_PT: f32 = 3.0;
+const PORT_MARKER_HALF_PT: f32 = 2.25;
 
 const HEADER_FONT_SIZE_PT: f32 = 8.0;
 const HEADER_PAD_X_PT: f32 = 6.0;
@@ -167,6 +169,24 @@ const COLOR_CHART_PLOT_BOX: Rgba = Rgba {
     g: 0x94,
     b: 0x88,
     a: 165,
+};
+const COLOR_DIAGRAM_SCOPE: Rgba = Rgba {
+    r: 0x0D,
+    g: 0x94,
+    b: 0x88,
+    a: 180,
+};
+const COLOR_PILL_ANCHOR: Rgba = Rgba {
+    r: 0x0F,
+    g: 0x76,
+    b: 0x6E,
+    a: 225,
+};
+const COLOR_WARNING_FILL: Rgba = Rgba {
+    r: 0xF5,
+    g: 0x9E,
+    b: 0x0B,
+    a: 44,
 };
 const COLOR_OVERFLOW_FILL: Rgba = Rgba {
     r: 0xEF,
@@ -323,6 +343,11 @@ enum StructureOverlay {
         col_spans: Vec<(f32, f32)>,
         row_spans: Vec<(f32, f32)>,
     },
+    PortMarker {
+        cx: f32,
+        cy: f32,
+        color: Rgba,
+    },
 }
 
 enum DiagnosticOverlay {
@@ -344,6 +369,14 @@ enum DiagnosticOverlay {
         cx: f32,
         cy: f32,
         color: Rgba,
+    },
+    SegmentHighlight {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        color: Rgba,
+        weight: f32,
     },
 }
 
@@ -1003,7 +1036,13 @@ impl OverlayCollector<'_> {
             enclosing_origin,
         );
         self.collect_node_diagnostics_and_pills(bound, laid_out, node_rect_opt);
-        self.visit_children(bound, laid_out, grid_cell_rects.as_ref());
+        self.visit_children(
+            bound,
+            laid_out,
+            grid_cell_rects.as_ref(),
+            enclosing_avail,
+            enclosing_origin,
+        );
     }
 
     fn collect_structure_and_slack(
@@ -1246,6 +1285,67 @@ impl OverlayCollector<'_> {
                     });
                 }
             }
+            BoundNode::Diagram(_) => {
+                if let Some(r) = node_rect_opt {
+                    self.out.structure.push(StructureOverlay::RectStroke {
+                        rect: r,
+                        color: COLOR_DIAGRAM_SCOPE,
+                        weight: 0.75,
+                        style: StrokeStyle::Dashed,
+                    });
+                }
+                if let Some(laid_diag) = laid_out_diagram_payload(&laid_out.kind) {
+                    let mut port_points: IndexSet<Point> = IndexSet::new();
+                    for conn in &laid_diag.connectors {
+                        match conn {
+                            LaidOutConnector::Edge {
+                                from_point,
+                                to_point,
+                                projected: _,
+                                overflowed: _,
+                                render_points: _,
+                                label_nodes: _,
+                            } => {
+                                port_points.insert(*from_point);
+                                port_points.insert(*to_point);
+                            }
+                            LaidOutConnector::Bus {
+                                from_point,
+                                branch_points,
+                                bar_coord: _,
+                                overflowed: _,
+                                trunk: _,
+                                crossbar: _,
+                                drops: _,
+                                trunk_label_nodes: _,
+                                branch_label_nodes: _,
+                            } => {
+                                port_points.insert(*from_point);
+                                for &bp in branch_points {
+                                    port_points.insert(bp);
+                                }
+                            }
+                        }
+                    }
+                    for pt in port_points {
+                        let cx = clamp_range(
+                            pt.x.get(),
+                            self.content_bounds.x + PORT_MARKER_HALF_PT,
+                            self.content_bounds.right() - PORT_MARKER_HALF_PT,
+                        );
+                        let cy = clamp_range(
+                            pt.y.get(),
+                            self.content_bounds.y + PORT_MARKER_HALF_PT,
+                            self.content_bounds.bottom() - PORT_MARKER_HALF_PT,
+                        );
+                        self.out.structure.push(StructureOverlay::PortMarker {
+                            cx,
+                            cy,
+                            color: COLOR_DIAGRAM_SCOPE,
+                        });
+                    }
+                }
+            }
             BoundNode::Text(_)
             | BoundNode::List(_)
             | BoundNode::Table(_)
@@ -1336,6 +1436,16 @@ impl OverlayCollector<'_> {
         let over_v = f64::from(content_size.height().get()) - rh;
         let has_geo_h = over_h.is_finite() && over_h >= OVERFLOW_THRESHOLD_PT;
         let has_geo_v = over_v.is_finite() && over_v >= OVERFLOW_THRESHOLD_PT;
+
+        // Collect diagram collision overlays unconditionally whenever `collisions` is non-empty
+        // (including `LabelObstacle`-only diagrams whose `diagram` node carries no direct diagnostic),
+        // emitted before `node_codes` overlays so any coexisting red error outline paints on top.
+        if let BoundNode::Diagram(_) = &bound.kind
+            && let Some(laid_diag) = laid_out_diagram_payload(&laid_out.kind)
+            && !laid_diag.collisions.is_empty()
+        {
+            self.collect_diagram_collision_overlays(laid_diag);
+        }
 
         if let Some(codes) = node_codes {
             let mut drew_crosshair = false;
@@ -1461,7 +1571,9 @@ impl OverlayCollector<'_> {
                             });
                         }
                     }
-                    DiagnosticCode::MissingGlyph | DiagnosticCode::ChartLabelCollision => {
+                    DiagnosticCode::MissingGlyph
+                    | DiagnosticCode::ChartLabelCollision
+                    | DiagnosticCode::ConnectorCollision => {
                         if let Some(r) = clamped_node_rect {
                             self.out.diagnostics.push(DiagnosticOverlay::RectBorder {
                                 rect: r,
@@ -1505,13 +1617,23 @@ impl OverlayCollector<'_> {
                 },
                 text: pill_text,
             });
+        } else if let BoundNode::Box(bound_box) = &bound.kind
+            && let Some(anchor) = &bound_box.anchor
+        {
+            let raw = match &bound.label {
+                Some(label) => format!("box ({}) #{}", normalize_inline(label), anchor.as_str()),
+                None => format!("#{}", anchor.as_str()),
+            };
+            let text = truncate_chars(&raw, MAX_LABEL_PILL_CHARS);
+            self.out.label_pills.push(NodePillSpec {
+                anchor_x: rx as f32,
+                anchor_y: (ry as f32) - DIAG_PILL_HEIGHT_PT - 1.0,
+                bg: COLOR_PILL_ANCHOR,
+                text,
+            });
         } else if let Some(label) = &bound.label {
             let text = truncate_chars(
-                &format!(
-                    "{} ({})",
-                    bound_node_kind_str(&bound.kind),
-                    normalize_inline(label)
-                ),
+                &format!("{} ({})", bound.kind.kind_str(), normalize_inline(label)),
                 MAX_LABEL_PILL_CHARS,
             );
             self.out.label_pills.push(NodePillSpec {
@@ -1523,11 +1645,127 @@ impl OverlayCollector<'_> {
         }
     }
 
+    fn collect_diagram_collision_overlays(&mut self, laid_diag: &LaidOutDiagram) {
+        let mut segments: IndexSet<(Point, Point)> = IndexSet::new();
+        let mut obstacle_rects: IndexSet<Rect> = IndexSet::new();
+        let mut label_border_rects: IndexSet<Rect> = IndexSet::new();
+        let mut overlap_rects: IndexSet<Rect> = IndexSet::new();
+
+        for collision in &laid_diag.collisions {
+            match collision {
+                LaidOutConnectorCollision::SegmentObstacle {
+                    connector_index: _,
+                    segments: segs,
+                    obstacle_node: _,
+                    obstacle_rect,
+                } => {
+                    for &(a, b) in segs {
+                        let canonical = if (a.x, a.y) <= (b.x, b.y) {
+                            (a, b)
+                        } else {
+                            (b, a)
+                        };
+                        segments.insert(canonical);
+                    }
+                    obstacle_rects.insert(*obstacle_rect);
+                }
+                LaidOutConnectorCollision::LabelObstacle {
+                    connector_index: _,
+                    label_node: _,
+                    obstacle_node: _,
+                    obstacle_rect,
+                    overlap_rect,
+                } => {
+                    obstacle_rects.insert(*obstacle_rect);
+                    overlap_rects.insert(*overlap_rect);
+                }
+                LaidOutConnectorCollision::LabelLabel {
+                    connector_a: _,
+                    label_a: _,
+                    rect_a,
+                    connector_b: _,
+                    label_b: _,
+                    rect_b,
+                    overlap_rect,
+                } => {
+                    label_border_rects.insert(*rect_a);
+                    label_border_rects.insert(*rect_b);
+                    overlap_rects.insert(*overlap_rect);
+                }
+            }
+        }
+
+        for rect in obstacle_rects {
+            if let Some(clamped) = rect_to_clamped_f32(rect, self.content_bounds) {
+                self.out
+                    .diagnostics
+                    .push(DiagnosticOverlay::FilledBorderRect {
+                        rect: clamped,
+                        fill: COLOR_WARNING_FILL,
+                        border: COLOR_AMBER_BORDER,
+                        weight: 1.25,
+                        style: StrokeStyle::Solid,
+                    });
+            }
+        }
+
+        for rect in label_border_rects {
+            if let Some(clamped) = rect_to_clamped_f32(rect, self.content_bounds) {
+                self.out.diagnostics.push(DiagnosticOverlay::RectBorder {
+                    rect: clamped,
+                    color: COLOR_AMBER_BORDER,
+                    weight: 1.25,
+                    style: StrokeStyle::Solid,
+                });
+            }
+        }
+
+        for rect in overlap_rects {
+            if let Some(clamped) = rect_to_clamped_f32(rect, self.content_bounds) {
+                self.out
+                    .diagnostics
+                    .push(DiagnosticOverlay::FilledBorderRect {
+                        rect: clamped,
+                        fill: COLOR_WARNING_FILL,
+                        border: COLOR_AMBER_BORDER,
+                        weight: 1.0,
+                        style: StrokeStyle::Dashed,
+                    });
+            }
+        }
+
+        for (a, b) in segments {
+            let x1 = a.x.get();
+            let y1 = a.y.get();
+            let x2 = b.x.get();
+            let y2 = b.y.get();
+            if x1.is_finite()
+                && y1.is_finite()
+                && x2.is_finite()
+                && y2.is_finite()
+                && ((x2 - x1) != 0.0 || (y2 - y1) != 0.0)
+            {
+                self.out
+                    .diagnostics
+                    .push(DiagnosticOverlay::SegmentHighlight {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        color: COLOR_AMBER_BORDER,
+                        weight: 2.5,
+                    });
+            }
+        }
+    }
+
     fn visit_children(
         &mut self,
         bound: &BoundIndexedNode,
         laid_out: &LaidOutNode,
         grid_cell_rects: Option<&(Vec<(f64, f64)>, GridRowLookup)>,
+        enclosing_avail: Option<AvailSize>,
+        enclosing_origin: Option<(f64, f64)>,
     ) {
         match &bound.kind {
             BoundNode::Box(bound_box) => {
@@ -1573,6 +1811,28 @@ impl OverlayCollector<'_> {
             BoundNode::Layer(layer) => {
                 for item in &layer.children {
                     self.visit_node(item.node, None, None);
+                }
+            }
+            BoundNode::Diagram(diagram) => {
+                self.visit_node(diagram.child, enclosing_avail, enclosing_origin);
+                for connector in &diagram.connectors {
+                    match connector {
+                        BoundConnector::Edge(edge) => {
+                            for label in &edge.labels {
+                                self.visit_node(label.node, None, None);
+                            }
+                        }
+                        BoundConnector::Bus(bus) => {
+                            for label in &bus.labels {
+                                self.visit_node(label.node, None, None);
+                            }
+                            for branch in &bus.branches {
+                                for label in &branch.labels {
+                                    self.visit_node(label.node, None, None);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             BoundNode::Text(_)
@@ -1823,6 +2083,7 @@ fn is_empty_flex_spacer(doc: &BoundDocument, node_id: NodeId, axis: FlexAxis) ->
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
+        | BoundNode::Diagram(_)
         | BoundNode::Text(_)
         | BoundNode::List(_)
         | BoundNode::Table(_)
@@ -1840,7 +2101,8 @@ const fn is_error_red_code(code: DiagnosticCode) -> bool {
         | DiagnosticCode::ChartTooSmall => true,
         DiagnosticCode::UnboundedSize
         | DiagnosticCode::MissingGlyph
-        | DiagnosticCode::ChartLabelCollision => false,
+        | DiagnosticCode::ChartLabelCollision
+        | DiagnosticCode::ConnectorCollision => false,
     }
 }
 
@@ -1876,7 +2138,8 @@ fn format_diagnostic_pill_text(
             | DiagnosticCode::GridOutOfBounds
             | DiagnosticCode::MissingGlyph
             | DiagnosticCode::ChartTooSmall
-            | DiagnosticCode::ChartLabelCollision => {}
+            | DiagnosticCode::ChartLabelCollision
+            | DiagnosticCode::ConnectorCollision => {}
         }
     }
     truncate_chars(&raw, MAX_DIAG_PILL_CHARS)
@@ -1944,6 +2207,9 @@ fn paint_overlays(
                 }
                 paint_grid_track_guides(surface, *outer, col_spans, row_spans, content_bounds)?;
             }
+            StructureOverlay::PortMarker { cx, cy, color } => {
+                paint_diamond(surface, *cx, *cy, PORT_MARKER_HALF_PT, *color);
+            }
         }
     }
 
@@ -1981,6 +2247,25 @@ fn paint_overlays(
             }
             DiagnosticOverlay::Crosshair { cx, cy, color } => {
                 paint_crosshair(surface, *cx, *cy, *color)?;
+            }
+            DiagnosticOverlay::SegmentHighlight {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+                weight,
+            } => {
+                draw_line_segment(
+                    surface,
+                    (*x1, *y1),
+                    (*x2, *y2),
+                    BoundStrokeSide {
+                        weight: positive_pt(*weight)?,
+                        color: *color,
+                        style: StrokeStyle::Solid,
+                    },
+                )?;
             }
         }
     }
@@ -2326,18 +2611,33 @@ fn paint_crosshair(
         arm_side,
     )?;
 
+    paint_diamond(surface, cx, cy, CROSSHAIR_DIAMOND_PT, color);
+    Ok(())
+}
+
+fn paint_diamond(surface: &mut Surface<'_>, cx: f32, cy: f32, half: f32, color: Rgba) {
+    if !cx.is_finite() || !cy.is_finite() || !half.is_finite() || half <= 0.0 {
+        return;
+    }
     let mut pb = PathBuilder::new();
-    pb.move_to(cx, cy - CROSSHAIR_DIAMOND_PT);
-    pb.line_to(cx + CROSSHAIR_DIAMOND_PT, cy);
-    pb.line_to(cx, cy + CROSSHAIR_DIAMOND_PT);
-    pb.line_to(cx - CROSSHAIR_DIAMOND_PT, cy);
+    pb.move_to(cx, cy - half);
+    pb.line_to(cx + half, cy);
+    pb.line_to(cx, cy + half);
+    pb.line_to(cx - half, cy);
     pb.close();
     if let Some(diamond) = pb.finish() {
         surface.set_stroke(None);
         surface.set_fill(Some(solid_fill(color)));
         surface.draw_path(&diamond);
     }
-    Ok(())
+}
+
+fn rect_to_clamped_f32(rect: Rect, bounds: F32Rect) -> Option<F32Rect> {
+    let rx = f64::from(rect.x().get());
+    let ry = f64::from(rect.y().get());
+    let rw = f64::from(rect.width().get());
+    let rh = f64::from(rect.height().get());
+    F32Rect::from_ltrb_f64(rx, ry, rx + rw, ry + rh).and_then(|r| r.intersect(bounds))
 }
 
 struct DebugParagraphDrawArgs<'a> {

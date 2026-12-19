@@ -22,6 +22,35 @@ Every entry in `DocumentSpec.themes` is a complete, self-contained `ThemeSpec` w
   - Colors & font: `fontRole`, `series` (`length >= 1`), `actualColor`, `forecastColor`, `positiveColor`, `negativeColor`, `mutedBarColor`, `axisColor`, `gridColor`, `labelColor`, `mutedLabelColor`, `forecastZoneFill`, `legendCardFill`, `legendCardBorder`, `calloutFill`, `referenceLineColor`, `markerHaloColor` (every `*Fill` field is a color ref `string`, not a `FillSpec`).
   - Sizing & typography: `compactThresholds: { narrowWidth, shortHeight }`, `minPlotSize: { width, height }`, and `typography: { regular, compact }` where each scale defines `{ tickSize, axisLabelSize, valueSize, legendSize }` (all `> 0`; no `titleSize`).
 
+```ts
+// Starter ChartThemeSpec reference (adjust tokens/sizes to match your theme)
+const starterChartTheme: ChartThemeSpec = {
+  fontRole: "sans",
+  series: ["#1d4ed8", "#0f766e", "#d97706", "#7c3aed", "#64748b"],
+  actualColor: "#1d4ed8",
+  forecastColor: "#60a5fa",
+  positiveColor: "#0f766e",
+  negativeColor: "#dc2626",
+  mutedBarColor: "#94a3b8",
+  axisColor: "#94a3b8",
+  gridColor: "#e2e8f0",
+  labelColor: "#111827",
+  mutedLabelColor: "#64748b",
+  forecastZoneFill: "#f1f5f9",
+  legendCardFill: "#ffffff",
+  legendCardBorder: "#cbd5e1",
+  calloutFill: "#f8fafc",
+  referenceLineColor: "#dc2626",
+  markerHaloColor: "#ffffff",
+  compactThresholds: { narrowWidth: 260, shortHeight: 165 },
+  minPlotSize: { width: 80, height: 50 },
+  typography: {
+    regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 7.5, legendSize: 8 },
+    compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 6.5, legendSize: 7 },
+  },
+};
+```
+
 ### Lexical Theme Scoping
 
 - `box.theme` overrides `PageSpec.theme`, which overrides `DocumentSpec.defaultTheme` (bidirectional, allowing a nested `box` to switch back; unknown theme -> `UNKNOWN_THEME`).
@@ -31,7 +60,7 @@ Every entry in `DocumentSpec.themes` is a complete, self-contained `ThemeSpec` w
 
 - `theme(input: ThemeInput): ThemeSpec`: Builds a canonical `ThemeSpec`, lowering `EdgesInput` and `FillInput` shorthands in `tableStyles` and normalizing finite `f32` values.
   - Rejects `null` on direct fields of `textStyles[*]`, `tableStyles[*]`, and `chart` (and nested sub-objects) with `INVALID_VALUE`; `colors[*]: null`, `null` elements inside `fonts[role]` or `chart.series`, and nested `.color: null` inside canonical fill/border objects fail later in Pass 1 with `INVALID_JSON`.
-  - Projects known canonical theme fields (`extends` is valid only in `extendTheme()` patches); `document()` validates canonical `ThemeSpec` inputs without lowering shorthands and preserves unknown keys for Rust `deny_unknown_fields`.
+  - Enforces strict plain-object inputs and allowed own-key sets across `ThemeInput`, `textStyles[*]`, `tableStyles[*]`, and `chart` (including nested `compactThresholds`, `minPlotSize`, and `typography.{regular,compact}`), rejecting unknown own keys (including `undefined`-valued ones) and `extends` with `F10Error("INVALID_VALUE")` (`extends` is valid only in `extendTheme()` patches, not `theme()` or `extendTheme()` `base`). `document()` validates canonical `ThemeSpec` inputs without lowering shorthands and preserves unknown keys on `themes[*]` for Rust `deny_unknown_fields`.
 - `extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec`: Returns an immutable deep-cloned `ThemeSpec`.
   - `colors` merges per key; `fonts` replaces the entire family array per patched role; whole map entries cannot be deleted via `null`.
   - Existing `textStyles` and `tableStyles` shallow-merge; patching an optional property to `null` removes it (patching a required property to `null` throws `INVALID_VALUE`). Newly added entries without `extends` require all required fields.
@@ -47,10 +76,11 @@ Default WASM builds bundle 3 Latin variable families (6 `.ttf` faces, Roman + It
 - `Instrument Sans`: `wdth` `75..=100` (`100`), `wght` `400..=700` (`400`). Covers arrows (`← ↑ → ↓ ↔ ↕ ↖ ↗ ↘ ↙`), `×`, `÷`, `−` (`U+2212`), `‰`, `°`, `§`, `¶`, `€`/`£`/`¥`; omits `±`, `≤`, `≥`, `≈`, `≠`, `†`/`‡`, `¼`/`½`/`¾`, superscripts `¹`/`²`/`³`/`⁰`, `′`/`″`, Greek (`Δ`), `∞`, and geometric markers (`▲`/`▼`/`●`/`■`).
 - `JetBrains Mono`: `wght` `100..=800` (`400`), default-on `calt` ligatures (`->`, `<=`, `>=`) with `0.600em` advances. Covers arrows (`U+2190..U+2199`), math/editorial symbols (`±`, `≤`, `≥`, `≈`, `≠`, `†`/`‡`, `¼`/`½`/`¾`), Greek (`Δ` `U+0394`, `α`, `β`, `σ`), `∞`, `√`, `∑`, `∏`, and geometric markers (`▲`/`▼`/`●`/`■`).
 - `Newsreader`: `wght` `200..=800` (`400`), `opsz` `6..=72` (`18`); works unquoted in JSON and embedded SVG `<text font-family="Newsreader">`. Covers `±`, `≤`, `≥`, `≈`, `≠`, `†`/`‡`, `¼`/`½`/`¾`, `¹`/`²`/`³`/`⁰`, `′`/`″`, `₹`, `×`, `÷`, `−`, `‰`; omits arrows, Greek (`Δ`), `∞`, and geometric markers.
+  - At small sizes (`< 12pt`), auto-bound `opsz` thickens hairlines for legibility, so prefer `weight` or `strongWeight` `600` for crisp editorial bold instead of `700`.
 - Cross-family fallback:
   - Append bundled families via `ThemeSpec.fonts` or `appendFallbackFonts(base, { sans: ["JetBrains Mono"], serif: ["Instrument Sans", "JetBrains Mono"] })` to cover per-family gaps without extra font files.
   - Register a fallback font (or use vector/text substitutes) for symbols absent from all 3 bundled families: `‱`, `∆` (`U+2206`, vs Greek `Δ` `U+0394`), `✓`/`✗`, `★`/`☆`, and `≪`/`≫`.
-- Font formats & `register()`: Supports static and variable TrueType (`glyf`/`gvar`) and OpenType (`CFF2`) in `.ttf`/`.otf`/`.ttc`/`.otc`. Core runs resolve `wght`/`wdth`/`ital`/`slnt` (embedded SVGs also apply `opsz`) and embed subsetted static PDF CIDFonts (`CFF2` -> `CIDFontType2`). `register()` is atomic, rejects malformed `fvar` tables (`INVALID_FONT`), returns newly registered faces, and throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`.
+- Font formats & `register()`: Supports static and variable TrueType (`glyf`/`gvar`) and OpenType (`CFF2`) in `.ttf`/`.otf`/`.ttc`/`.otc`. Core runs and embedded SVGs resolve `wght`/`wdth`/`ital`/`slnt` plus automatic `opsz` (bound to effective font size) and embed subsetted static PDF CIDFonts (`CFF2` -> `CIDFontType2`). `register()` is atomic, rejects malformed `fvar` tables (`INVALID_FONT`), returns newly registered faces, and throws `EMPTY_FONT_DATA`, `INVALID_FONT`, `INVALID_VALUE`, or `FONT_REGISTRY_CAPACITY_EXCEEDED`.
 
 ```ts
 class FontSet implements Disposable {
@@ -157,9 +187,10 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 ## 5. Boundary Guards & Pre-Serialization (`"f10-engine"`)
 
 - Upfront boundary validation:
-  - Transforming shorthands and host envelopes reject unknown own keys upfront: `EdgesInput` objects (`INVALID_VALUE`), `BoxStrokeInput` objects (`INVALID_BOX_STROKE`, including `undefined`-valued uniform keys), `BuiltDocument` / `AssetSource` envelopes (`INVALID_VALUE`), and runtime/Node options (`compile`, `savePdf`, disk loaders).
+  - Every TS builder and sub-spec normalizer (`document`, `page`, containers, `diagram`, `port`, `edge`, `bus`, `busBranch`, `elbowRoute`, `corridorRoute`, `ratioBend`, `offsetBend`, `connectorLabel`, leaves, table/list/inline/gradient/border/track/slot helpers, `chart`, `exhibit`, all 17 chart presets, series/item/mark builders, `theme`, `extendTheme`, `appendFallbackFonts`, `EdgesInput`, `BuiltDocument`/`AssetSource`, and runtime/Node options) enforces plain-object/array inputs and exact allowed own-key sets upfront with `F10Error("INVALID_VALUE")` (naming the unexpected key, `astPath`, and deterministic `(expected one of: ...)` list—never raw `TypeError` or silent `null`/extra-key stripping; known optional keys set to `undefined` remain valid no-ops, while unknown own keys fail even when `undefined`).
+  - `BoxStrokeInput` / `StrokeSideSpec` objects continue throwing `F10Error("INVALID_BOX_STROKE")` on unknown keys, mixed uniform/per-side keys, or invalid side specs.
   - Plain-object guards accept standard, null-prototype, and cross-realm plain objects while rejecting `Date`, `Map`, `Set`, `RegExp`, `Uint8Array`, arrays, primitives, and custom class instances (`INVALID_VALUE`).
-  - Canonical `DocumentSpec` schema strictness (`deny_unknown_fields`, enum/domain validation) stays enforced by Rust Pass 1; cyclic references fail upfront with `F10Error("INVALID_VALUE")` in chart/mark/sub-spec builders and across the entire document in `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `compile()`.
+  - Raw-spec validation and serialization (`assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, `document()`'s `themes[*]` canonical passthrough, and raw JSON `compile()`) preserve unknown own keys so Rust Pass 1 `deny_unknown_fields` (`INVALID_JSON`) catches raw JSON/unbuilt specs; cyclic references fail upfront with `F10Error("INVALID_VALUE")` in chart/mark/sub-spec builders and across the entire document in `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `compile()`.
 - `normalizeFiniteNumber(value: number, astPath?: string): number`: Enforces finite `f32` range (`INVALID_VALUE`), normalizes `-0 -> 0`, and returns the unrounded JS number.
 - `normalizeFiniteF64(value: number, astPath?: string): number`: Enforces finite `f64` (`INVALID_VALUE`) and normalizes `-0 -> 0`.
 - `assertFiniteDocumentSpec(spec: DocumentSpec): DocumentSpec`: Deep-clones `spec` with `-0 -> 0`, omits `undefined` own object properties (explicit `undefined` array elements remain `undefined` and serialize as `null`), rejects non-plain objects, cycles, sparse array holes, `toJSON` hooks (own, inherited, or non-enumerable), and `bigint`/`function`/`symbol` (`INVALID_VALUE`), checks `f64` on chart data/limit/mark-value fields and `f32` elsewhere, and preserves unknown own keys for Rust `deny_unknown_fields`.

@@ -4,6 +4,7 @@ import { F10Error, isF10Error } from "../src/errors.js";
 import type { ChartThemeSpec, ThemeSpec } from "../src/spec.js";
 import type { TableStylePatch } from "../src/theme.js";
 import { appendFallbackFonts, extendTheme, theme } from "../src/theme.js";
+import { expectF10Error } from "./helpers/assertions.js";
 
 function expectInvalidValueAt(fn: () => unknown, expectedAstPath: string): F10Error {
   let caught: unknown;
@@ -200,19 +201,34 @@ describe("theme", () => {
       );
     }
 
-    const withExtras = {
+    const withExtraTextKey = {
       colors: { ink: "#111827" },
       fonts: { sans: ["Instrument Sans"] },
       textStyles: {
         body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink", extra: 1 },
       },
+    };
+    const textExtraErr = expectInvalidValueAt(
+      () => Reflect.apply(theme, undefined, [withExtraTextKey]),
+      'textStyles["body"].extra',
+    );
+    expect(textExtraErr.message).toContain("(expected one of:");
+
+    const withExtraTableKey = {
+      colors: { ink: "#111827" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
       tableStyles: {
         basic: { cellPadding: 4, textStyle: "body", extra: 1 },
       },
     };
-    const built = theme(withExtras);
-    expect(Object.hasOwn(built.textStyles.body ?? {}, "extra")).toBe(false);
-    expect(Object.hasOwn(built.tableStyles.basic ?? {}, "extra")).toBe(false);
+    const tableExtraErr = expectInvalidValueAt(
+      () => Reflect.apply(theme, undefined, [withExtraTableKey]),
+      'tableStyles["basic"].extra',
+    );
+    expect(tableExtraErr.message).toContain("(expected one of:");
   });
 });
 
@@ -609,7 +625,7 @@ function makeBaseThemeWithChart(): ThemeSpec {
 }
 
 describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservation", () => {
-  it("deep-clones input.chart in theme(), normalizes -0, omits chart when absent, and strips unknown keys", () => {
+  it("deep-clones input.chart in theme(), normalizes -0, omits chart when absent, and rejects unknown chart keys", () => {
     const baseWithoutChart = makeBaseTheme();
     expect(Object.hasOwn(baseWithoutChart, "chart")).toBe(false);
 
@@ -639,7 +655,6 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
       compactThresholds: compactThresholdsInput,
       minPlotSize: minPlotSizeInput,
       typography: { regular: regularInput, compact: compactInput },
-      extraKey: "ignored",
     };
 
     const built = theme({
@@ -676,7 +691,28 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
     });
     expect(Object.is(built.chart?.typography.regular.legendSize, 0)).toBe(true);
     expect(built.chart?.typography.compact.legendSize).toBe(7);
-    expect(Object.hasOwn(built.chart ?? {}, "extraKey")).toBe(false);
+
+    const chartExtraErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          {
+            colors: {
+              bg: "#ffffff",
+              surface: "#f8fafc",
+              ink: "#111827",
+              accent: "#1d4ed8",
+              border: "#cbd5e1",
+            },
+            fonts: { sans: ["Instrument Sans"] },
+            textStyles: {
+              body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+            },
+            chart: { ...chartInput, extraKey: "ignored" },
+          },
+        ]),
+      "chart.extraKey",
+    );
+    expect(chartExtraErr.message).toContain("(expected one of:");
   });
 
   it("deep-merges partial chart patches, replaces series cleanly, preserves on undefined, and clears via null in extendTheme()", () => {
@@ -1381,6 +1417,178 @@ describe("extendTheme style cloning/inheritance (`extends`)", () => {
       expectInvalidValueAt(
         () => Reflect.apply(appendFallbackFonts, undefined, [base, { sans: badStack }]),
         'fonts["sans"]',
+      );
+    }
+  });
+
+  it("enforces strict unknown-key rejection, extends splits, and plain-object guards across theme(), extendTheme(), and appendFallbackFonts()", () => {
+    const base = makeBaseThemeWithChart();
+
+    // Top-level non-object calls omit astPath (`undefined`).
+    for (const bad of [null, undefined, 42, "bad", []]) {
+      const topLevelCalls: readonly (() => unknown)[] = [
+        (): unknown => Reflect.apply(theme, undefined, [bad]),
+        (): unknown => Reflect.apply(extendTheme, undefined, [bad, {}]),
+        (): unknown => Reflect.apply(extendTheme, undefined, [base, bad]),
+        (): unknown => Reflect.apply(appendFallbackFonts, undefined, [bad, {}]),
+        (): unknown => Reflect.apply(appendFallbackFonts, undefined, [base, bad]),
+      ];
+      for (const call of topLevelCalls) {
+        const err = expectF10Error(call, "INVALID_VALUE");
+        expect(Object.hasOwn(err, "astPath")).toBe(false);
+      }
+    }
+
+    // Top-level unknown keys (including undefined-valued) on theme() and extendTheme().
+    const themeExtraErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          { colors: {}, fonts: {}, textStyles: {}, tableStyles: {}, extra: 1 },
+        ]),
+      "extra",
+    );
+    expect(themeExtraErr.message).toContain("(expected one of:");
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          { colors: {}, fonts: {}, textStyles: {}, tableStyles: {}, extra: undefined },
+        ]),
+      "extra",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(extendTheme, undefined, [base, { extra: 1 }]),
+      "extra",
+    );
+
+    // `extends` is forbidden in theme() and extendTheme() base, allowed only in extendTheme() patches.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          {
+            colors: base.colors,
+            fonts: base.fonts,
+            textStyles: {
+              body: {
+                fontRole: "sans",
+                size: 10,
+                weight: 400,
+                leading: 14,
+                color: "ink",
+                extends: "base",
+              },
+            },
+          },
+        ]),
+      'textStyles["body"].extends',
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          {
+            colors: base.colors,
+            fonts: base.fonts,
+            textStyles: base.textStyles,
+            tableStyles: {
+              basic: { cellPadding: 4, textStyle: "body", extends: "other" },
+            },
+          },
+        ]),
+      'tableStyles["basic"].extends',
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          {
+            ...base,
+            textStyles: {
+              ...base.textStyles,
+              body: { ...base.textStyles.body, extends: "base" },
+            },
+          },
+          {},
+        ]),
+      'textStyles["body"].extends',
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(extendTheme, undefined, [base, { textStyles: { body: { extra: 1 } } }]),
+      'textStyles["body"].extra',
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [base, { tableStyles: { financial: { extra: 1 } } }]),
+      'tableStyles["financial"].extra',
+    );
+
+    // Nested chart theme / patch sub-objects and table borders reject unknown keys.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          base,
+          { chart: { compactThresholds: { extra: 1 } } },
+        ]),
+      "chart.compactThresholds.extra",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(extendTheme, undefined, [base, { chart: { minPlotSize: { extra: 1 } } }]),
+      "chart.minPlotSize.extra",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(extendTheme, undefined, [base, { chart: { typography: { extra: 1 } } }]),
+      "chart.typography.extra",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          base,
+          { chart: { typography: { regular: { titleSize: 12 } } } },
+        ]),
+      "chart.typography.regular.titleSize",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          base,
+          { chart: { typography: { compact: { extra: undefined } } } },
+        ]),
+      "chart.typography.compact.extra",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          {
+            colors: base.colors,
+            fonts: base.fonts,
+            textStyles: base.textStyles,
+            tableStyles: {
+              basic: {
+                cellPadding: 4,
+                textStyle: "body",
+                bottomRule: { type: "solid", weight: 1, color: "ink", extra: 1 },
+              },
+            },
+          },
+        ]),
+      'tableStyles["basic"].bottomRule.extra',
+    );
+
+    // Missing / non-object nested theme maps fail with exact field astPath, never TypeError.
+    for (const mapKey of ["colors", "fonts", "textStyles", "tableStyles"] as const) {
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: base.colors,
+              fonts: base.fonts,
+              textStyles: base.textStyles,
+              tableStyles: base.tableStyles,
+              [mapKey]: null,
+            },
+          ]),
+        mapKey,
+      );
+      expectInvalidValueAt(
+        () => Reflect.apply(extendTheme, undefined, [base, { [mapKey]: null }]),
+        mapKey,
       );
     }
   });

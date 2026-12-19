@@ -17,16 +17,25 @@ import {
   normalizeFootballFieldSpec,
   normalizeGroupedBarsSpec,
   normalizeGroupedHorizontalBarsSpec,
+  normalizeGroupedTreemapSpec,
   normalizeHorizontalBarsSpec,
   normalizeLineOverlayAxis,
   normalizePieSlice,
   normalizePieSpec,
+  normalizeSankeyLink,
+  normalizeSankeyNode,
+  normalizeSankeySpec,
+  normalizeSankeyStage,
   normalizeScatterPoint,
   normalizeScatterSeries,
   normalizeScatterSpec,
   normalizeSparseValuesArray,
+  normalizeStackedAreaSpec,
   normalizeStackedHorizontalBarsSpec,
   normalizeStackedTimelineBarsSpec,
+  normalizeTreemapGroup,
+  normalizeTreemapItem,
+  normalizeTreemapSpec,
   normalizeVarianceBridgeSpec,
   normalizeVarianceBridgeStep,
   normalizeXyBandSpan,
@@ -547,9 +556,14 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
       "marks[0].type",
     );
     expectInvalidValueAt(
-      () => Reflect.apply(normalizeChartMark, undefined, [{ type: "band", value: 1 }, "marks[0]"]),
+      () => Reflect.apply(normalizeChartMark, undefined, [{ type: "band" }, "marks[0]"]),
       "marks[0].span",
     );
+    const badBandKeyErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartMark, undefined, [{ type: "band", value: 1 }, "marks[0]"]),
+      "marks[0].value",
+    );
+    expect(badBandKeyErr.message).toContain("(expected one of:");
 
     const normalizedBars = normalizeChartSpec(
       {
@@ -3104,5 +3118,679 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
         ]),
       "marks[0].type",
     );
+  });
+
+  it("normalizes stackedArea f64 values/yLim, enforces f32 metadata, and guards sparse/cyclic inputs (C11 Scenario 9)", () => {
+    const doc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "stackedArea",
+        categories: ["FY23", "FY24", "FY25E"],
+        series: [
+          { name: "Core", values: [1e100, -0, 2e100], color: "accent" },
+          { name: "Cloud", values: [-0, 50, 1e100] },
+        ],
+        forecastStart: -0,
+        axisLabel: "ARR",
+        valueFmt: "${:.0f}M",
+        yLim: { min: -0, max: 3e100 },
+        fillOpacity: -0,
+        endLabels: "nameAndValue",
+        legendLoc: "top",
+        legendNcol: 2,
+        marks: [{ type: "referenceLine", value: 1e100, label: "Cap" }],
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "chart" && root.spec.type === "stackedArea") {
+      expect(root.spec.series[0]?.values[0]).toBe(1e100);
+      expect(Object.is(root.spec.series[0]?.values[1], 0)).toBe(true);
+      expect(Object.is(root.spec.forecastStart, 0)).toBe(true);
+      expect(Object.is(root.spec.yLim?.min, 0)).toBe(true);
+      expect(root.spec.yLim?.max).toBe(3e100);
+      expect(Object.is(root.spec.fillOpacity, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected stackedArea chart node");
+    }
+
+    // Order-independence: `series` & `yLim` before `type` still normalize values as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "Core", values: [3e100, 4e100] }],
+              yLim: { min: 0, max: 5e100 },
+              categories: ["Q1", "Q2"],
+              type: "stackedArea",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("3e+100");
+      expect(serialized).toContain("5e+100");
+    }
+
+    // Non-finite f64 series/yLim values & f32 overflow on fillOpacity/forecastStart/legendNcol fail at exact astPath.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, Number.NaN] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20] }],
+              yLim: { min: 0, max: Number.POSITIVE_INFINITY },
+            },
+          }),
+        ),
+      "pages[0].root.spec.yLim.max",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20] }],
+              fillOpacity: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.fillOpacity",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20] }],
+              forecastStart: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.forecastStart",
+    );
+
+    // Unknown own properties pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [10, 20], extraSeries: 1 }],
+              extraArea: true,
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraSeries":1');
+      expect(unknownJson).toContain('"extraArea":true');
+    }
+
+    // Focused normalizer handles empty marks omission, sparse holes, and cyclic references.
+    const norm = normalizeStackedAreaSpec(
+      {
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [-0, 20] }],
+        marks: [],
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(norm, "marks")).toBe(false);
+    expect(Object.is(norm.series[0]?.values[0], 0)).toBe(true);
+
+    const sparseSeries: unknown[] = [];
+    sparseSeries[1] = { name: "Core", values: [10, 20] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeStackedAreaSpec, undefined, [
+          { categories: ["Q1", "Q2"], series: sparseSeries },
+          "spec",
+        ]),
+      "spec.series[0]",
+    );
+
+    const cyclicArea: { type: "stackedArea"; categories: string[]; series: unknown[] } = {
+      type: "stackedArea",
+      categories: ["Q1", "Q2"],
+      series: [],
+    };
+    cyclicArea.series.push(cyclicArea);
+    const cycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicArea, "spec"]),
+      "spec.series[0]",
+    );
+    expect(cycleErr.message).toMatch(/cyclic reference/);
+  });
+
+  it("normalizes sankey f64 node/link values, enforces f32 fillOpacity, supports order-independent walking, preserves unknown keys, and rejects sparse/cycles", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "sankey",
+          stages: [
+            {
+              label: "Sources",
+              nodes: [{ id: "a", label: "Alpha", value: 1e100, color: "ink" }],
+            },
+            {
+              nodes: [{ id: "b", label: "Beta", value: -0 }],
+            },
+          ],
+          links: [{ source: "a", target: "b", value: 5e99 }],
+          fillOpacity: -0,
+        },
+      },
+    });
+    const normalized = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
+    const root = normalized.pages[0]?.root;
+    if (root?.type === "box" && root.child?.type === "chart" && root.child.spec.type === "sankey") {
+      expect(root.child.spec.stages[0]?.nodes[0]?.value).toBe(1e100);
+      expect(Object.is(root.child.spec.stages[1]?.nodes[0]?.value, 0)).toBe(true);
+      expect(root.child.spec.links[0]?.value).toBe(5e99);
+      expect(Object.is(root.child.spec.fillOpacity, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > sankey");
+    }
+
+    // Order-independent `stages` and `links` before `type` still walk node/link values as f64.
+    const stagesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              stages: [
+                { nodes: [{ id: "a", label: "A", value: 2e100 }] },
+                { nodes: [{ id: "b", label: "B" }] },
+              ],
+              links: [{ source: "a", target: "b", value: 1e100 }],
+              type: "sankey",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [stagesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("2e+100");
+      expect(serialized).toContain("1e+100");
+    }
+
+    // Non-finite f64 values & f32 overflow on fillOpacity fail with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [
+                { nodes: [{ id: "a", label: "A", value: Number.NaN }] },
+                { nodes: [{ id: "b", label: "B" }] },
+              ],
+              links: [{ source: "a", target: "b", value: 10 }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.stages[0].nodes[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [{ nodes: [{ id: "a", label: "A" }] }, { nodes: [{ id: "b", label: "B" }] }],
+              links: [{ source: "a", target: "b", value: Number.POSITIVE_INFINITY }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.links[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [{ nodes: [{ id: "a", label: "A" }] }, { nodes: [{ id: "b", label: "B" }] }],
+              links: [{ source: "a", target: "b", value: 10 }],
+              fillOpacity: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.fillOpacity",
+    );
+
+    // Unknown own properties (including disallowed `marks`) pass through serializeDocumentSpec for Rust deny_unknown_fields.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "sankey",
+              stages: [
+                { extraStage: 1, nodes: [{ id: "a", label: "A", extraNode: true }] },
+                { nodes: [{ id: "b", label: "B" }] },
+              ],
+              links: [{ source: "a", target: "b", value: 10, extraLink: "x" }],
+              marks: [],
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraStage":1');
+      expect(unknownJson).toContain('"extraNode":true');
+      expect(unknownJson).toContain('"extraLink":"x"');
+      expect(unknownJson).toContain('"marks":[]');
+    }
+
+    // Focused normalizers enforce canonical Rust field order, sparse holes, and cycles.
+    expect(
+      Object.keys(normalizeSankeyNode({ value: 5, color: "ink", label: "A", id: "a" }, "node")),
+    ).toEqual(["id", "label", "color", "value"]);
+    expect(
+      Object.keys(normalizeSankeyStage({ nodes: [{ id: "a", label: "A" }], label: "S0" }, "stage")),
+    ).toEqual(["label", "nodes"]);
+    expect(
+      Object.keys(
+        normalizeSankeyLink({ color: "ink", value: 5, target: "b", source: "a" }, "link"),
+      ),
+    ).toEqual(["source", "target", "value", "color"]);
+
+    const sparseStages: unknown[] = [];
+    sparseStages[1] = { nodes: [{ id: "b", label: "B" }] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeSankeySpec, undefined, [
+          { stages: sparseStages, links: [{ source: "a", target: "b", value: 10 }] },
+          "spec",
+        ]),
+      "spec.stages[0]",
+    );
+
+    const cyclicSankey: { type: "sankey"; stages: unknown[]; links: unknown[] } = {
+      type: "sankey",
+      stages: [],
+      links: [],
+    };
+    cyclicSankey.stages.push(cyclicSankey);
+    const skCycleErr = expectInvalidValueAt(
+      () => Reflect.apply(normalizeChartSpec, undefined, [cyclicSankey, "spec"]),
+      "spec.stages[0]",
+    );
+    expect(skCycleErr.message).toMatch(/cyclic reference/);
+  });
+
+  it("normalizes treemap and groupedTreemap f64 values, enforces f32 legendNcol, supports order-independent walking, preserves unknown keys, and rejects sparse/cycles", () => {
+    const tmDoc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "treemap",
+          items: [
+            { label: "Big", value: 1e100, color: "ink" },
+            { label: "Zero", value: -0 },
+          ],
+          legendNcol: -0,
+        },
+      },
+    });
+    const tmNorm = assertFiniteDocumentSpec(tmDoc);
+    expect(JSON.parse(serializeDocumentSpec(tmDoc))).toEqual(tmNorm);
+    const tmRoot = tmNorm.pages[0]?.root;
+    if (
+      tmRoot?.type === "box" &&
+      tmRoot.child?.type === "chart" &&
+      tmRoot.child.spec.type === "treemap"
+    ) {
+      expect(tmRoot.child.spec.items[0]?.value).toBe(1e100);
+      expect(Object.is(tmRoot.child.spec.items[1]?.value, 0)).toBe(true);
+      expect(Object.is(tmRoot.child.spec.legendNcol, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > treemap");
+    }
+
+    const gtmDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "groupedTreemap",
+        groups: [
+          {
+            label: "Tech",
+            color: "accent",
+            items: [
+              { label: "Cloud", value: 2e100 },
+              { label: "AI", value: -0 },
+            ],
+          },
+        ],
+        legendNcol: -0,
+      },
+    });
+    const gtmNorm = assertFiniteDocumentSpec(gtmDoc);
+    expect(JSON.parse(serializeDocumentSpec(gtmDoc))).toEqual(gtmNorm);
+    const gtmRoot = gtmNorm.pages[0]?.root;
+    if (gtmRoot?.type === "chart" && gtmRoot.spec.type === "groupedTreemap") {
+      expect(gtmRoot.spec.groups[0]?.items[0]?.value).toBe(2e100);
+      expect(Object.is(gtmRoot.spec.groups[0]?.items[1]?.value, 0)).toBe(true);
+      expect(Object.is(gtmRoot.spec.legendNcol, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected chart > groupedTreemap");
+    }
+
+    // Order-independent `items` / `groups` before `type` still walk item values as f64.
+    const itemsFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              items: [{ label: "A", value: 3e100 }],
+              type: "treemap",
+            },
+          },
+        },
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              groups: [{ label: "G", items: [{ label: "B", value: 4e100 }] }],
+              type: "groupedTreemap",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [itemsFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("3e+100");
+      expect(serialized).toContain("4e+100");
+    }
+
+    // Non-finite f64 item values & f32 overflow on legendNcol fail with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "treemap",
+              items: [{ label: "A", value: Number.NaN }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.items[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "groupedTreemap",
+              groups: [{ label: "G", items: [{ label: "A", value: Number.POSITIVE_INFINITY }] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.groups[0].items[0].value",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "treemap",
+              items: [{ label: "A", value: 10 }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Unknown own keys (`marks`, `groups` on `treemap`, `items` on `groupedTreemap`, extras) pass
+    // through `serializeDocumentSpec` verbatim for Rust `deny_unknown_fields`.
+    const withUnknown = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "treemap",
+              items: [{ label: "A", value: 10, extraItem: true }],
+              marks: [],
+              groups: [],
+            },
+          },
+        },
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "groupedTreemap",
+              groups: [{ label: "G", items: [{ label: "A", value: 10 }], extraGroup: 7 }],
+              items: [],
+            },
+          },
+        },
+      ],
+    };
+    const unknownJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [withUnknown]);
+    expect(typeof unknownJson).toBe("string");
+    if (typeof unknownJson === "string") {
+      expect(unknownJson).toContain('"extraItem":true');
+      expect(unknownJson).toContain('"marks":[]');
+      expect(unknownJson).toContain('"groups":[]');
+      expect(unknownJson).toContain('"extraGroup":7');
+      expect(unknownJson).toContain('"items":[]');
+    }
+
+    // Focused normalizers enforce canonical Rust field order, sparse holes, and cycle guards.
+    expect(
+      Object.keys(normalizeTreemapItem({ color: "ink", value: 5, label: "A" }, "item")),
+    ).toEqual(["label", "value", "color"]);
+    expect(
+      Object.keys(
+        normalizeTreemapGroup({ color: "ink", items: [{ label: "A", value: 5 }], label: "G" }, "g"),
+      ),
+    ).toEqual(["label", "items", "color"]);
+
+    const sparseItems: unknown[] = [];
+    sparseItems[1] = { label: "B", value: 10 };
+    expectInvalidValueAt(
+      () => Reflect.apply(normalizeTreemapSpec, undefined, [{ items: sparseItems }, "spec"]),
+      "spec.items[0]",
+    );
+    const sparseGroups: unknown[] = [];
+    sparseGroups[1] = { label: "G", items: [{ label: "B", value: 10 }] };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeGroupedTreemapSpec, undefined, [{ groups: sparseGroups }, "spec"]),
+      "spec.groups[0]",
+    );
+
+    const cyclicTm: { type: "treemap"; items: unknown[] } = { type: "treemap", items: [] };
+    cyclicTm.items.push(cyclicTm);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicTm, "spec"]),
+        "spec.items[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
+
+    const cyclicGtm: { type: "groupedTreemap"; groups: unknown[] } = {
+      type: "groupedTreemap",
+      groups: [],
+    };
+    cyclicGtm.groups.push(cyclicGtm);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicGtm, "spec"]),
+        "spec.groups[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
+  });
+
+  it("preserves stackMode and normalizes categoryTickStep across all 6 vertical chart specs while passing unknown horizontal keys to Rust", () => {
+    const verticalSpecs = [
+      {
+        type: "timelineBars",
+        categories: ["Q1", "Q2"],
+        values: [10, 20],
+        categoryTickStep: -0,
+      },
+      {
+        type: "stackedTimelineBars",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "A", values: [10, 20] }],
+        categoryTickStep: -0,
+      },
+      {
+        type: "groupedBars",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "A", values: [10, 20] }],
+        categoryTickStep: -0,
+      },
+      {
+        type: "multiScenarioLines",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Base", values: [10, 20] }],
+        categoryTickStep: -0,
+      },
+      {
+        type: "stackedArea",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Core", values: [10, 20] }],
+        stackMode: "percent",
+        categoryTickStep: -0,
+      },
+      {
+        type: "varianceBridge",
+        steps: [
+          { label: "Start", kind: "total", value: 100 },
+          { label: "End", kind: "total", value: 100 },
+        ],
+        categoryTickStep: -0,
+      },
+    ] as const;
+
+    for (const spec of verticalSpecs) {
+      const doc = baseDoc({ type: "chart", spec });
+      const norm = assertFiniteDocumentSpec(doc);
+      expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+      const root = norm.pages[0]?.root;
+      if (root?.type === "chart" && "categoryTickStep" in root.spec) {
+        expect(Object.is(root.spec.categoryTickStep, 0)).toBe(true);
+        if (root.spec.type === "stackedArea") {
+          expect(root.spec.stackMode).toBe("percent");
+        }
+      } else {
+        expect.unreachable(`expected vertical chart with categoryTickStep for ${spec.type}`);
+      }
+
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1e39]) {
+        expectInvalidValueAt(
+          () =>
+            assertFiniteDocumentSpec(
+              baseDoc({
+                type: "chart",
+                spec: { ...spec, categoryTickStep: bad },
+              }),
+            ),
+          "pages[0].root.spec.categoryTickStep",
+        );
+      }
+    }
+
+    // Horizontal spec with unknown `categoryTickStep` passes through `serializeDocumentSpec`
+    // verbatim for Rust `deny_unknown_fields`.
+    const badHoriz = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A", "B"],
+              values: [10, 20],
+              categoryTickStep: 2,
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [badHoriz]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain('"categoryTickStep":2');
+    }
   });
 });

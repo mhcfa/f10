@@ -4,7 +4,9 @@ mod common;
 mod horizontal;
 mod marks;
 mod polar;
+mod sankey;
 mod theme;
+mod treemap;
 mod vertical;
 mod xy;
 
@@ -15,10 +17,12 @@ use self::horizontal::{
     validate_stacked_horizontal_bars,
 };
 use self::polar::{validate_donut, validate_pie};
+use self::sankey::validate_sankey;
 pub(super) use self::theme::validate_chart_theme;
+use self::treemap::{validate_grouped_treemap, validate_treemap};
 use self::vertical::{
-    validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_timeline_bars,
-    validate_timeline_bars, validate_variance_bridge,
+    validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_area,
+    validate_stacked_timeline_bars, validate_timeline_bars, validate_variance_bridge,
 };
 use self::xy::{validate_bubble, validate_scatter};
 use crate::charts::{ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode};
@@ -28,8 +32,9 @@ use crate::format::ValueFormatSpec;
 use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
     ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId,
-    MarkLabelPlacement, PieLegendLoc, SegmentLabelMode, SeriesMarker, SliceLabelMode,
-    SliceLabelPlacement, StrokeStyle, XyAxis,
+    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle, TreemapLabelMode,
+    TreemapLegendLoc, TreemapSort, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -173,8 +178,9 @@ pub(crate) enum ValidatedChartMark {
     LineOverlay(ValidatedLineOverlayMark),
 }
 
-/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`,
-/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, and `ValidatedGroupedHorizontalBars`.
+/// Validated Pass 1 dense bar or area series inside `ValidatedStackedTimelineBars`,
+/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, `ValidatedGroupedHorizontalBars`,
+/// and `ValidatedStackedArea`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedBarSeries {
     pub name: String,
@@ -206,6 +212,7 @@ pub(crate) struct ValidatedTimelineBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_values: bool,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ValidatedChartMark>,
@@ -222,6 +229,7 @@ pub(crate) struct ValidatedStackedTimelineBars {
     pub y_lim: Option<(f64, f64)>,
     pub show_totals: bool,
     pub segment_labels: SegmentLabelMode,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ValidatedChartMark>,
@@ -236,6 +244,7 @@ pub(crate) struct ValidatedGroupedBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_values: bool,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ValidatedChartMark>,
@@ -252,6 +261,25 @@ pub(crate) struct ValidatedMultiScenarioLines {
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
     pub end_labels: EndLabelMode,
+    pub category_tick_step: Option<NonZeroUsize>,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedChartMark>,
+}
+
+/// Validated Pass 1 `stackedArea` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedStackedArea {
+    pub categories: Vec<String>,
+    pub series: Vec<ValidatedBarSeries>,
+    pub forecast_start: Option<usize>,
+    pub axis_label: Option<String>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub y_lim: Option<(f64, f64)>,
+    pub fill_opacity: Option<f32>,
+    pub stack_mode: StackMode,
+    pub end_labels: EndLabelMode,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ValidatedChartMark>,
@@ -279,6 +307,7 @@ pub(crate) struct ValidatedVarianceBridge {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_values: bool,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ValidatedChartMark>,
@@ -531,6 +560,84 @@ pub(crate) struct ValidatedDonut {
     pub legend_ncol: Option<NonZeroUsize>,
 }
 
+/// Validated Pass 1 node inside `ValidatedSankeyStage`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankeyNode {
+    pub id: String,
+    pub label: String,
+    pub color: Option<ColorSpec>,
+    pub value: Option<f64>,
+}
+
+/// Validated Pass 1 stage column inside `ValidatedSankey`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankeyStage {
+    pub label: Option<String>,
+    pub nodes: Vec<ValidatedSankeyNode>,
+}
+
+/// Validated Pass 1 flow link inside `ValidatedSankey`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankeyLink {
+    pub source: String,
+    pub target: String,
+    pub value: f64,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 `sankey` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedSankey {
+    pub stages: Vec<ValidatedSankeyStage>,
+    pub links: Vec<ValidatedSankeyLink>,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub node_labels: SankeyNodeLabelMode,
+    pub link_color_mode: SankeyLinkColorMode,
+    pub fill_opacity: Option<f32>,
+}
+
+/// Validated Pass 1 item inside `ValidatedTreemap` and `ValidatedTreemapGroup`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedTreemapItem {
+    pub label: String,
+    pub value: f64,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 group inside `ValidatedGroupedTreemap`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedTreemapGroup {
+    pub label: String,
+    pub items: Vec<ValidatedTreemapItem>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 `treemap` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedTreemap {
+    pub items: Vec<ValidatedTreemapItem>,
+    pub sort: TreemapSort,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub tile_labels: TreemapLabelMode,
+    pub legend_loc: Option<TreemapLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+}
+
+/// Validated Pass 1 `groupedTreemap` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedGroupedTreemap {
+    pub groups: Vec<ValidatedTreemapGroup>,
+    pub sort: TreemapSort,
+    pub value_fmt: Option<ValueFormatSpec>,
+    pub percent_fmt: Option<ValueFormatSpec>,
+    pub tile_labels: TreemapLabelMode,
+    pub group_labels: TreemapLabelMode,
+    pub legend_loc: Option<TreemapLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+}
+
 /// Validated Pass 1 chart preset union.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ValidatedChartSpec {
@@ -538,6 +645,7 @@ pub(crate) enum ValidatedChartSpec {
     StackedTimelineBars(ValidatedStackedTimelineBars),
     GroupedBars(ValidatedGroupedBars),
     MultiScenarioLines(ValidatedMultiScenarioLines),
+    StackedArea(ValidatedStackedArea),
     VarianceBridge(ValidatedVarianceBridge),
     HorizontalBars(ValidatedHorizontalBars),
     GroupedHorizontalBars(ValidatedGroupedHorizontalBars),
@@ -547,6 +655,9 @@ pub(crate) enum ValidatedChartSpec {
     Bubble(ValidatedBubble),
     Pie(ValidatedPie),
     Donut(ValidatedDonut),
+    Sankey(ValidatedSankey),
+    Treemap(ValidatedTreemap),
+    GroupedTreemap(ValidatedGroupedTreemap),
 }
 
 /// Validated Pass 1 `chart` leaf node payload.
@@ -584,6 +695,9 @@ pub(super) fn validate_chart(
         ChartSpec::MultiScenarioLines(msl) => ValidatedChartSpec::MultiScenarioLines(
             validate_multi_scenario_lines(msl, &spec_path, active_theme)?,
         ),
+        ChartSpec::StackedArea(sa) => {
+            ValidatedChartSpec::StackedArea(validate_stacked_area(sa, &spec_path, active_theme)?)
+        }
         ChartSpec::VarianceBridge(vb) => ValidatedChartSpec::VarianceBridge(
             validate_variance_bridge(vb, &spec_path, active_theme)?,
         ),
@@ -613,6 +727,15 @@ pub(super) fn validate_chart(
         ChartSpec::Donut(donut) => {
             ValidatedChartSpec::Donut(validate_donut(donut, &spec_path, active_theme)?)
         }
+        ChartSpec::Sankey(sankey) => {
+            ValidatedChartSpec::Sankey(validate_sankey(sankey, &spec_path, active_theme)?)
+        }
+        ChartSpec::Treemap(tm) => {
+            ValidatedChartSpec::Treemap(validate_treemap(tm, &spec_path, active_theme)?)
+        }
+        ChartSpec::GroupedTreemap(gtm) => ValidatedChartSpec::GroupedTreemap(
+            validate_grouped_treemap(gtm, &spec_path, active_theme)?,
+        ),
     };
 
     Ok((label, ValidatedChart { spec }))

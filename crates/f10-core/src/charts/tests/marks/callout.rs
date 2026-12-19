@@ -147,6 +147,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         y_lim: Some((20.0, 220.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft), // corner legend card obstacle!
         legend_ncol: None,
         marks: vec![
@@ -280,6 +281,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         y_lim: Some((0.0, 200.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -341,6 +343,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -420,6 +423,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         y_lim: None,
         domain_mode: None,
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -511,6 +515,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: Some((0.0, 740.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -672,6 +677,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -911,6 +917,7 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![
@@ -1016,6 +1023,7 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
@@ -1145,6 +1153,7 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1355,6 +1364,7 @@ fn scenario_1_flanked_vertical_bar_callout_crown_relocation_regular_and_compact(
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1466,6 +1476,7 @@ fn scenario_2_short_and_zero_vertical_bars_fall_back_to_dotless_lifted_stem() {
             value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
             y_lim: Some((0.0, 1000.0)),
             show_values: true,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::Callout(CalloutMark {
@@ -1552,6 +1563,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
         y_lim: None,
         show_totals: true,
         segment_labels: crate::spec::SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1640,6 +1652,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-1000.0, 0.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1724,6 +1737,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1782,6 +1796,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -2360,6 +2375,7 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
             value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
             y_lim: Some((0.0, 100.0)),
             show_values: true,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::Callout(CalloutMark {
@@ -2425,6 +2441,7 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
             value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
             y_lim: Some((0.0, 100.0)),
             show_values: true,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::Callout(CalloutMark {
@@ -2508,6 +2525,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -2720,6 +2738,7 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -2929,6 +2948,7 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
         y_lim: Some((0.0, 100.0)),
         show_totals: true,
         segment_labels: crate::spec::SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -3071,6 +3091,7 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
             value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
             y_lim: Some((0.0, 100.0)),
             show_values: true,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![overlay_mark.clone()],
@@ -3172,6 +3193,7 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 120.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -3298,6 +3320,7 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 3.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {

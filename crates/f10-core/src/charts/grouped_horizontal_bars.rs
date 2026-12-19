@@ -140,6 +140,7 @@ pub fn render_grouped_horizontal_bars(
         secondary_axis: None,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: None,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,

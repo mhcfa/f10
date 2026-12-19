@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation, XyPlotContext};
+use crate::charts::legend::ExternalLegendBox;
 use crate::charts::marks::bar_label::PrimaryLabelEntry;
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::scoring::{LabelSlotScore, emit_label_backdrop, score_label_slot};
@@ -12,7 +13,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartPrimitive, ChartText, ChartTextAnchor,
-    ChartTextBaseline, TextBoxMetrics, chart_text_aabb, point_from_f64,
+    ChartTextBaseline, LabeledRect, TextBoxMetrics, chart_text_aabb, point_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};
@@ -24,6 +25,14 @@ const MARK_LABEL_GAP_REGULAR_PT: f64 = 3.0;
 const MARK_LABEL_GAP_COMPACT_PT: f64 = 2.5;
 const MARK_LABEL_WEIGHT: u16 = 500;
 
+/// Contiguous block boundaries inside `hard_obstacles` (`[0..legend_end)` = legend,
+/// `[legend_end..axis_end)` = axis/frame labels, `[axis_end..)` = primary/mark/callout labels).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct HardObstacleRanges {
+    pub(super) legend_end: usize,
+    pub(super) axis_end: usize,
+}
+
 /// Frame-agnostic mutable plot view shared by categorical and dual-linear XY marks & collisions.
 pub(super) struct PlotCanvas<'a> {
     pub(super) plot_box: Rect,
@@ -31,8 +40,9 @@ pub(super) struct PlotCanvas<'a> {
     pub(super) primary_axis_label_box: Option<Rect>,
     pub(super) secondary_axis_label_box: Option<Rect>,
     pub(super) legend_card_box: Option<Rect>,
-    pub(super) external_legend_boxes: &'a [Rect],
+    pub(super) external_legend_boxes: &'a [ExternalLegendBox],
     pub(super) frame_label_boxes: &'a [Rect],
+    pub(super) category_tick_boxes: &'a [LabeledRect],
     pub(super) theme: &'a ChartTheme,
     pub(super) fonts: &'a dyn FontMeasurer,
     pub(super) clipped_primitives: &'a mut Vec<ChartPrimitive>,
@@ -52,6 +62,7 @@ impl<'a> PlotCanvas<'a> {
             legend_card_box: ctx.legend_card_box,
             external_legend_boxes: ctx.external_legend_boxes,
             frame_label_boxes: ctx.frame_label_boxes,
+            category_tick_boxes: ctx.category_tick_boxes,
             theme: ctx.theme,
             fonts: ctx.fonts,
             clipped_primitives: &mut ctx.clipped_primitives,
@@ -71,6 +82,7 @@ impl<'a> PlotCanvas<'a> {
             legend_card_box: ctx.legend_card_box,
             external_legend_boxes: ctx.external_legend_boxes,
             frame_label_boxes: ctx.frame_label_boxes,
+            category_tick_boxes: &[],
             theme: ctx.theme,
             fonts: ctx.fonts,
             clipped_primitives: &mut ctx.clipped_primitives,
@@ -83,14 +95,14 @@ impl<'a> PlotCanvas<'a> {
 
     pub(super) fn collect_hard_obstacles(
         &self,
-        primary_label_boxes: &[Rect],
+        primary_label_boxes: &[LabeledRect],
         extra_capacity: usize,
-    ) -> Vec<Aabb> {
+    ) -> (Vec<Aabb>, HardObstacleRanges) {
         collect_hard_obstacles_from_parts(
             self.legend_card_box,
             self.external_legend_boxes,
             self.frame_label_boxes,
-            primary_label_boxes.iter().copied(),
+            primary_label_boxes.iter().map(|entry| entry.rect),
             extra_capacity,
         )
     }
@@ -117,11 +129,11 @@ pub(super) fn inline_label(
 
 fn collect_hard_obstacles_from_parts(
     legend_card_box: Option<Rect>,
-    external_legend_boxes: &[Rect],
+    external_legend_boxes: &[ExternalLegendBox],
     frame_label_boxes: &[Rect],
     primary_label_boxes: impl ExactSizeIterator<Item = Rect>,
     extra_capacity: usize,
-) -> Vec<Aabb> {
+) -> (Vec<Aabb>, HardObstacleRanges) {
     let mut hard_obstacles = Vec::with_capacity(
         usize::from(legend_card_box.is_some())
             + external_legend_boxes.len()
@@ -132,19 +144,30 @@ fn collect_hard_obstacles_from_parts(
     if let Some(card) = legend_card_box {
         hard_obstacles.push(Aabb::from_rect(card));
     }
-    hard_obstacles.extend(external_legend_boxes.iter().copied().map(Aabb::from_rect));
+    hard_obstacles.extend(
+        external_legend_boxes
+            .iter()
+            .map(|entry| Aabb::from_rect(entry.rect)),
+    );
+    let legend_end = hard_obstacles.len();
     hard_obstacles.extend(frame_label_boxes.iter().copied().map(Aabb::from_rect));
+    let axis_end = hard_obstacles.len();
     hard_obstacles.extend(primary_label_boxes.map(Aabb::from_rect));
-    hard_obstacles
+    (
+        hard_obstacles,
+        HardObstacleRanges {
+            legend_end,
+            axis_end,
+        },
+    )
 }
 
-/// Collects static hard obstacles (`legend_card_box`, `external_legend_boxes`,
-/// `frame_label_boxes`, and `primary_labels`) in canonical placement order.
-pub(crate) fn collect_hard_obstacles(
+/// Collects static hard obstacles and contiguous category boundaries for categorical overlay marks.
+pub(super) fn collect_hard_obstacles_with_ranges(
     ctx: &CartesianPlotContext<'_>,
     primary_labels: &[PrimaryLabelEntry],
     extra_capacity: usize,
-) -> Vec<Aabb> {
+) -> (Vec<Aabb>, HardObstacleRanges) {
     collect_hard_obstacles_from_parts(
         ctx.legend_card_box,
         ctx.external_legend_boxes,
@@ -154,19 +177,30 @@ pub(crate) fn collect_hard_obstacles(
     )
 }
 
+/// Collects static hard obstacles (`legend_card_box`, `external_legend_boxes`,
+/// `frame_label_boxes`, and `primary_labels`) in canonical placement order.
+pub(crate) fn collect_hard_obstacles(
+    ctx: &CartesianPlotContext<'_>,
+    primary_labels: &[PrimaryLabelEntry],
+    extra_capacity: usize,
+) -> Vec<Aabb> {
+    collect_hard_obstacles_with_ranges(ctx, primary_labels, extra_capacity).0
+}
+
 /// Collects static hard obstacles for dual-linear XY plot contexts.
 pub(crate) fn collect_xy_hard_obstacles(
     ctx: &XyPlotContext<'_>,
-    primary_label_boxes: &[Rect],
+    primary_label_boxes: &[LabeledRect],
     extra_capacity: usize,
 ) -> Vec<Aabb> {
     collect_hard_obstacles_from_parts(
         ctx.legend_card_box,
         ctx.external_legend_boxes,
         ctx.frame_label_boxes,
-        primary_label_boxes.iter().copied(),
+        primary_label_boxes.iter().map(|entry| entry.rect),
         extra_capacity,
     )
+    .0
 }
 
 /// Read-only resolution of an overlay mark's `(x, y)` anchor in plot coordinates without mutating
@@ -359,7 +393,10 @@ where
                 resolve_legible_label_color(base_color, bg, canvas.theme.label_color)
             }
         };
-        outcome.mark_label_boxes.push(recorded_rect);
+        outcome.mark_label_boxes.push(LabeledRect {
+            rect: recorded_rect,
+            text: req.text.to_owned(),
+        });
         hard_obstacles.push(Aabb::from_rect(recorded_rect));
         canvas
             .unclipped_primitives

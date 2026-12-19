@@ -68,6 +68,13 @@ export function assertNoUndefinedOwnProperties(value: unknown, path = "$"): void
   }
 }
 
+export function invoke(
+  fn: (...args: never[]) => unknown,
+  ...args: readonly unknown[]
+): () => unknown {
+  return (): unknown => Reflect.apply(fn, undefined, args);
+}
+
 export function expectF10Error(fn: () => unknown, expectedCode: ErrorCode): F10Error {
   let caught: unknown;
   try {

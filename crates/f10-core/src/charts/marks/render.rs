@@ -6,12 +6,17 @@ use crate::charts::marks::band::{
     render_band_inline_labels, render_bands_background, splice_band_edge_segments,
 };
 use crate::charts::marks::bar_label::{PrimaryLabelEntry, PrimaryLabelTable};
-use crate::charts::marks::callout::{CategoricalCalloutContext, render_callouts};
-use crate::charts::marks::common::{MarkRenderEnv, PlotCanvas, collect_hard_obstacles};
+use crate::charts::marks::callout::{
+    CalloutHardObstacles, CategoricalCalloutContext, render_callouts,
+};
+use crate::charts::marks::common::{MarkRenderEnv, PlotCanvas, collect_hard_obstacles_with_ranges};
 use crate::charts::marks::geom::{Aabb, SeriesObstacles};
 use crate::charts::marks::growth_arrow::{render_growth_arrows, splice_growth_arrows};
 use crate::charts::marks::line_overlay::{LineOverlayRenderOutput, render_line_overlays};
-use crate::charts::marks::point_marker::{render_resolved_point_markers, resolve_point_markers};
+use crate::charts::marks::point_marker::{
+    PointMarkerProtectionObstacles, protect_primary_labels_over_point_markers,
+    render_resolved_point_markers, resolve_point_markers,
+};
 use crate::charts::marks::reference_line::{
     AxisLineMark, ReferenceLineRelocationCtx, render_reference_lines,
     splice_reference_line_segments,
@@ -67,7 +72,7 @@ pub(super) fn render_overlay_marks(
     // Shared hard obstacles across lineOverlay value labels, referenceLine/categoryLine, band,
     // pointMarker, growthArrow, and callout placement: extended incrementally with placed labels,
     // pills, and callout cards.
-    let mut hard_obstacles = collect_hard_obstacles(
+    let (mut hard_obstacles, hard_ranges) = collect_hard_obstacles_with_ranges(
         ctx,
         primary_labels,
         line_overlay_label_cap
@@ -131,8 +136,27 @@ pub(super) fn render_overlay_marks(
     );
     marker_obstacles.extend_from_slice(overlay_ctx.series_marker_rects);
     marker_obstacles.extend(line_overlay_markers);
+    let point_marker_obs_start = marker_obstacles.len();
     marker_obstacles.extend(point_marker_aabbs);
     let pre_arrow_marker_len = marker_obstacles.len();
+
+    // Relocate primary bar labels off pre-resolved `pointMarker` shapes before Step 4/5/6 inline
+    // labels score against `hard_obstacles`, and audit any unresolvable overlaps.
+    let pre_resolved_point_markers = marker_obstacles
+        .get(point_marker_obs_start..pre_arrow_marker_len)
+        .unwrap_or(&[]);
+    protect_primary_labels_over_point_markers(
+        ctx,
+        &env,
+        PointMarkerProtectionObstacles {
+            point_marker_aabbs: pre_resolved_point_markers,
+            marker_obstacles: &marker_obstacles,
+            line_overlay_segments: &line_overlay_segments,
+        },
+        &mut primary_labels,
+        &mut hard_obstacles,
+        &mut outcome,
+    )?;
 
     // 4. Collect in-range `referenceLine` and `categoryLine` specs in `marks` declaration order,
     //    relocate crossing horizontal bar value labels inside their host bars off vertical
@@ -203,7 +227,10 @@ pub(super) fn render_overlay_marks(
             line_overlay_segments: &line_overlay_segments,
         },
         active_obstacles.as_ref().unwrap_or(env.series_obstacles),
-        &mut hard_obstacles,
+        CalloutHardObstacles {
+            obstacles: &mut hard_obstacles,
+            ranges: hard_ranges,
+        },
         &mut outcome,
     )?;
 

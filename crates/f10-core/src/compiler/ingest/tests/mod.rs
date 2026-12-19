@@ -1494,6 +1494,7 @@ fn scenario_6_numeric_bounds_box_sizing_and_box_stroke_invariants() {
             valign: Align::Start,
             theme: None,
             label: None,
+            anchor: None,
             child: None,
         }));
         let err = validate_document(&s).unwrap_err();
@@ -1522,6 +1523,7 @@ fn scenario_6_numeric_bounds_box_sizing_and_box_stroke_invariants() {
             valign: Align::Start,
             theme: None,
             label: None,
+            anchor: None,
             child: None,
         }));
         let err = validate_document(&s).unwrap_err();
@@ -1545,6 +1547,7 @@ fn scenario_6_numeric_bounds_box_sizing_and_box_stroke_invariants() {
             valign: Align::Start,
             theme: None,
             label: None,
+            anchor: None,
             child: None,
         }));
         let err = validate_document(&s).unwrap_err();
@@ -2675,6 +2678,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
                     valign: Align::Start,
                     theme: None,
                     label: None,
+                    anchor: None,
                     child: None,
                 }),
             }],
@@ -3030,6 +3034,7 @@ fn s08_layer_pass1_lowers_preorder_paths_theme_inheritance_and_rejects_bad_inset
                 valign: Align::Start,
                 theme: None,
                 label: None,
+                anchor: None,
                 child: None,
             }),
         }],
@@ -4312,6 +4317,834 @@ fn metadata_blank_fields_normalize_to_absent_while_preserving_non_blank_and_chec
             "expected U+{expected_cp:04X}, got {err:?}"
         );
     }
+}
+
+#[test]
+fn rule_arrowheads_ingest_and_reject_invalid_json() {
+    use crate::spec::ArrowHead;
+
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "stack",
+        "children": [
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink" } },
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "none", "endArrow": "none" } },
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "triangle" } },
+            { "node": { "type": "rule", "direction": "vertical", "weight": 2.0, "color": "ink", "endArrow": "triangle" } },
+            { "node": { "type": "rule", "direction": "horizontal", "weight": 3.0, "color": "ink", "startArrow": "triangle", "endArrow": "triangle" } }
+        ]
+    });
+
+    let validated = ingest_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let expected = [
+        (NodeId::new(1), ArrowHead::None, ArrowHead::None),
+        (NodeId::new(2), ArrowHead::None, ArrowHead::None),
+        (NodeId::new(3), ArrowHead::Triangle, ArrowHead::None),
+        (NodeId::new(4), ArrowHead::None, ArrowHead::Triangle),
+        (NodeId::new(5), ArrowHead::Triangle, ArrowHead::Triangle),
+    ];
+    for (id, expected_start, expected_end) in expected {
+        let ValidatedNode::Rule(rule) = &validated.node(id).unwrap().kind else {
+            panic!("expected ValidatedNode::Rule at {id:?}");
+        };
+        assert_eq!(rule.start_arrow, expected_start);
+        assert_eq!(rule.end_arrow, expected_end);
+    }
+
+    // Invalid enum values and unknown keys fail fast with F10Error::InvalidJson.
+    for bad_rule in [
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "endArrow": "stealth" }),
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "open" }),
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "end_arrow": "triangle" }),
+        json!({ "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "arrow": "triangle" }),
+    ] {
+        let mut bad_doc = base_doc();
+        bad_doc["pages"][0]["root"] = bad_rule.clone();
+        let err = ingest_json(&serde_json::to_string(&bad_doc).unwrap()).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidJson,
+            "expected InvalidJson for {bad_rule}, got {err:?}"
+        );
+        assert!(matches!(err, F10Error::InvalidJson { .. }));
+    }
+}
+
+#[test]
+fn scenario_2_diagram_pass1_scoped_anchor_route_port_and_label_validation() {
+    let make_diagram_doc = |root: Value| -> Value {
+        let mut doc = base_doc();
+        doc["pages"][0]["root"] = root;
+        doc
+    };
+
+    let two_box_row = |a_anchor: &str, b_anchor: &str| -> Value {
+        json!({
+            "type": "row",
+            "children": [
+                { "node": { "type": "box", "anchor": a_anchor, "width": 50.0, "height": 30.0 } },
+                { "node": { "type": "box", "anchor": b_anchor, "width": 50.0, "height": 30.0 } }
+            ]
+        })
+    };
+
+    // 1. Duplicate anchor in same diagram scope -> DUPLICATE_ANCHOR at second box.anchor.
+    let dup = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("dup", "dup"),
+        "connectors": []
+    }));
+    let err = ingest_value(&dup).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::DuplicateAnchor);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.child.children[1].node.anchor")
+    );
+
+    // 2. Unknown from/to anchor -> UNKNOWN_ANCHOR at exact port anchor path.
+    let unknown_from = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "missing", "side": "right" },
+            "to": { "anchor": "b", "side": "left" },
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&unknown_from).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownAnchor);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].from.anchor")
+    );
+
+    let unknown_to = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "ghost", "side": "left" },
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&unknown_to).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownAnchor);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].to.anchor")
+    );
+
+    // 3. Invalid anchor syntax on BoxSpec.anchor AND on PortSpec.anchor (checked BEFORE UNKNOWN_ANCHOR).
+    for (bad_anchor, expected_code) in [
+        ("", ErrorCode::InvalidIdentifier),
+        ("a b", ErrorCode::InvalidIdentifier),
+        ("a#b", ErrorCode::InvalidIdentifier),
+        ("a\nb", ErrorCode::ControlCharacter),
+        ("a\x07b", ErrorCode::ControlCharacter),
+    ] {
+        // Standalone box outside diagram.
+        let standalone_bad = make_diagram_doc(json!({
+            "type": "box",
+            "anchor": bad_anchor,
+            "width": 50.0,
+            "height": 30.0
+        }));
+        let err = ingest_value(&standalone_bad).unwrap_err();
+        assert_eq!(err.code(), expected_code, "box anchor {bad_anchor:?}");
+        assert_eq!(err.ast_path(), Some("pages[0].root.anchor"));
+
+        // PortSpec.anchor must check syntax before UNKNOWN_ANCHOR lookup.
+        let port_bad = make_diagram_doc(json!({
+            "type": "diagram",
+            "child": two_box_row("a", "b"),
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": bad_anchor, "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }));
+        let err = ingest_value(&port_bad).unwrap_err();
+        assert_eq!(err.code(), expected_code, "port anchor {bad_anchor:?}");
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.connectors[0].from.anchor")
+        );
+    }
+
+    // 4. Identical from/to port (including omitted `at` vs explicit `0.5`) -> INVALID_DIAGRAM.
+    for (from_port, to_port) in [
+        (
+            json!({ "anchor": "a", "side": "right" }),
+            json!({ "anchor": "a", "side": "right", "at": 0.5 }),
+        ),
+        (
+            json!({ "anchor": "a", "side": "top", "at": 0.25 }),
+            json!({ "anchor": "a", "side": "top", "at": 0.25 }),
+        ),
+    ] {
+        let same_port = make_diagram_doc(json!({
+            "type": "diagram",
+            "child": two_box_row("a", "b"),
+            "connectors": [{
+                "type": "edge",
+                "from": from_port,
+                "to": to_port,
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }));
+        let err = ingest_value(&same_port).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+        assert_eq!(err.ast_path(), Some("pages[0].root.connectors[0]"));
+    }
+
+    // 5. `box.anchor` and nested `diagram` forbidden inside connector label subtrees.
+    let anchor_in_label = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "b", "side": "left" },
+            "stroke": { "weight": 1.0, "color": "ink" },
+            "labels": [{
+                "node": { "type": "box", "anchor": "illegal" }
+            }]
+        }]
+    }));
+    let err = ingest_value(&anchor_in_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].node.anchor")
+    );
+
+    let diagram_in_label = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "b", "side": "left" },
+            "stroke": { "weight": 1.0, "color": "ink" },
+            "labels": [{
+                "node": {
+                    "type": "box",
+                    "child": {
+                        "type": "diagram",
+                        "child": { "type": "box" },
+                        "connectors": []
+                    }
+                }
+            }]
+        }]
+    }));
+    let err = ingest_value(&diagram_in_label).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].node.child")
+    );
+
+    // 6. Port `at` and label `at` outside 0..=1 -> INVALID_VALUE.
+    for bad_at in [-0.01_f32, 1.01_f32] {
+        let bad_port_at = make_diagram_doc(json!({
+            "type": "diagram",
+            "child": two_box_row("a", "b"),
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right", "at": bad_at },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }));
+        let err = ingest_value(&bad_port_at).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(err.ast_path(), Some("pages[0].root.connectors[0].from.at"));
+
+        let bad_label_at = make_diagram_doc(json!({
+            "type": "diagram",
+            "child": two_box_row("a", "b"),
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "node": { "type": "box" },
+                    "at": bad_at
+                }]
+            }]
+        }));
+        let err = ingest_value(&bad_label_at).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.connectors[0].labels[0].at")
+        );
+    }
+
+    // 7. Corridor mismatched sides -> INVALID_DIAGRAM; clearance <= 0 -> INVALID_VALUE.
+    let bad_corridor_sides = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "top" },
+            "to": { "anchor": "b", "side": "bottom" },
+            "route": { "type": "corridor", "clearance": 12.0 },
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&bad_corridor_sides).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(err.ast_path(), Some("pages[0].root.connectors[0].route"));
+
+    for bad_clearance in [0.0_f32, -4.0_f32] {
+        let bad_clearance_doc = make_diagram_doc(json!({
+            "type": "diagram",
+            "child": two_box_row("a", "b"),
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "top" },
+                "to": { "anchor": "b", "side": "top" },
+                "route": { "type": "corridor", "clearance": bad_clearance },
+                "stroke": { "weight": 1.0, "color": "ink" }
+            }]
+        }));
+        let err = ingest_value(&bad_clearance_doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.connectors[0].route.clearance")
+        );
+    }
+
+    // 8. Elbow same sides -> INVALID_DIAGRAM; explicit bend on perpendicular -> INVALID_DIAGRAM;
+    //    invalid ratio / negative offset -> INVALID_VALUE.
+    let elbow_same_side = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "top" },
+            "to": { "anchor": "b", "side": "top" },
+            "route": { "type": "elbow" },
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&elbow_same_side).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(err.ast_path(), Some("pages[0].root.connectors[0].route"));
+
+    let elbow_perp_bend = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "b", "side": "top" },
+            "route": { "type": "elbow", "bend": { "type": "ratio", "value": 0.5 } },
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&elbow_perp_bend).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].route.bend")
+    );
+
+    let elbow_bad_ratio = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "b", "side": "left" },
+            "route": { "type": "elbow", "bend": { "type": "ratio", "value": 1.5 } },
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&elbow_bad_ratio).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].route.bend.value")
+    );
+
+    let elbow_neg_offset = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "b", "side": "left" },
+            "route": { "type": "elbow", "bend": { "type": "offset", "value": -1.0 } },
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&elbow_neg_offset).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].route.bend.value")
+    );
+
+    // 9. `label.segment >= logical_segment_count` -> INVALID_DIAGRAM at `{label_path}.segment`.
+    for (route, to_side, invalid_segment) in [
+        (json!({ "type": "straight" }), "left", 1_u32),
+        (json!({ "type": "elbow" }), "top", 2_u32),
+        (json!({ "type": "elbow" }), "left", 3_u32),
+        (
+            json!({ "type": "corridor", "clearance": 10.0 }),
+            "right",
+            3_u32,
+        ),
+    ] {
+        let bad_seg = make_diagram_doc(json!({
+            "type": "diagram",
+            "child": two_box_row("a", "b"),
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": to_side },
+                "route": route,
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "node": { "type": "box" },
+                    "segment": invalid_segment
+                }]
+            }]
+        }));
+        let err = ingest_value(&bad_seg).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.connectors[0].labels[0].segment")
+        );
+    }
+
+    // 10. Edge stroke validation (weight <= 0 -> INVALID_VALUE, unknown color token -> UNKNOWN_COLOR_TOKEN).
+    let bad_stroke_weight = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "b", "side": "left" },
+            "stroke": { "weight": 0.0, "color": "ink" }
+        }]
+    }));
+    let err = ingest_value(&bad_stroke_weight).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].stroke.weight")
+    );
+
+    let bad_stroke_color = make_diagram_doc(json!({
+        "type": "diagram",
+        "child": two_box_row("a", "b"),
+        "connectors": [{
+            "type": "edge",
+            "from": { "anchor": "a", "side": "right" },
+            "to": { "anchor": "b", "side": "left" },
+            "stroke": { "weight": 1.0, "color": "nonexistent" }
+        }]
+    }));
+    let err = ingest_value(&bad_stroke_color).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownColorToken);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].stroke.color")
+    );
+}
+
+#[test]
+fn scenario_3_lexical_nested_diagram_scopes_and_unscoped_box_anchor() {
+    use crate::compiler::ingest::ValidatedConnector;
+
+    // Outer diagram contains an anchored box `shared` wrapping an inner diagram that reuses `shared`
+    // and defines `inner-only`, plus a standalone anchored box outside any diagram.
+    let mut doc = base_doc();
+    doc["pages"][0]["root"] = json!({
+        "type": "stack",
+        "children": [
+            { "node": { "type": "box", "anchor": "standalone-card", "width": 80.0, "height": 20.0 } },
+            {
+                "node": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "row",
+                        "children": [
+                            { "node": { "type": "box", "anchor": "outer-left", "width": 40.0, "height": 40.0 } },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "anchor": "shared",
+                                    "child": {
+                                        "type": "diagram",
+                                        "child": {
+                                            "type": "row",
+                                            "children": [
+                                                { "node": { "type": "box", "anchor": "shared", "width": 30.0, "height": 20.0 } },
+                                                { "node": { "type": "box", "anchor": "inner-only", "width": 30.0, "height": 20.0 } }
+                                            ]
+                                        },
+                                        "connectors": [{
+                                            "type": "edge",
+                                            "from": { "anchor": "shared", "side": "right" },
+                                            "to": { "anchor": "inner-only", "side": "left" },
+                                            "stroke": { "weight": 1.0, "color": "ink" }
+                                        }]
+                                    }
+                                }
+                            }
+                        ]
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "outer-left", "side": "right" },
+                        "to": { "anchor": "shared", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" }
+                    }]
+                }
+            }
+        ]
+    });
+
+    let validated = ingest_value(&doc).unwrap();
+    let find_node = |path: &str| -> NodeId {
+        validated
+            .nodes()
+            .iter()
+            .find(|n| n.ast_path == path)
+            .unwrap_or_else(|| panic!("missing node at {path}"))
+            .id
+    };
+
+    let standalone_id = find_node("pages[0].root.children[0].node");
+    let ValidatedNode::Box(standalone_box) = &validated.node(standalone_id).unwrap().kind else {
+        panic!("expected Box");
+    };
+    assert_eq!(
+        standalone_box.anchor.as_ref().map(|a| a.as_str()),
+        Some("standalone-card")
+    );
+
+    let outer_diag_id = find_node("pages[0].root.children[1].node");
+    let outer_left_id = find_node("pages[0].root.children[1].node.child.children[0].node");
+    let outer_shared_box_id = find_node("pages[0].root.children[1].node.child.children[1].node");
+    let inner_diag_id = find_node("pages[0].root.children[1].node.child.children[1].node.child");
+    let inner_shared_box_id = find_node(
+        "pages[0].root.children[1].node.child.children[1].node.child.child.children[0].node",
+    );
+    let inner_only_box_id = find_node(
+        "pages[0].root.children[1].node.child.children[1].node.child.child.children[1].node",
+    );
+
+    let ValidatedNode::Diagram(outer_diag) = &validated.node(outer_diag_id).unwrap().kind else {
+        panic!("expected outer Diagram");
+    };
+    let ValidatedConnector::Edge(outer_edge) = &outer_diag.connectors[0] else {
+        panic!("expected outer Edge");
+    };
+    assert_eq!(outer_edge.from.target_node, outer_left_id);
+    assert_eq!(outer_edge.to.target_node, outer_shared_box_id);
+
+    let ValidatedNode::Diagram(inner_diag) = &validated.node(inner_diag_id).unwrap().kind else {
+        panic!("expected inner Diagram");
+    };
+    let ValidatedConnector::Edge(inner_edge) = &inner_diag.connectors[0] else {
+        panic!("expected inner Edge");
+    };
+    assert_eq!(inner_edge.from.target_node, inner_shared_box_id);
+    assert_eq!(inner_edge.to.target_node, inner_only_box_id);
+
+    // Inner anchors must NOT leak into outer diagram's scope.
+    let mut leak = doc.clone();
+    leak["pages"][0]["root"]["children"][1]["node"]["connectors"][0]["to"]["anchor"] =
+        json!("inner-only");
+    let err = ingest_value(&leak).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownAnchor);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.children[1].node.connectors[0].to.anchor")
+    );
+}
+
+#[test]
+fn bus_scenario_2_and_3_pass1_validation_distinct_at_and_node_id_order() {
+    use crate::compiler::ingest::{ValidatedConnector, ValidatedElbowBend};
+
+    let make_doc = |connectors: Value| -> Value {
+        let mut doc = base_doc();
+        doc["pages"][0]["root"] = json!({
+            "type": "diagram",
+            "child": {
+                "type": "row",
+                "children": [
+                    { "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 30.0 } },
+                    { "node": { "type": "box", "anchor": "b1", "width": 60.0, "height": 30.0 } },
+                    { "node": { "type": "box", "anchor": "b2", "width": 60.0, "height": 30.0 } }
+                ]
+            },
+            "connectors": connectors
+        });
+        doc
+    };
+
+    // 1. Empty branches -> INVALID_DIAGRAM at connectors[0].branches.
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [],
+        "stroke": { "weight": 1.0, "color": "ink" }
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(err.ast_path(), Some("pages[0].root.connectors[0].branches"));
+
+    // 2. Unknown from anchor -> UNKNOWN_ANCHOR at connectors[0].from.anchor.
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "ghost", "side": "bottom" },
+        "branches": [{ "to": { "anchor": "b1", "side": "top" } }],
+        "stroke": { "weight": 1.0, "color": "ink" }
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownAnchor);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].from.anchor")
+    );
+
+    // 3. Unknown branch anchor -> UNKNOWN_ANCHOR at connectors[0].branches[1].to.anchor.
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [
+            { "to": { "anchor": "b1", "side": "top" } },
+            { "to": { "anchor": "missing", "side": "top" } }
+        ],
+        "stroke": { "weight": 1.0, "color": "ink" }
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnknownAnchor);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].branches[1].to.anchor")
+    );
+
+    // 4. Non-opposite branch side (same or perpendicular) -> INVALID_DIAGRAM at branches[j].to.side.
+    for (from_side, bad_to_side) in [
+        ("bottom", "bottom"),
+        ("bottom", "left"),
+        ("top", "right"),
+        ("right", "top"),
+        ("left", "left"),
+    ] {
+        let err = ingest_value(&make_doc(json!([{
+            "type": "bus",
+            "from": { "anchor": "hub", "side": from_side },
+            "branches": [{ "to": { "anchor": "b1", "side": bad_to_side } }],
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }])))
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.connectors[0].branches[0].to.side")
+        );
+    }
+
+    // 5. Duplicate branch ports (implicit None vs explicit 0.5, explicit duplicate, -0.0 vs 0.0).
+    for dup_branches in [
+        json!([
+            { "to": { "anchor": "b1", "side": "top" } },
+            { "to": { "anchor": "b1", "side": "top", "at": 0.5 } }
+        ]),
+        json!([
+            { "to": { "anchor": "b1", "side": "top", "at": 0.25 } },
+            { "to": { "anchor": "b1", "side": "top", "at": 0.25 } }
+        ]),
+        json!([
+            { "to": { "anchor": "b1", "side": "top", "at": -0.0 } },
+            { "to": { "anchor": "b1", "side": "top", "at": 0.0 } }
+        ]),
+    ] {
+        let err = ingest_value(&make_doc(json!([{
+            "type": "bus",
+            "from": { "anchor": "hub", "side": "bottom" },
+            "branches": dup_branches,
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }])))
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.connectors[0].branches[1].to")
+        );
+    }
+
+    // 6. Out-of-range bend -> INVALID_VALUE at connectors[0].bend.value.
+    for bad_bend in [
+        json!({ "type": "ratio", "value": -0.01 }),
+        json!({ "type": "ratio", "value": 1.01 }),
+        json!({ "type": "offset", "value": -1.0 }),
+    ] {
+        let err = ingest_value(&make_doc(json!([{
+            "type": "bus",
+            "from": { "anchor": "hub", "side": "bottom" },
+            "branches": [{ "to": { "anchor": "b1", "side": "top" } }],
+            "bend": bad_bend,
+            "stroke": { "weight": 1.0, "color": "ink" }
+        }])))
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.connectors[0].bend.value")
+        );
+    }
+
+    // 7. label.segment >= 1 on trunk or branch -> INVALID_DIAGRAM.
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [{ "to": { "anchor": "b1", "side": "top" } }],
+        "stroke": { "weight": 1.0, "color": "ink" },
+        "labels": [{ "segment": 1, "node": { "type": "box", "width": 10.0, "height": 10.0 } }]
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].segment")
+    );
+
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [{
+            "to": { "anchor": "b1", "side": "top" },
+            "labels": [{ "segment": 1, "node": { "type": "box", "width": 10.0, "height": 10.0 } }]
+        }],
+        "stroke": { "weight": 1.0, "color": "ink" }
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].branches[0].labels[0].segment")
+    );
+
+    // 8. box.anchor or nested diagram forbidden inside trunk and branch labels.
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [{ "to": { "anchor": "b1", "side": "top" } }],
+        "stroke": { "weight": 1.0, "color": "ink" },
+        "labels": [{ "node": { "type": "box", "anchor": "bad-lbl", "width": 10.0, "height": 10.0 } }]
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].node.anchor")
+    );
+
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [{
+            "to": { "anchor": "b1", "side": "top" },
+            "labels": [{ "node": { "type": "box", "anchor": "bad-br", "width": 10.0, "height": 10.0 } }]
+        }],
+        "stroke": { "weight": 1.0, "color": "ink" }
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].branches[0].labels[0].node.anchor")
+    );
+
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [{ "to": { "anchor": "b1", "side": "top" } }],
+        "stroke": { "weight": 1.0, "color": "ink" },
+        "labels": [{ "node": { "type": "diagram", "child": { "type": "box" }, "connectors": [] } }]
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].node")
+    );
+
+    let err = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [{
+            "to": { "anchor": "b1", "side": "top" },
+            "labels": [{ "node": { "type": "diagram", "child": { "type": "box" }, "connectors": [] } }]
+        }],
+        "stroke": { "weight": 1.0, "color": "ink" }
+    }])))
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidDiagram);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].branches[0].labels[0].node")
+    );
+
+    // Scenario 3: distinct `at` ports on one anchor allowed + deterministic NodeId order (trunk -> branch[0] -> branch[1]).
+    let valid = ingest_value(&make_doc(json!([{
+        "type": "bus",
+        "from": { "anchor": "hub", "side": "bottom" },
+        "branches": [
+            {
+                "to": { "anchor": "b1", "side": "top", "at": 0.25 },
+                "labels": [{ "segment": 0, "node": { "type": "box", "label": "br0-lbl", "width": 10.0, "height": 10.0 } }]
+            },
+            {
+                "to": { "anchor": "b1", "side": "top", "at": 0.75 },
+                "labels": [{ "node": { "type": "box", "label": "br1-lbl", "width": 10.0, "height": 10.0 } }]
+            }
+        ],
+        "stroke": { "weight": 1.0, "color": "ink" },
+        "labels": [{ "segment": 0, "node": { "type": "box", "label": "trunk-lbl", "width": 10.0, "height": 10.0 } }]
+    }])))
+    .unwrap();
+
+    let diag_node = valid
+        .nodes()
+        .iter()
+        .find(|n| n.ast_path == "pages[0].root")
+        .unwrap();
+    let ValidatedNode::Diagram(diag) = &diag_node.kind else {
+        panic!("expected ValidatedNode::Diagram");
+    };
+    let ValidatedConnector::Bus(bus) = &diag.connectors[0] else {
+        panic!("expected ValidatedConnector::Bus");
+    };
+    assert_eq!(bus.bend, ValidatedElbowBend::Ratio(0.5));
+    assert_eq!(bus.branches.len(), 2);
+    assert_eq!(
+        bus.branches[0].to.target_node,
+        bus.branches[1].to.target_node
+    );
+    assert_eq!(bus.branches[0].to.at, Some(0.25));
+    assert_eq!(bus.branches[1].to.at, Some(0.75));
+    let trunk_id = bus.labels[0].node;
+    let br0_id = bus.branches[0].labels[0].node;
+    let br1_id = bus.branches[1].labels[0].node;
+    assert!(trunk_id < br0_id && br0_id < br1_id);
 }
 
 mod charts;

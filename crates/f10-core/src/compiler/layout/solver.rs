@@ -9,10 +9,11 @@ use crate::compiler::bind::{
     BoundRule, BoundRunStyle, BoundText, BoundTextRun, FontStackId,
 };
 use crate::compiler::ingest::ValidatedFlexItem;
+use crate::compiler::layout::diagram::resolve_page_diagrams;
 use crate::compiler::layout::table::{LaidOutTable, TableNodeMeta, solve_table};
 use crate::compiler::layout::{
-    AxisConstraint, BoxConstraints, LaidOutDocument, LaidOutGrid, LaidOutList, LaidOutNode,
-    LaidOutNodeKind, LaidOutPage, LayoutOutput,
+    AxisConstraint, BoxConstraints, LaidOutDiagram, LaidOutDocument, LaidOutGrid, LaidOutList,
+    LaidOutNode, LaidOutNodeKind, LaidOutPage, LayoutOutput,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::F10Error;
@@ -171,6 +172,9 @@ pub(super) enum MeasuredNodeKind {
     },
     Layer {
         children: Vec<PositionedChild>,
+    },
+    Diagram {
+        child: Box<MeasuredNode>,
     },
     Text(ShapedParagraph),
     List(LaidOutList),
@@ -361,11 +365,19 @@ fn layout_page(
         },
         placed,
     );
+    resolve_page_diagrams(&mut solver, page_index, placed);
+    if let Some(err) = solver.fatal_error {
+        return Err(err);
+    }
 
     Ok((laid_out_page, solver.diagnostics))
 }
 
 impl<'a> PageSolver<'a> {
+    pub(super) const fn has_fatal_error(&self) -> bool {
+        self.fatal_error.is_some()
+    }
+
     fn ancestor_label(&self, node: &BoundIndexedNode) -> Option<&'a str> {
         if node.label.is_some() {
             None
@@ -394,12 +406,82 @@ impl<'a> PageSolver<'a> {
         });
     }
 
+    pub(super) fn emit_warning(
+        &mut self,
+        node: &BoundIndexedNode,
+        code: DiagnosticCode,
+        message: String,
+    ) {
+        let ancestor_label = self.ancestor_label(node).map(str::to_owned);
+        self.diagnostics.push(Diagnostic {
+            code,
+            severity: Severity::Warning,
+            page: self.page_number,
+            page_id: self.page_id.map(str::to_owned),
+            node_id: Some(node.id),
+            ast_path: Some(node.ast_path.clone()),
+            label: node.label.clone(),
+            ancestor_label,
+            message,
+        });
+    }
+
+    pub(super) fn emit_connector_collision(
+        &mut self,
+        diagram_node: &BoundIndexedNode,
+        connector_index: usize,
+        message: String,
+    ) {
+        let ancestor_label = self.ancestor_label(diagram_node).map(str::to_owned);
+        self.diagnostics.push(Diagnostic {
+            code: DiagnosticCode::ConnectorCollision,
+            severity: Severity::Warning,
+            page: self.page_number,
+            page_id: self.page_id.map(str::to_owned),
+            node_id: Some(diagram_node.id),
+            ast_path: Some(format!(
+                "{}.connectors[{connector_index}]",
+                diagram_node.ast_path
+            )),
+            label: diagram_node.label.clone(),
+            ancestor_label,
+            message,
+        });
+    }
+
     pub(super) fn emit_overflow(&mut self, node: &BoundIndexedNode, axis: Axis, excess_f64: f64) {
         if !excess_f64.is_finite() || excess_f64 <= 0.0 {
             return;
         }
         let message = format_overflow_message(axis, excess_f64);
         self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
+    }
+
+    pub(super) fn emit_connector_overflow(
+        &mut self,
+        diagram_node: &BoundIndexedNode,
+        connector_index: usize,
+        axis: Axis,
+        excess_f64: f64,
+    ) {
+        if !excess_f64.is_finite() || excess_f64 <= 0.0 {
+            return;
+        }
+        let ancestor_label = self.ancestor_label(diagram_node).map(str::to_owned);
+        self.diagnostics.push(Diagnostic {
+            code: DiagnosticCode::Overflow,
+            severity: Severity::Error,
+            page: self.page_number,
+            page_id: self.page_id.map(str::to_owned),
+            node_id: Some(diagram_node.id),
+            ast_path: Some(format!(
+                "{}.connectors[{connector_index}]",
+                diagram_node.ast_path
+            )),
+            label: diagram_node.label.clone(),
+            ancestor_label,
+            message: format_overflow_message(axis, excess_f64),
+        });
     }
 
     fn emit_text_vertical_overflow(
@@ -482,6 +564,19 @@ impl<'a> PageSolver<'a> {
             ),
             BoundNode::Grid(grid) => self.measure_grid(node, grid, constraints),
             BoundNode::Layer(layer) => self.measure_layer(node, layer, constraints),
+            BoundNode::Diagram(diagram) => {
+                let child = self.measure_node(diagram.child, constraints);
+                let size = child.size;
+                let content_size = child.content_size;
+                MeasuredNode {
+                    id: node.id,
+                    size,
+                    content_size,
+                    kind: MeasuredNodeKind::Diagram {
+                        child: Box::new(child),
+                    },
+                }
+            }
             BoundNode::Text(bound_text) => self.measure_text(node, bound_text, constraints),
             BoundNode::List(bound_list) => self.measure_list(node, bound_list, constraints),
             BoundNode::Table(bound_table) => self.measure_table(node, bound_table, constraints),
@@ -1107,16 +1202,21 @@ impl<'a> PageSolver<'a> {
         container_main_axis: Axis,
         rule_cross_c: AxisConstraint,
     ) -> MeasuredNode {
+        let (cross_extent, cross_extent_f64) = rule_cross_extent(rule);
         if let Some(max_cross) = rule_cross_c.max_bound()
-            && rule.weight > max_cross
+            && cross_extent > max_cross
         {
             self.emit_overflow(
                 node,
                 container_main_axis,
-                f64::from(rule.weight.get()) - f64::from(max_cross.get()),
+                displayed_overflow_excess(
+                    cross_extent,
+                    max_cross,
+                    cross_extent_f64 - f64::from(max_cross.get()),
+                ),
             );
         }
-        let size = container_main_axis.make_size(rule.weight, Pt::ZERO);
+        let size = container_main_axis.make_size(cross_extent, Pt::ZERO);
         MeasuredNode {
             id: node.id,
             size,
@@ -1333,8 +1433,14 @@ impl<'a> PageSolver<'a> {
                 compact_mode: ChartCompactMode::Regular,
                 clip_state: ChartClipState::Unclipped,
                 domains: None,
+                category_ticks: None,
+                legend: None,
                 segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
                 polar: None,
+                sankey: None,
+                treemap: None,
             };
             return MeasuredNode {
                 id: node.id,
@@ -1386,8 +1492,14 @@ impl<'a> PageSolver<'a> {
                     compact_mode: ChartCompactMode::Regular,
                     clip_state: ChartClipState::Unclipped,
                     domains: None,
+                    category_ticks: None,
+                    legend: None,
                     segment_labels: None,
+                    end_labels: None,
+                    stacked_area: None,
                     polar: None,
+                    sankey: None,
+                    treemap: None,
                 }
             }
         };
@@ -1424,17 +1536,22 @@ impl<'a> PageSolver<'a> {
             }
         };
 
+        let (cross_extent, cross_extent_f64) = rule_cross_extent(rule);
         if let Some(max_cross) = cross_c.max_bound()
-            && rule.weight > max_cross
+            && cross_extent > max_cross
         {
             self.emit_overflow(
                 node,
                 cross_axis,
-                f64::from(rule.weight.get()) - f64::from(max_cross.get()),
+                displayed_overflow_excess(
+                    cross_extent,
+                    max_cross,
+                    cross_extent_f64 - f64::from(max_cross.get()),
+                ),
             );
         }
 
-        let size = main_axis.make_size(main_len, rule.weight);
+        let size = main_axis.make_size(main_len, cross_extent);
         MeasuredNode {
             id: node.id,
             size,
@@ -1444,7 +1561,11 @@ impl<'a> PageSolver<'a> {
     }
 }
 
-fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOutNode>]) {
+pub(super) fn place_node(
+    measured: MeasuredNode,
+    origin: Point,
+    placed: &mut [Option<LaidOutNode>],
+) {
     let rect = Rect::from_origin_size(origin, measured.size);
     let kind = match measured.kind {
         MeasuredNodeKind::Box {
@@ -1510,6 +1631,10 @@ fn place_node(measured: MeasuredNode, origin: Point, placed: &mut [Option<LaidOu
                 place_node(child_pos.node, child_origin, placed);
             }
             LaidOutNodeKind::Layer
+        }
+        MeasuredNodeKind::Diagram { child } => {
+            place_node(*child, origin, placed);
+            LaidOutNodeKind::Diagram(LaidOutDiagram::default())
         }
         MeasuredNodeKind::Text(shaped) => LaidOutNodeKind::Text(shaped),
         MeasuredNodeKind::List(laid_out_list) => LaidOutNodeKind::List(laid_out_list),
@@ -1640,6 +1765,7 @@ fn is_explicitly_sized(node: &BoundNode, axis: Axis) -> bool {
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
+        | BoundNode::Diagram(_)
         | BoundNode::Text(_)
         | BoundNode::List(_)
         | BoundNode::Table(_)
@@ -1709,6 +1835,20 @@ pub(super) const fn rule_main_axis(direction: Direction) -> Axis {
         Direction::Horizontal => Axis::Horizontal,
         Direction::Vertical => Axis::Vertical,
     }
+}
+
+fn rule_cross_extent(rule: &BoundRule) -> (Pt, f64) {
+    let weight_f64 = f64::from(rule.weight.get());
+    let start_w = rule
+        .start_arrow
+        .dimensions(weight_f64)
+        .map_or(0.0, |d| d.width);
+    let end_w = rule
+        .end_arrow
+        .dimensions(weight_f64)
+        .map_or(0.0, |d| d.width);
+    let cross_f64 = weight_f64.max(start_w).max(end_w);
+    (pt_non_neg_f64(cross_f64), cross_f64)
 }
 
 fn resolve_box_axis_final(

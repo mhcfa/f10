@@ -47,6 +47,7 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
         y_lim: None,
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -240,6 +241,7 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
         y_lim: Some((-50.0, 60.0)),
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -380,6 +382,7 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
         y_lim: None,
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -470,6 +473,7 @@ fn stacked_timeline_bars_scenario_4_auto_domain_headroom_and_show_totals_false()
         y_lim: None,
         show_totals,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -539,6 +543,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         y_lim: Some((0.0, 60.0)),
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -584,6 +589,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         y_lim: Some((0.0, 40.0)),
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -660,6 +666,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         y_lim: Some((-50.0, 50.0)),
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -791,6 +798,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         y_lim: None,
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -916,6 +924,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         y_lim: Some((0.0, 120.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -972,6 +981,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         y_lim: None,
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1006,6 +1016,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: (0..6)
@@ -1069,6 +1080,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         y_lim: None,
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1101,6 +1113,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         y_lim: None,
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1149,6 +1162,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         y_lim: Some((0.0, 2.0e20)),
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1192,6 +1206,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         y_lim: Some((0.0, 2.0e20)),
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1235,6 +1250,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         y_lim: Some((-100.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1283,6 +1299,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         y_lim: Some((0.0, 200.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1326,6 +1343,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1375,6 +1393,7 @@ fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
         y_lim: None,
         show_totals: true,
         segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1460,6 +1479,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1569,6 +1589,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1714,6 +1735,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
@@ -1813,6 +1835,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1904,6 +1927,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         y_lim: Some((0.0, 100.0)),
         show_totals: true,
         segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
@@ -2038,6 +2062,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -2144,6 +2169,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
         y_lim: Some((0.0, 100.0)),
         show_totals: false,
         segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -2267,6 +2293,7 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
         y_lim,
         show_totals: false,
         segment_labels,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
@@ -2507,4 +2534,145 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
             y2: None,
         })
     );
+}
+
+#[test]
+fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_timeline_bars() {
+    use crate::charts::{ChartAxisBounds, ChartResolvedDomains};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
+
+    let base_spec = StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+        series: vec![
+            BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![0.33, 0.33],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "B".to_owned(),
+                values: vec![0.56, 0.56],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "C".to_owned(),
+                values: vec![0.11, 0.11],
+                color: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+        y_lim: None,
+        show_totals: false,
+        segment_labels: SegmentLabelMode::None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+
+    let out_auto = render_stacked_timeline_bars(&base_spec, vp, &theme, &shaper).unwrap();
+    assert!(out_auto.diagnostics.is_empty());
+    assert_eq!(
+        out_auto.scene.domains,
+        Some(ChartResolvedDomains::Vertical {
+            y: ChartAxisBounds::new(0.0, 1.0).unwrap(),
+            y2: None,
+        })
+    );
+
+    let out_explicit = render_stacked_timeline_bars(
+        &StackedTimelineBarsInput {
+            y_lim: Some((0.0, 1.0)),
+            ..base_spec.clone()
+        },
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(out_explicit.diagnostics.is_empty());
+    assert_eq!(out_explicit.scene.clip_state, ChartClipState::Unclipped);
+
+    // Also verify `[41, 23, 17, 13, 4, 3]/101` and `[5, 2, 2, 1, 0, 3]/13` exact unit stacking.
+    for shares in [
+        [41.0, 23.0, 17.0, 13.0, 4.0, 3.0]
+            .into_iter()
+            .map(|v| v / 101.0)
+            .collect::<Vec<_>>(),
+        [5.0, 2.0, 2.0, 1.0, 0.0, 3.0]
+            .into_iter()
+            .map(|v| v / 13.0)
+            .collect::<Vec<_>>(),
+    ] {
+        let spec = StackedTimelineBarsInput {
+            series: shares
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| BarSeriesInput {
+                    name: format!("S{i}"),
+                    values: vec![v, v],
+                    color: None,
+                })
+                .collect(),
+            ..base_spec.clone()
+        };
+        let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+        assert_eq!(
+            out.scene.domains,
+            Some(ChartResolvedDomains::Vertical {
+                y: ChartAxisBounds::new(0.0, 1.0).unwrap(),
+                y2: None,
+            })
+        );
+        let out_lim = render_stacked_timeline_bars(
+            &StackedTimelineBarsInput {
+                y_lim: Some((0.0, 1.0)),
+                ..spec
+            },
+            vp,
+            &theme,
+            &shaper,
+        )
+        .unwrap();
+        assert_eq!(out_lim.scene.clip_state, ChartClipState::Unclipped);
+    }
+
+    // Genuine overflow (1.001) still expands auto-domain and clips under [0, 1].
+    let overflow_spec = StackedTimelineBarsInput {
+        series: vec![
+            BarSeriesInput {
+                name: "A".to_owned(),
+                values: vec![0.50, 0.50],
+                color: None,
+            },
+            BarSeriesInput {
+                name: "B".to_owned(),
+                values: vec![0.501, 0.50],
+                color: None,
+            },
+        ],
+        ..base_spec
+    };
+    let out_ov = render_stacked_timeline_bars(&overflow_spec, vp, &theme, &shaper).unwrap();
+    let Some(ChartResolvedDomains::Vertical { y, .. }) = out_ov.scene.domains else {
+        panic!("expected vertical domain");
+    };
+    assert!(y.max() > 1.0);
+    let out_ov_clip = render_stacked_timeline_bars(
+        &StackedTimelineBarsInput {
+            y_lim: Some((0.0, 1.0)),
+            ..overflow_spec
+        },
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(out_ov_clip.scene.clip_state, ChartClipState::Clipped);
 }

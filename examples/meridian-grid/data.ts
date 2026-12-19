@@ -41,6 +41,7 @@ export const COMPANY = {
   date: "December 2026",
   memoId: "IC-2026-4Q-18",
   author: "Northbridge Institutional Research",
+  analyst: "Michael Hu, CFA",
   contactEmail: "research@northbridge.example",
   contactUrl: "https://northbridge.example/research/mgs-fy26",
   spotPrice: 84.5,
@@ -417,6 +418,27 @@ export const REGIONAL_MIX_FY26E = [
   },
 ] as const;
 
+export interface IsoMarketRow {
+  readonly code: string;
+  readonly label: string;
+  readonly region: "na" | "eu" | "apac";
+  readonly revM: number;
+  readonly backlogGwh: number;
+}
+
+export const ISO_MARKETS_FY26E = [
+  // North America: $315M + $210M + $130M = $655M | 4.1 + 2.8 + 1.7 = 8.6 GWh
+  { code: "ERCOT", label: "ERCOT (Texas)", region: "na", revM: 315, backlogGwh: 4.1 },
+  { code: "CAISO", label: "CAISO (Calif.)", region: "na", revM: 210, backlogGwh: 2.8 },
+  { code: "PJM", label: "PJM (Mid-Atl.)", region: "na", revM: 130, backlogGwh: 1.7 },
+  // Europe & UK: $198M + $130M = $328M | 2.6 + 1.7 = 4.3 GWh
+  { code: "ENTSO-E", label: "ENTSO-E (EU)", region: "eu", revM: 198, backlogGwh: 2.6 },
+  { code: "National Grid", label: "National Grid (UK)", region: "eu", revM: 130, backlogGwh: 1.7 },
+  // APAC & Australia: $96M + $51M = $147M | 1.2 + 0.7 = 1.9 GWh
+  { code: "NEM (AU)", label: "NEM (Australia)", region: "apac", revM: 96, backlogGwh: 1.2 },
+  { code: "JEPX (JP)", label: "JEPX (Japan)", region: "apac", revM: 51, backlogGwh: 0.7 },
+] as const satisfies readonly IsoMarketRow[];
+
 export interface ValuationRange {
   readonly label: string;
   readonly shortLabel: string;
@@ -522,4 +544,4 @@ export const VALUATION_RANGES: readonly ValuationRange[] = [
 ] as const;
 
 export const DISCLAIMER_TEXT =
-  "For institutional investment committee review only. Fictional illustrative data created exclusively to demonstrate the f10 document compiler. Does not constitute an offer to sell, solicitation of an offer to buy, or investment recommendation regarding any security. Past performance does not guarantee future results.";
+  "Illustrative example authored by Michael Hu, CFA: Meridian Grid Systems (MGS), Northbridge Institutional Research, all peer companies, and all financial figures are entirely fictional. Prepared solely as a sample document; does not constitute an offer to sell, solicitation of an offer to buy, or investment advice.";

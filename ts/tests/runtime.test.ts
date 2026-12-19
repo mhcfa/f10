@@ -13,20 +13,33 @@ import {
   assetFile,
   box,
   builtDocument,
+  bus,
+  busBranch,
   compile,
+  connectorLabel,
+  corridorRoute,
+  diagram,
   document,
+  edge,
+  elbowRoute,
   formatNumber,
   formatSignedDelta,
   fr,
   hasBundledFonts,
   hasPptxSupport,
   hasSvgSupport,
+  hRule,
   image,
   init,
   initSync,
   isF10Error,
   isInitialized,
+  offsetBend,
   page,
+  port,
+  ratioBend,
+  row,
+  rule,
   stack,
   strong,
   table,
@@ -35,8 +48,9 @@ import {
   tableHeaderRow,
   text,
   theme,
+  vRule,
 } from "../src/index.js";
-import type { DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
+import type { ArrowHead, DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
 import { decodeDiagnosticList, decodeFontFaceInfoList } from "../src/runtime.js";
 import {
   DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
@@ -1722,5 +1736,737 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
       expect(oob.diagnostics()).toEqual([]);
       expectF10Error(() => oob.emitPptx(), "PPTX_EMIT_FAILED", undefined, { expectCause: true });
     }
+  });
+
+  it("compiles, audits, and emits PDF + PPTX for arrowed rule builders end-to-end via WASM", () => {
+    const startHead: ArrowHead = "triangle";
+    const endHead: ArrowHead = "triangle";
+
+    const arrowSpec = document({
+      metadata: { title: "Arrowed Rules E2E" },
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          stack({ gap: 8, align: "start" }, [
+            box(
+              { width: 100 },
+              hRule({
+                weight: 1.5,
+                color: "ink",
+                style: "dashed",
+                endArrow: endHead,
+                label: "h-end",
+              }),
+            ),
+            box(
+              { width: 100 },
+              rule("horizontal", {
+                weight: 1.5,
+                color: "ink",
+                startArrow: "none",
+                endArrow: "none",
+                label: "h-plain",
+              }),
+            ),
+            row({ gap: 8, valign: "stretch" }, [
+              box({ width: 20, height: 40 }),
+              vRule({
+                weight: 1.5,
+                color: "ink",
+                startArrow: startHead,
+                endArrow: endHead,
+                label: "v-both",
+              }),
+            ]),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(arrowSpec);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.hasErrors()).toBe(false);
+
+    const md = compiled.toMarkdown("layout");
+    expect(md).toContain(
+      "`rule` (`h-end`) [0,0 100x5.6pt] | horizontal 1.5pt dashed | arrows: end=triangle",
+    );
+    expect(md).toContain("`rule` (`h-plain`) [0,13.6 100x1.5pt] | horizontal 1.5pt");
+    expect(md).not.toContain("`rule` (`h-plain`) [0,13.6 100x1.5pt] | horizontal 1.5pt | arrows:");
+    expect(md).toContain(
+      "`rule` (`v-both`) [28,23.1 5.6x40pt] | vertical 1.5pt | arrows: start=triangle, end=triangle",
+    );
+
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    const slideXml = parseZip(pptxA).readText("ppt/slides/slide1.xml");
+    expect(slideXml).toContain('prst="straightConnector1"');
+    expect(slideXml).toContain('prst="line"');
+    expect(slideXml).toContain('<a:headEnd type="triangle" w="med" len="med"/>');
+    expect(slideXml).toContain('<a:tailEnd type="triangle" w="med" len="med"/>');
+
+    // Constrained cross-axis emits OVERFLOW (+1.6pt) and blocks emitPdf/emitPptx.
+    const overflowSpec = document({
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          box(
+            { width: 80, height: 4 },
+            hRule({ weight: 1.5, color: "ink", endArrow: "triangle", label: "tight-arrow" }),
+          ),
+        ),
+      ],
+    });
+    using overflowing = compile(overflowSpec);
+    expect(overflowing.diagnostics()).toHaveLength(1);
+    expect(overflowing.diagnostics()[0]?.code).toBe("OVERFLOW");
+    expect(overflowing.diagnostics()[0]?.message).toBe("vertical overflow by +1.6pt");
+    expectF10Error(() => overflowing.emitPdf(), "EMIT_BLOCKED");
+    expectF10Error(() => overflowing.emitPptx(), "EMIT_BLOCKED");
+
+    // Invalid arrow enum value fails fast in Rust Pass 1 with INVALID_JSON.
+    const invalidArrowSpec: unknown = {
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "rule",
+            direction: "horizontal",
+            weight: 1.5,
+            color: "ink",
+            endArrow: "open",
+          },
+        },
+      ],
+    };
+    expectF10Error(
+      () => Reflect.apply(compile, undefined, [invalidArrowSpec]),
+      "INVALID_JSON",
+      undefined,
+      { expectCause: true },
+    );
+  });
+
+  it("Scenario 9: compiles TS diagram builders E2E through WASM (markdown, PDF, debug PDF, PPTX, determinism, and Pass 1 diagram errors)", () => {
+    const diagramSpec = document({
+      defaultPageSize: { width: 480, height: 280 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "arch" },
+          diagram(
+            {
+              label: "service-flow",
+              connectors: [
+                edge({
+                  from: port("api", "right"),
+                  to: port("db", "left"),
+                  route: "straight",
+                  stroke: { weight: 1.5, color: "ink" },
+                  endArrow: "triangle",
+                  labels: connectorLabel(
+                    { offset: { y: -12 } },
+                    box({ padding: [2, 6], fill: "surface", radius: 4 }, text("body", "SQL")),
+                  ),
+                }),
+                edge({
+                  from: port("api", "bottom"),
+                  to: port("worker", "left"),
+                  route: elbowRoute(),
+                  stroke: { weight: 1.5, color: "ink", style: "dashed" },
+                  startArrow: "triangle",
+                  endArrow: "triangle",
+                }),
+                edge({
+                  from: port("api", "top"),
+                  to: port("db", "top"),
+                  route: corridorRoute(18),
+                  stroke: { weight: 1, color: "ink", style: "dotted" },
+                  endArrow: "triangle",
+                }),
+                edge({
+                  from: port("db", "bottom"),
+                  to: port("worker", "top"),
+                  route: elbowRoute(ratioBend(0.5)),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box(
+              { padding: [24, 16] },
+              stack({ gap: 40 }, [
+                row({ gap: 80 }, [
+                  box(
+                    { anchor: "api", width: 80, height: 36, fill: "surface" },
+                    text("body", "API"),
+                  ),
+                  box({ anchor: "db", width: 80, height: 36, fill: "surface" }, text("body", "DB")),
+                ]),
+                row({ gap: 80 }, [
+                  box({ width: 80, height: 36 }),
+                  box(
+                    { anchor: "worker", width: 80, height: 36, fill: "surface" },
+                    text("body", "Worker"),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(diagramSpec);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.hasErrors()).toBe(false);
+
+    const md = compiled.toMarkdown("layout");
+    expect(md).toContain("`diagram` (`service-flow`)");
+    expect(md).toContain("| connectors: 4");
+    expect(md).toContain("| anchor=api");
+    expect(md).toContain("| anchor=db");
+    expect(md).toContain("| anchor=worker");
+    expect(md).toContain("[conn 0 label 0]");
+
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const debugPdf = compiled.emitDebugPdf();
+    expect(pdfHeaderOf(debugPdf)).toBe(PDF_HEADER);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    const slideXml = parseZip(pptxA).readText("ppt/slides/slide1.xml");
+    expect(slideXml).toContain('prst="straightConnector1"');
+    expect(slideXml).toContain("<a:custGeom>");
+    expect(slideXml).toContain('fill="none"');
+    expect(slideXml).toContain("SQL");
+    expect(slideXml).not.toContain("a:stCxn");
+    expect(slideXml).not.toContain("a:endCxn");
+
+    // Pass 1 fail-fast diagram error codes and exact astPath across WASM boundary:
+    const dupAnchorSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            { connectors: [] },
+            row([
+              box({ anchor: "dup", width: 40, height: 20 }),
+              box({ anchor: "dup", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupAnchorSpec),
+      "DUPLICATE_ANCHOR",
+      "pages[0].root.child.children[1].node.anchor",
+      { expectCause: true },
+    );
+
+    const unknownAnchorSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("ghost", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box({ anchor: "a", width: 40, height: 20 }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(unknownAnchorSpec),
+      "UNKNOWN_ANCHOR",
+      "pages[0].root.connectors[0].to.anchor",
+      { expectCause: true },
+    );
+
+    const invalidDiagramSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                edge({
+                  from: port("a", "top"),
+                  to: port("b", "bottom"),
+                  route: corridorRoute(12),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            row([
+              box({ anchor: "a", width: 40, height: 20 }),
+              box({ anchor: "b", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(invalidDiagramSpec),
+      "INVALID_DIAGRAM",
+      "pages[0].root.connectors[0].route",
+      { expectCause: true },
+    );
+  });
+
+  it("Scenario 11: compiles TS bus builders E2E through WASM (markdown, PDF, debug PDF, PPTX, determinism, and Pass 1 bus errors)", () => {
+    const busSpec = document({
+      defaultPageSize: { width: 480, height: 260 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "org" },
+          diagram(
+            {
+              label: "delivery-bus",
+              connectors: [
+                bus({
+                  from: port("hub", "bottom"),
+                  branches: [
+                    busBranch(
+                      port("leaf-a", "top"),
+                      connectorLabel(
+                        { at: 0.5 },
+                        box({ padding: [2, 5], fill: "surface" }, text("body", "NA")),
+                      ),
+                    ),
+                    port("leaf-b", "top"),
+                    {
+                      to: port("leaf-c", "top"),
+                      labels: box({ padding: [2, 5], fill: "surface" }, text("body", "APAC")),
+                    },
+                  ],
+                  bend: ratioBend(0.5),
+                  stroke: { weight: 1.5, color: "ink" },
+                  endArrow: "triangle",
+                  labels: box({ padding: [2, 5], fill: "surface" }, text("body", "CORE")),
+                }),
+                bus({
+                  from: port("hub", "right"),
+                  branches: [port("side-leaf", "left")],
+                  bend: offsetBend(18),
+                  stroke: { weight: 1, color: "ink", style: "dashed" },
+                  startArrow: "triangle",
+                  endArrow: "triangle",
+                }),
+              ],
+            },
+            box(
+              { padding: [20, 20] },
+              stack({ gap: 70 }, [
+                row({ gap: 60 }, [
+                  box(
+                    { anchor: "hub", width: 90, height: 32, fill: "surface" },
+                    text("body", "Hub"),
+                  ),
+                  box(
+                    { anchor: "side-leaf", width: 80, height: 32, fill: "surface" },
+                    text("body", "Side"),
+                  ),
+                ]),
+                row({ gap: 36 }, [
+                  box(
+                    { anchor: "leaf-a", width: 80, height: 32, fill: "surface" },
+                    text("body", "A"),
+                  ),
+                  box(
+                    { anchor: "leaf-b", width: 80, height: 32, fill: "surface" },
+                    text("body", "B"),
+                  ),
+                  box(
+                    { anchor: "leaf-c", width: 80, height: 32, fill: "surface" },
+                    text("body", "C"),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(busSpec);
+    expect(compiled.diagnostics()).toEqual([]);
+    expect(compiled.hasErrors()).toBe(false);
+
+    const md = compiled.toMarkdown("layout");
+    const deliveryBusLine = md
+      .split("\n")
+      .find((line) => line.includes("`diagram` (`delivery-bus`)"));
+    expect(deliveryBusLine).toBeDefined();
+    expect(deliveryBusLine).toContain("| connectors: 2 | anchors: 5");
+    expect(deliveryBusLine).not.toContain("| collisions:");
+    expect(deliveryBusLine).not.toContain("!CONNECTOR_COLLISION");
+    expect(md).toContain("- [conn 0] `bus` hub.bottom -> [leaf-a.top, leaf-b.top, leaf-c.top]");
+    expect(md).toContain("- [conn 1] `bus` hub.right -> [side-leaf.left]");
+    expect(md).toContain("[conn 0 label 0]");
+    expect(md).toContain("[conn 0 branch 0 label 0]");
+    expect(md).toContain("[conn 0 branch 2 label 0]");
+
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const debugPdf = compiled.emitDebugPdf();
+    expect(pdfHeaderOf(debugPdf)).toBe(PDF_HEADER);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    const slideXml = parseZip(pptxA).readText("ppt/slides/slide1.xml");
+    expect(slideXml).toContain('prst="straightConnector1"');
+    expect(slideXml).not.toContain("<a:custGeom>");
+    expect(slideXml).not.toContain("a:stCxn");
+    expect(slideXml).not.toContain("a:endCxn");
+    expect(slideXml).toContain("CORE");
+    expect(slideXml).toContain("NA");
+    expect(slideXml).toContain("APAC");
+
+    // Pass 1 fail-fast bus errors cross WASM cleanly with exact ErrorCode and astPath.
+    const emptyBranchesSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                bus({
+                  from: port("hub", "bottom"),
+                  branches: [],
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box({ anchor: "hub", width: 40, height: 20 }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(emptyBranchesSpec),
+      "INVALID_DIAGRAM",
+      "pages[0].root.connectors[0].branches",
+      { expectCause: true },
+    );
+
+    const dupBranchPortSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                bus({
+                  from: port("hub", "bottom"),
+                  branches: [port("dst", "top"), port("dst", "top", 0.5)],
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            row([
+              box({ anchor: "hub", width: 40, height: 20 }),
+              box({ anchor: "dst", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupBranchPortSpec),
+      "INVALID_DIAGRAM",
+      "pages[0].root.connectors[0].branches[1].to",
+      { expectCause: true },
+    );
+  });
+
+  it("Scenario 12: audits advisory CONNECTOR_COLLISION warnings across WASM/TS SDK, Markdown telemetry, and non-blocking PDF/PPTX/debug emission", () => {
+    const warningSpec = document({
+      metadata: { title: "Advisory Collision Deck" },
+      defaultPageSize: { width: 420, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "warn-diag" },
+          diagram(
+            {
+              label: "cramped-flow",
+              connectors: [
+                // conn 0: straight edge piercing painted `mid` card
+                edge({
+                  from: port("src", "right"),
+                  to: port("dst", "left"),
+                  route: "straight",
+                  stroke: { weight: 1.5, color: "ink" },
+                  endArrow: "triangle",
+                }),
+                // conn 1: bus whose trunk pierces painted `mid` card
+                bus({
+                  from: port("top-hub", "bottom"),
+                  branches: [port("bot-a", "top"), port("bot-b", "top")],
+                  bend: ratioBend(0.5),
+                  stroke: { weight: 1, color: "ink" },
+                }),
+              ],
+            },
+            box(
+              { padding: 16 },
+              stack({ gap: 24 }, [
+                row({ gap: 20 }, [
+                  box({ width: 90, height: 28 }),
+                  box(
+                    { anchor: "top-hub", width: 80, height: 28, fill: "surface" },
+                    text("body", "Hub"),
+                  ),
+                ]),
+                row({ gap: 30 }, [
+                  box(
+                    { anchor: "src", width: 60, height: 32, fill: "surface" },
+                    text("body", "Src"),
+                  ),
+                  box(
+                    { anchor: "mid", width: 80, height: 32, fill: "surface" },
+                    text("body", "Mid"),
+                  ),
+                  box(
+                    { anchor: "dst", width: 60, height: 32, fill: "surface" },
+                    text("body", "Dst"),
+                  ),
+                ]),
+                row({ gap: 80 }, [
+                  box(
+                    { anchor: "bot-a", width: 70, height: 28, fill: "surface" },
+                    text("body", "A"),
+                  ),
+                  box(
+                    { anchor: "bot-b", width: 70, height: 28, fill: "surface" },
+                    text("body", "B"),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(warningSpec);
+    const diags = compiled.diagnostics();
+    expect(diags.length).toBe(2);
+    for (const d of diags) {
+      expect(d.code).toBe("CONNECTOR_COLLISION");
+      expect(d.severity).toBe("warning");
+      expect(d.page).toBe(1);
+      expect(d.pageId).toBe("warn-diag");
+      expect(d.label).toBe("cramped-flow");
+      expect(d.ancestorLabel).toBeUndefined();
+    }
+    expect(diags[0]?.astPath).toBe("pages[0].root.connectors[0]");
+    expect(diags[0]?.message).toContain('anchor "mid"');
+    expect(diags[1]?.astPath).toBe("pages[0].root.connectors[1]");
+    expect(diags[1]?.message).toContain('anchor "src"');
+    expect(diags[1]?.message).toContain('anchor "mid"');
+
+    expect(compiled.hasErrors()).toBe(false);
+    const summary = compiled.summary();
+    expect(summary.errorCount).toBe(0);
+    expect(summary.warningCount).toBe(2);
+    expect(summary.canEmitPdf).toBe(true);
+    expect(summary.diagnosticsByCode).toEqual({ CONNECTOR_COLLISION: 2 });
+
+    const mdA = compiled.toMarkdown("layout");
+    const mdB = compiled.toMarkdown("layout");
+    expect(mdA).toBe(mdB);
+    const mdLines = mdA.split("\n");
+    const crampedLine = mdLines.find((line) => line.includes("`diagram` (`cramped-flow`)"));
+    expect(crampedLine).toBeDefined();
+    expect(crampedLine).toContain(
+      "| connectors: 2 | anchors: 6 | collisions: 3 | !CONNECTOR_COLLISION",
+    );
+    const conn0Line = mdLines.find((line) =>
+      line.includes("- [conn 0] `edge` src.right -> dst.left | straight"),
+    );
+    expect(conn0Line).toBeDefined();
+    expect(conn0Line?.endsWith("| !CONNECTOR_COLLISION")).toBe(true);
+    const conn1Line = mdLines.find((line) =>
+      line.includes("- [conn 1] `bus` top-hub.bottom -> [bot-a.top, bot-b.top]"),
+    );
+    expect(conn1Line).toBeDefined();
+    expect(conn1Line?.endsWith("| !CONNECTOR_COLLISION")).toBe(true);
+
+    // Warning-only documents emit strict PDF, PPTX, and debug PDF without EMIT_BLOCKED.
+    const pdfA = compiled.emitPdf();
+    const pdfB = compiled.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(pdfA).toEqual(pdfB);
+
+    const pptxA = compiled.emitPptx();
+    const pptxB = compiled.emitPptx();
+    expect(pptxA).toEqual(pptxB);
+    expect(parseZip(pptxA).entryNames()).toContain("ppt/slides/slide1.xml");
+
+    const debugA = compiled.emitDebugPdf();
+    const debugB = compiled.emitDebugPdf();
+    expect(pdfHeaderOf(debugA)).toBe(PDF_HEADER);
+    expect(debugA).toEqual(debugB);
+
+    // Pairing CONNECTOR_COLLISION with a hard OVERFLOW error keeps canonical code order and blocks emit.
+    const mixedSpec = document({
+      defaultPageSize: { width: 320, height: 120 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              label: "mixed-flow",
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                  labels: connectorLabel(
+                    { offset: { y: -180 } },
+                    box({ width: 30, height: 18 }, text("body", "OOB")),
+                  ),
+                }),
+              ],
+            },
+            box(
+              { padding: 12 },
+              row({ gap: 24 }, [
+                box({ anchor: "a", width: 50, height: 30, fill: "surface" }),
+                box({ anchor: "mid", width: 50, height: 30, fill: "surface" }),
+                box({ anchor: "b", width: 50, height: 30, fill: "surface" }),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+    using mixed = compile(mixedSpec);
+    expect(mixed.hasErrors()).toBe(true);
+    const mixedSummary = mixed.summary();
+    expect(mixedSummary.errorCount).toBe(1);
+    expect(mixedSummary.warningCount).toBe(1);
+    expect(mixedSummary.canEmitPdf).toBe(false);
+    expect(Object.keys(mixedSummary.diagnosticsByCode)).toStrictEqual([
+      "OVERFLOW",
+      "CONNECTOR_COLLISION",
+    ]);
+    expectF10Error(() => mixed.emitPdf(), "EMIT_BLOCKED", undefined, { expectCause: true });
+    expectF10Error(() => mixed.emitPptx(), "EMIT_BLOCKED", undefined, { expectCause: true });
+
+    // Inline `[conn i]` `!OVERFLOW`, `LabelLabel` `!CONNECTOR_COLLISION`, and stretched text ink bounds through WASM.
+    const telemetrySpec = document({
+      defaultPageSize: { width: 420, height: 180 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "diag-cues" },
+          box(
+            { padding: 16, align: "stretch" },
+            diagram(
+              {
+                label: "cues-flow",
+                connectors: [
+                  edge({
+                    from: port("top-r", "top"),
+                    to: port("top-r", "top", 0.8),
+                    route: corridorRoute(24),
+                    stroke: { weight: 1, color: "ink" },
+                  }),
+                  edge({
+                    from: port("top-r", "bottom"),
+                    to: port("bot-r", "top"),
+                    stroke: { weight: 1, color: "ink" },
+                    labels: [
+                      connectorLabel({ at: 0.45 }, text("body", "L1")),
+                      connectorLabel({ at: 0.55 }, text("body", "L2")),
+                    ],
+                  }),
+                ],
+              },
+              stack({ gap: 16, align: "stretch" }, [
+                row({ justify: "end" }, [
+                  box({ anchor: "top-r", width: 80, height: 24, fill: "surface" }),
+                ]),
+                text("body", "Short"),
+                row({ justify: "end" }, [
+                  box({ anchor: "bot-r", width: 80, height: 24, fill: "surface" }),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ],
+    });
+    using cues = compile(telemetrySpec);
+    const cuesMd = cues.toMarkdown("layout");
+    const cuesLines = cuesMd.split("\n");
+    const cueConn0 = cuesLines.find((line) => line.includes("- [conn 0] `edge` top-r.top"));
+    const cueConn1 = cuesLines.find((line) =>
+      line.includes("- [conn 1] `edge` top-r.bottom -> bot-r.top"),
+    );
+    const cueLbl0 = cuesLines.find((line) => line.includes("- [conn 1 label 0] `text`"));
+    const cueLbl1 = cuesLines.find((line) => line.includes("- [conn 1 label 1] `text`"));
+    expect(cueConn0?.endsWith("| !OVERFLOW")).toBe(true);
+    // Stretched heading "Short" on the left must NOT falsely collide with conn 1 on the far right.
+    expect(cueConn1?.includes("!CONNECTOR_COLLISION")).toBe(false);
+    // Overlapping LabelLabel pair marks both label lines inline.
+    expect(cueLbl0).toContain("| !CONNECTOR_COLLISION");
+    expect(cueLbl1).toContain("| !CONNECTOR_COLLISION");
   });
 });

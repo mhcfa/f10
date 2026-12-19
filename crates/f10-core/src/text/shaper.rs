@@ -7,11 +7,12 @@ use std::iter::Peekable;
 use std::ops::Range;
 
 use parley::fontique;
+use parley::layout::BreakReason;
 use parley::setting::Tag;
 use parley::{
     Alignment, AlignmentOptions, Cluster, FontContext, FontFamily, FontFamilyName, FontFeature,
-    FontFeatures, FontStyle, FontWeight, Layout, LayoutContext, LineHeight, OverflowWrap,
-    TextStyle, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
+    FontFeatures, FontStyle, FontVariation, FontVariations, FontWeight, Layout, LayoutContext,
+    LineHeight, OverflowWrap, TextStyle, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
 };
 
 use crate::fonts::{FontSet, FontVariationCoord, canonicalize_variations};
@@ -25,10 +26,11 @@ use crate::text::{
     ContentWidths, FontMeasurer, MeasuredText, MissingGlyph, ParagraphSpec, PhysicalTextAlign,
     SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE, ShapedGlyph, ShapedGlyphRun,
     ShapedLine, ShapedLinkSpan, ShapedParagraph, ShapingRun, ShapingRunStyle, TextMeasureStyle,
-    TextWidthConstraint, half_leading, resolve_physical_align,
+    TextWidthConstraint, WrappedLine, WrappedText, half_leading, resolve_physical_align,
 };
 
 const TNUM_ON: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
+const OPSZ_TAG: [u8; 4] = *b"opsz";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RunBrush {
@@ -213,6 +215,20 @@ impl FontMeasurer for TextShaper<'_> {
         let mut state = self.state.borrow_mut();
         resolve_cap_height_with_context(self.fonts, &mut state.font_cx, style)
     }
+
+    fn wrap_text(&self, text: &str, style: &TextMeasureStyle<'_>, max_width: Pt) -> WrappedText {
+        self.with_single_style_layout(
+            text,
+            style,
+            |_| WrappedText {
+                lines: Vec::new(),
+                missing_glyphs: Vec::new(),
+            },
+            |state, prep, spec, run_spans| {
+                extract_wrapped_text(self.fonts, state, prep, spec, text, run_spans, max_width)
+            },
+        )
+    }
 }
 
 struct SingleStyleMeasurePrep<'a> {
@@ -267,6 +283,7 @@ fn measure_empty_text(state: &mut ParleyState, prep: &SingleStyleMeasurePrep<'_>
     }
 
     let mut family_buf = Vec::new();
+    let mut opsz_buf = [FontVariation::new(Tag::new(&OPSZ_TAG), 0.0)];
     let mut builder = state
         .layout_cx
         .style_run_builder(&mut state.font_cx, "", 1.0, false);
@@ -276,6 +293,7 @@ fn measure_empty_text(state: &mut ParleyState, prep: &SingleStyleMeasurePrep<'_>
         prep.effective_size,
         RunBrush::default(),
         &mut family_buf,
+        &mut opsz_buf,
     ));
     builder.build_into(&mut state.layout, "");
 
@@ -349,6 +367,7 @@ fn build_parley_layout(
     run_spans: &[RunByteSpan],
 ) {
     let mut family_buf = Vec::new();
+    let mut opsz_buf = [FontVariation::new(Tag::new(&OPSZ_TAG), 0.0)];
     let mut builder = state
         .layout_cx
         .style_run_builder(&mut state.font_cx, text, 1.0, false);
@@ -363,6 +382,7 @@ fn build_parley_layout(
         leading,
         RunBrush::default(),
         &mut family_buf,
+        &mut opsz_buf,
     );
     builder.push_style(root_style);
 
@@ -385,8 +405,14 @@ fn build_parley_layout(
         } else {
             run_base_size
         };
-        let parley_style =
-            make_parley_style(&run.style, run_font_size, leading, brush, &mut family_buf);
+        let parley_style = make_parley_style(
+            &run.style,
+            run_font_size,
+            leading,
+            brush,
+            &mut family_buf,
+            &mut opsz_buf,
+        );
         let style_idx = builder.push_style(parley_style);
         builder.push_style_run(style_idx, span.range.clone());
     }
@@ -400,12 +426,22 @@ fn make_parley_style<'a, 'b>(
     leading: Pt,
     brush: RunBrush,
     family_buf: &'b mut Vec<FontFamilyName<'a>>,
-) -> TextStyle<'b, 'static, RunBrush>
+    opsz_buf: &'b mut [FontVariation; 1],
+) -> TextStyle<'b, 'b, RunBrush>
 where
     'a: 'b,
 {
     family_buf.clear();
     family_buf.extend(style.families.iter().copied().map(FontFamilyName::named));
+
+    // Auto-bind OpenType `opsz` to the run's effective point size (matching CSS `font-optical-sizing: auto`
+    // and embedded SVG rendering); faces without an `opsz` axis ignore it.
+    let font_variations = if font_size.is_positive() {
+        *opsz_buf = [FontVariation::new(Tag::new(&OPSZ_TAG), font_size.get())];
+        FontVariations::List(Cow::Borrowed(opsz_buf.as_slice()))
+    } else {
+        FontVariations::empty()
+    };
 
     TextStyle {
         font_family: FontFamily::List(Cow::Borrowed(family_buf.as_slice())),
@@ -416,6 +452,7 @@ where
         } else {
             FontStyle::Normal
         },
+        font_variations,
         font_features: if style.tnum {
             FontFeatures::List(Cow::Borrowed(&TNUM_ON))
         } else {
@@ -462,37 +499,50 @@ fn resolve_cap_height_with_context(
     let Some(blob_id) = fonts.blob_id_for_parley_blob(font.blob.id()) else {
         return fallback;
     };
-    let variations = canonicalize_fontique_variations(fonts, blob_id, font.index, font.synthesis);
+    let variations =
+        canonicalize_run_variations(fonts, blob_id, font.index, font.synthesis, style.size);
     cap_height_pt_at(fonts, blob_id, font.index, style.size, &variations)
 }
 
-fn canonicalize_fontique_variations(
+fn canonicalize_run_variations(
     fonts: &FontSet,
     blob_id: FontBlobId,
     face_index: u32,
     synthesis: fontique::Synthesis,
+    font_size: Pt,
 ) -> Vec<FontVariationCoord> {
-    let settings = synthesis.variation_settings();
-    if settings.is_empty() {
-        return Vec::new();
-    }
     let face_axes = fonts.face_axes(blob_id, face_index);
     if face_axes.is_empty() {
         return Vec::new();
     }
-    // `fontique::Synthesis` yields at most 4 variation coordinates (`wdth`/`wght`/`ital`/`slnt`);
-    // convert on the stack to avoid per-run heap allocation, falling back to `Vec` if expanded.
-    let mut stack_buf = [([0_u8; 4], 0.0_f32); 4];
-    if settings.len() <= stack_buf.len() {
+    let settings = synthesis.variation_settings();
+    let include_opsz = font_size.is_positive();
+    let total = settings.len() + usize::from(include_opsz);
+    if total == 0 {
+        return Vec::new();
+    }
+    // `fontique::Synthesis` yields at most 4 coordinates (`wdth`/`wght`/`ital`/`slnt`), plus
+    // auto-bound `opsz`; convert on the stack to avoid per-run heap allocation, falling back to
+    // `Vec` if expanded.
+    let mut stack_buf = [([0_u8; 4], 0.0_f32); 5];
+    if total <= stack_buf.len() {
         for (dst, &(tag, value)) in stack_buf.iter_mut().zip(settings.iter()) {
             *dst = (tag.to_be_bytes(), value);
         }
-        return canonicalize_variations(face_axes, &stack_buf[..settings.len()]);
+        if include_opsz && let Some(slot) = stack_buf.get_mut(settings.len()) {
+            *slot = (OPSZ_TAG, font_size.get());
+        }
+        return canonicalize_variations(face_axes, &stack_buf[..total]);
     }
-    let raw: Vec<([u8; 4], f32)> = settings
-        .iter()
-        .map(|&(tag, value)| (tag.to_be_bytes(), value))
-        .collect();
+    let mut raw: Vec<([u8; 4], f32)> = Vec::with_capacity(total);
+    raw.extend(
+        settings
+            .iter()
+            .map(|&(tag, value)| (tag.to_be_bytes(), value)),
+    );
+    if include_opsz {
+        raw.push((OPSZ_TAG, font_size.get()));
+    }
     canonicalize_variations(face_axes, &raw)
 }
 
@@ -642,7 +692,18 @@ fn extract_measured_metrics(
     let width = pt_non_negative_or_zero("paragraph_width", layout.width());
     let root_base_size = pt_non_negative_or_zero("font_size", spec.base_style.size.get());
     let root_metrics = root_ascent_descent(layout, root_base_size);
+    let missing_glyphs = collect_layout_missing_glyphs(fonts, layout, spec, text, run_spans);
 
+    (width, root_metrics, missing_glyphs)
+}
+
+fn collect_layout_missing_glyphs(
+    fonts: &FontSet,
+    layout: &Layout<RunBrush>,
+    spec: &ParagraphSpec<'_>,
+    text: &str,
+    run_spans: &[RunByteSpan],
+) -> Vec<MissingGlyph> {
     let mut missing_glyphs = Vec::new();
     collect_unmatched_stack_missing_glyphs(fonts, spec, run_spans, &mut missing_glyphs);
 
@@ -675,7 +736,121 @@ fn extract_measured_metrics(
     }
 
     finalize_missing_glyphs(&mut missing_glyphs);
-    (width, root_metrics, missing_glyphs)
+    missing_glyphs
+}
+
+fn trim_wrapped_line_slice(raw: &str, reason: BreakReason) -> &str {
+    match reason {
+        BreakReason::Regular => raw.trim_end_matches([' ', '\t', '\u{3000}']),
+        BreakReason::Explicit => raw.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']),
+        BreakReason::None | BreakReason::Emergency => raw,
+    }
+}
+
+fn measure_standalone_line_width(
+    state: &mut ParleyState,
+    prep: &SingleStyleMeasurePrep<'_>,
+    line_text: &str,
+) -> Pt {
+    if !prep.positive_size || line_text.is_empty() {
+        return Pt::ZERO;
+    }
+    let runs = [ShapingRun {
+        text: line_text,
+        style: prep.run_style,
+        run_index: 0,
+        link_index: None,
+    }];
+    let spec = ParagraphSpec {
+        base_style: prep.run_style,
+        leading: prep.effective_size,
+        align: TextAlign::Start,
+        runs: &runs,
+    };
+    let run_spans = [RunByteSpan {
+        range: 0..line_text.len(),
+        run_index: 0,
+        spec_index: 0,
+    }];
+    build_parley_layout(state, &spec, line_text, &run_spans);
+    state.layout.set_alignment(
+        Alignment::Left,
+        AlignmentOptions {
+            align_when_overflowing: false,
+            last_line_alignment: None,
+        },
+    );
+    state.layout.break_all_lines(None);
+    pt_non_negative_or_zero("wrapped_line_width", state.layout.width())
+}
+
+fn extract_wrapped_text(
+    fonts: &FontSet,
+    state: &mut ParleyState,
+    prep: &SingleStyleMeasurePrep<'_>,
+    spec: &ParagraphSpec<'_>,
+    text: &str,
+    run_spans: &[RunByteSpan],
+    max_width: Pt,
+) -> WrappedText {
+    let clamped_max = pt_non_negative_or_zero("max_width", max_width.get()).get();
+    state.layout.set_alignment(
+        Alignment::Left,
+        AlignmentOptions {
+            align_when_overflowing: false,
+            last_line_alignment: None,
+        },
+    );
+    state.layout.break_all_lines(Some(clamped_max));
+
+    let (ascent, descent, cap_height) = if prep.positive_size {
+        let root_base_size = pt_non_negative_or_zero("font_size", spec.base_style.size.get());
+        let (asc, desc) = root_ascent_descent(&state.layout, root_base_size);
+        (
+            pt_non_negative_or_zero("ascent", asc),
+            pt_non_negative_or_zero("descent", desc),
+            prep.cap_height,
+        )
+    } else {
+        (Pt::ZERO, Pt::ZERO, Pt::ZERO)
+    };
+    let missing_glyphs = collect_layout_missing_glyphs(fonts, &state.layout, spec, text, run_spans);
+
+    let single_line_width = pt_non_negative_or_zero("wrapped_line_width", state.layout.width());
+    let mut raw_lines: Vec<(String, f32)> = Vec::with_capacity(state.layout.len());
+    for line in state.layout.lines() {
+        let slice = text.get(line.text_range()).unwrap_or("");
+        let trimmed = trim_wrapped_line_slice(slice, line.break_reason());
+        raw_lines.push((trimmed.to_owned(), line.metrics().hanging_advance));
+    }
+
+    let reuse_single_line = raw_lines.len() == 1
+        && raw_lines
+            .first()
+            .is_some_and(|(line_text, hanging)| line_text == text && *hanging == 0.0);
+
+    let mut lines = Vec::with_capacity(raw_lines.len());
+    for (line_text, _) in raw_lines {
+        let width = if !prep.positive_size || line_text.is_empty() {
+            Pt::ZERO
+        } else if reuse_single_line {
+            single_line_width
+        } else {
+            measure_standalone_line_width(state, prep, &line_text)
+        };
+        lines.push(WrappedLine {
+            text: line_text,
+            width,
+            ascent,
+            descent,
+            cap_height,
+        });
+    }
+
+    WrappedText {
+        lines,
+        missing_glyphs,
+    }
 }
 
 fn next_cluster_atom<'a, I>(
@@ -861,16 +1036,18 @@ fn extract_shaped_paragraph(
                 continue;
             };
             let font_metrics = run.font_metrics();
-            let variations = canonicalize_fontique_variations(
+            let font_size = pt_non_negative_or_zero("font_size", run.font_size());
+            let variations = canonicalize_run_variations(
                 fonts,
                 blob_id,
                 parley_font.index,
                 run.synthesis(),
+                font_size,
             );
             let face = RunFaceMetrics {
                 blob_id,
                 face_index: parley_font.index,
-                font_size: pt_non_negative_or_zero("font_size", run.font_size()),
+                font_size,
                 underline_offset: pt_from_f32_or_zero(
                     "underline_offset",
                     -font_metrics.underline_offset,
@@ -968,7 +1145,6 @@ fn extract_shaped_paragraph(
             text,
             width,
             height,
-            #[cfg(any(feature = "pptx", test))]
             is_rtl: layout_is_rtl,
             #[cfg(any(feature = "pptx", test))]
             top_half_leading,

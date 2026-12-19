@@ -10,17 +10,18 @@ use crate::charts::marks::{
     Aabb, AxisLimitKind, SeriesObstacles, XyAxisLimitKinds,
     finalize_xy_overlay_marks_and_collisions, scale_rgba_alpha,
 };
+use crate::charts::scene::LabeledRect;
 use crate::charts::xy::bubble::{
     BUBBLE_MAX_RADIUS_COMPACT_PT, BUBBLE_MAX_RADIUS_REGULAR_PT, BUBBLE_MIN_RADIUS_COMPACT_PT,
     BUBBLE_MIN_RADIUS_REGULAR_PT, bubble_radius, compute_bubble_size_legend_samples,
 };
 use crate::charts::{
     BubbleInput, BubblePointInput, BubbleSeriesInput, BubbleSizeLegendLoc, BubbleSizeLegendSample,
-    BubbleSizeLegendSpec, ChartClipState, ChartLegendLoc, ChartMarkerShape, ChartPrimitive,
-    ChartRenderSpec, ChartTextAnchor, ChartTextBaseline, ChartViewport,
-    DEFAULT_BUBBLE_FILL_OPACITY, ScatterInput, ScatterPointInput, ScatterSeriesInput,
-    ValueDomainMode, XyCartesianFrameSpec, render_bubble, render_chart, render_scatter,
-    render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
+    BubbleSizeLegendSpec, ChartClipState, ChartCornerLegendLoc, ChartLegendLoc, ChartLegendStats,
+    ChartMarkerShape, ChartPrimitive, ChartRenderSpec, ChartTextAnchor, ChartTextBaseline,
+    ChartViewport, DEFAULT_BUBBLE_FILL_OPACITY, ScatterInput, ScatterPointInput,
+    ScatterSeriesInput, ValueDomainMode, XyCartesianFrameSpec, render_bubble, render_chart,
+    render_scatter, render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -713,7 +714,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
             marks: Vec::new(),
         };
 
-    // Default (Bottom) + Bottom series legend -> size legend sits outermost below series legend.
+    // Default (Bottom) + Bottom series legend -> merges onto ONE shared row when both fit horizontally.
     let both_bot = render_bubble(
         &make_bubble(None, Some(ChartLegendLoc::Bottom)),
         vp,
@@ -726,21 +727,25 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         "{:?}",
         both_bot.diagnostics
     );
-    let series_y = both_bot
+    let (series_x, series_y) = both_bot
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "EMEA" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "EMEA" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
-    let size_title_y = both_bot
+    let (size_title_x, size_title_y) = both_bot
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "Revenue" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
@@ -753,7 +758,10 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
             _ => None,
         })
         .unwrap();
-    assert!(x_label_y < series_y && series_y < size_title_y);
+    assert!(
+        x_label_y < series_y && (series_y - size_title_y).abs() < 0.01 && series_x < size_title_x,
+        "expected shared bottom row: x_label_y={x_label_y}, series=({series_x},{series_y}), size=({size_title_x},{size_title_y})"
+    );
 
     // 1:1 true-scale hollow circle radii match bubble_radius(sample, 100.0, false).
     let clip_idx = both_bot
@@ -779,7 +787,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         assert!((actual - bubble_radius(sample_val, 100.0, false)).abs() < 1e-4);
     }
 
-    // Both Top -> series legend outermost, size legend below it, yAxisLabel below size legend.
+    // Both Top -> merges onto ONE shared row above yAxisLabel when both fit horizontally.
     let both_top = render_bubble(
         &make_bubble(Some(BubbleSizeLegendLoc::Top), Some(ChartLegendLoc::Top)),
         vp,
@@ -787,21 +795,30 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         &shaper,
     )
     .unwrap();
-    let top_series_y = both_top
+    assert!(
+        both_top.diagnostics.is_empty(),
+        "{:?}",
+        both_top.diagnostics
+    );
+    let (top_series_x, top_series_y) = both_top
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "EMEA" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "EMEA" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
-    let top_size_y = both_top
+    let (top_size_x, top_size_y) = both_top
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            ChartPrimitive::Text(t) if t.content == "Revenue" => {
+                Some((t.position.x.get(), t.position.y.get()))
+            }
             _ => None,
         })
         .unwrap();
@@ -814,7 +831,128 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
             _ => None,
         })
         .unwrap();
-    assert!(top_series_y < top_size_y && top_size_y < top_y_label_y);
+    assert!(
+        (top_series_y - top_size_y).abs() < 0.01
+            && top_series_x < top_size_x
+            && top_series_y < top_y_label_y,
+        "expected shared top row: series=({top_series_x},{top_series_y}), size=({top_size_x},{top_size_y}), y_label_y={top_y_label_y}"
+    );
+
+    // Wide series list exceeding combined single-row width -> falls back to stacked bands cleanly
+    // on both Bottom+Bottom and Top+Top.
+    let mut wide_legend = make_bubble(None, Some(ChartLegendLoc::Bottom));
+    wide_legend.series = vec![
+        BubbleSeriesInput {
+            name: "North America Core".to_owned(),
+            points: vec![BubblePointInput {
+                x: 10.0,
+                y: 20.0,
+                size: 25.0,
+                label: None,
+            }],
+            color: None,
+        },
+        BubbleSeriesInput {
+            name: "Europe & UK Grid".to_owned(),
+            points: vec![BubblePointInput {
+                x: 20.0,
+                y: 40.0,
+                size: 50.0,
+                label: None,
+            }],
+            color: None,
+        },
+        BubbleSeriesInput {
+            name: "Asia-Pacific Utility".to_owned(),
+            points: vec![BubblePointInput {
+                x: 30.0,
+                y: 60.0,
+                size: 100.0,
+                label: None,
+            }],
+            color: None,
+        },
+    ];
+    let stacked_bot = render_bubble(&wide_legend, vp, &theme, &shaper).unwrap();
+    assert!(
+        stacked_bot.diagnostics.is_empty(),
+        "{:?}",
+        stacked_bot.diagnostics
+    );
+    let sb_series_y = stacked_bot
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "North America Core" => {
+                Some(t.position.y.get())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let sb_size_y = stacked_bot
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    let sb_x_label_y = stacked_bot
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Growth" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(sb_x_label_y < sb_series_y && sb_series_y < sb_size_y);
+    assert!(
+        both_bot.scene.plot_box.height().get() > stacked_bot.scene.plot_box.height().get(),
+        "shared single-row legend must preserve strictly taller plotBox than stacked fallback"
+    );
+
+    let mut wide_top = wide_legend;
+    wide_top.legend_loc = Some(ChartLegendLoc::Top);
+    wide_top.size_legend_loc = Some(BubbleSizeLegendLoc::Top);
+    let stacked_top = render_bubble(&wide_top, vp, &theme, &shaper).unwrap();
+    assert!(
+        stacked_top.diagnostics.is_empty(),
+        "{:?}",
+        stacked_top.diagnostics
+    );
+    let st_series_y = stacked_top
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "North America Core" => {
+                Some(t.position.y.get())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let st_size_y = stacked_top
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    let st_y_label_y = stacked_top
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Margin" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(st_series_y < st_size_y && st_size_y < st_y_label_y);
 
     // Constant size -> single sample circle.
     let mut constant_spec = make_bubble(Some(BubbleSizeLegendLoc::Bottom), None);
@@ -884,14 +1022,17 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     let mut external_boxes_count = 0_usize;
     let wrap_out = render_xy_cartesian_frame_with(&wrap_spec, narrow_vp, &theme, &shaper, |ctx| {
         external_boxes_count = ctx.external_legend_boxes.len();
-        for rect in ctx.external_legend_boxes {
-            let l = rect.x().get();
-            let r = rect.right().unwrap().get();
+        for entry in ctx.external_legend_boxes {
+            let l = entry.rect.x().get();
+            let r = entry.rect.right().unwrap().get();
             assert!(l >= 4.0 - 1e-3, "wrapped box left {l} < pad_outer");
             assert!(r <= 176.0 + 1e-3, "wrapped box right {r} > vw - pad_outer");
         }
         // Prove emitted size-legend bounds trigger unified CHART_LABEL_COLLISION detection.
-        let overlapping_label = ctx.external_legend_boxes[0];
+        let overlapping_label = LabeledRect {
+            rect: ctx.external_legend_boxes[0].rect,
+            text: "Bubble A".to_owned(),
+        };
         finalize_xy_overlay_marks_and_collisions(
             ctx,
             &[],
@@ -1459,4 +1600,126 @@ fn xy_frame_populates_resolved_domains_for_readable_and_too_small_viewports() {
     );
     assert_eq!(out_tiny.scene.segment_labels, None);
     assert_eq!(out_tiny.scene.polar, None);
+    assert_eq!(out_tiny.scene.legend, None);
+}
+
+#[test]
+fn telemetry_xy_corner_legend_overlap_and_bubble_size_legend_culprits() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    // 1. Scatter with UpperLeft corner legend overlapping point at (5, 95) vs clean LowerRight.
+    let scatter_overlap = ScatterInput {
+        series: vec![ScatterSeriesInput {
+            name: "Series Alpha".to_owned(),
+            points: vec![
+                ScatterPointInput {
+                    x: 5.0,
+                    y: 95.0,
+                    label: None,
+                },
+                ScatterPointInput {
+                    x: 15.0,
+                    y: 90.0,
+                    label: None,
+                },
+            ],
+            color: None,
+            shape: None,
+        }],
+        x_axis_label: None,
+        y_axis_label: None,
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        legend_loc: Some(ChartLegendLoc::UpperLeft),
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_ov = render_scatter(&scatter_overlap, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        out_ov.scene.legend,
+        Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::UpperLeft,
+            overlaps_series: true,
+        })
+    );
+
+    let scatter_clean = ScatterInput {
+        legend_loc: Some(ChartLegendLoc::LowerRight),
+        ..scatter_overlap
+    };
+    let out_clean = render_scatter(&scatter_clean, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        out_clean.scene.legend,
+        Some(ChartLegendStats::Corner {
+            loc: ChartCornerLegendLoc::LowerRight,
+            overlaps_series: false,
+        })
+    );
+
+    // 2. Bubble with wide overflowing sizeLegend title reports named title in CHART_LABEL_COLLISION.
+    let bubble_oob = BubbleInput {
+        series: vec![BubbleSeriesInput {
+            name: "EMEA".to_owned(),
+            points: vec![
+                BubblePointInput {
+                    x: 20.0,
+                    y: 30.0,
+                    size: 10.0,
+                    label: None,
+                },
+                BubblePointInput {
+                    x: 70.0,
+                    y: 60.0,
+                    size: 100.0,
+                    label: None,
+                },
+            ],
+            color: None,
+        }],
+        x_axis_label: None,
+        y_axis_label: None,
+        x_value_fmt: None,
+        y_value_fmt: None,
+        size_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        fill_opacity: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        size_legend_loc: Some(BubbleSizeLegendLoc::Top),
+        size_label: Some("Extremely Wide Overflowing Bubble Size Metric Title".to_owned()),
+        size_max: None,
+        marks: Vec::new(),
+    };
+    let out_bubble = render_bubble(
+        &bubble_oob,
+        ChartViewport::new(pt(150.0), pt(180.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        out_bubble.scene.legend, None,
+        "bubble sizeLegend does not populate series ChartLegendStats"
+    );
+    let diag = out_bubble
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected CHART_LABEL_COLLISION for overflowing bubble sizeLegend title");
+    assert!(
+        diag.message
+            .contains("legend entry outside chart bounds [\"Extremely Wide Overflowi...\"]"),
+        "expected named bubble sizeLegend culprit, got: {}",
+        diag.message
+    );
 }

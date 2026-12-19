@@ -2124,3 +2124,440 @@ fn category_line_scenario_2_pass2_scoped_light_and_dark_theme_color_binding() {
         })]
     );
 }
+
+#[test]
+fn c11_scenario_3_stacked_area_pass2_scoped_light_dark_theme_and_marks_binding() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use crate::charts::{ChartMark, ChartRenderSpec};
+    use crate::spec::{ChartLegendLoc, EndLabelMode};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "light-page",
+            "root": {
+                "type": "chart",
+                "label": "light-area",
+                "spec": {
+                    "type": "stackedArea",
+                    "categories": ["Q1", "Q2", "Q3"],
+                    "series": [
+                        { "name": "Core", "values": [40.0, 45.0, 50.0], "color": "accent" },
+                        { "name": "Cloud", "values": [15.0, 22.0, 30.0] }
+                    ],
+                    "forecastStart": 2,
+                    "fillOpacity": 0.7,
+                    "marks": [
+                        { "type": "referenceLine", "value": 75.0, "label": "Target", "color": "lightOnly" },
+                        { "type": "callout", "categoryIndex": 2, "value": 80.0, "text": "Peak" }
+                    ]
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "dark-page",
+            "theme": "dark",
+            "root": {
+                "type": "chart",
+                "label": "dark-area",
+                "spec": {
+                    "type": "stackedArea",
+                    "categories": ["Q1", "Q2", "Q3"],
+                    "series": [
+                        { "name": "Core", "values": [30.0, 35.0, 40.0], "color": "darkOnly" },
+                        { "name": "AI", "values": [5.0, 12.0, 24.0], "color": "#f59e0bcc" }
+                    ],
+                    "yLim": { "min": 0.0, "max": 80.0 },
+                    "endLabels": "none",
+                    "legendLoc": "bottom",
+                    "legendNcol": 2,
+                    "marks": [
+                        {
+                            "type": "band",
+                            "span": { "type": "value", "start": 50.0, "end": 70.0 },
+                            "color": "darkOnly"
+                        },
+                        {
+                            "type": "lineOverlay",
+                            "values": [0.2, 0.25, 0.3],
+                            "axis": { "type": "secondary", "axisLabel": "Margin" },
+                            "color": "darkOnly"
+                        }
+                    ]
+                }
+            }
+        }
+    ]));
+
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    // Page 0 root (NodeId 0): light stackedArea.
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected light stackedArea chart at node 0");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "stackedArea");
+    let ChartRenderSpec::StackedArea(ref light_sa) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::StackedArea");
+    };
+    assert_eq!(light_sa.forecast_start, Some(2));
+    assert_eq!(light_sa.fill_opacity, Some(0.7));
+    assert_eq!(light_sa.end_labels, EndLabelMode::NameAndValue);
+    assert_eq!(light_sa.series[0].color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    assert_eq!(light_sa.series[1].color, None);
+    let ChartMark::ReferenceLine(ref l_rl) = light_sa.marks[0] else {
+        panic!("expected ReferenceLine");
+    };
+    assert_eq!(l_rl.color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+
+    // Page 1 root (NodeId 1): dark stackedArea.
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected dark stackedArea chart at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(dark_chart.spec.preset_name(), "stackedArea");
+    let ChartRenderSpec::StackedArea(ref dark_sa) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::StackedArea");
+    };
+    assert_eq!(dark_sa.y_lim, Some((0.0, 80.0)));
+    assert_eq!(dark_sa.end_labels, EndLabelMode::None);
+    assert_eq!(dark_sa.legend_loc, Some(ChartLegendLoc::Bottom));
+    assert_eq!(dark_sa.legend_ncol, NonZeroUsize::new(2));
+    assert_eq!(dark_sa.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(dark_sa.series[1].color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
+    let ChartMark::Band(ref d_band) = dark_sa.marks[0] else {
+        panic!("expected Band mark");
+    };
+    assert_eq!(d_band.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    let ChartMark::LineOverlay(ref d_lo) = dark_sa.marks[1] else {
+        panic!("expected LineOverlay mark");
+    };
+    assert_eq!(d_lo.color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+}
+
+#[test]
+fn sankey_pass2_hydrates_scoped_theme_colors_and_is_deterministic() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::{SankeyLinkColorMode, SankeyNodeLabelMode};
+    use std::sync::Arc;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "light-sankey-page",
+            "root": {
+                "type": "chart",
+                "label": "light-sankey",
+                "spec": {
+                    "type": "sankey",
+                    "stages": [
+                        {
+                            "label": "In",
+                            "nodes": [{ "id": "a", "label": "Alpha", "color": "accent", "value": 100.0 }]
+                        },
+                        {
+                            "label": "Out",
+                            "nodes": [{ "id": "b", "label": "Beta" }]
+                        }
+                    ],
+                    "links": [
+                        { "source": "a", "target": "b", "value": 60.0, "color": "lightOnly" }
+                    ],
+                    "valueFmt": "${:.0f}M",
+                    "percentFmt": "{:.1%}",
+                    "nodeLabels": "nameValueAndPercent",
+                    "linkColorMode": "source",
+                    "fillOpacity": 0.4
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "dark-sankey-page",
+            "theme": "dark",
+            "root": {
+                "type": "chart",
+                "label": "dark-sankey",
+                "spec": {
+                    "type": "sankey",
+                    "stages": [
+                        { "nodes": [{ "id": "s", "label": "Source", "color": "darkOnly" }] },
+                        { "nodes": [{ "id": "t", "label": "Target", "color": "#f59e0bcc" }] }
+                    ],
+                    "links": [
+                        { "source": "s", "target": "t", "value": 42.0 }
+                    ],
+                    "nodeLabels": "none",
+                    "linkColorMode": "neutral"
+                }
+            }
+        }
+    ]));
+
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected light sankey chart at node 0");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "sankey");
+    let ChartRenderSpec::Sankey(ref light_sk) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::Sankey");
+    };
+    assert_eq!(light_sk.stages.len(), 2);
+    assert_eq!(light_sk.stages[0].label.as_deref(), Some("In"));
+    assert_eq!(
+        light_sk.stages[0].nodes[0].color,
+        Some(rgba(0x25, 0x63, 0xeb, 0xff))
+    );
+    assert_eq!(light_sk.stages[0].nodes[0].value, Some(100.0));
+    assert_eq!(light_sk.stages[1].nodes[0].color, None);
+    assert_eq!(light_sk.links[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(
+        light_sk.node_labels,
+        SankeyNodeLabelMode::NameValueAndPercent
+    );
+    assert_eq!(light_sk.link_color_mode, SankeyLinkColorMode::Source);
+    assert_eq!(light_sk.fill_opacity, Some(0.4));
+
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected dark sankey chart at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(dark_chart.spec.preset_name(), "sankey");
+    let ChartRenderSpec::Sankey(ref dark_sk) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::Sankey");
+    };
+    assert_eq!(
+        dark_sk.stages[0].nodes[0].color,
+        Some(rgba(0x22, 0xc5, 0x5e, 0xff))
+    );
+    assert_eq!(
+        dark_sk.stages[1].nodes[0].color,
+        Some(rgba(0xf5, 0x9e, 0x0b, 0xcc))
+    );
+    assert_eq!(dark_sk.links[0].color, None);
+    assert_eq!(dark_sk.node_labels, SankeyNodeLabelMode::None);
+    assert_eq!(dark_sk.link_color_mode, SankeyLinkColorMode::Neutral);
+    assert_eq!(dark_sk.fill_opacity, None);
+}
+
+#[test]
+fn treemap_scenario_8_pass2_lexical_theme_binding_and_box_theme_switching() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use crate::charts::{ChartRenderSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "tm-themes",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-treemap",
+                            "spec": {
+                                "type": "treemap",
+                                "items": [
+                                    { "label": "Equities", "value": 65.0, "color": "lightOnly" },
+                                    { "label": "Bonds", "value": 35.0, "color": "#10b981cc" }
+                                ],
+                                "sort": "none",
+                                "valueFmt": "${:,.0f}M",
+                                "percentFmt": "{:.1%}",
+                                "tileLabels": "nameValueAndPercent",
+                                "legendLoc": "bottom",
+                                "legendNcol": 2
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-grouped-treemap",
+                                "spec": {
+                                    "type": "groupedTreemap",
+                                    "groups": [
+                                        {
+                                            "label": "Tech",
+                                            "color": "darkOnly",
+                                            "items": [
+                                                { "label": "Cloud", "value": 60.0 },
+                                                { "label": "AI", "value": 40.0, "color": "accent" }
+                                            ]
+                                        }
+                                    ],
+                                    "tileLabels": "name",
+                                    "groupLabels": "nameAndPercent",
+                                    "legendLoc": "right",
+                                    "legendNcol": 1
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound_a = bind_value(&doc, &fonts).unwrap();
+    let bound_b = bind_value(&doc, &fonts).unwrap();
+    assert_eq!(bound_a, bound_b);
+
+    // Node 1: light treemap inside page default theme ("light").
+    let BoundNode::Chart(light_chart) = &bound_a.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light treemap at node 1");
+    };
+    assert!(Arc::ptr_eq(
+        &light_chart.theme,
+        bound_a.themes["light"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(light_chart.spec.preset_name(), "treemap");
+    let ChartRenderSpec::Treemap(ref tm) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::Treemap");
+    };
+    assert_eq!(tm.items[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(tm.items[1].color, Some(rgba(0x10, 0xb9, 0x81, 0xcc)));
+    assert_eq!(tm.sort, TreemapSort::None);
+    assert_eq!(tm.tile_labels, TreemapLabelMode::NameValueAndPercent);
+    assert_eq!(tm.legend_loc, Some(TreemapLegendLoc::Bottom));
+    assert_eq!(tm.legend_ncol, NonZeroUsize::new(2));
+
+    // Node 3: dark groupedTreemap inside `box.theme = "dark"`.
+    let BoundNode::Chart(dark_chart) = &bound_a.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark groupedTreemap at node 3");
+    };
+    assert!(Arc::ptr_eq(
+        &dark_chart.theme,
+        bound_a.themes["dark"].chart.as_ref().unwrap()
+    ));
+    assert_eq!(dark_chart.spec.preset_name(), "groupedTreemap");
+    let ChartRenderSpec::GroupedTreemap(ref gtm) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::GroupedTreemap");
+    };
+    assert_eq!(gtm.groups[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(gtm.groups[0].items[0].color, None);
+    assert_eq!(
+        gtm.groups[0].items[1].color,
+        Some(rgba(0x38, 0xbd, 0xf8, 0xff))
+    );
+    assert_eq!(gtm.sort, TreemapSort::Descending);
+    assert_eq!(gtm.tile_labels, TreemapLabelMode::Name);
+    assert_eq!(gtm.group_labels, TreemapLabelMode::NameAndPercent);
+    assert_eq!(gtm.legend_loc, Some(TreemapLegendLoc::Right));
+    assert_eq!(gtm.legend_ncol, NonZeroUsize::new(1));
+}

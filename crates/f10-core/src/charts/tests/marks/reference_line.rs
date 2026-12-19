@@ -56,6 +56,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: marks_high.clone(),
@@ -124,6 +125,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
         y_lim: None,
         domain_mode: Some(ValueDomainMode::AutoFit),
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -237,6 +239,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperRight),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -364,6 +367,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         y_lim: None,
         domain_mode: None, // defaults to AutoFit
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -436,6 +440,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: Some((0.0, 740.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -501,6 +506,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
         y_lim: None,
         domain_mode: Some(ValueDomainMode::ZeroAnchored),
         end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -534,6 +540,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -639,6 +646,7 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -743,6 +751,7 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: Some((0.0, 500.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -796,6 +805,7 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: Some((0.0, 1000.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![
@@ -1425,6 +1435,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1567,6 +1578,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
         end_labels: EndLabelMode::None,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1811,6 +1823,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             show_values: false,
+            category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![

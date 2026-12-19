@@ -1601,9 +1601,10 @@ mod enabled {
     fn scenario_8_text_typography_half_leading_newlines_superscripts_and_anti_wrap() {
         let fonts = default_latin_fonts();
         let images = ImageAssets::new();
-        // Measure exact shaped width of `"Status Badge"` (body 10pt) so the merged roundRect pill
-        // has raw `box.w` slack >= 4pt and padding-only inner slack >= 4pt, while effective slack
-        // `box.w - (lIns + hidden) - (rIns + hidden) - paragraph.width` is strictly < 4pt.
+        // Measure exact shaped widths of `"Status Badge"` (body 10pt) and a wide single-line
+        // headline so both the roundRect hidden-inset threshold and the proportional 8% slack
+        // threshold are tested against exact measured bounds.
+        let wide_headline = "Grid-Forming Utility Storage Scaling Inflection Across Core Markets";
         let measure_spec = json!({
             "defaultPageSize": { "width": 960.0, "height": 540.0 },
             "themes": minimal_themes(),
@@ -1612,19 +1613,40 @@ mod enabled {
                 "type": "page",
                 "root": {
                     "type": "stack",
-                    "children": [{
-                        "node": {
-                            "type": "text",
-                            "textStyle": "body",
-                            "runs": [{ "type": "text", "text": "Status Badge" }]
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Status Badge" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": wide_headline }]
+                            }
                         }
-                    }]
+                    ]
                 }
             }]
         });
         let measure_doc = compile_ok(&measure_spec, &fonts, &images);
         let (_, measure_parsed) = emit_and_parse(&measure_doc, &PptxOptions::default());
-        let pill_text_cx_emu: f64 = measure_parsed.slide_shapes(1).unwrap()[0]
+        let measure_shapes = measure_parsed.slide_shapes(1).unwrap();
+        let pill_text_cx_emu: f64 = measure_shapes[0]
+            .child("p:spPr")
+            .unwrap()
+            .child("a:xfrm")
+            .unwrap()
+            .child("a:ext")
+            .unwrap()
+            .attr("cx")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let wide_headline_cx_emu: f64 = measure_shapes[1]
             .child("p:spPr")
             .unwrap()
             .child("a:xfrm")
@@ -1636,6 +1658,7 @@ mod enabled {
             .parse()
             .unwrap();
         let pill_text_w_pt = pill_text_cx_emu / 12_700.0;
+        let pill_threshold = 4.0_f64.max(pill_text_w_pt * 0.08);
         let pill_h = 40.0_f64;
         let pill_radius = 20.0_f64;
         let pill_pad_x = 2.0_f64;
@@ -1646,165 +1669,255 @@ mod enabled {
             "pill width ({pill_w}) must exceed height ({pill_h}) so clamped radius == 20pt"
         );
         assert!(
-            pill_w - pill_text_w_pt >= 4.0,
-            "raw box.w slack must be >= 4pt"
+            pill_w - pill_text_w_pt >= pill_threshold,
+            "raw box.w slack must be >= threshold ({pill_threshold})"
         );
         assert!(
-            pill_w - 2.0 * pill_pad_x - pill_text_w_pt >= 4.0,
-            "padding-only inner slack must be >= 4pt"
+            pill_w - 2.0 * pill_pad_x - pill_text_w_pt >= pill_threshold,
+            "padding-only inner slack must be >= threshold ({pill_threshold})"
         );
         assert!(
-            pill_w - 2.0 * pill_hidden - pill_text_w_pt < 4.0,
-            "effective roundRect text slack accounting for hidden corner insets must be < 4pt"
+            pill_w - 2.0 * pill_hidden - pill_text_w_pt < pill_threshold,
+            "effective roundRect text slack accounting for hidden corner insets must be < threshold ({pill_threshold})"
         );
 
+        let wide_headline_w_pt = wide_headline_cx_emu / 12_700.0;
+        let wide_threshold = 4.0_f64.max(wide_headline_w_pt * 0.08);
+        assert!(
+            wide_threshold > 10.0,
+            "wide headline 8% threshold ({wide_threshold}) must exceed 10pt for proportional check"
+        );
+        let wide_tight_box_w = ((wide_headline_w_pt + 10.0) * 100.0).round() / 100.0;
+        let wide_loose_box_w =
+            ((wide_headline_w_pt + wide_threshold + 10.0) * 100.0).round() / 100.0;
+
+        let page1 = json!({
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "children": [
+                    { "node": { "type": "text", "textStyle": "body", "runs": [] } },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 400.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "span", "style": { "weight": 400 }, "runs": [{ "type": "text", "text": "w400" }] },
+                                    { "type": "span", "style": { "weight": 500 }, "runs": [{ "type": "text", "text": "w500" }] },
+                                    { "type": "span", "style": { "weight": 600 }, "runs": [{ "type": "text", "text": "w600" }] },
+                                    {
+                                        "type": "link",
+                                        "href": "https://example.com",
+                                        "runs": [{
+                                            "type": "span",
+                                            "style": { "weight": 700, "italic": true, "letterSpacing": 1.5 },
+                                            "runs": [{ "type": "text", "text": "w700" }]
+                                        }]
+                                    },
+                                    { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                                    { "type": "text", "text": "\n\nThird" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "tight",
+                            "runs": [{ "type": "text", "text": "Tight KPI" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "generous",
+                                "runs": [{ "type": "text", "text": "Wide single line" }]
+                            }
+                        }
+                    },
+                    // 3: tight explicit-\n multi-line with zero soft wraps (slack == 0 => wrap="none").
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "Line A\nLine B" }]
+                        }
+                    },
+                    // 4: wide explicit-\n multi-line with ample slack => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Line A\nLine B" }]
+                            }
+                        }
+                    },
+                    // 5: soft-wrapped multi-line (0 explicit \n, wraps into 2+ lines) => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 70.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Alpha Beta Gamma Delta" }]
+                            }
+                        }
+                    },
+                    // 6: mixed explicit-\n where paragraph 1 soft-wraps => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 70.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Alpha Beta Gamma Delta\nShort" }]
+                            }
+                        }
+                    },
+                    // 7: wide single-line headline with slack = 10pt (>= 4pt, < 8% ratio) => wrap="none".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": wide_tight_box_w,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": wide_headline }]
+                            }
+                        }
+                    },
+                    // 8: same wide single-line headline with slack > 8% ratio => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": wide_loose_box_w,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": wide_headline }]
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+        let page2 = json!({
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "children": [
+                    // Merged narrow single-line rect box -> text (slack == 0 < 4pt => wrap="none").
+                    {
+                        "node": {
+                            "type": "box",
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "start",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Narrow Rect" }]
+                            }
+                        }
+                    },
+                    // Merged narrow single-line roundRect pill where raw box.w slack >= threshold,
+                    // but `box.w - (lIns + hidden) - (rIns + hidden)` slack < threshold => wrap="none".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": pill_w,
+                            "height": pill_h,
+                            "radius": pill_radius,
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 0.0, "right": pill_pad_x, "bottom": 0.0, "left": pill_pad_x },
+                            "align": "center",
+                            "valign": "center",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "align": "center",
+                                "runs": [{ "type": "text", "text": "Status Badge" }]
+                            }
+                        }
+                    },
+                    // Merged wide single-line box -> text (slack >> threshold => wrap="square").
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Wide Merged" }]
+                            }
+                        }
+                    },
+                    // Merged narrow explicit-\n box -> text with zero soft wraps (slack == 0 => wrap="none").
+                    {
+                        "node": {
+                            "type": "box",
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "start",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Narrow Line 1\nNarrow Line 2" }]
+                            }
+                        }
+                    },
+                    // Merged soft-wrapped multi-line box -> text => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 90.0,
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Alpha Beta Gamma Delta" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        });
         let spec = json!({
             "defaultPageSize": { "width": 960.0, "height": 540.0 },
             "themes": minimal_themes(),
             "defaultTheme": "light",
-            "pages": [
-                {
-                    "type": "page",
-                    "root": {
-                        "type": "stack",
-                        "gap": 8.0,
-                        "children": [
-                            { "node": { "type": "text", "textStyle": "body", "runs": [] } },
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": 400.0,
-                                    "align": "stretch",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [
-                                            { "type": "span", "style": { "weight": 400 }, "runs": [{ "type": "text", "text": "w400" }] },
-                                            { "type": "span", "style": { "weight": 500 }, "runs": [{ "type": "text", "text": "w500" }] },
-                                            { "type": "span", "style": { "weight": 600 }, "runs": [{ "type": "text", "text": "w600" }] },
-                                            {
-                                                "type": "link",
-                                                "href": "https://example.com",
-                                                "runs": [{
-                                                    "type": "span",
-                                                    "style": { "weight": 700, "italic": true, "letterSpacing": 1.5 },
-                                                    "runs": [{ "type": "text", "text": "w700" }]
-                                                }]
-                                            },
-                                            { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
-                                            { "type": "text", "text": "\n\nThird" }
-                                        ]
-                                    }
-                                }
-                            },
-                            {
-                                "node": {
-                                    "type": "text",
-                                    "textStyle": "tight",
-                                    "runs": [{ "type": "text", "text": "Tight KPI" }]
-                                }
-                            },
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": 300.0,
-                                    "align": "stretch",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "generous",
-                                        "runs": [{ "type": "text", "text": "Wide single line" }]
-                                    }
-                                }
-                            },
-                            {
-                                "node": {
-                                    "type": "text",
-                                    "textStyle": "body",
-                                    "runs": [{ "type": "text", "text": "Line A\nLine B" }]
-                                }
-                            }
-                        ]
-                    }
-                },
-                {
-                    "type": "page",
-                    "root": {
-                        "type": "stack",
-                        "gap": 8.0,
-                        "children": [
-                            // Merged narrow single-line rect box -> text (slack == 0 < 4pt => wrap="none").
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
-                                    "align": "start",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [{ "type": "text", "text": "Narrow Rect" }]
-                                    }
-                                }
-                            },
-                            // Merged narrow single-line roundRect pill where raw box.w slack >= 4pt,
-                            // but `box.w - (lIns + hidden) - (rIns + hidden)` slack < 4pt => wrap="none".
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": pill_w,
-                                    "height": pill_h,
-                                    "radius": pill_radius,
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 0.0, "right": pill_pad_x, "bottom": 0.0, "left": pill_pad_x },
-                                    "align": "center",
-                                    "valign": "center",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "align": "center",
-                                        "runs": [{ "type": "text", "text": "Status Badge" }]
-                                    }
-                                }
-                            },
-                            // Merged wide single-line box -> text (slack >> 4pt => wrap="square").
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": 300.0,
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
-                                    "align": "stretch",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [{ "type": "text", "text": "Wide Merged" }]
-                                    }
-                                }
-                            },
-                            // Merged narrow multi-line box -> text (slack == 0 < 4pt, 2 lines => wrap="square").
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
-                                    "align": "start",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [{ "type": "text", "text": "Narrow Line 1\nNarrow Line 2" }]
-                                    }
-                                }
-                            }
-                        ]
-                    }
-                }
-            ]
+            "pages": [page1, page2]
         });
 
         let doc = compile_ok(&spec, &fonts, &images);
         let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
         let shapes = parsed.slide_shapes(1).unwrap();
-        assert_eq!(shapes.len(), 4);
+        assert_eq!(shapes.len(), 9);
 
         let paras = shapes[0].child("p:txBody").unwrap().children_named("a:p");
         assert_eq!(paras.len(), 3);
@@ -1840,11 +1953,30 @@ mod enabled {
         assert!(bp2.attr("tIns").unwrap().parse::<i64>().unwrap() > 0);
         assert_eq!(bp2.attr("wrap"), Some("square"));
 
-        assert_eq!(shape_body_pr(shapes[3]).attr("wrap"), Some("square"));
+        // 3: tight explicit-\n multi-line without soft wraps => wrap="none".
+        assert_eq!(shape_body_pr(shapes[3]).attr("wrap"), Some("none"));
+        // 4: wide explicit-\n multi-line with ample slack => wrap="square".
+        assert_eq!(shape_body_pr(shapes[4]).attr("wrap"), Some("square"));
+        // 5: soft-wrapped multi-line (2+ lines, 0 explicit \n) => wrap="square".
+        assert!(
+            shapes[5].sp_pr_xfrm().unwrap().3 >= 2 * 14 * 12_700,
+            "fixture 5 must actually soft-wrap to >= 2 lines"
+        );
+        assert_eq!(shape_body_pr(shapes[5]).attr("wrap"), Some("square"));
+        // 6: mixed explicit-\n + soft-wrapped paragraph (3+ lines, 1 explicit \n) => wrap="square".
+        assert!(
+            shapes[6].sp_pr_xfrm().unwrap().3 >= 3 * 14 * 12_700,
+            "fixture 6 must actually soft-wrap to >= 3 lines"
+        );
+        assert_eq!(shape_body_pr(shapes[6]).attr("wrap"), Some("square"));
+        // 7: wide single-line headline below 8% proportional threshold => wrap="none".
+        assert_eq!(shape_body_pr(shapes[7]).attr("wrap"), Some("none"));
+        // 8: wide single-line headline above 8% proportional threshold => wrap="square".
+        assert_eq!(shape_body_pr(shapes[8]).attr("wrap"), Some("square"));
 
-        // Slide 2: merged `box -> text` anti-wrap assertions (all 4 boxes merged into 1 <p:sp> each).
+        // Slide 2: merged `box -> text` anti-wrap assertions (all 5 boxes merged into 1 <p:sp> each).
         let merged_shapes = parsed.slide_shapes(2).unwrap();
-        assert_eq!(merged_shapes.len(), 4);
+        assert_eq!(merged_shapes.len(), 5);
         for shape in &merged_shapes {
             assert_eq!(
                 shape
@@ -1878,7 +2010,7 @@ mod enabled {
         assert_eq!(shape_body_pr(merged_shapes[0]).attr("wrap"), Some("none"));
 
         // 1: narrow single-line merged roundRect pill => wrap="none" because hidden corner insets
-        //    push effective slack below 4pt even though raw box.w slack >= 4pt.
+        //    push effective slack below threshold even though raw box.w slack >= threshold.
         assert_eq!(
             merged_shapes[1]
                 .child("p:spPr")
@@ -1897,7 +2029,7 @@ mod enabled {
         // 2: wide single-line merged box -> text => wrap="square".
         assert_eq!(shape_body_pr(merged_shapes[2]).attr("wrap"), Some("square"));
 
-        // 3: narrow multi-line merged box -> text => wrap="square" with 2 paragraphs.
+        // 3: narrow explicit-\n merged box -> text with zero soft wraps => wrap="none" with 2 paragraphs.
         assert_eq!(
             merged_shapes[3]
                 .child("p:txBody")
@@ -1906,7 +2038,14 @@ mod enabled {
                 .len(),
             2
         );
-        assert_eq!(shape_body_pr(merged_shapes[3]).attr("wrap"), Some("square"));
+        assert_eq!(shape_body_pr(merged_shapes[3]).attr("wrap"), Some("none"));
+
+        // 4: soft-wrapped merged box -> text (2+ lines + 8pt vertical padding) => wrap="square".
+        assert!(
+            merged_shapes[4].sp_pr_xfrm().unwrap().3 >= (2 * 14 + 8) * 12_700,
+            "merged fixture 4 must actually soft-wrap to >= 2 lines"
+        );
+        assert_eq!(shape_body_pr(merged_shapes[4]).attr("wrap"), Some("square"));
     }
 
     #[test]
@@ -6041,5 +6180,1441 @@ mod enabled {
             core.child("cp:keywords").unwrap().text_content(),
             "  finance , board  "
         );
+    }
+
+    #[test]
+    fn rule_arrowheads_pptx_straight_connector_head_tail_ends_opacity_zero_and_determinism() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Slide 1: horizontal start-only, horizontal end-only dashed, horizontal both dotted,
+        //          vertical both (weight 3.0 -> cross 8.4pt), box.opacity=0.5 arrowed rule,
+        //          zero-length arrowed rule (emits no shape), and plain arrowless rule.
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "align": "start",
+                    "children": [
+                        {
+                            // 0: horizontal start-only, y=0..5.6, y_mid=2.8, w=100
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "ink",
+                                    "startArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 1: horizontal end-only dashed, y=5.6..11.2, y_mid=8.4, w=100
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "accent",
+                                    "style": "dashed",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 2: horizontal both dotted, y=11.2..16.8, y_mid=14.0, w=80
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 2.0,
+                                    "color": "ink",
+                                    "style": "dotted",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 3: vertical both (weight 3.0 -> w=8.4, x_mid=4.2), y=16.8..76.8, h=60
+                            "node": {
+                                "type": "box",
+                                "height": 60.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "vertical",
+                                    "weight": 3.0,
+                                    "color": "ink",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 4: box.opacity=0.5 arrowed rule, y=76.8..82.4, y_mid=79.6, w=100
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "opacity": 0.5,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "accent",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // zero-length arrowed rule -> emits NO shape
+                            "node": {
+                                "type": "box",
+                                "width": 0.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "ink",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            // 5: plain arrowless rule -> stays on prst="line" with no headEnd/tailEnd
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "child": {
+                                    "type": "rule",
+                                    "direction": "horizontal",
+                                    "weight": 1.5,
+                                    "color": "ink"
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc_a = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc_a, &PptxOptions::default());
+        let doc_b = compile_ok(&spec, &fonts, &images);
+        let bytes_b = doc_b.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(
+            bytes_a, bytes_b,
+            "PPTX arrowed rule emission must be deterministic"
+        );
+
+        let shapes = parsed.slide_shapes(1).unwrap();
+        // 6 connectors emitted (zero-length arrowed rule omitted!).
+        assert_eq!(
+            shapes.len(),
+            6,
+            "expected 6 connector shapes (zero-length arrowed rule omitted), got {}",
+            shapes.len()
+        );
+        for shape in &shapes {
+            assert_eq!(shape.name, "p:cxnSp");
+        }
+
+        struct InspectedCxn<'a> {
+            prst: &'a str,
+            xfrm: (i64, i64, i64, i64),
+            ln: &'a XmlElement,
+            ln_children: Vec<&'a str>,
+            dash: &'a str,
+            head_end: Option<&'a XmlElement>,
+            tail_end: Option<&'a XmlElement>,
+        }
+
+        fn inspect_cxn(el: &XmlElement) -> InspectedCxn<'_> {
+            let sp_pr = el.child("p:spPr").unwrap();
+            let prst = sp_pr.child("a:prstGeom").unwrap().attr("prst").unwrap();
+            let xfrm = el.sp_pr_xfrm().unwrap();
+            let ln = sp_pr.child("a:ln").unwrap();
+            let ln_children: Vec<&str> = ln
+                .child_elements()
+                .into_iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            let dash = ln.child("a:prstDash").unwrap().attr("val").unwrap();
+            let head_end = ln.child("a:headEnd");
+            let tail_end = ln.child("a:tailEnd");
+            InspectedCxn {
+                prst,
+                xfrm,
+                ln,
+                ln_children,
+                dash,
+                head_end,
+                tail_end,
+            }
+        }
+
+        // 0: horizontal start-only -> straightConnector1, y_mid = 2.8pt = 35560 EMU
+        let c0 = inspect_cxn(shapes[0]);
+        assert_eq!(c0.prst, "straightConnector1");
+        assert_eq!(c0.xfrm, (0, 35_560, 1_270_000, 0));
+        assert_eq!(
+            c0.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:headEnd"]
+        );
+        assert_eq!(c0.dash, "solid");
+        let h0 = c0.head_end.unwrap();
+        assert_eq!(h0.attr("type"), Some("triangle"));
+        assert_eq!(h0.attr("w"), Some("med"));
+        assert_eq!(h0.attr("len"), Some("med"));
+        assert!(c0.tail_end.is_none());
+
+        // 1: horizontal end-only dashed -> straightConnector1, y_mid = 8.4pt = 106680 EMU
+        let c1 = inspect_cxn(shapes[1]);
+        assert_eq!(c1.prst, "straightConnector1");
+        assert_eq!(c1.xfrm, (0, 106_680, 1_270_000, 0));
+        assert_eq!(
+            c1.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:tailEnd"]
+        );
+        assert_eq!(c1.dash, "dash");
+        assert!(c1.head_end.is_none());
+        let t1 = c1.tail_end.unwrap();
+        assert_eq!(t1.attr("type"), Some("triangle"));
+        assert_eq!(t1.attr("w"), Some("med"));
+        assert_eq!(t1.attr("len"), Some("med"));
+
+        // 2: horizontal both dotted -> straightConnector1, y_mid = 14.0pt = 177800 EMU
+        let c2 = inspect_cxn(shapes[2]);
+        assert_eq!(c2.prst, "straightConnector1");
+        assert_eq!(c2.xfrm, (0, 177_800, 1_016_000, 0));
+        assert_eq!(
+            c2.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:headEnd", "a:tailEnd"]
+        );
+        assert_eq!(c2.dash, "sysDot");
+        for end_el in [c2.head_end.unwrap(), c2.tail_end.unwrap()] {
+            assert_eq!(end_el.attr("type"), Some("triangle"));
+            assert_eq!(end_el.attr("w"), Some("med"));
+            assert_eq!(end_el.attr("len"), Some("med"));
+        }
+
+        // 3: vertical both (weight 3.0 -> cross 8.4pt, x_mid = 4.2pt = 53340 EMU, y = 16.8pt = 213360 EMU)
+        let c3 = inspect_cxn(shapes[3]);
+        assert_eq!(c3.prst, "straightConnector1");
+        assert_eq!(c3.xfrm, (53_340, 213_360, 0, 762_000));
+        assert_eq!(c3.ln.attr("w"), Some("38100"));
+        assert_eq!(
+            c3.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:headEnd", "a:tailEnd"]
+        );
+        assert_eq!(c3.dash, "solid");
+        assert_eq!(c3.head_end.unwrap().attr("type"), Some("triangle"));
+        assert_eq!(c3.tail_end.unwrap().attr("type"), Some("triangle"));
+
+        // 4: box.opacity = 0.5 -> alpha 50000 inside solidFill/srgbClr
+        let c4 = inspect_cxn(shapes[4]);
+        assert_eq!(c4.prst, "straightConnector1");
+        assert_eq!(
+            c4.ln_children,
+            vec!["a:solidFill", "a:prstDash", "a:tailEnd"]
+        );
+        let alpha4 = c4
+            .ln
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap()
+            .child("a:alpha")
+            .unwrap();
+        assert_eq!(alpha4.attr("val"), Some("50000"));
+        assert!(c4.head_end.is_none());
+        assert_eq!(c4.tail_end.unwrap().attr("type"), Some("triangle"));
+
+        // 5: arrowless rule stays on prst="line" with no headEnd/tailEnd
+        let c5 = inspect_cxn(shapes[5]);
+        assert_eq!(c5.prst, "line");
+        assert_eq!(c5.ln_children, vec!["a:solidFill", "a:prstDash"]);
+        assert_eq!(c5.dash, "solid");
+        assert!(c5.head_end.is_none());
+        assert!(c5.tail_end.is_none());
+
+        // Omitted vs explicit `"none"` arrowless rules produce bit-for-bit identical PPTX bytes.
+        let plain_omitted = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 100.0,
+                    "child": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.5,
+                        "color": "ink"
+                    }
+                }
+            }]
+        });
+        let plain_explicit_none = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "width": 100.0,
+                    "child": {
+                        "type": "rule",
+                        "direction": "horizontal",
+                        "weight": 1.5,
+                        "color": "ink",
+                        "startArrow": "none",
+                        "endArrow": "none"
+                    }
+                }
+            }]
+        });
+        let plain_bytes_a = compile_ok(&plain_omitted, &fonts, &images)
+            .emit_pptx(&PptxOptions::default())
+            .unwrap();
+        let plain_bytes_b = compile_ok(&plain_explicit_none, &fonts, &images)
+            .emit_pptx(&PptxOptions::default())
+            .unwrap();
+        assert_eq!(
+            plain_bytes_a, plain_bytes_b,
+            "omitted and explicit-none arrowless rules must emit byte-identical PPTX bytes"
+        );
+    }
+
+    #[test]
+    fn scenario_8_diagram_unglued_pptx_all_8_directions_multi_segment_custgeom_z_order_and_zero_skip()
+     {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // 3x3 grid of anchored 40x40 boxes centered on `c` at (200, 140), surrounded by 8 boxes at
+        // E/W/S/N/SE/SW/NE/NW offsets, plus an abutting box `abut` for zero-length edge testing.
+        // Center box `c`: x=200..240, y=140..180 (right=240, left=200, top=140, bottom=180, mid=(220,160))
+        // `e`:  (300, 140) -> c.right (240,160) -> e.left (300,160): E  (dx=+60, dy=0)  flipH=0 flipV=0
+        // `w`:  (100, 140) -> c.left  (200,160) -> w.right(140,160): W  (dx=-60, dy=0)  flipH=1 flipV=0
+        // `s`:  (200, 240) -> c.bottom(220,180) -> s.top  (220,240): S  (dx=0, dy=+60)  flipH=0 flipV=0
+        // `n`:  (200,  40) -> c.top   (220,140) -> n.bottom(220,80): N  (dx=0, dy=-60)  flipH=0 flipV=1
+        // `se`: (300, 240) -> c.right (240,160) -> se.top (320,240): SE (dx=+80, dy=+80) flipH=0 flipV=0
+        // `sw`: (100, 240) -> c.left  (200,160) -> sw.top (120,240): SW (dx=-80, dy=+80) flipH=1 flipV=0
+        // `ne`: (300,  40) -> c.right (240,160) -> ne.bottom(320,80): NE (dx=+80, dy=-80) flipH=0 flipV=1
+        // `nw`: (100,  40) -> c.left  (200,160) -> nw.bottom(120,80): NW (dx=-80, dy=-80) flipH=1 flipV=1
+        // `abut`: (240, 140) -> c.right (240,160) -> abut.left (240,160): zero-length skipped!
+        let make_box = |anchor: &str, left: f64, top: f64| -> Value {
+            json!({
+                "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+                "node": {
+                    "type": "box",
+                    "anchor": anchor,
+                    "width": 40.0,
+                    "height": 40.0,
+                    "fill": { "type": "solid", "color": "surface" }
+                }
+            })
+        };
+
+        let connectors = vec![
+            // 0: E
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "e", "side": "left" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 1: W
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "left" }, "to": { "anchor": "w", "side": "right" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 2: S
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "bottom" }, "to": { "anchor": "s", "side": "top" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 3: N
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "top" }, "to": { "anchor": "n", "side": "bottom" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 4: SE (double-headed)
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "se", "side": "top" }, "stroke": { "weight": 1.5, "color": "ink" }, "startArrow": "triangle", "endArrow": "triangle" }),
+            // 5: SW
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "left" }, "to": { "anchor": "sw", "side": "top" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 6: NE
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "ne", "side": "bottom" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 7: NW
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "left" }, "to": { "anchor": "nw", "side": "bottom" }, "stroke": { "weight": 1.5, "color": "ink" }, "endArrow": "triangle" }),
+            // 8: Flat-collapsed opposite elbow (`c.right` -> `e.left`, same y) -> emits 1-segment `<p:cxnSp>`!
+            json!({ "type": "edge", "from": { "anchor": "c", "side": "right" }, "to": { "anchor": "e", "side": "left" }, "route": { "type": "elbow" }, "stroke": { "weight": 1.0, "color": "ink" } }),
+            // 9: Multi-segment perpendicular elbow (`c.right` -> `se.top`), dashed, both arrows -> `<p:sp>` `<a:custGeom>`.
+            json!({
+                "type": "edge",
+                "from": { "anchor": "c", "side": "right" },
+                "to": { "anchor": "se", "side": "top" },
+                "route": { "type": "elbow" },
+                "stroke": { "weight": 1.5, "color": "ink", "style": "dashed" },
+                "startArrow": "triangle",
+                "endArrow": "triangle",
+                "labels": [{
+                    "node": {
+                        "type": "box",
+                        "padding": { "top": 2.0, "right": 6.0, "bottom": 2.0, "left": 6.0 },
+                        "fill": { "type": "solid", "color": "surface" },
+                        "radius": 4.0,
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "ELBOW-PILL" }]
+                        }
+                    }
+                }]
+            }),
+            // 10: Multi-segment corridor (`n.top` -> `ne.top`, clearance 15), dotted, endArrow -> `<p:sp>` `<a:custGeom>`.
+            json!({
+                "type": "edge",
+                "from": { "anchor": "n", "side": "top" },
+                "to": { "anchor": "ne", "side": "top" },
+                "route": { "type": "corridor", "clearance": 15.0 },
+                "stroke": { "weight": 2.0, "color": "ink", "style": "dotted" },
+                "endArrow": "triangle"
+            }),
+            // 11: Zero-length collapsed straight edge (`c.right` -> `abut.left`) -> skipped cleanly without consuming shape ID!
+            json!({
+                "type": "edge",
+                "from": { "anchor": "c", "side": "right" },
+                "to": { "anchor": "abut", "side": "left" },
+                "stroke": { "weight": 1.5, "color": "ink" },
+                "endArrow": "triangle"
+            }),
+        ];
+
+        let spec = json!({
+            "defaultPageSize": { "width": 500.0, "height": 340.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "box",
+                        "width": 500.0,
+                        "height": 340.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                make_box("c", 200.0, 140.0),
+                                make_box("e", 300.0, 140.0),
+                                make_box("w", 100.0, 140.0),
+                                make_box("s", 200.0, 240.0),
+                                make_box("n", 200.0, 40.0),
+                                make_box("se", 300.0, 240.0),
+                                make_box("sw", 100.0, 240.0),
+                                make_box("ne", 300.0, 40.0),
+                                make_box("nw", 100.0, 40.0),
+                                {
+                                    "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+                                    "node": { "type": "box", "anchor": "abut", "width": 10.0, "height": 40.0 }
+                                }
+                            ]
+                        }
+                    },
+                    "connectors": connectors
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let bytes_b = doc.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(bytes_a, bytes_b, "diagram PPTX bytes must be deterministic");
+
+        let sld = parsed.slide(1).unwrap();
+        // Hard OOXML invariants: ZERO <a:stCxn>, ZERO <a:endCxn>, ZERO <a:custGeom> inside <p:cxnSp>.
+        assert!(sld.descendants_named("a:stCxn").is_empty());
+        assert!(sld.descendants_named("a:endCxn").is_empty());
+        for cxn in sld.descendants_named("p:cxnSp") {
+            assert!(
+                cxn.descendants_named("a:custGeom").is_empty(),
+                "p:cxnSp must never contain a:custGeom"
+            );
+        }
+
+        // Slide shapes z-order:
+        // [0..9): 9 painted child boxes (`c`, `e`, `w`, `s`, `n`, `se`, `sw`, `ne`, `nw`; `abut` is unpainted so omitted)
+        // [9..18): 9 one-segment `<p:cxnSp>` connectors (8 compass directions + flat-collapsed elbow)
+        // [18..20): 2 multi-segment `<p:sp>` `<a:custGeom>` connectors (elbow + corridor)
+        // [20]: 1 merged `box -> text` pill label (`ELBOW-PILL`) AFTER all connectors!
+        // (Zero-length connector 11 emitted NO shape and consumed NO shape ID!)
+        let shapes = parsed.slide_shapes(1).unwrap();
+        assert_eq!(
+            shapes.len(),
+            21,
+            "expected 9 boxes + 9 cxnSp + 2 custGeom + 1 merged pill"
+        );
+
+        // Verify consecutive shape IDs (confirming skipped zero-length edge consumed NO shape ID):
+        // shape[0] has id=2 .. shape[20] has id=22.
+        let ids: Vec<u64> = shapes
+            .iter()
+            .map(|sh| {
+                sh.descendants_named("p:cNvPr")[0]
+                    .attr("id")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .collect();
+        let expected_ids: Vec<u64> = (2..=22).collect();
+        assert_eq!(
+            ids, expected_ids,
+            "skipped zero-length connector must not leave shape ID gap"
+        );
+
+        // Verify all 8 compass directions + flat-collapsed elbow on `<p:cxnSp prst="straightConnector1">`:
+        let pt_emu = |pt: i64| pt * 12_700;
+        type ExpectedCxn = (usize, (i64, i64, i64, i64), (bool, bool));
+        let expected_cxns: [ExpectedCxn; 9] = [
+            // E:  (240,160)->(300,160)
+            (9, (pt_emu(240), pt_emu(160), pt_emu(60), 0), (false, false)),
+            // W:  (200,160)->(140,160)
+            (10, (pt_emu(140), pt_emu(160), pt_emu(60), 0), (true, false)),
+            // S:  (220,180)->(220,240)
+            (
+                11,
+                (pt_emu(220), pt_emu(180), 0, pt_emu(60)),
+                (false, false),
+            ),
+            // N:  (220,140)->(220,80)
+            (12, (pt_emu(220), pt_emu(80), 0, pt_emu(60)), (false, true)),
+            // SE: (240,160)->(320,240)
+            (
+                13,
+                (pt_emu(240), pt_emu(160), pt_emu(80), pt_emu(80)),
+                (false, false),
+            ),
+            // SW: (200,160)->(120,240)
+            (
+                14,
+                (pt_emu(120), pt_emu(160), pt_emu(80), pt_emu(80)),
+                (true, false),
+            ),
+            // NE: (240,160)->(320,80)
+            (
+                15,
+                (pt_emu(240), pt_emu(80), pt_emu(80), pt_emu(80)),
+                (false, true),
+            ),
+            // NW: (200,160)->(120,80)
+            (
+                16,
+                (pt_emu(120), pt_emu(80), pt_emu(80), pt_emu(80)),
+                (true, true),
+            ),
+            // Flat-collapsed elbow E: (240,160)->(300,160)
+            (
+                17,
+                (pt_emu(240), pt_emu(160), pt_emu(60), 0),
+                (false, false),
+            ),
+        ];
+        for (idx, expected_xfrm, expected_flips) in expected_cxns {
+            let el = shapes[idx];
+            assert_eq!(el.name, "p:cxnSp", "shape[{idx}] must be p:cxnSp");
+            assert_eq!(
+                el.sp_pr_xfrm().unwrap(),
+                expected_xfrm,
+                "xfrm mismatch on shape[{idx}]"
+            );
+            assert_eq!(
+                el.sp_pr_xfrm_flips().unwrap(),
+                expected_flips,
+                "flipH/flipV mismatch on shape[{idx}]"
+            );
+            let prst = el
+                .child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst");
+            assert_eq!(prst, Some("straightConnector1"));
+        }
+
+        // Verify SE double-headed arrows on shape[13].
+        let se_ln = shapes[13].child("p:spPr").unwrap().child("a:ln").unwrap();
+        assert_eq!(
+            se_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert_eq!(
+            se_ln.child("a:tailEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+
+        // Verify multi-segment elbow on shape[18]: `<p:sp>` with `<a:custGeom>`, `<a:path fill="none">`,
+        // `<a:noFill/>`, dashed `<a:ln>` with both headEnd & tailEnd, open polyline (no `<a:close>`).
+        let elbow_sp = shapes[18];
+        assert_eq!(elbow_sp.name, "p:sp");
+        assert_eq!(
+            elbow_sp.sp_pr_xfrm().unwrap(),
+            (pt_emu(240), pt_emu(160), pt_emu(80), pt_emu(80))
+        );
+        let elbow_sp_pr = elbow_sp.child("p:spPr").unwrap();
+        assert!(elbow_sp_pr.child("a:noFill").is_some());
+        let elbow_path = elbow_sp_pr
+            .child("a:custGeom")
+            .unwrap()
+            .child("a:pathLst")
+            .unwrap()
+            .child("a:path")
+            .unwrap();
+        assert_eq!(elbow_path.attr("fill"), Some("none"));
+        assert!(elbow_path.children_named("a:close").is_empty());
+        let elbow_cmds: Vec<&str> = elbow_path
+            .child_elements()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(elbow_cmds, vec!["a:moveTo", "a:lnTo", "a:lnTo"]);
+        let elbow_ln = elbow_sp_pr.child("a:ln").unwrap();
+        assert_eq!(
+            elbow_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("dash")
+        );
+        assert_eq!(
+            elbow_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert_eq!(
+            elbow_ln.child("a:tailEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+
+        // Verify multi-segment corridor on shape[19]: `<p:sp>` with `<a:custGeom>`, dotted `<a:ln>`,
+        // 4 points (moveTo + 3 lnTo), open path, tailEnd only.
+        let corr_sp = shapes[19];
+        assert_eq!(corr_sp.name, "p:sp");
+        assert_eq!(
+            corr_sp.sp_pr_xfrm().unwrap(),
+            (pt_emu(220), pt_emu(25), pt_emu(100), pt_emu(15))
+        );
+        let corr_sp_pr = corr_sp.child("p:spPr").unwrap();
+        assert!(corr_sp_pr.child("a:noFill").is_some());
+        let corr_path = corr_sp_pr
+            .child("a:custGeom")
+            .unwrap()
+            .child("a:pathLst")
+            .unwrap()
+            .child("a:path")
+            .unwrap();
+        assert_eq!(corr_path.attr("fill"), Some("none"));
+        let corr_cmds: Vec<&str> = corr_path
+            .child_elements()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(corr_cmds, vec!["a:moveTo", "a:lnTo", "a:lnTo", "a:lnTo"]);
+        let corr_ln = corr_sp_pr.child("a:ln").unwrap();
+        assert_eq!(
+            corr_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("sysDot")
+        );
+        assert!(corr_ln.child("a:headEnd").is_none());
+        assert_eq!(
+            corr_ln.child("a:tailEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+
+        // Verify label pill shape[20] emitted AFTER all connectors with `box -> text` merge intact!
+        let pill_sp = shapes[20];
+        assert_eq!(pill_sp.name, "p:sp");
+        assert_eq!(
+            pill_sp
+                .child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst"),
+            Some("roundRect")
+        );
+        assert_eq!(
+            pill_sp.child("p:txBody").unwrap().text_content(),
+            "ELBOW-PILL"
+        );
+    }
+
+    #[test]
+    fn scenario_6_and_8_diagram_opacity_inheritance_and_sub_emu_dedup_pptx() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Slide 1: `box({ opacity: 0.5 })` wrapping a `diagram` with a 1-segment straight connector,
+        // a multi-segment elbow connector, and a merged `box -> text` pill label.
+        // Slide 2: perpendicular elbow whose vertical leg is `2e-5 pt` (~0.25 EMU -> quantizes to 0 EMU
+        // while staying above Pass 3's 1e-6 pt collapse threshold), verifying post-EMU dedup collapses it
+        // cleanly into a 1-segment `<p:cxnSp prst="straightConnector1">` with zero duplicate vertices.
+        let spec = json!({
+            "defaultPageSize": { "width": 400.0, "height": 260.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 400.0,
+                        "height": 260.0,
+                        "opacity": 0.5,
+                        "child": {
+                            "type": "diagram",
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    {
+                                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "anchor": "a",
+                                            "width": 60.0,
+                                            "height": 40.0,
+                                            "fill": { "type": "solid", "color": "surface" }
+                                        }
+                                    },
+                                    {
+                                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "anchor": "b",
+                                            "width": 60.0,
+                                            "height": 40.0,
+                                            "fill": { "type": "solid", "color": "surface" }
+                                        }
+                                    },
+                                    {
+                                        "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                                        "node": {
+                                            "type": "box",
+                                            "anchor": "c",
+                                            "width": 60.0,
+                                            "height": 40.0,
+                                            "fill": { "type": "solid", "color": "surface" }
+                                        }
+                                    }
+                                ]
+                            },
+                            "connectors": [
+                                {
+                                    "type": "edge",
+                                    "from": { "anchor": "a", "side": "right" },
+                                    "to": { "anchor": "b", "side": "left" },
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "endArrow": "triangle",
+                                    "labels": [{
+                                        "node": {
+                                            "type": "box",
+                                            "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                            "fill": { "type": "solid", "color": "surface" },
+                                            "child": {
+                                                "type": "text",
+                                                "textStyle": "body",
+                                                "runs": [{ "type": "text", "text": "HALF" }]
+                                            }
+                                        }
+                                    }]
+                                },
+                                {
+                                    "type": "edge",
+                                    "from": { "anchor": "a", "side": "bottom" },
+                                    "to": { "anchor": "c", "side": "left" },
+                                    "route": { "type": "elbow" },
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "endArrow": "triangle"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "diagram",
+                        "child": {
+                            "type": "box",
+                            "width": 400.0,
+                            "height": 260.0,
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    {
+                                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                        "node": { "type": "box", "anchor": "s1", "width": 40.0, "height": 40.0 }
+                                    },
+                                    {
+                                        "inset": { "top": 40.00002, "right": 0.0, "bottom": 0.0, "left": 100.0 },
+                                        "node": { "type": "box", "anchor": "s2", "width": 40.0, "height": 40.0 }
+                                    }
+                                ]
+                            }
+                        },
+                        "connectors": [{
+                            "type": "edge",
+                            "from": { "anchor": "s1", "side": "right" },
+                            "to": { "anchor": "s2", "side": "top" },
+                            "route": { "type": "elbow" },
+                            "stroke": { "weight": 1.5, "color": "ink" },
+                            "endArrow": "triangle"
+                        }]
+                    }
+                }
+            ]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let bytes_b = doc.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(bytes_a, bytes_b);
+
+        // Slide 1: 3 child boxes + 1 straight cxnSp + 1 elbow custGeom sp + 1 merged pill label sp.
+        let s1 = parsed.slide_shapes(1).unwrap();
+        assert_eq!(s1.len(), 6);
+
+        let straight_cxn = s1[3];
+        assert_eq!(straight_cxn.name, "p:cxnSp");
+        assert_eq!(
+            straight_cxn
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:solidFill")
+                .unwrap()
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000"),
+            "1-segment connector line must inherit opacity 0.5"
+        );
+
+        let elbow_sp = s1[4];
+        assert_eq!(elbow_sp.name, "p:sp");
+        assert_eq!(
+            elbow_sp
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:solidFill")
+                .unwrap()
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000"),
+            "multi-segment connector line must inherit opacity 0.5"
+        );
+
+        let label_pill = s1[5];
+        assert_eq!(label_pill.name, "p:sp");
+        assert_eq!(label_pill.child("p:txBody").unwrap().text_content(), "HALF");
+        assert_eq!(
+            label_pill
+                .child("p:spPr")
+                .unwrap()
+                .child("a:solidFill")
+                .unwrap()
+                .child("a:srgbClr")
+                .unwrap()
+                .child("a:alpha")
+                .unwrap()
+                .attr("val"),
+            Some("50000"),
+            "connector label fill must inherit opacity 0.5"
+        );
+        let run_alpha = label_pill.descendants_named("a:rPr")[0]
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap()
+            .child("a:alpha")
+            .unwrap()
+            .attr("val");
+        assert_eq!(
+            run_alpha,
+            Some("50000"),
+            "connector label text run must inherit opacity 0.5"
+        );
+
+        // Slide 2: sub-EMU vertical leg (`2e-5 pt`) deduplicates in EMU space into a single `<p:cxnSp>`
+        // (`straightConnector1`) from (60, 40) to (120, 40) with zero `<a:custGeom>` emitted.
+        let s2 = parsed.slide_shapes(2).unwrap();
+        assert_eq!(
+            s2.len(),
+            1,
+            "expected only the deduplicated straight connector"
+        );
+        assert!(
+            parsed
+                .slide(2)
+                .unwrap()
+                .descendants_named("a:custGeom")
+                .is_empty()
+        );
+        let dedup_cxn = s2[0];
+        assert_eq!(dedup_cxn.name, "p:cxnSp");
+        assert_eq!(
+            dedup_cxn
+                .child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst"),
+            Some("straightConnector1")
+        );
+        assert_eq!(
+            dedup_cxn.sp_pr_xfrm().unwrap(),
+            (60 * 12_700, 40 * 12_700, 60 * 12_700, 0)
+        );
+        assert_eq!(dedup_cxn.sp_pr_xfrm_flips().unwrap(), (false, false));
+    }
+
+    #[test]
+    fn regression_diagram_pptx_sub_emu_opposite_elbow_merges_collinear_into_straight_connector() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+
+        // Opposite-side elbow with explicit `at: 0.5` and a sub-EMU vertical offset (`2e-5 pt`,
+        // surviving f32 quantization and COLLAPSE_EPS) produces 4 points whose EMU coordinates
+        // deduplicate to 3 forward-collinear points -> must merge into a single `<p:cxnSp>`
+        // (`straightConnector1`) rather than emitting a 1-EMU-tall `<a:custGeom>`.
+        let spec = json!({
+            "defaultPageSize": { "width": 300.0, "height": 160.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 160.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                {
+                                    "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                    "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 40.0 }
+                                },
+                                {
+                                    "inset": { "top": 20.00002, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                                    "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 40.0 }
+                                }
+                            ]
+                        }
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right", "at": 0.5 },
+                        "to": { "anchor": "b", "side": "left", "at": 0.5 },
+                        "route": { "type": "elbow" },
+                        "stroke": { "weight": 1.5, "color": "ink" },
+                        "startArrow": "triangle",
+                        "endArrow": "triangle"
+                    }]
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let shapes = parsed.slide_shapes(1).unwrap();
+        assert_eq!(shapes.len(), 1);
+        assert!(
+            parsed
+                .slide(1)
+                .unwrap()
+                .descendants_named("a:custGeom")
+                .is_empty(),
+            "collinear post-EMU opposite elbow must not emit a:custGeom"
+        );
+        let cxn = shapes[0];
+        assert_eq!(cxn.name, "p:cxnSp");
+        assert_eq!(
+            cxn.child("p:spPr")
+                .unwrap()
+                .child("a:prstGeom")
+                .unwrap()
+                .attr("prst"),
+            Some("straightConnector1")
+        );
+        assert_eq!(
+            cxn.sp_pr_xfrm().unwrap(),
+            (60 * 12_700, 40 * 12_700, 60 * 12_700, 0)
+        );
+        assert_eq!(cxn.sp_pr_xfrm_flips().unwrap(), (false, false));
+    }
+
+    #[test]
+    fn bus_scenario_6_and_10_pptx_all_directions_flips_arrows_collapse_opacity_and_z_order() {
+        let fonts = default_latin_fonts();
+        let images = ImageAssets::new();
+        let pt_emu = |pt: i64| pt * 12_700;
+
+        let make_box = |anchor: &str, left: f64, top: f64, w: f64, h: f64| -> Value {
+            json!({
+                "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+                "node": {
+                    "type": "box",
+                    "anchor": anchor,
+                    "width": w,
+                    "height": h,
+                    "fill": { "type": "solid", "color": "surface" }
+                }
+            })
+        };
+
+        // Slide 1 (600x480): 1-to-3 buses in all 4 directions (Bottom off-center fan-out, Top fan-in dashed,
+        // Right double-headed dotted, Left fan-out solid) + trunk & branch labels.
+        // Painted child boxes = 16; connectors = 4 * (1 + 1 + 3) = 20 `<p:cxnSp>`; labels = 2 merged pills.
+        // Slide 2 (600x480): Zero-length collapses (N=1 collinear = 2 cxnSp, Ratio(0.0) = 3 cxnSp,
+        // Ratio(1.0) = 3 cxnSp [1 staggered drop collapsed], sub-EMU 2e-5pt trunk skipped cleanly!)
+        // + opacity=0.5 bus verifying `<a:alpha val="50000"/>` on bus connectors and labels.
+        let spec = json!({
+            "defaultPageSize": { "width": 600.0, "height": 480.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "diagram",
+                        "child": {
+                            "type": "box",
+                            "width": 600.0,
+                            "height": 480.0,
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    // Bottom off-center hub at (40,40), branches at (100,100), (180,100), (260,100); y_bar=70, x=[40,260].
+                                    make_box("hb", 20.0, 20.0, 40.0, 20.0),
+                                    make_box("vb1", 80.0, 100.0, 40.0, 20.0),
+                                    make_box("vb2", 160.0, 100.0, 40.0, 20.0),
+                                    make_box("vb3", 240.0, 100.0, 40.0, 20.0),
+                                    // Top fan-in: hub at (140,220), branches at (60,160), (140,160), (220,160); y_bar=190, x=[60,220].
+                                    make_box("ht", 120.0, 220.0, 40.0, 20.0),
+                                    make_box("vt1", 40.0, 140.0, 40.0, 20.0),
+                                    make_box("vt2", 120.0, 140.0, 40.0, 20.0),
+                                    make_box("vt3", 200.0, 140.0, 40.0, 20.0),
+                                    // Right double-headed: hub at (340,90), branches at (420,30), (420,90), (420,150); x_bar=380, y=[30,150].
+                                    make_box("hr", 300.0, 80.0, 40.0, 20.0),
+                                    make_box("rb1", 420.0, 20.0, 40.0, 20.0),
+                                    make_box("rb2", 420.0, 80.0, 40.0, 20.0),
+                                    make_box("rb3", 420.0, 140.0, 40.0, 20.0),
+                                    // Left fan-out: hub at (520,310), branches at (440,250), (440,310), (440,370); x_bar=480, y=[250,370].
+                                    make_box("hl", 520.0, 300.0, 40.0, 20.0),
+                                    make_box("lb1", 400.0, 240.0, 40.0, 20.0),
+                                    make_box("lb2", 400.0, 300.0, 40.0, 20.0),
+                                    make_box("lb3", 400.0, 360.0, 40.0, 20.0)
+                                ]
+                            }
+                        },
+                        "connectors": [
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "hb", "side": "bottom" },
+                                "branches": [
+                                    {
+                                        "to": { "anchor": "vb1", "side": "top" },
+                                        "labels": [{
+                                            "node": {
+                                                "type": "box",
+                                                "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                                "fill": { "type": "solid", "color": "surface" },
+                                                "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "BR1" }] }
+                                            }
+                                        }]
+                                    },
+                                    { "to": { "anchor": "vb2", "side": "top" } },
+                                    { "to": { "anchor": "vb3", "side": "top" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink" },
+                                "endArrow": "triangle",
+                                "labels": [{
+                                    "node": {
+                                        "type": "box",
+                                        "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                        "fill": { "type": "solid", "color": "surface" },
+                                        "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "TRK" }] }
+                                    }
+                                }]
+                            },
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "ht", "side": "top" },
+                                "branches": [
+                                    { "to": { "anchor": "vt1", "side": "bottom" } },
+                                    { "to": { "anchor": "vt2", "side": "bottom" } },
+                                    { "to": { "anchor": "vt3", "side": "bottom" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink", "style": "dashed" },
+                                "startArrow": "triangle"
+                            },
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "hr", "side": "right" },
+                                "branches": [
+                                    { "to": { "anchor": "rb1", "side": "left" } },
+                                    { "to": { "anchor": "rb2", "side": "left" } },
+                                    { "to": { "anchor": "rb3", "side": "left" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink", "style": "dotted" },
+                                "startArrow": "triangle",
+                                "endArrow": "triangle"
+                            },
+                            {
+                                "type": "bus",
+                                "from": { "anchor": "hl", "side": "left" },
+                                "branches": [
+                                    { "to": { "anchor": "lb1", "side": "right" } },
+                                    { "to": { "anchor": "lb2", "side": "right" } },
+                                    { "to": { "anchor": "lb3", "side": "right" } }
+                                ],
+                                "stroke": { "weight": 1.5, "color": "ink" },
+                                "endArrow": "triangle"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 600.0,
+                        "height": 480.0,
+                        "opacity": 0.5,
+                        "child": {
+                            "type": "diagram",
+                            "child": {
+                                "type": "box",
+                                "width": 600.0,
+                                "height": 480.0,
+                                "child": {
+                                    "type": "layer",
+                                    "children": [
+                                        { "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "c_hub", "width": 40.0, "height": 20.0 } },
+                                        { "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 40.0 }, "node": { "type": "box", "anchor": "c_col", "width": 40.0, "height": 20.0 } },
+                                        { "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 140.0 }, "node": { "type": "box", "anchor": "c_far", "width": 40.0, "height": 20.0 } }
+                                    ]
+                                }
+                            },
+                            "connectors": [
+                                // 0: N=1 collinear -> 2 cxnSp (trunk + drop; crossbar collapsed).
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [{ "to": { "anchor": "c_col", "side": "top" } }],
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "endArrow": "triangle"
+                                },
+                                // 1: Ratio(0.0) -> 3 cxnSp (crossbar + 2 drops; trunk collapsed).
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [
+                                        { "to": { "anchor": "c_col", "side": "top" } },
+                                        { "to": { "anchor": "c_far", "side": "top" } }
+                                    ],
+                                    "bend": { "type": "ratio", "value": 0.0 },
+                                    "stroke": { "weight": 1.5, "color": "ink" }
+                                },
+                                // 2: Ratio(1.0) -> 3 cxnSp (trunk + crossbar + far drop; nearest drop collapsed).
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [
+                                        { "to": { "anchor": "c_col", "side": "top" } },
+                                        { "to": { "anchor": "c_far", "side": "top" } }
+                                    ],
+                                    "bend": { "type": "ratio", "value": 1.0 },
+                                    "stroke": { "weight": 1.5, "color": "ink" }
+                                },
+                                // 3: Sub-EMU Offset(2e-5 pt) trunk -> skipped cleanly in EMU space without consuming shape ID!
+                                //    Emits crossbar + 2 drops = 3 cxnSp + 1 label.
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "c_hub", "side": "bottom" },
+                                    "branches": [
+                                        { "to": { "anchor": "c_col", "side": "top" } },
+                                        { "to": { "anchor": "c_far", "side": "top" } }
+                                    ],
+                                    "bend": { "type": "offset", "value": 0.00002 },
+                                    "stroke": { "weight": 1.5, "color": "ink" },
+                                    "labels": [{
+                                        "node": {
+                                            "type": "box",
+                                            "padding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                                            "fill": { "type": "solid", "color": "surface" },
+                                            "child": { "type": "text", "textStyle": "body", "runs": [{ "type": "text", "text": "OP-LBL" }] }
+                                        }
+                                    }]
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        let (bytes_a, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+        let bytes_b = doc.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(bytes_a, bytes_b, "bus PPTX bytes must be deterministic");
+
+        // Slide 1 hard OOXML invariants: ZERO stCxn, ZERO endCxn, ZERO custGeom anywhere on bus slide!
+        let sld1 = parsed.slide(1).unwrap();
+        assert!(sld1.descendants_named("a:stCxn").is_empty());
+        assert!(sld1.descendants_named("a:endCxn").is_empty());
+        assert!(sld1.descendants_named("a:custGeom").is_empty());
+
+        let s1 = parsed.slide_shapes(1).unwrap();
+        // 16 painted child boxes + 20 cxnSp (4 * (1+1+3)) + 2 label pills = 38 shapes!
+        assert_eq!(s1.len(), 38);
+        for cxn in &s1[16..36] {
+            assert_eq!(cxn.name, "p:cxnSp");
+            assert_eq!(
+                cxn.child("p:spPr")
+                    .unwrap()
+                    .child("a:prstGeom")
+                    .unwrap()
+                    .attr("prst"),
+                Some("straightConnector1")
+            );
+        }
+
+        // Bus 0 (Bottom off-center fan-out, shapes 16..21):
+        // trunk (40,40)->(40,70), crossbar (40,70)->(260,70), drops (100,70)->(100,100), (180,70)->(180,100), (260,70)->(260,100).
+        assert_eq!(
+            s1[16].sp_pr_xfrm().unwrap(),
+            (pt_emu(40), pt_emu(40), 0, pt_emu(30))
+        );
+        assert_eq!(s1[16].sp_pr_xfrm_flips().unwrap(), (false, false));
+        assert!(
+            s1[16]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        assert!(
+            s1[16]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:tailEnd")
+                .is_none()
+        );
+        assert_eq!(
+            s1[17].sp_pr_xfrm().unwrap(),
+            (pt_emu(40), pt_emu(70), pt_emu(220), 0)
+        );
+        assert!(
+            s1[17]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        assert!(
+            s1[17]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:tailEnd")
+                .is_none()
+        );
+        for (idx, x) in [(18, 100), (19, 180), (20, 260)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(x), pt_emu(70), 0, pt_emu(30))
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (false, false));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert_eq!(
+                ln.child("a:tailEnd").unwrap().attr("type"),
+                Some("triangle")
+            );
+        }
+
+        // Bus 1 (Top fan-in dashed, shapes 21..26): flipV=true on trunk & drops, headEnd ONLY on trunk!
+        assert_eq!(
+            s1[21].sp_pr_xfrm().unwrap(),
+            (pt_emu(140), pt_emu(190), 0, pt_emu(30))
+        );
+        assert_eq!(s1[21].sp_pr_xfrm_flips().unwrap(), (false, true));
+        let b1_trunk_ln = s1[21].child("p:spPr").unwrap().child("a:ln").unwrap();
+        assert_eq!(
+            b1_trunk_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("dash")
+        );
+        assert_eq!(
+            b1_trunk_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert!(b1_trunk_ln.child("a:tailEnd").is_none());
+        assert_eq!(
+            s1[22].sp_pr_xfrm().unwrap(),
+            (pt_emu(60), pt_emu(190), pt_emu(160), 0)
+        );
+        assert_eq!(s1[22].sp_pr_xfrm_flips().unwrap(), (false, false));
+        assert!(
+            s1[22]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        for (idx, x) in [(23, 60), (24, 140), (25, 220)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(x), pt_emu(160), 0, pt_emu(30))
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (false, true));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert!(ln.child("a:tailEnd").is_none());
+        }
+
+        // Bus 2 (Right double-headed dotted, shapes 26..31): headEnd on trunk, none on crossbar, tailEnd on drops!
+        assert_eq!(
+            s1[26].sp_pr_xfrm().unwrap(),
+            (pt_emu(340), pt_emu(90), pt_emu(40), 0)
+        );
+        assert_eq!(s1[26].sp_pr_xfrm_flips().unwrap(), (false, false));
+        let b2_trunk_ln = s1[26].child("p:spPr").unwrap().child("a:ln").unwrap();
+        assert_eq!(
+            b2_trunk_ln.child("a:prstDash").unwrap().attr("val"),
+            Some("sysDot")
+        );
+        assert_eq!(
+            b2_trunk_ln.child("a:headEnd").unwrap().attr("type"),
+            Some("triangle")
+        );
+        assert!(b2_trunk_ln.child("a:tailEnd").is_none());
+        assert_eq!(
+            s1[27].sp_pr_xfrm().unwrap(),
+            (pt_emu(380), pt_emu(30), 0, pt_emu(120))
+        );
+        assert!(
+            s1[27]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:headEnd")
+                .is_none()
+        );
+        assert!(
+            s1[27]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:tailEnd")
+                .is_none()
+        );
+        for (idx, y) in [(28, 30), (29, 90), (30, 150)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(380), pt_emu(y), pt_emu(40), 0)
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (false, false));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert_eq!(
+                ln.child("a:tailEnd").unwrap().attr("type"),
+                Some("triangle")
+            );
+        }
+
+        // Bus 3 (Left fan-out, shapes 31..36): flipH=true on trunk & drops, flipH=false on vertical crossbar!
+        assert_eq!(
+            s1[31].sp_pr_xfrm().unwrap(),
+            (pt_emu(480), pt_emu(310), pt_emu(40), 0)
+        );
+        assert_eq!(s1[31].sp_pr_xfrm_flips().unwrap(), (true, false));
+        assert_eq!(
+            s1[32].sp_pr_xfrm().unwrap(),
+            (pt_emu(480), pt_emu(250), 0, pt_emu(120))
+        );
+        assert_eq!(s1[32].sp_pr_xfrm_flips().unwrap(), (false, false));
+        for (idx, y) in [(33, 250), (34, 310), (35, 370)] {
+            assert_eq!(
+                s1[idx].sp_pr_xfrm().unwrap(),
+                (pt_emu(440), pt_emu(y), pt_emu(40), 0)
+            );
+            assert_eq!(s1[idx].sp_pr_xfrm_flips().unwrap(), (true, false));
+            let ln = s1[idx].child("p:spPr").unwrap().child("a:ln").unwrap();
+            assert!(ln.child("a:headEnd").is_none());
+            assert_eq!(
+                ln.child("a:tailEnd").unwrap().attr("type"),
+                Some("triangle")
+            );
+        }
+
+        // Labels emitted AFTER all connectors (trunk label first, then branch label)!
+        assert_eq!(s1[36].name, "p:sp");
+        assert_eq!(s1[36].child("p:txBody").unwrap().text_content(), "TRK");
+        assert_eq!(s1[37].name, "p:sp");
+        assert_eq!(s1[37].child("p:txBody").unwrap().text_content(), "BR1");
+
+        // Slide 2: 2 + 3 + 3 + 3 = 11 cxnSp + 1 label pill = 12 shapes (consecutive IDs 2..=13, zero gaps!).
+        let s2 = parsed.slide_shapes(2).unwrap();
+        assert_eq!(
+            s2.len(),
+            12,
+            "expected 11 non-collapsed bus cxnSp + 1 label pill"
+        );
+        let ids: Vec<u64> = s2
+            .iter()
+            .map(|sh| {
+                sh.descendants_named("p:cNvPr")[0]
+                    .attr("id")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(ids, (2..=13).collect::<Vec<u64>>());
+        // Inherited opacity 0.5 propagated to bus connectors and label pill.
+        let cxn_alpha = s2[0]
+            .child("p:spPr")
+            .unwrap()
+            .child("a:ln")
+            .unwrap()
+            .child("a:solidFill")
+            .unwrap()
+            .child("a:srgbClr")
+            .unwrap()
+            .child("a:alpha")
+            .unwrap()
+            .attr("val");
+        assert_eq!(cxn_alpha, Some("50000"));
+        assert_eq!(s2[11].child("p:txBody").unwrap().text_content(), "OP-LBL");
     }
 }

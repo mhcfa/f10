@@ -11,8 +11,8 @@ use crate::charts::marks::bar_label::{
     RelocatedLabel, RelocationEnv, try_relocate_bar_label_crown,
 };
 use crate::charts::marks::common::{
-    CanvasMarkEnv, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, PlotCanvas, mark_label_gap_pt,
-    resolve_mark_anchor,
+    CanvasMarkEnv, HardObstacleRanges, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv, PlotCanvas,
+    mark_label_gap_pt, resolve_mark_anchor,
 };
 use crate::charts::marks::geom::{
     Aabb, Segment2D, SeriesObstacles, segment_interior_overlap_length, segment_intersects_aabb,
@@ -21,12 +21,14 @@ use crate::charts::marks::geom::{
 use crate::charts::marks::point_marker::{
     POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
 };
-use crate::charts::marks::scoring::{compute_hard_overlap_area, compute_series_overlap_score};
+use crate::charts::marks::scoring::{
+    compute_hard_overlap_area, compute_series_area_overlap, compute_series_hard_overlap_score,
+};
 use crate::charts::marks::{CalloutMark, OverlayMarksOutcome, resolve_callout_color};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
-    MAX_MARKER_OPTICAL_SCALE, point_from_f64, pt_non_neg_from_f64,
+    MAX_MARKER_OPTICAL_SCALE, point_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
@@ -234,6 +236,7 @@ struct CalloutScore {
     anchor_dot_hard_hits: usize,
     leader_hard_crossings: usize,
     card_series_overlap_score: f64,
+    card_area_overlap_area: f64,
     leader_series_crossings: usize,
     plot_outside_area: f64,
     tier_idx: usize,
@@ -254,6 +257,10 @@ impl CalloutScore {
             .then_with(|| {
                 normalize_f64_zero(self.card_series_overlap_score)
                     .total_cmp(&normalize_f64_zero(other.card_series_overlap_score))
+            })
+            .then_with(|| {
+                normalize_f64_zero(self.card_area_overlap_area)
+                    .total_cmp(&normalize_f64_zero(other.card_area_overlap_area))
             })
             .then_with(|| {
                 self.leader_series_crossings
@@ -391,7 +398,9 @@ fn score_callout_candidates(
         let plot_outside_area = cand.outside_area(scoring_env.canvas_env.plot_aabb);
         let card_hard_overlap_area = compute_hard_overlap_area(cand, hard_obstacles);
         let card_series_overlap_score =
-            compute_series_overlap_score(cand, scoring_env.series_obstacles);
+            compute_series_hard_overlap_score(cand, scoring_env.series_obstacles);
+        let card_area_overlap_area =
+            compute_series_area_overlap(cand, scoring_env.series_obstacles);
 
         let (bx, by) = cand.closest_point(ax, ay);
         let leader_crossings = count_leader_crossings(
@@ -413,6 +422,7 @@ fn score_callout_candidates(
             anchor_dot_hard_hits,
             leader_hard_crossings: leader_crossings.hard,
             card_series_overlap_score,
+            card_area_overlap_area,
             leader_series_crossings: leader_crossings.series,
             plot_outside_area,
             tier_idx,
@@ -613,8 +623,9 @@ fn apply_crown_relocations(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PlacedCallout {
+    text: String,
     origin_x: f64,
     origin_y: f64,
     dot_mode: CalloutDotMode,
@@ -718,6 +729,7 @@ fn emit_callout_placement(
     placed_leaders.push(leader);
 
     Ok(PlacedCallout {
+        text: spec.text.to_owned(),
         origin_x,
         origin_y,
         dot_mode: placement.dot_mode,
@@ -734,6 +746,7 @@ fn emit_callout_placement(
 fn audit_placed_callouts(
     placed_callouts: &[PlacedCallout],
     hard_obstacles: &[Aabb],
+    hard_ranges: HardObstacleRanges,
     viewport_aabb: Aabb,
     is_compact: bool,
     outcome: &mut OverlayMarksOutcome,
@@ -743,14 +756,50 @@ fn audit_placed_callouts(
         let active_hard = hard_obstacles
             .get(..placed.card_hard_obs_idx)
             .unwrap_or(hard_obstacles);
-        let card_hits_hard = active_hard
+        let legend_end = hard_ranges.legend_end.min(active_hard.len());
+        let axis_end = hard_ranges.axis_end.min(active_hard.len());
+        let hits_legend = active_hard
+            .get(..legend_end)
+            .unwrap_or_default()
             .iter()
             .any(|&obs| placed.card_aabb.overlaps(obs));
-        if card_hits_hard || placed.card_series_overlap_score > 0.0 {
-            outcome.callout_overlap_count += 1;
+        let hits_axis = active_hard
+            .get(legend_end..axis_end)
+            .unwrap_or_default()
+            .iter()
+            .any(|&obs| placed.card_aabb.overlaps(obs));
+        let hits_label = active_hard
+            .get(axis_end..)
+            .unwrap_or_default()
+            .iter()
+            .any(|&obs| placed.card_aabb.overlaps(obs));
+        let hits_series = placed.card_series_overlap_score > 0.0;
+        if hits_label || hits_legend || hits_axis || hits_series {
+            outcome.callout_overlaps.record(|| {
+                let mut kinds = Vec::with_capacity(4);
+                if hits_label {
+                    kinds.push("label");
+                }
+                if hits_legend {
+                    kinds.push("legend");
+                }
+                if hits_axis {
+                    kinds.push("axis");
+                }
+                if hits_series {
+                    kinds.push("series");
+                }
+                format!(
+                    "{} -> {}",
+                    quote_collision_text(&placed.text),
+                    kinds.join("/")
+                )
+            });
         }
         if placed.viewport_overflow_area > 0.0 || placed.card_aabb.exceeds(viewport_aabb) {
-            outcome.callout_out_of_bounds_count += 1;
+            outcome
+                .callout_out_of_bounds
+                .record(|| quote_collision_text(&placed.text));
         }
         let dot_hits_hard = match placed.dot_mode {
             CalloutDotMode::WithDot => active_hard
@@ -762,7 +811,9 @@ fn audit_placed_callouts(
             .iter()
             .any(|&obs| segment_intersects_aabb(placed.leader, obs));
         if dot_hits_hard || leader_hits_hard {
-            outcome.callout_leader_or_anchor_overlap_count += 1;
+            outcome
+                .callout_leader_or_anchor_overlaps
+                .record(|| quote_collision_text(&placed.text));
         }
     }
 }
@@ -1005,15 +1056,25 @@ fn select_fallback_stage(
     chosen
 }
 
+/// Mutable hard obstacle vector paired with contiguous category boundaries for callout auditing.
+pub(super) struct CalloutHardObstacles<'a> {
+    pub(super) obstacles: &'a mut Vec<Aabb>,
+    pub(super) ranges: HardObstacleRanges,
+}
+
 fn render_callouts_core(
     canvas: &mut PlotCanvas<'_>,
     resolved: &[ResolvedCallout<'_>],
     env: CanvasMarkEnv<'_>,
     mut bar_label_ctx: Option<BarLabelCalloutCtx<'_, '_>>,
     series_obstacles: &SeriesObstacles,
-    hard_obstacles: &mut Vec<Aabb>,
+    hard: CalloutHardObstacles<'_>,
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<(), ChartError> {
+    let CalloutHardObstacles {
+        obstacles: hard_obstacles,
+        ranges: hard_ranges,
+    } = hard;
     let resolved_vp = canvas.resolved_viewport;
     let is_compact = resolved_vp.is_compact;
     let metrics = CalloutMetrics::for_viewport(resolved_vp);
@@ -1095,6 +1156,7 @@ fn render_callouts_core(
     audit_placed_callouts(
         &placed_callouts,
         hard_obstacles,
+        hard_ranges,
         env.viewport_aabb,
         is_compact,
         outcome,
@@ -1108,18 +1170,10 @@ pub(super) fn render_resolved_callouts(
     resolved: &[ResolvedCallout<'_>],
     env: CanvasMarkEnv<'_>,
     series_obstacles: &SeriesObstacles,
-    hard_obstacles: &mut Vec<Aabb>,
+    hard: CalloutHardObstacles<'_>,
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<(), ChartError> {
-    render_callouts_core(
-        canvas,
-        resolved,
-        env,
-        None,
-        series_obstacles,
-        hard_obstacles,
-        outcome,
-    )
+    render_callouts_core(canvas, resolved, env, None, series_obstacles, hard, outcome)
 }
 
 /// Categorical bar-label state threaded from `render_overlay_marks` into `render_callouts`.
@@ -1137,7 +1191,7 @@ pub(super) fn render_callouts(
     env: &MarkRenderEnv<'_>,
     cat_ctx: CategoricalCalloutContext<'_, '_>,
     series_obstacles: &SeriesObstacles,
-    hard_obstacles: &mut Vec<Aabb>,
+    hard: CalloutHardObstacles<'_>,
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<(), ChartError> {
     let mut resolved = Vec::with_capacity(callouts.len());
@@ -1168,7 +1222,7 @@ pub(super) fn render_callouts(
         env.as_canvas_env(),
         bar_label_ctx,
         series_obstacles,
-        hard_obstacles,
+        hard,
         outcome,
     )
 }
@@ -1181,6 +1235,7 @@ mod tests {
         count_leader_crossings, crown_hits_prior_callout,
     };
     use crate::charts::marks::OverlayMarksOutcome;
+    use crate::charts::marks::common::HardObstacleRanges;
     use crate::charts::marks::geom::{Aabb, Segment2D, SeriesObstacles};
 
     #[test]
@@ -1201,6 +1256,7 @@ mod tests {
         let series_near_only = SeriesObstacles {
             rects: vec![near_box],
             segments: vec![near_seg],
+            areas: Vec::new(),
         };
         let placed_near = [near_seg];
 
@@ -1262,6 +1318,7 @@ mod tests {
                 x2: 16.0,
                 y2: 55.0,
             }],
+            areas: Vec::new(),
         };
         let far_res = count_leader_crossings(
             LeaderRayQuery {
@@ -1324,6 +1381,7 @@ mod tests {
     fn crown_hits_prior_callout_detects_dot_and_leader_while_skipping_dotless_origin() {
         let dot_r = callout_dot_outer_radius_pt(false); // 2.875pt
         let with_dot = PlacedCallout {
+            text: "Peak".to_owned(),
             origin_x: 100.0,
             origin_y: 80.0,
             dot_mode: CalloutDotMode::WithDot,
@@ -1340,29 +1398,54 @@ mod tests {
         };
         // Box strictly below `(100, 80)` within `dot_r` (misses leader going NE, hits anchor dot).
         let near_dot_only = Aabb::from_ltrb(95.0, 82.0, 105.0, 90.0);
-        assert!(crown_hits_prior_callout(near_dot_only, &[with_dot], dot_r));
+        assert!(crown_hits_prior_callout(
+            near_dot_only,
+            std::slice::from_ref(&with_dot),
+            dot_r
+        ));
 
         // Same origin with `Dotless` does not trigger dot hit on `near_dot_only`.
         let dotless = PlacedCallout {
             dot_mode: CalloutDotMode::Dotless,
-            ..with_dot
+            ..with_dot.clone()
         };
-        assert!(!crown_hits_prior_callout(near_dot_only, &[dotless], dot_r));
+        assert!(!crown_hits_prior_callout(
+            near_dot_only,
+            std::slice::from_ref(&dotless),
+            dot_r
+        ));
 
         // Box crossing the leader mid-span triggers for both `WithDot` and `Dotless`.
         let on_leader = Aabb::from_ltrb(108.0, 74.0, 114.0, 82.0);
-        assert!(crown_hits_prior_callout(on_leader, &[with_dot], dot_r));
-        assert!(crown_hits_prior_callout(on_leader, &[dotless], dot_r));
+        assert!(crown_hits_prior_callout(
+            on_leader,
+            std::slice::from_ref(&with_dot),
+            dot_r
+        ));
+        assert!(crown_hits_prior_callout(
+            on_leader,
+            std::slice::from_ref(&dotless),
+            dot_r
+        ));
 
         // Box clear of both dot and leader passes.
         let clear = Aabb::from_ltrb(60.0, 90.0, 80.0, 100.0);
-        assert!(!crown_hits_prior_callout(clear, &[with_dot], dot_r));
+        assert!(!crown_hits_prior_callout(
+            clear,
+            std::slice::from_ref(&with_dot),
+            dot_r
+        ));
     }
 
     #[test]
     fn audit_placed_callouts_catches_post_hoc_primary_label_mutations() {
         let vp = Aabb::from_ltrb(0.0, 0.0, 300.0, 200.0);
+        let label_only_ranges = HardObstacleRanges {
+            legend_end: 0,
+            axis_end: 0,
+        };
         let placed0 = PlacedCallout {
+            text: "Peak".to_owned(),
             origin_x: 100.0,
             origin_y: 80.0,
             dot_mode: CalloutDotMode::WithDot,
@@ -1381,57 +1464,67 @@ mod tests {
         // 1. Clean final hard obstacles -> all counts zero.
         let mut out_clean = OverlayMarksOutcome::default();
         audit_placed_callouts(
-            &[placed0],
+            std::slice::from_ref(&placed0),
             &[Aabb::from_ltrb(10.0, 10.0, 30.0, 20.0), placed0.card_aabb],
+            label_only_ranges,
             vp,
             false,
             &mut out_clean,
         );
-        assert_eq!(out_clean.callout_overlap_count, 0);
-        assert_eq!(out_clean.callout_out_of_bounds_count, 0);
-        assert_eq!(out_clean.callout_leader_or_anchor_overlap_count, 0);
+        assert_eq!(out_clean.callout_overlaps.count(), 0);
+        assert_eq!(out_clean.callout_out_of_bounds.count(), 0);
+        assert_eq!(out_clean.callout_leader_or_anchor_overlaps.count(), 0);
 
         // 2. Post-hoc primary label (index 0 < card_hard_obs_idx) moved onto anchor dot -> caught!
         let mut out_dot = OverlayMarksOutcome::default();
         audit_placed_callouts(
-            &[placed0],
+            std::slice::from_ref(&placed0),
             &[Aabb::from_ltrb(95.0, 82.0, 105.0, 90.0), placed0.card_aabb],
+            label_only_ranges,
             vp,
             false,
             &mut out_dot,
         );
-        assert_eq!(out_dot.callout_overlap_count, 0);
-        assert_eq!(out_dot.callout_leader_or_anchor_overlap_count, 1);
+        assert_eq!(out_dot.callout_overlaps.count(), 0);
+        assert_eq!(out_dot.callout_leader_or_anchor_overlaps.count(), 1);
+        assert_eq!(
+            out_dot.callout_leader_or_anchor_overlaps.suffix(),
+            " [\"Peak\"]"
+        );
 
         // 3. Post-hoc primary label moved onto dotless leader -> caught!
         let placed_dotless = PlacedCallout {
             dot_mode: CalloutDotMode::Dotless,
-            ..placed0
+            ..placed0.clone()
         };
         let mut out_leader = OverlayMarksOutcome::default();
         audit_placed_callouts(
             &[placed_dotless],
             &[Aabb::from_ltrb(106.0, 62.0, 114.0, 74.0), placed0.card_aabb],
+            label_only_ranges,
             vp,
             false,
             &mut out_leader,
         );
-        assert_eq!(out_leader.callout_leader_or_anchor_overlap_count, 1);
+        assert_eq!(out_leader.callout_leader_or_anchor_overlaps.count(), 1);
 
-        // 4. Post-hoc primary label moved onto card -> caught!
+        // 4. Post-hoc primary label moved onto card -> caught with `label` kind!
         let mut out_card = OverlayMarksOutcome::default();
         audit_placed_callouts(
-            &[placed0],
+            std::slice::from_ref(&placed0),
             &[Aabb::from_ltrb(130.0, 44.0, 150.0, 52.0), placed0.card_aabb],
+            label_only_ranges,
             vp,
             false,
             &mut out_card,
         );
-        assert_eq!(out_card.callout_overlap_count, 1);
+        assert_eq!(out_card.callout_overlaps.count(), 1);
+        assert_eq!(out_card.callout_overlaps.suffix(), " [\"Peak\" -> label]");
 
         // 5. Later callout card (idx > placed0.card_hard_obs_idx) overlapping placed0's card
         // counts only the later callout once (no double counting).
         let placed1 = PlacedCallout {
+            text: "Secondary".to_owned(),
             origin_x: 200.0,
             origin_y: 80.0,
             dot_mode: CalloutDotMode::WithDot,
@@ -1448,17 +1541,84 @@ mod tests {
         };
         let mut out_pair = OverlayMarksOutcome::default();
         audit_placed_callouts(
-            &[placed0, placed1],
+            &[placed0.clone(), placed1],
             &[
                 Aabb::from_ltrb(10.0, 10.0, 30.0, 20.0),
                 placed0.card_aabb,
-                placed1.card_aabb,
+                Aabb::from_ltrb(160.0, 44.0, 210.0, 60.0),
             ],
+            label_only_ranges,
             vp,
             false,
             &mut out_pair,
         );
-        assert_eq!(out_pair.callout_overlap_count, 1);
+        assert_eq!(out_pair.callout_overlaps.count(), 1);
+        assert_eq!(
+            out_pair.callout_overlaps.suffix(),
+            " [\"Secondary\" -> label]"
+        );
+
+        // 6. Overlapping legend + axis + label + series emits fixed output order `label/legend/axis/series`
+        // despite memory layout being `legend -> axis -> label`.
+        let overlap_box = Aabb::from_ltrb(130.0, 44.0, 150.0, 52.0);
+        let placed_all = PlacedCallout {
+            text: "Crowded".to_owned(),
+            card_hard_obs_idx: 3,
+            card_series_overlap_score: 12.0,
+            ..placed0
+        };
+        let mut out_all = OverlayMarksOutcome::default();
+        audit_placed_callouts(
+            &[placed_all],
+            &[overlap_box, overlap_box, overlap_box, placed0.card_aabb],
+            HardObstacleRanges {
+                legend_end: 1,
+                axis_end: 2,
+            },
+            vp,
+            false,
+            &mut out_all,
+        );
+        assert_eq!(out_all.callout_overlaps.count(), 1);
+        assert_eq!(
+            out_all.callout_overlaps.suffix(),
+            " [\"Crowded\" -> label/legend/axis/series]"
+        );
+
+        // 7. Callout card overhanging viewport emits exact `callout_out_of_bounds` culprit suffix.
+        let oob_card = Aabb::from_ltrb(270.0, 40.0, 320.0, 56.0);
+        let placed_oob = PlacedCallout {
+            text: "Clipped Note".to_owned(),
+            origin_x: 250.0,
+            origin_y: 80.0,
+            dot_mode: CalloutDotMode::WithDot,
+            card_aabb: oob_card,
+            card_hard_obs_idx: 0,
+            leader: Segment2D {
+                x1: 250.0,
+                y1: 80.0,
+                x2: 270.0,
+                y2: 56.0,
+            },
+            card_series_overlap_score: 0.0,
+            viewport_overflow_area: 320.0,
+        };
+        let mut out_oob = OverlayMarksOutcome::default();
+        audit_placed_callouts(
+            &[placed_oob],
+            &[oob_card],
+            label_only_ranges,
+            vp,
+            false,
+            &mut out_oob,
+        );
+        assert_eq!(out_oob.callout_overlaps.count(), 0);
+        assert_eq!(out_oob.callout_leader_or_anchor_overlaps.count(), 0);
+        assert_eq!(out_oob.callout_out_of_bounds.count(), 1);
+        assert_eq!(
+            out_oob.callout_out_of_bounds.suffix(),
+            " [\"Clipped Note\"]"
+        );
     }
 
     #[test]

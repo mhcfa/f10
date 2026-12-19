@@ -6,6 +6,7 @@ use crate::charts::bars::{
     HorizontalLabelPlacement, INSIDE_BAR_INSET_COMPACT_PT, INSIDE_BAR_INSET_REGULAR_PT,
     VerticalLabelPlacement, bar_label_gap_pt,
 };
+use crate::charts::marks::common::mark_label_gap_pt;
 use crate::charts::marks::geom::{Aabb, Segment2D, segment_interior_overlap_length};
 use crate::charts::marks::scoring::{emit_label_backdrop, expand_label_backdrop};
 use crate::charts::scene::{
@@ -199,41 +200,46 @@ pub(crate) enum LabelBackdrop {
 }
 
 /// Recorded primary chart label pairing its bounding `Rect` with explicit `unclipped_primitives`
-/// `text_prim_idx` and pre-emitted backdrop state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `text_prim_idx`, pre-emitted backdrop state, and owned rendered label text.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrimaryLabelEntry {
     pub(crate) rect: Rect,
     pub(crate) text_prim_idx: Option<usize>,
     pub(crate) backdrop: LabelBackdrop,
+    pub(crate) text: String,
 }
 
 impl PrimaryLabelEntry {
-    pub(crate) const fn new(rect: Rect, text_prim_idx: usize) -> Self {
+    pub(crate) fn new(rect: Rect, text_prim_idx: usize, text: String) -> Self {
         Self {
             rect,
             text_prim_idx: Some(text_prim_idx),
             backdrop: LabelBackdrop::None,
+            text,
         }
     }
 
-    pub(crate) const fn with_backdrop(
+    pub(crate) fn with_backdrop(
         rect: Rect,
         text_prim_idx: usize,
         backdrop: LabelBackdrop,
+        text: String,
     ) -> Self {
         Self {
             rect,
             text_prim_idx: Some(text_prim_idx),
             backdrop,
+            text,
         }
     }
 
     #[cfg(test)]
-    pub(crate) const fn obstacle_only(rect: Rect) -> Self {
+    pub(crate) fn obstacle_only(rect: Rect) -> Self {
         Self {
             rect,
             text_prim_idx: None,
             backdrop: LabelBackdrop::None,
+            text: String::new(),
         }
     }
 }
@@ -292,6 +298,10 @@ impl<'a> PrimaryLabelTable<'a> {
 
     pub(super) fn rect(&self, label_idx: usize) -> Option<Rect> {
         self.entries.get(label_idx).map(|entry| entry.rect)
+    }
+
+    pub(super) fn text(&self, label_idx: usize) -> Option<&str> {
+        self.entries.get(label_idx).map(|entry| entry.text.as_str())
     }
 
     pub(super) fn text_prim_idx(&self, label_idx: usize) -> Option<usize> {
@@ -589,6 +599,119 @@ pub(super) fn try_relocate_bar_label_crown(
         host.own_rects,
         env,
     )
+}
+
+/// Relocates a primary bar value/total label off colliding marker obstacles: first tries inside
+/// its host bar crown (with WCAG-contrasting text), else shifts iteratively outward along the bar
+/// axis past all colliding markers in `env.marker_obstacles`.
+pub(super) fn try_relocate_bar_label_off_markers(
+    host: BarLabelHost,
+    raw_rect: Rect,
+    self_obs_idx: usize,
+    env: RelocationEnv<'_>,
+) -> Result<Option<(RelocatedLabel, PrimaryLabelPlacementState)>, ChartError> {
+    // Candidate A: inside bar crown (when the host bar/outermost segment drew).
+    if let Some(relocated) = try_relocate_bar_label_crown(host, self_obs_idx, env)? {
+        return Ok(Some((
+            relocated,
+            PrimaryLabelPlacementState::RelocatedCrown,
+        )));
+    }
+
+    // Candidate B: iterative outward shift past all colliding marker(s) along the bar axis.
+    let shift_gap = mark_label_gap_pt(env.resolved_vp.is_compact);
+    let mut cur_rect = raw_rect;
+    let mut cur_aabb = Aabb::from_rect(cur_rect);
+    let mut cur_placement: Option<(Point, ChartTextAnchor, ChartTextBaseline)> = None;
+
+    match host.placement {
+        BarLabelPlacement::Vertical { placement, x } => {
+            let cap_h = f64::from(host.metrics.cap_height.get());
+            let asc = f64::from(host.metrics.ascent.get()).max(cap_h);
+            let desc = f64::from(host.metrics.descent.get());
+            for _ in 0..env.marker_obstacles.len() {
+                let mut min_top = f64::INFINITY;
+                let mut max_bottom = f64::NEG_INFINITY;
+                let mut hit_any = false;
+                for &m in env.marker_obstacles {
+                    if cur_aabb.overlaps(m) {
+                        hit_any = true;
+                        min_top = min_top.min(m.top);
+                        max_bottom = max_bottom.max(m.bottom);
+                    }
+                }
+                if !hit_any {
+                    break;
+                }
+                let (y_f64, baseline) = match placement {
+                    VerticalLabelPlacement::Above => {
+                        (min_top - shift_gap - desc, ChartTextBaseline::Alphabetic)
+                    }
+                    VerticalLabelPlacement::Below => (
+                        max_bottom + shift_gap + (asc - cap_h),
+                        ChartTextBaseline::Hanging,
+                    ),
+                };
+                let pos = Point {
+                    x,
+                    y: pt_from_f64("value_label.y", y_f64)?,
+                };
+                cur_rect = chart_text_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
+                cur_aabb = Aabb::from_rect(cur_rect);
+                cur_placement = Some((pos, ChartTextAnchor::Middle, baseline));
+            }
+        }
+        BarLabelPlacement::Horizontal { placement, y, .. } => {
+            for _ in 0..env.marker_obstacles.len() {
+                let mut max_right = f64::NEG_INFINITY;
+                let mut min_left = f64::INFINITY;
+                let mut hit_any = false;
+                for &m in env.marker_obstacles {
+                    if cur_aabb.overlaps(m) {
+                        hit_any = true;
+                        max_right = max_right.max(m.right);
+                        min_left = min_left.min(m.left);
+                    }
+                }
+                if !hit_any {
+                    break;
+                }
+                let (x_f64, anchor) = match placement {
+                    HorizontalLabelPlacement::Right => {
+                        (max_right + shift_gap, ChartTextAnchor::Start)
+                    }
+                    HorizontalLabelPlacement::Left => (min_left - shift_gap, ChartTextAnchor::End),
+                };
+                let pos = Point {
+                    x: pt_from_f64("value_label.x", x_f64)?,
+                    y,
+                };
+                cur_rect =
+                    chart_text_aabb(pos, anchor, ChartTextBaseline::CapCenter, host.metrics)?;
+                cur_aabb = Aabb::from_rect(cur_rect);
+                cur_placement = Some((pos, anchor, ChartTextBaseline::CapCenter));
+            }
+        }
+    }
+
+    if let Some((position, anchor, baseline)) = cur_placement {
+        return Ok(validate_relocation_candidate(
+            RelocationCandidate {
+                position,
+                anchor,
+                baseline,
+                base_color: host.color,
+                host_color: host.color,
+                cand_rect: cur_rect,
+            },
+            self_obs_idx,
+            host.own_rects,
+            env,
+        )?
+        .map(|relocated| (relocated, PrimaryLabelPlacementState::RelocatedOutward)));
+    }
+
+    Ok(None)
 }
 
 #[cfg(test)]

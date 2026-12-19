@@ -14,7 +14,8 @@ use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 use super::legend::compute_corner_legend_card;
 use super::{
     AXIS_LABEL_WEIGHT, COMPACT_MAX_TICKS, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
-    FORECAST_TICK_WEIGHT, REGULAR_MAX_TICKS, SolvedPlotBox, TICK_WEIGHT, solve_value_domain,
+    FORECAST_TICK_WEIGHT, REGULAR_MAX_TICKS, SolvedPlotBox, TICK_WEIGHT,
+    effective_category_tick_step, should_render_category_tick, solve_value_domain,
     validate_forecast_start,
 };
 
@@ -25,7 +26,7 @@ pub(super) struct MeasuredFrameMetrics {
     pub(super) top_legend_h: f64,
     pub(super) value_tick_metrics: Vec<TextBoxMetrics>,
     pub(super) secondary_value_tick_metrics: Vec<TextBoxMetrics>,
-    pub(super) category_metrics: Vec<TextBoxMetrics>,
+    pub(super) category_metrics: Vec<Option<TextBoxMetrics>>,
     pub(super) axis_label_metric: Option<TextBoxMetrics>,
     pub(super) secondary_axis_label_metric: Option<TextBoxMetrics>,
     pub(super) legend_label_metrics: Vec<TextBoxMetrics>,
@@ -169,23 +170,28 @@ pub(super) fn solve_plot_box_internal(
         }
     }
 
-    // 2. Measure category labels (measuring forecast ticks at `FORECAST_TICK_WEIGHT`).
+    // 2. Measure rendered category labels (measuring forecast ticks at `FORECAST_TICK_WEIGHT`).
     let forecast_category_tick_style = TextMeasureStyle {
         weight: FORECAST_TICK_WEIGHT,
         ..category_tick_style
     };
+    let cat_step = effective_category_tick_step(spec);
     let mut max_cat_w = 0.0_f64;
     let mut cat_h = f64::from(typo.tick_size.get());
     let mut max_cat_above_cap = 0.0_f64;
     let mut category_metrics = Vec::with_capacity(spec.categories.len());
     for (idx, cat) in spec.categories.iter().enumerate() {
+        if !should_render_category_tick(idx, cat_step) {
+            category_metrics.push(None);
+            continue;
+        }
         let style = if spec.forecast_start.is_some_and(|fs| idx >= fs) {
             &forecast_category_tick_style
         } else {
             &category_tick_style
         };
         let measured = fonts.measure_text(cat, style);
-        category_metrics.push(TextBoxMetrics::from_measured(&measured));
+        category_metrics.push(Some(TextBoxMetrics::from_measured(&measured)));
         let w = f64::from(measured.width.get());
         let h = measured_line_height(&measured, typo.tick_size);
         let above_cap =
@@ -367,6 +373,19 @@ fn validate_frame_spec(spec: &CartesianFrameSpec) -> Result<(), ChartError> {
     validate_frame_pads(spec.top_pad, spec.bottom_pad, spec.right_pad, spec.left_pad)?;
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
     validate_optional_chart_text("axis_label", spec.axis_label.as_deref())?;
+    if spec.category_tick_step.is_some() {
+        match spec.orientation {
+            ChartOrientation::Vertical => {}
+            ChartOrientation::Horizontal => {
+                return Err(ChartError::InvalidInput {
+                    field: "category_tick_step",
+                    message:
+                        "category_tick_step is only supported for vertical Cartesian orientation"
+                            .to_owned(),
+                });
+            }
+        }
+    }
     if let Some(secondary) = &spec.secondary_axis {
         match spec.orientation {
             ChartOrientation::Vertical => {}

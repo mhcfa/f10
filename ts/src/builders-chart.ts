@@ -9,6 +9,7 @@ import {
 import type { AxisLimitsInput } from "./shorthands.js";
 import { normalizeAxisLimitsInput } from "./shorthands.js";
 import type {
+  AreaSeriesSpec,
   BandMarkSpec,
   BandSpanSpec,
   BarColorMode,
@@ -33,6 +34,7 @@ import type {
   FootballFieldSpec,
   GroupedBarsSpec,
   GroupedHorizontalBarsSpec,
+  GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   HorizontalBarsSpec,
   LineOverlayMarkSpec,
@@ -46,6 +48,12 @@ import type {
   PointMarkerMarkSpec,
   PrimaryLineOverlayAxisSpec,
   ReferenceLineMarkSpec,
+  SankeyLinkColorMode,
+  SankeyLinkSpec,
+  SankeyNodeLabelMode,
+  SankeyNodeSpec,
+  SankeySpec,
+  SankeyStageSpec,
   ScatterPointSpec,
   ScatterSeriesSpec,
   ScatterSpec,
@@ -54,11 +62,19 @@ import type {
   SliceLabelMode,
   SliceLabelPlacement,
   SlotSizeSpec,
+  StackedAreaSpec,
   StackedHorizontalBarsSpec,
   StackedTimelineBarsSpec,
+  StackMode,
   StackSpec,
   StrokeStyle,
   TimelineBarsSpec,
+  TreemapGroupSpec,
+  TreemapItemSpec,
+  TreemapLabelMode,
+  TreemapLegendLoc,
+  TreemapSort,
+  TreemapSpec,
   ValueDomainMode,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
@@ -71,6 +87,23 @@ import type {
   XyReferenceLineMarkSpec,
 } from "./spec.js";
 import {
+  BUBBLE_KEYS,
+  DONUT_KEYS,
+  FOOTBALL_FIELD_KEYS,
+  GROUPED_BARS_KEYS,
+  GROUPED_HORIZONTAL_BARS_KEYS,
+  GROUPED_TREEMAP_KEYS,
+  HORIZONTAL_BARS_KEYS,
+  MULTI_SCENARIO_LINES_KEYS,
+  PIE_KEYS,
+  SANKEY_KEYS,
+  SCATTER_KEYS,
+  STACKED_AREA_KEYS,
+  STACKED_HORIZONTAL_BARS_KEYS,
+  STACKED_TIMELINE_BARS_KEYS,
+  TIMELINE_BARS_KEYS,
+  TREEMAP_KEYS,
+  VARIANCE_BRIDGE_KEYS,
   normalizeBandSpan,
   normalizeBarSeries,
   normalizeBubbleFields,
@@ -81,24 +114,36 @@ import {
   normalizeFootballFieldRange,
   normalizeGroupedBarsFields,
   normalizeGroupedHorizontalBarsFields,
+  normalizeGroupedTreemapSpec,
   normalizeHorizontalBarsFields,
   normalizeLineOverlayFields,
   normalizeLineSeries,
   normalizeMultiScenarioLinesFields,
   normalizePieSlice,
   normalizePieSpec,
+  normalizeSankeyLink,
+  normalizeSankeyNode,
+  normalizeSankeySpec,
+  normalizeSankeyStage,
   normalizeScatterFields,
   normalizeScatterSeries,
+  normalizeStackedAreaFields,
   normalizeStackedHorizontalBarsFields,
   normalizeStackedTimelineBarsFields,
   normalizeTimelineBarsFields,
+  normalizeTreemapGroup,
+  normalizeTreemapItem,
+  normalizeTreemapSpec,
   normalizeVarianceBridgeFields,
   normalizeVarianceBridgeStep,
   normalizeXyBandSpan,
 } from "./validate-chart.js";
 import {
+  assertAllowedKeys,
   assertArrayInput,
-  assertObjectInput,
+  assertObjectWithKeys,
+  assertOptionalObjectWithKeys,
+  keysOf,
   normalizeFiniteF64,
   normalizeFiniteNumber,
   normalizeSlotSize,
@@ -188,6 +233,8 @@ export interface BarSeriesOptions {
   readonly color?: string;
 }
 
+export type AreaSeriesOptions = BarSeriesOptions;
+
 export interface LineSeriesOptions {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
@@ -206,6 +253,7 @@ export interface TimelineBarsOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -220,6 +268,7 @@ export interface StackedTimelineBarsOptions {
   readonly yLim?: AxisLimitsInput;
   readonly showTotals?: boolean;
   readonly segmentLabels?: SegmentLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -232,6 +281,7 @@ export interface GroupedBarsOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -246,6 +296,23 @@ export interface MultiScenarioLinesOptions {
   readonly yLim?: AxisLimitsInput;
   readonly domainMode?: ValueDomainMode;
   readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<ChartMarkSpec>[];
+}
+
+export interface StackedAreaOptions {
+  readonly categories: readonly string[];
+  readonly series: readonly Maybe<AreaSeriesSpec>[];
+  readonly forecastStart?: number;
+  readonly axisLabel?: string;
+  readonly valueFmt?: string;
+  readonly yLim?: AxisLimitsInput;
+  readonly fillOpacity?: number;
+  readonly stackMode?: StackMode;
+  readonly endLabels?: EndLabelMode;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -263,6 +330,7 @@ export interface VarianceBridgeOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly showValues?: boolean;
+  readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
@@ -423,6 +491,58 @@ export interface DonutOptions {
   readonly legendNcol?: number;
 }
 
+export interface SankeyNodeOptions {
+  readonly color?: string;
+  readonly value?: number;
+}
+
+export interface SankeyStageOptions {
+  readonly label?: string;
+}
+
+export interface SankeyLinkOptions {
+  readonly color?: string;
+}
+
+export interface SankeyOptions {
+  readonly stages: readonly Maybe<SankeyStageSpec>[];
+  readonly links: readonly Maybe<SankeyLinkSpec>[];
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly nodeLabels?: SankeyNodeLabelMode;
+  readonly linkColorMode?: SankeyLinkColorMode;
+  readonly fillOpacity?: number;
+}
+
+export interface TreemapItemOptions {
+  readonly color?: string;
+}
+
+export interface TreemapGroupOptions {
+  readonly color?: string;
+}
+
+export interface TreemapOptions {
+  readonly items: readonly Maybe<TreemapItemSpec>[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
+}
+
+export interface GroupedTreemapOptions {
+  readonly groups: readonly Maybe<TreemapGroupSpec>[];
+  readonly sort?: TreemapSort;
+  readonly valueFmt?: string;
+  readonly percentFmt?: string;
+  readonly tileLabels?: TreemapLabelMode;
+  readonly groupLabels?: TreemapLabelMode;
+  readonly legendLoc?: TreemapLegendLoc;
+  readonly legendNcol?: number;
+}
+
 export interface ExhibitStackBaseOptions {
   readonly title?: Maybe<NodeSpec>;
   readonly subtitle?: Maybe<NodeSpec>;
@@ -440,6 +560,127 @@ export type ExhibitStackOptions = ExhibitStackBaseOptions & {
 
 export type ExhibitOptions = ExhibitStackBaseOptions & ExhibitBoxOptions;
 
+const CHART_OPTIONS_KEYS = keysOf<ChartOptions>({
+  label: true,
+  width: true,
+  height: true,
+  maxWidth: true,
+  aspect: true,
+  padding: true,
+  fill: true,
+  stroke: true,
+  radius: true,
+  clip: true,
+  opacity: true,
+  align: true,
+  valign: true,
+  theme: true,
+  anchor: true,
+});
+const EXHIBIT_OPTIONS_KEYS = keysOf<ExhibitOptions>({
+  title: true,
+  subtitle: true,
+  body: true,
+  source: true,
+  gap: true,
+  headerGap: true,
+  bodySize: true,
+  label: true,
+  width: true,
+  height: true,
+  maxWidth: true,
+  aspect: true,
+  padding: true,
+  fill: true,
+  stroke: true,
+  radius: true,
+  clip: true,
+  opacity: true,
+  align: true,
+  valign: true,
+  theme: true,
+  anchor: true,
+});
+const REFERENCE_LINE_OPTIONS_KEYS = keysOf<ReferenceLineOptions>({
+  label: true,
+  labelPlacement: true,
+  color: true,
+  lineStyle: true,
+});
+const CATEGORY_LINE_OPTIONS_KEYS = keysOf<CategoryLineOptions>({
+  position: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+  lineStyle: true,
+});
+const BAND_OPTIONS_KEYS = keysOf<BandOptions>({
+  label: true,
+  labelPlacement: true,
+  color: true,
+  opacity: true,
+  edgeStyle: true,
+});
+const POINT_MARKER_OPTIONS_KEYS = keysOf<PointMarkerOptions>({
+  categoryIndex: true,
+  value: true,
+  shape: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+});
+const CALLOUT_OPTIONS_KEYS = keysOf<CalloutOptions>({
+  categoryIndex: true,
+  value: true,
+  text: true,
+  color: true,
+});
+const GROWTH_ARROW_OPTIONS_KEYS = keysOf<GrowthArrowOptions>({
+  startIndex: true,
+  endIndex: true,
+  startSeriesIndex: true,
+  endSeriesIndex: true,
+  startValue: true,
+  endValue: true,
+  label: true,
+  color: true,
+});
+const XY_POINT_MARKER_OPTIONS_KEYS = keysOf<XyPointMarkerOptions>({
+  x: true,
+  y: true,
+  shape: true,
+  label: true,
+  labelPlacement: true,
+  color: true,
+});
+const XY_CALLOUT_OPTIONS_KEYS = keysOf<XyCalloutOptions>({
+  x: true,
+  y: true,
+  text: true,
+  color: true,
+});
+const FOOTBALL_FIELD_RANGE_OPTIONS_KEYS = keysOf<FootballFieldRangeOptions>({
+  midpoint: true,
+  color: true,
+});
+const BAR_SERIES_OPTIONS_KEYS = keysOf<BarSeriesOptions>({ color: true });
+const LINE_SERIES_OPTIONS_KEYS = keysOf<LineSeriesOptions>({
+  color: true,
+  lineStyle: true,
+  marker: true,
+});
+const SCATTER_SERIES_OPTIONS_KEYS = keysOf<ScatterSeriesOptions>({
+  color: true,
+  shape: true,
+});
+const BUBBLE_SERIES_OPTIONS_KEYS = keysOf<BubbleSeriesOptions>({ color: true });
+const PIE_SLICE_OPTIONS_KEYS = keysOf<PieSliceOptions>({ color: true });
+const SANKEY_NODE_OPTIONS_KEYS = keysOf<SankeyNodeOptions>({ color: true, value: true });
+const SANKEY_STAGE_OPTIONS_KEYS = keysOf<SankeyStageOptions>({ label: true });
+const SANKEY_LINK_OPTIONS_KEYS = keysOf<SankeyLinkOptions>({ color: true });
+const TREEMAP_ITEM_OPTIONS_KEYS = keysOf<TreemapItemOptions>({ color: true });
+const TREEMAP_GROUP_OPTIONS_KEYS = keysOf<TreemapGroupOptions>({ color: true });
+
 // ---------------------------------------------------------------------------
 // Chart & Exhibit builders
 // ---------------------------------------------------------------------------
@@ -448,6 +689,7 @@ export function referenceLine(
   value: number,
   options?: ReferenceLineOptions,
 ): ReferenceLineMarkSpec {
+  assertOptionalObjectWithKeys(options, REFERENCE_LINE_OPTIONS_KEYS, "referenceLine", "");
   const out: {
     type: "referenceLine";
     value: number;
@@ -470,6 +712,7 @@ export function categoryLine(
   categoryIndex: number,
   options?: CategoryLineOptions,
 ): CategoryLineMarkSpec {
+  assertOptionalObjectWithKeys(options, CATEGORY_LINE_OPTIONS_KEYS, "categoryLine", "");
   const out: {
     type: "categoryLine";
     categoryIndex: number;
@@ -490,7 +733,8 @@ export function categoryLine(
   return out;
 }
 
-function buildBand(bandSpan: BandSpanSpec, options?: BandOptions): BandMarkSpec {
+function buildBand(bandSpan: BandSpanSpec, context: string, options?: BandOptions): BandMarkSpec {
+  assertOptionalObjectWithKeys(options, BAND_OPTIONS_KEYS, context, "");
   const out: {
     type: "band";
     span: BandSpanSpec;
@@ -514,7 +758,7 @@ function buildBand(bandSpan: BandSpanSpec, options?: BandOptions): BandMarkSpec 
 }
 
 export function valueBand(start: number, end: number, options?: BandOptions): BandMarkSpec {
-  return buildBand({ type: "value", start, end }, options);
+  return buildBand({ type: "value", start, end }, "valueBand", options);
 }
 
 export function categoryBand(
@@ -522,11 +766,11 @@ export function categoryBand(
   endIndex: number,
   options?: BandOptions,
 ): BandMarkSpec {
-  return buildBand({ type: "category", startIndex, endIndex }, options);
+  return buildBand({ type: "category", startIndex, endIndex }, "categoryBand", options);
 }
 
 export function pointMarker(options: PointMarkerOptions): PointMarkerMarkSpec {
-  assertObjectInput(options, "");
+  assertObjectWithKeys(options, POINT_MARKER_OPTIONS_KEYS, "pointMarker", "");
   const out: {
     type: "pointMarker";
     categoryIndex: number;
@@ -548,7 +792,7 @@ export function pointMarker(options: PointMarkerOptions): PointMarkerMarkSpec {
 }
 
 export function callout(options: CalloutOptions): CalloutMarkSpec {
-  assertObjectInput(options, "");
+  assertObjectWithKeys(options, CALLOUT_OPTIONS_KEYS, "callout", "");
   const out: {
     type: "callout";
     categoryIndex: number;
@@ -566,7 +810,7 @@ export function callout(options: CalloutOptions): CalloutMarkSpec {
 }
 
 export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
-  assertObjectInput(options, "");
+  assertObjectWithKeys(options, GROWTH_ARROW_OPTIONS_KEYS, "growthArrow", "");
   const out: {
     type: "growthArrow";
     startIndex: number;
@@ -596,7 +840,7 @@ export function growthArrow(options: GrowthArrowOptions): GrowthArrowMarkSpec {
 }
 
 export function lineOverlay(options: LineOverlayOptions): LineOverlayMarkSpec {
-  return normalizeLineOverlayFields(options, "", new Set(), normalizeAxisLimitsInput);
+  return normalizeLineOverlayFields(options, "", new Set(), normalizeAxisLimitsInput, "options");
 }
 
 function buildXyReferenceLine(
@@ -604,6 +848,12 @@ function buildXyReferenceLine(
   value: number,
   options?: ReferenceLineOptions,
 ): XyReferenceLineMarkSpec {
+  assertOptionalObjectWithKeys(
+    options,
+    REFERENCE_LINE_OPTIONS_KEYS,
+    axis === "x" ? "xReferenceLine" : "yReferenceLine",
+    "",
+  );
   const out: {
     type: "referenceLine";
     axis: XyAxis;
@@ -639,6 +889,12 @@ export function yReferenceLine(
 }
 
 function buildXyBand(bandSpan: XyBandSpanSpec, options?: BandOptions): XyBandMarkSpec {
+  assertOptionalObjectWithKeys(
+    options,
+    BAND_OPTIONS_KEYS,
+    bandSpan.type === "x" ? "xBand" : "yBand",
+    "",
+  );
   const out: {
     type: "band";
     span: XyBandSpanSpec;
@@ -670,7 +926,7 @@ export function yBand(start: number, end: number, options?: BandOptions): XyBand
 }
 
 export function xyPointMarker(options: XyPointMarkerOptions): XyPointMarkerMarkSpec {
-  assertObjectInput(options, "");
+  assertObjectWithKeys(options, XY_POINT_MARKER_OPTIONS_KEYS, "xyPointMarker", "");
   const out: {
     type: "pointMarker";
     x: number;
@@ -692,7 +948,7 @@ export function xyPointMarker(options: XyPointMarkerOptions): XyPointMarkerMarkS
 }
 
 export function xyCallout(options: XyCalloutOptions): XyCalloutMarkSpec {
-  assertObjectInput(options, "");
+  assertObjectWithKeys(options, XY_CALLOUT_OPTIONS_KEYS, "xyCallout", "");
   const out: {
     type: "callout";
     x: number;
@@ -723,6 +979,12 @@ export function footballFieldRange(
   high: number,
   options?: FootballFieldRangeOptions,
 ): FootballFieldRangeSpec {
+  assertOptionalObjectWithKeys(
+    options,
+    FOOTBALL_FIELD_RANGE_OPTIONS_KEYS,
+    "footballFieldRange",
+    "",
+  );
   return normalizeFootballFieldRange(
     {
       label,
@@ -740,6 +1002,23 @@ export function barSeries(
   values: readonly number[],
   options?: BarSeriesOptions,
 ): BarSeriesSpec {
+  assertOptionalObjectWithKeys(options, BAR_SERIES_OPTIONS_KEYS, "barSeries", "");
+  return normalizeBarSeries(
+    {
+      name,
+      values,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
+export function areaSeries(
+  name: string,
+  values: readonly number[],
+  options?: AreaSeriesOptions,
+): AreaSeriesSpec {
+  assertOptionalObjectWithKeys(options, BAR_SERIES_OPTIONS_KEYS, "areaSeries", "");
   return normalizeBarSeries(
     {
       name,
@@ -755,6 +1034,7 @@ export function lineSeries(
   values: readonly (number | null)[],
   options?: LineSeriesOptions,
 ): LineSeriesSpec {
+  assertOptionalObjectWithKeys(options, LINE_SERIES_OPTIONS_KEYS, "lineSeries", "");
   return normalizeLineSeries(
     {
       name,
@@ -772,6 +1052,7 @@ export function scatterSeries(
   points: readonly ScatterPointSpec[],
   options?: ScatterSeriesOptions,
 ): ScatterSeriesSpec {
+  assertOptionalObjectWithKeys(options, SCATTER_SERIES_OPTIONS_KEYS, "scatterSeries", "");
   return normalizeScatterSeries(
     {
       name,
@@ -788,6 +1069,7 @@ export function bubbleSeries(
   points: readonly BubblePointSpec[],
   options?: BubbleSeriesOptions,
 ): BubbleSeriesSpec {
+  assertOptionalObjectWithKeys(options, BUBBLE_SERIES_OPTIONS_KEYS, "bubbleSeries", "");
   return normalizeBubbleSeries(
     {
       name,
@@ -799,10 +1081,90 @@ export function bubbleSeries(
 }
 
 export function pieSlice(label: string, value: number, options?: PieSliceOptions): PieSliceSpec {
+  assertOptionalObjectWithKeys(options, PIE_SLICE_OPTIONS_KEYS, "pieSlice", "");
   return normalizePieSlice(
     {
       label,
       value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
+export function sankeyNode(id: string, label: string, options?: SankeyNodeOptions): SankeyNodeSpec {
+  assertOptionalObjectWithKeys(options, SANKEY_NODE_OPTIONS_KEYS, "sankeyNode", "");
+  return normalizeSankeyNode(
+    {
+      id,
+      label,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.value !== undefined ? { value: options.value } : {}),
+    },
+    "",
+  );
+}
+
+export function sankeyStage(
+  nodes: readonly Maybe<SankeyNodeSpec>[],
+  options?: SankeyStageOptions,
+): SankeyStageSpec {
+  assertArrayInput(nodes, "nodes");
+  assertOptionalObjectWithKeys(options, SANKEY_STAGE_OPTIONS_KEYS, "sankeyStage", "");
+  return normalizeSankeyStage(
+    {
+      ...(options?.label !== undefined ? { label: options.label } : {}),
+      nodes: compactMaybe(nodes),
+    },
+    "",
+  );
+}
+
+export function sankeyLink(
+  source: string,
+  target: string,
+  value: number,
+  options?: SankeyLinkOptions,
+): SankeyLinkSpec {
+  assertOptionalObjectWithKeys(options, SANKEY_LINK_OPTIONS_KEYS, "sankeyLink", "");
+  return normalizeSankeyLink(
+    {
+      source,
+      target,
+      value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
+export function treemapItem(
+  label: string,
+  value: number,
+  options?: TreemapItemOptions,
+): TreemapItemSpec {
+  assertOptionalObjectWithKeys(options, TREEMAP_ITEM_OPTIONS_KEYS, "treemapItem", "");
+  return normalizeTreemapItem(
+    {
+      label,
+      value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
+export function treemapGroup(
+  label: string,
+  items: readonly Maybe<TreemapItemSpec>[],
+  options?: TreemapGroupOptions,
+): TreemapGroupSpec {
+  assertArrayInput(items, "items");
+  assertOptionalObjectWithKeys(options, TREEMAP_GROUP_OPTIONS_KEYS, "treemapGroup", "");
+  return normalizeTreemapGroup(
+    {
+      label,
+      items: compactMaybe(items),
       ...(options?.color !== undefined ? { color: options.color } : {}),
     },
     "",
@@ -820,6 +1182,7 @@ function compactOptionalMarks<TMark>(
 export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, TIMELINE_BARS_KEYS.options, "timelineBars", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.values, "values");
 
@@ -838,6 +1201,7 @@ export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
 export function stackedTimelineBars(options: StackedTimelineBarsOptions): StackedTimelineBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, STACKED_TIMELINE_BARS_KEYS.options, "stackedTimelineBars", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.series, "series");
 
@@ -857,6 +1221,7 @@ export function stackedTimelineBars(options: StackedTimelineBarsOptions): Stacke
 export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, GROUPED_BARS_KEYS.options, "groupedBars", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.series, "series");
 
@@ -876,6 +1241,7 @@ export function groupedBars(options: GroupedBarsOptions): GroupedBarsSpec {
 export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiScenarioLinesSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, MULTI_SCENARIO_LINES_KEYS.options, "multiScenarioLines", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.series, "series");
 
@@ -892,9 +1258,30 @@ export function multiScenarioLines(options: MultiScenarioLinesOptions): MultiSce
   });
 }
 
+export function stackedArea(options: StackedAreaOptions): StackedAreaSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, STACKED_AREA_KEYS.options, "stackedArea", "");
+    assertArrayInput(options.categories, "categories");
+    assertArrayInput(options.series, "series");
+
+    return normalizeStackedAreaFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
+}
+
 export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, VARIANCE_BRIDGE_KEYS.options, "varianceBridge", "");
     assertArrayInput(options.steps, "steps");
 
     return normalizeVarianceBridgeFields(
@@ -913,6 +1300,7 @@ export function varianceBridge(options: VarianceBridgeOptions): VarianceBridgeSp
 export function horizontalBars(options: HorizontalBarsOptions): HorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, HORIZONTAL_BARS_KEYS.options, "horizontalBars", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.values, "values");
 
@@ -933,6 +1321,7 @@ export function groupedHorizontalBars(
 ): GroupedHorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, GROUPED_HORIZONTAL_BARS_KEYS.options, "groupedHorizontalBars", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.series, "series");
 
@@ -954,6 +1343,7 @@ export function stackedHorizontalBars(
 ): StackedHorizontalBarsSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, STACKED_HORIZONTAL_BARS_KEYS.options, "stackedHorizontalBars", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.series, "series");
 
@@ -973,6 +1363,7 @@ export function stackedHorizontalBars(
 export function footballField(options: FootballFieldOptions): FootballFieldSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, FOOTBALL_FIELD_KEYS.options, "footballField", "");
     assertArrayInput(options.ranges, "ranges");
 
     return normalizeFootballFieldFields(
@@ -991,6 +1382,7 @@ export function footballField(options: FootballFieldOptions): FootballFieldSpec 
 export function scatter(options: ScatterOptions): ScatterSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, SCATTER_KEYS.options, "scatter", "");
     assertArrayInput(options.series, "series");
 
     return normalizeScatterFields(
@@ -1009,6 +1401,7 @@ export function scatter(options: ScatterOptions): ScatterSpec {
 export function bubble(options: BubbleOptions): BubbleSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, BUBBLE_KEYS.options, "bubble", "");
     assertArrayInput(options.series, "series");
 
     return normalizeBubbleFields(
@@ -1027,6 +1420,7 @@ export function bubble(options: BubbleOptions): BubbleSpec {
 export function pie(options: PieOptions): PieSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, PIE_KEYS.options, "pie", "");
     assertArrayInput(options.slices, "slices");
 
     return normalizePieSpec(
@@ -1043,6 +1437,7 @@ export function pie(options: PieOptions): PieSpec {
 export function donut(options: DonutOptions): DonutSpec {
   const seen = new Set<object>();
   return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, DONUT_KEYS.options, "donut", "");
     assertArrayInput(options.slices, "slices");
 
     return normalizeDonutSpec(
@@ -1056,10 +1451,64 @@ export function donut(options: DonutOptions): DonutSpec {
   });
 }
 
+export function sankey(options: SankeyOptions): SankeySpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, SANKEY_KEYS.options, "sankey", "");
+    assertArrayInput(options.stages, "stages");
+    assertArrayInput(options.links, "links");
+
+    return normalizeSankeySpec(
+      {
+        ...options,
+        stages: compactMaybe(options.stages),
+        links: compactMaybe(options.links),
+      },
+      "",
+      seen,
+    );
+  });
+}
+
+export function treemap(options: TreemapOptions): TreemapSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, TREEMAP_KEYS.options, "treemap", "");
+    assertArrayInput(options.items, "items");
+
+    return normalizeTreemapSpec(
+      {
+        ...options,
+        items: compactMaybe(options.items),
+      },
+      "",
+      seen,
+    );
+  });
+}
+
+export function groupedTreemap(options: GroupedTreemapOptions): GroupedTreemapSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, GROUPED_TREEMAP_KEYS.options, "groupedTreemap", "");
+    assertArrayInput(options.groups, "groups");
+
+    return normalizeGroupedTreemapSpec(
+      {
+        ...options,
+        groups: compactMaybe(options.groups),
+      },
+      "",
+      seen,
+    );
+  });
+}
+
 export function chart(spec: ChartSpec, options?: ChartLeafOptions): ChartNodeSpec;
 export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec;
 export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec {
   const normalizedSpec = normalizeChartSpec(spec, "spec");
+  assertOptionalObjectWithKeys(options, CHART_OPTIONS_KEYS, "chart", "");
   if (options === undefined || !hasBoxWrapperOption(options)) {
     const leaf: {
       type: "chart";
@@ -1077,6 +1526,7 @@ export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | 
 export function exhibit(options: ExhibitStackOptions): StackSpec;
 export function exhibit(options: ExhibitOptions): StackSpec | BoxSpec;
 export function exhibit(options: ExhibitOptions): StackSpec | BoxSpec {
+  assertObjectWithKeys(options, EXHIBIT_OPTIONS_KEYS, "exhibit", "");
   const gap = options.gap !== undefined ? normalizeFiniteNumber(options.gap, "gap") : undefined;
   const headerGap =
     options.headerGap !== undefined

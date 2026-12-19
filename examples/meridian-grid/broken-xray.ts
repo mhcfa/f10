@@ -4,6 +4,7 @@ import {
   callout,
   chart,
   document,
+  extendTheme,
   flex,
   fr,
   grid,
@@ -68,6 +69,7 @@ const page1 = slidePage(
       kind: "footer",
       note: "Strict f10 render must exit 1 (EMIT_BLOCKED) and write no file; --debug renders pasteboard overlays.",
       cite: COMPANY.author,
+      credit: COMPANY.analyst,
       pageNumber: "pageOfTotal",
     },
     eyebrow: "Diagnostic X-Ray  |  Page 1 of 2",
@@ -410,14 +412,21 @@ const page2 = slidePage(
   ]),
 );
 
+const xrayTheme = extendTheme(DECK_LIGHT_THEME, {
+  fonts: { mono: ["JetBrains Mono"] },
+  textStyles: {
+    mono: { fontRole: "mono", size: 9, weight: 400, leading: 13.5, color: "body", tnum: true },
+  },
+});
+
 const spec = document({
   metadata: {
     title: `${COMPANY.name} — Broken X-Ray Diagnostic Stress Document`,
-    author: COMPANY.author,
+    author: COMPANY.analyst,
     subject: "All 7 Pass 3 DiagnosticCodes",
   },
   defaultPageSize: FORMAT_METRICS["16:9"].pageSize,
-  themes: { light: DECK_LIGHT_THEME },
+  themes: { light: xrayTheme },
   defaultTheme: "light",
   pages: [page1, page2],
 });

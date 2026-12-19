@@ -16,15 +16,18 @@ pub(crate) use self::xy::{
     render_xy_cartesian_frame, render_xy_cartesian_frame_with, solve_xy_plot_box,
 };
 
-use crate::charts::legend::{FrameSpacing, ViewportDensity, format_chart_too_small_message};
+use crate::charts::legend::{
+    ExternalLegendBox, FrameSpacing, ViewportDensity, format_chart_too_small_message,
+};
 pub use crate::charts::legend::{LegendEntry, LegendSwatch};
 use crate::charts::scales::{
     BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
     compute_nice_linear_domain,
 };
 use crate::charts::scene::{
-    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartResolvedDomains,
-    ChartScene, ChartStroke, ChartViewport, pt_non_neg_from_f64,
+    ChartCategoryTickStats, ChartClipState, ChartDiagnostic, ChartError, ChartOutput,
+    ChartPrimitive, ChartResolvedDomains, ChartScene, ChartStroke, ChartViewport, LabeledRect,
+    pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -38,7 +41,7 @@ use self::axis::{
     AxisRenderEnv, emit_axis_labels_and_ticks, emit_gridlines_and_axes, forecast_zone_rect,
 };
 use self::layout::solve_plot_box_internal;
-use self::legend::{LegendRenderEnv, emit_legend};
+use self::legend::{LegendRenderEnv, build_cartesian_legend_stats, emit_legend};
 
 pub(super) const REGULAR_MAX_TICKS: usize = 6;
 pub(super) const COMPACT_MAX_TICKS: usize = 5;
@@ -94,6 +97,7 @@ pub struct CartesianFrameSpec {
     pub secondary_axis: Option<SecondaryValueAxisSpec>,
     pub forecast_start: Option<usize>,
     pub forecast_tick_color: Option<Rgba>,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_entries: Vec<LegendEntry>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -131,8 +135,10 @@ pub(crate) struct CartesianPlotContext<'a> {
     pub primary_axis_label_box: Option<Rect>,
     pub secondary_axis_label_box: Option<Rect>,
     pub legend_card_box: Option<Rect>,
-    pub external_legend_boxes: &'a [Rect],
+    pub external_legend_boxes: &'a [ExternalLegendBox],
     pub frame_label_boxes: &'a [Rect],
+    pub category_tick_boxes: &'a [LabeledRect],
+    pub corner_legend_overlaps_series: bool,
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
@@ -228,6 +234,17 @@ pub(crate) fn solve_plot_box_for_growth_arrows(
 ) -> Result<(SolvedPlotBox, f64), ChartError> {
     let internal = solve_plot_box_internal(spec, viewport, theme, fonts)?;
     Ok((internal.solved, internal.metrics.max_cat_above_cap))
+}
+
+pub(super) fn effective_category_tick_step(spec: &CartesianFrameSpec) -> usize {
+    match spec.orientation {
+        ChartOrientation::Vertical => spec.category_tick_step.map_or(1, NonZeroUsize::get),
+        ChartOrientation::Horizontal => 1,
+    }
+}
+
+pub(super) fn should_render_category_tick(idx: usize, step: usize) -> bool {
+    idx.is_multiple_of(step)
 }
 
 /// Validates that an optional 0-based category index lies strictly below `category_count`.
@@ -349,8 +366,14 @@ where
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
+                category_ticks: None,
+                legend: None,
                 segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
                 polar: None,
+                sankey: None,
+                treemap: None,
             },
             diagnostics,
         });
@@ -405,9 +428,11 @@ where
 
     let mut axis_primitives = Vec::new();
     let mut frame_label_boxes = Vec::new();
+    let mut category_tick_boxes = Vec::new();
     let axis_label_boxes = emit_axis_labels_and_ticks(
         &mut axis_primitives,
         &mut frame_label_boxes,
+        &mut category_tick_boxes,
         &AxisRenderEnv {
             spec,
             solved: &solved,
@@ -455,6 +480,8 @@ where
         legend_card_box: solved.legend_card_box,
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,
+        category_tick_boxes: &category_tick_boxes,
+        corner_legend_overlaps_series: false,
         theme,
         fonts,
         clipped_primitives: Vec::new(),
@@ -553,6 +580,19 @@ where
     // 9. Legend primitives (external or corner card).
     primitives.extend(legend_primitives);
 
+    let category_ticks = match spec.orientation {
+        ChartOrientation::Vertical if category_tick_boxes.len() < spec.categories.len() => Some(
+            ChartCategoryTickStats::new(category_tick_boxes.len(), spec.categories.len())?,
+        ),
+        ChartOrientation::Vertical | ChartOrientation::Horizontal => None,
+    };
+
+    let legend = build_cartesian_legend_stats(
+        solved.legend_loc,
+        internal.legend_grid.as_ref(),
+        ctx.corner_legend_overlaps_series,
+    );
+
     Ok(ChartOutput {
         scene: ChartScene {
             viewport,
@@ -562,8 +602,14 @@ where
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
             domains: Some(domains),
+            category_ticks,
+            legend,
             segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
             polar: None,
+            sankey: None,
+            treemap: None,
         },
         diagnostics,
     })

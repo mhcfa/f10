@@ -7329,4 +7329,745 @@ fn pptx_options_serde_contract() {
     assert!(snake_err.to_string().contains("unknown field"));
 }
 
+#[test]
+fn painted_single_child_boxes_emit_debug_outlines_under_collapsed_wrappers() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let filled_cell = json!({
+        "col": 0,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "fill": { "type": "solid", "color": "surface" },
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "stack",
+                "gap": 4.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "KPI" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "heading",
+                            "runs": [{ "type": "text", "text": "$4.2M" }]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    let uniform_stroke_cell = json!({
+        "col": 1,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "top": { "weight": 1.0, "color": "ink" },
+                "right": { "weight": 1.0, "color": "ink" },
+                "bottom": { "weight": 1.0, "color": "ink" },
+                "left": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Uniform" }]
+            }
+        }
+    });
+    let per_side_stroke_cell = json!({
+        "col": 2,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "stroke": {
+                "bottom": { "weight": 1.0, "color": "ink" }
+            },
+            "padding": { "top": 6.0, "right": 6.0, "bottom": 6.0, "left": 6.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "PerSide" }]
+            }
+        }
+    });
+    let unpainted_cell = json!({
+        "col": 3,
+        "row": 0,
+        "node": {
+            "type": "box",
+            "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Plain wrapper" }]
+            }
+        }
+    });
+    let spec = json!({
+        "metadata": { "title": "Painted Wrappers Debug" },
+        "defaultPageSize": { "width": 600.0, "height": 200.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "painted-debug",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "grid",
+                    "columns": vec![json!({ "type": "fr", "weight": 1.0 }); 4],
+                    "rows": [json!({ "type": "fr", "weight": 1.0 })],
+                    "align": "start",
+                    "valign": "start",
+                    "children": [filled_cell, uniform_stroke_cell, per_side_stroke_cell, unpainted_cell]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+
+    let collapsed_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let expanded_bytes = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        })
+        .unwrap();
+
+    let collapsed_pdf = ParsedPdf::parse(&collapsed_bytes);
+    let expanded_pdf = ParsedPdf::parse(&expanded_bytes);
+    let c_page = collapsed_pdf.page_ids()[0];
+    let e_page = expanded_pdf.page_ids()[0];
+
+    let c_tokens = tokenize_content_stream(collapsed_pdf.page_content_stream(c_page).as_bytes());
+    let e_tokens = tokenize_content_stream(expanded_pdf.page_content_stream(e_page).as_bytes());
+
+    // `#6366F1` (COLOR_BOX_INNER) is emitted exclusively for visible boxes whose inner rect != outer rect.
+    // Collapsed must render all 3 painted boxes (filled, uniform-stroked, per-side-stroked) while
+    // skipping the 2 unpainted padding boxes (root + col 3); Expanded renders all 5.
+    assert_eq!(
+        count_rgb_op(&c_tokens, 0x63, 0x66, 0xF1, "RG"),
+        3,
+        "Collapsed debug PDF must outline inner rects for all 3 painted boxes only"
+    );
+    assert_eq!(
+        count_rgb_op(&e_tokens, 0x63, 0x66, 0xF1, "RG"),
+        5,
+        "Expanded debug PDF must outline inner rects for all 5 boxes"
+    );
+
+    // Every cell emits exactly one cyan slack band (no double-reported slack inside painted boxes).
+    let c_slack_rects = extract_cyan_fill_rects(&collapsed_pdf, c_page);
+    let e_slack_rects = extract_cyan_fill_rects(&expanded_pdf, e_page);
+    assert_eq!(c_slack_rects.len(), 4, "got: {c_slack_rects:?}");
+    assert_eq!(e_slack_rects.len(), 4, "got: {e_slack_rects:?}");
+
+    let c_text = collapsed_pdf.extract_page_text(c_page);
+    assert!(c_text.contains("slack +106pt"), "got: {c_text}");
+    assert!(c_text.contains("slack +132pt"), "got: {c_text}");
+    assert!(c_text.contains("slack +133pt"), "got: {c_text}");
+    assert!(c_text.contains("slack +130pt"), "got: {c_text}");
+}
+
+#[test]
+fn diagram_collision_scenario_9_debug_pdf_xray_overlays_fontless_and_layering() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let layer_item = |x: f64, y: f64, node: Value| -> Value {
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": node
+        })
+    };
+
+    // Multi-page doc covering (a), (b)(i), (b)(ii), and (c):
+    // Page 0 (clean): unlabeled anchor `svc-a`, labeled+anchored `svc-b` ("Primary DB"),
+    //   edge `svc-a -> svc-b`, bus `svc-b -> [svc-c]`, and collapsed edge sharing port `svc-c`
+    //   (testing port deduplication, teal scope, teal port diamonds, single #0F766E anchor pills).
+    // Page 1 (warning-only SegmentObstacle + LabelLabel): dark slate header, 2 warnings,
+    //   2.5pt solid amber segment highlight, translucent amber obstacle/overlap fills, #B45309 pills.
+    // Page 2 (warning-only LabelObstacle-only): diagram node has ZERO diagnostics, yet
+    //   LaidOutDiagram.collisions still renders translucent amber #F59E0B obstacle+overlap fills!
+    // Page 3 (combined OVERFLOW + CONNECTOR_COLLISION): red #991B1B header, red error border
+    //   painted AFTER amber collision overlays.
+    let spec = json!({
+        "metadata": { "title": "Diagram X-Ray" },
+        "defaultPageSize": { "width": 360.0, "height": 180.0 },
+        "themes": s14_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "clean-diag",
+                "root": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "box",
+                        "width": 360.0,
+                        "height": 180.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                layer_item(20.0, 30.0, json!({
+                                    "type": "box",
+                                    "anchor": "svc-a",
+                                    "width": 60.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "surface" }
+                                })),
+                                layer_item(150.0, 30.0, json!({
+                                    "type": "box",
+                                    "anchor": "svc-b",
+                                    "label": "Primary DB",
+                                    "width": 60.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "surface" }
+                                })),
+                                layer_item(150.0, 110.0, json!({
+                                    "type": "box",
+                                    "anchor": "svc-c",
+                                    "width": 60.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "surface" }
+                                })),
+                                layer_item(210.0, 110.0, json!({
+                                    "type": "box",
+                                    "anchor": "svc-d",
+                                    "width": 50.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "surface" }
+                                }))
+                            ]
+                        }
+                    },
+                    "connectors": [
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "svc-a", "side": "right" },
+                            "to": { "anchor": "svc-b", "side": "left" },
+                            "stroke": { "weight": 1.0, "color": "ink" }
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "svc-b", "side": "bottom" },
+                            "branches": [{ "to": { "anchor": "svc-c", "side": "top" } }],
+                            "stroke": { "weight": 1.0, "color": "ink" }
+                        },
+                        // Collapsed edge sharing the exact port (210, 125) between svc-c.right and svc-d.left:
+                        // unique ports across all 3 connectors = 5: (80,45), (150,45), (180,60), (180,110), (210,125).
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "svc-c", "side": "right" },
+                            "to": { "anchor": "svc-d", "side": "left" },
+                            "stroke": { "weight": 1.0, "color": "ink" }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "warn-seg-ll",
+                "root": {
+                    "type": "diagram",
+                    "label": "warn-diag",
+                    "child": {
+                        "type": "box",
+                        "width": 360.0,
+                        "height": 180.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                layer_item(20.0, 30.0, json!({ "type": "box", "anchor": "wa", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                                layer_item(140.0, 30.0, json!({ "type": "box", "anchor": "wmid", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                                layer_item(260.0, 30.0, json!({ "type": "box", "anchor": "wb", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } }))
+                            ]
+                        }
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "wa", "side": "right" },
+                        "to": { "anchor": "wb", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [
+                            { "at": 0.5, "offset": { "x": 0.0, "y": 50.0 }, "node": { "type": "box", "width": 30.0, "height": 14.0 } },
+                            { "at": 0.5, "offset": { "x": 10.0, "y": 50.0 }, "node": { "type": "box", "width": 30.0, "height": 14.0 } }
+                        ]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "warn-lbl-obs",
+                "root": {
+                    "type": "diagram",
+                    "label": "lbl-obs-diag",
+                    "child": {
+                        "type": "box",
+                        "width": 360.0,
+                        "height": 180.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                layer_item(20.0, 20.0, json!({ "type": "box", "anchor": "la", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                                layer_item(260.0, 20.0, json!({ "type": "box", "anchor": "lb", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                                layer_item(130.0, 80.0, json!({ "type": "box", "anchor": "lcard", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "surface" } }))
+                            ]
+                        }
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "la", "side": "right" },
+                        "to": { "anchor": "lb", "side": "left" },
+                        "stroke": { "weight": 1.0, "color": "ink" },
+                        "labels": [{
+                            "at": 0.5,
+                            "offset": { "x": 0.0, "y": 60.0 },
+                            "node": { "type": "box", "label": "hit-lbl", "width": 30.0, "height": 16.0 }
+                        }]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "err-plus-warn",
+                "root": {
+                    "type": "diagram",
+                    "label": "mixed-diag",
+                    "child": {
+                        "type": "box",
+                        "width": 360.0,
+                        "height": 180.0,
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                layer_item(20.0, 30.0, json!({ "type": "box", "anchor": "ma", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                                layer_item(140.0, 30.0, json!({ "type": "box", "anchor": "mmid", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                                layer_item(260.0, 30.0, json!({ "type": "box", "anchor": "mb", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } }))
+                            ]
+                        }
+                    },
+                    "connectors": [
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "ma", "side": "right" },
+                            "to": { "anchor": "mb", "side": "left" },
+                            "stroke": { "weight": 1.0, "color": "ink" }
+                        },
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "ma", "side": "top" },
+                            "to": { "anchor": "mb", "side": "top" },
+                            "route": { "type": "corridor", "clearance": 60.0 },
+                            "stroke": { "weight": 1.0, "color": "ink" }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&serde_json::to_string(&spec).unwrap(), &fonts, &images).unwrap();
+
+    // Emit under both Collapsed and Expanded wrapper modes + verify determinism.
+    let collapsed_a = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Collapsed,
+        })
+        .unwrap();
+    let collapsed_b = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Collapsed,
+        })
+        .unwrap();
+    assert_eq!(collapsed_a, collapsed_b, "debug PDF must be deterministic");
+
+    let expanded = compiled
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        })
+        .unwrap();
+
+    for (mode_name, pdf_bytes) in [("collapsed", &collapsed_a), ("expanded", &expanded)] {
+        let parsed = ParsedPdf::parse(pdf_bytes);
+        let pages = parsed.page_ids();
+        assert_eq!(pages.len(), 4);
+
+        // (a) Clean page: teal #0D9488 scope outline, 5 deduplicated teal port diamonds, #0F766E anchor pills.
+        let p0_tokens = tokenize_content_stream(parsed.page_content_stream(pages[0]).as_bytes());
+        let p0_text = parsed.extract_page_text(pages[0]);
+        assert!(
+            p0_text.contains("| OK"),
+            "{mode_name}: expected OK header on clean diagram page, got: {p0_text}"
+        );
+        assert_eq!(
+            count_rgb_op(&p0_tokens, 0x0D, 0x94, 0x88, "RG"),
+            1,
+            "{mode_name}: expected 1 teal diagram scope outline"
+        );
+        assert_eq!(
+            count_rgb_op(&p0_tokens, 0x0D, 0x94, 0x88, "rg"),
+            5,
+            "{mode_name}: expected 5 deduplicated teal port diamonds (collapsed edge ports deduplicated to 1)"
+        );
+        assert_eq!(
+            count_rgb_op(&p0_tokens, 0x0F, 0x76, 0x6E, "rg"),
+            4,
+            "{mode_name}: expected 4 teal #0F766E anchor pills (svc-a, svc-b, svc-c, svc-d)"
+        );
+        assert!(p0_text.contains("#svc-a"), "{mode_name}: {p0_text}");
+        assert!(
+            p0_text.contains("box (Primary DB) #svc-b"),
+            "{mode_name}: {p0_text}"
+        );
+        assert_eq!(
+            p0_text.matches("Primary DB").count(),
+            1,
+            "{mode_name}: labeled+anchored box must emit single anchor pill, not duplicate label pill: {p0_text}"
+        );
+
+        #[derive(Clone)]
+        struct StrokeGraphicsState {
+            rgb: Option<(f32, f32, f32)>,
+            line_width: f32,
+            dash: Option<DashPattern>,
+        }
+        // Helper tracking `(line_width, dash)` for every stroked path (`S`) drawn in exact RGB `(r, g, b)`.
+        let extract_rgb_strokes = |tokens: &[StreamToken],
+                                   r_u8: u8,
+                                   g_u8: u8,
+                                   b_u8: u8|
+         -> Vec<(f32, Option<DashPattern>)> {
+            let er = f32::from(r_u8) / 255.0;
+            let eg = f32::from(g_u8) / 255.0;
+            let eb = f32::from(b_u8) / 255.0;
+            let mut operands: Vec<StreamToken> = Vec::new();
+            let mut stack: Vec<StrokeGraphicsState> = Vec::new();
+            let mut state = StrokeGraphicsState {
+                rgb: None,
+                line_width: 1.0,
+                dash: None,
+            };
+            let mut out = Vec::new();
+            for tok in tokens {
+                match tok {
+                    StreamToken::Op(op) => {
+                        match op.as_str() {
+                            "q" => stack.push(state.clone()),
+                            "Q" => {
+                                if let Some(prev) = stack.pop() {
+                                    state = prev;
+                                }
+                            }
+                            "RG" => {
+                                if operands.len() >= 3
+                                    && let (
+                                        StreamToken::Number(r),
+                                        StreamToken::Number(g),
+                                        StreamToken::Number(b),
+                                    ) = (
+                                        &operands[operands.len() - 3],
+                                        &operands[operands.len() - 2],
+                                        &operands[operands.len() - 1],
+                                    )
+                                {
+                                    state.rgb = Some((*r, *g, *b));
+                                }
+                            }
+                            "w" => {
+                                if let Some(StreamToken::Number(w)) = operands.last() {
+                                    state.line_width = *w;
+                                }
+                            }
+                            "d" => {
+                                if operands.len() >= 3
+                                    && let Some(StreamToken::Number(phase)) = operands.last()
+                                {
+                                    let mut arr = Vec::new();
+                                    for t in &operands[..operands.len() - 1] {
+                                        if let StreamToken::Number(n) = t {
+                                            arr.push(*n);
+                                        }
+                                    }
+                                    state.dash = if arr.is_empty() {
+                                        None
+                                    } else {
+                                        Some((arr, *phase))
+                                    };
+                                }
+                            }
+                            "S" | "s" | "B" | "B*" | "b" | "b*" => {
+                                if let Some((r, g, b)) = state.rgb
+                                    && (r - er).abs() < 0.005
+                                    && (g - eg).abs() < 0.005
+                                    && (b - eb).abs() < 0.005
+                                {
+                                    out.push((state.line_width, state.dash.clone()));
+                                }
+                            }
+                            _ => {}
+                        }
+                        operands.clear();
+                    }
+                    other => operands.push(other.clone()),
+                }
+            }
+            out
+        };
+
+        // (b)(i) Warning-only SegmentObstacle + LabelLabel page.
+        let p1_tokens = tokenize_content_stream(parsed.page_content_stream(pages[1]).as_bytes());
+        let p1_text = parsed.extract_page_text(pages[1]);
+        assert!(
+            p1_text.contains("2 warnings: CONNECTOR_COLLISION"),
+            "{mode_name}: expected warning header on p1, got: {p1_text}"
+        );
+        assert_eq!(
+            count_rgb_op(&p1_tokens, 0x99, 0x1B, 0x1B, "rg"),
+            0,
+            "{mode_name}: warning-only page must keep dark slate header (no red #991B1B)"
+        );
+        assert!(
+            count_rgb_op(&p1_tokens, 0x0F, 0x17, 0x2A, "rg") >= 1,
+            "{mode_name}: expected dark slate #0F172A header on warning-only page"
+        );
+        assert_eq!(
+            count_rgb_op(&p1_tokens, 0xF5, 0x9E, 0x0B, "rg"),
+            2,
+            "{mode_name}: expected 2 translucent amber #F59E0B fills (obstacle + label overlap)"
+        );
+        assert!(
+            count_rgb_op(&p1_tokens, 0xB4, 0x53, 0x09, "rg") >= 1,
+            "{mode_name}: expected amber #B45309 warning pill"
+        );
+        // Exact 6 amber #D97706 strokes on p1:
+        // 1x 1.25pt solid obstacle border + 2x 1.25pt solid label borders (LabelLabel) +
+        // 1x 1.0pt dashed [4, 2] overlap border + 1x 2.5pt solid colliding segment +
+        // 1x 1.0pt solid diagram node diagnostic border.
+        assert_eq!(
+            count_rgb_op(&p1_tokens, 0xD9, 0x77, 0x06, "RG"),
+            6,
+            "{mode_name}: expected exactly 6 amber #D97706 RG strokes on p1"
+        );
+        let p1_amber_strokes = extract_rgb_strokes(&p1_tokens, 0xD9, 0x77, 0x06);
+        assert_eq!(
+            p1_amber_strokes.len(),
+            6,
+            "{mode_name}: expected 6 drawn amber strokes on p1, got {p1_amber_strokes:?}"
+        );
+        assert_eq!(
+            p1_amber_strokes
+                .iter()
+                .filter(|(w, d)| (*w - 1.25).abs() < 0.01 && d.is_none())
+                .count(),
+            3,
+            "{mode_name}: expected 3x 1.25pt solid amber borders (1 obstacle + 2 colliding labels), got {p1_amber_strokes:?}"
+        );
+        assert_eq!(
+            p1_amber_strokes
+                .iter()
+                .filter(|(w, d)| {
+                    (*w - 1.0).abs() < 0.01
+                        && matches!(
+                            d,
+                            Some((arr, phase))
+                                if arr.len() == 2
+                                    && (arr[0] - 4.0).abs() < 0.01
+                                    && (arr[1] - 2.0).abs() < 0.01
+                                    && phase.abs() < 0.01
+                        )
+                })
+                .count(),
+            1,
+            "{mode_name}: expected 1x 1.0pt dashed [4, 2] amber overlap border, got {p1_amber_strokes:?}"
+        );
+        assert_eq!(
+            p1_amber_strokes
+                .iter()
+                .filter(|(w, d)| (*w - 2.5).abs() < 0.01 && d.is_none())
+                .count(),
+            1,
+            "{mode_name}: expected 1x 2.5pt solid amber colliding segment stroke, got {p1_amber_strokes:?}"
+        );
+        assert_eq!(
+            p1_amber_strokes
+                .iter()
+                .filter(|(w, d)| (*w - 1.0).abs() < 0.01 && d.is_none())
+                .count(),
+            1,
+            "{mode_name}: expected 1x 1.0pt solid amber diagram diagnostic border, got {p1_amber_strokes:?}"
+        );
+        let p1_segs = extract_page_stroked_segments(&parsed, pages[1]);
+        assert!(
+            p1_segs
+                .iter()
+                .any(|s| (s.line_width - 2.5).abs() < 0.01 && s.dash.is_none()),
+            "{mode_name}: expected 2.5pt solid amber colliding segment highlight on p1, got {p1_segs:?}"
+        );
+
+        // (b)(ii) Warning-only LabelObstacle-only page (diagram node itself has ZERO diagnostics).
+        let p2_tokens = tokenize_content_stream(parsed.page_content_stream(pages[2]).as_bytes());
+        let p2_text = parsed.extract_page_text(pages[2]);
+        assert!(
+            p2_text.contains("1 warning: CONNECTOR_COLLISION"),
+            "{mode_name}: expected 1 warning header on p2, got: {p2_text}"
+        );
+        assert_eq!(
+            count_rgb_op(&p2_tokens, 0x99, 0x1B, 0x1B, "rg"),
+            0,
+            "{mode_name}: LabelObstacle-only page must keep dark slate header"
+        );
+        assert_eq!(
+            count_rgb_op(&p2_tokens, 0xF5, 0x9E, 0x0B, "rg"),
+            2,
+            "{mode_name}: LabelObstacle-only page must emit obstacle + overlap translucent amber fills"
+        );
+        // Exact 3 amber #D97706 strokes on p2:
+        // 1x 1.25pt solid obstacle border + 1x 1.0pt dashed [4, 2] overlap border + 1x 1.0pt solid label diagnostic border.
+        assert_eq!(
+            count_rgb_op(&p2_tokens, 0xD9, 0x77, 0x06, "RG"),
+            3,
+            "{mode_name}: expected exactly 3 amber #D97706 RG strokes on p2"
+        );
+        assert!(
+            count_rgb_op(&p2_tokens, 0xB4, 0x53, 0x09, "rg") >= 1,
+            "{mode_name}: expected #B45309 warning pill on label root"
+        );
+
+        // (c) Combined OVERFLOW (Error) + CONNECTOR_COLLISION (Warning): red #991B1B header and
+        // red #DC2626 error border painted AFTER amber #D97706 collision highlights.
+        let p3_tokens = tokenize_content_stream(parsed.page_content_stream(pages[3]).as_bytes());
+        let p3_text = parsed.extract_page_text(pages[3]);
+        assert!(
+            p3_text.contains("1 error, 1 warning: OVERFLOW, CONNECTOR_COLLISION"),
+            "{mode_name}: expected mixed error+warning header on p3, got: {p3_text}"
+        );
+        assert_eq!(
+            count_rgb_op(&p3_tokens, 0x99, 0x1B, 0x1B, "rg"),
+            1,
+            "{mode_name}: error+warning page must render red #991B1B header"
+        );
+        let last_rgb_pos = |tokens: &[StreamToken],
+                            r_u8: u8,
+                            g_u8: u8,
+                            b_u8: u8,
+                            op_name: &str|
+         -> Option<usize> {
+            let er = f32::from(r_u8) / 255.0;
+            let eg = f32::from(g_u8) / 255.0;
+            let eb = f32::from(b_u8) / 255.0;
+            tokens
+                .windows(4)
+                .enumerate()
+                .filter_map(|(i, w)| {
+                    matches!(
+                        w,
+                        [
+                            StreamToken::Number(r),
+                            StreamToken::Number(g),
+                            StreamToken::Number(b),
+                            StreamToken::Op(op)
+                        ] if (*r - er).abs() < 0.005
+                            && (*g - eg).abs() < 0.005
+                            && (*b - eb).abs() < 0.005
+                            && op == op_name
+                    )
+                    .then_some(i)
+                })
+                .next_back()
+        };
+        let last_amber_stroke = last_rgb_pos(&p3_tokens, 0xD9, 0x77, 0x06, "RG")
+            .expect("expected amber #D97706 strokes on p3");
+        let last_red_stroke = last_rgb_pos(&p3_tokens, 0xDC, 0x26, 0x26, "RG")
+            .expect("expected red #DC2626 error stroke on p3");
+        assert!(
+            last_red_stroke > last_amber_stroke,
+            "{mode_name}: red error border ({last_red_stroke}) must paint after amber collision highlights ({last_amber_stroke})"
+        );
+    }
+
+    // (d) Fontless diagram compiled with `FontSet::new()`: zero `BT` ops while keeping all vector X-ray overlays.
+    let fontless_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 120.0 },
+        "themes": {
+            "light": {
+                "colors": { "surface": "#f3f4f6", "ink": "#111827" },
+                "fonts": {},
+                "textStyles": {},
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "diagram",
+                "child": {
+                    "type": "box",
+                    "width": 300.0,
+                    "height": 120.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            layer_item(20.0, 30.0, json!({ "type": "box", "anchor": "fa", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                            layer_item(120.0, 30.0, json!({ "type": "box", "anchor": "fmid", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } })),
+                            layer_item(220.0, 30.0, json!({ "type": "box", "anchor": "fb", "width": 40.0, "height": 20.0, "fill": { "type": "solid", "color": "surface" } }))
+                        ]
+                    }
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "fa", "side": "right" },
+                    "to": { "anchor": "fb", "side": "left" },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }]
+            }
+        }]
+    });
+    let empty_fonts = FontSet::new();
+    let fontless_compiled = compile(
+        &serde_json::to_string(&fontless_spec).unwrap(),
+        &empty_fonts,
+        &images,
+    )
+    .unwrap();
+    let fontless_pdf_a = fontless_compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let fontless_pdf_b = fontless_compiled
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(fontless_pdf_a, fontless_pdf_b);
+    let fontless_parsed = ParsedPdf::parse(&fontless_pdf_a);
+    let fl_page = fontless_parsed.page_ids()[0];
+    let fl_tokens =
+        tokenize_content_stream(fontless_parsed.page_content_stream(fl_page).as_bytes());
+    assert!(
+        !stream_has_bt(&fl_tokens),
+        "fontless debug PDF must emit zero BT text ops"
+    );
+    assert_eq!(count_rgb_op(&fl_tokens, 0x0D, 0x94, 0x88, "RG"), 1);
+    assert_eq!(count_rgb_op(&fl_tokens, 0x0D, 0x94, 0x88, "rg"), 2);
+    assert_eq!(count_rgb_op(&fl_tokens, 0xF5, 0x9E, 0x0B, "rg"), 1);
+    assert!(count_rgb_op(&fl_tokens, 0xD9, 0x77, 0x06, "RG") >= 2);
+}
+
 mod charts;

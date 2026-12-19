@@ -50,6 +50,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -216,6 +217,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
         value_fmt: None,
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -286,6 +288,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-50.0, 50.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
@@ -361,6 +364,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -402,6 +406,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -439,6 +444,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -491,6 +497,7 @@ fn grouped_bars_scenario_6_auto_domain_headroom_and_show_values_toggle() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
@@ -662,6 +669,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((50.0, 100.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -744,6 +752,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             secondary_axis: None,
             forecast_start: None,
             forecast_tick_color: None,
+            category_tick_step: None,
             legend_entries: Vec::new(),
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -780,6 +789,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, -50.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -808,6 +818,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -868,6 +879,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}#").unwrap()),
         y_lim: Some((-50.0, 50.0)),
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
@@ -915,6 +927,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         value_fmt: None,
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1048,6 +1061,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![
@@ -1113,6 +1127,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         show_values,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1162,6 +1177,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 120.0)),
         show_values: false,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1227,6 +1243,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1318,6 +1335,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1359,6 +1377,7 @@ fn polish_scenario_2_grouped_bars_zero_boundary_and_normal_parity() {
         value_fmt: None,
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1436,6 +1455,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1448,7 +1468,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         .expect("expected CHART_LABEL_COLLISION when value labels overlap adjacent taller bars");
     assert_eq!(
         diag.message,
-        "chart value labels overlap (4 labels overlapping bars)"
+        "chart value labels overlap (4 labels overlapping bars [\"1,094\", \"1,181\", \"1,320\", +1 more])"
     );
 
     // Same data in a wide slot clears adjacent bars with zero diagnostics.
@@ -1506,7 +1526,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         .expect("expected CHART_LABEL_COLLISION on 3-series sandwich");
     assert_eq!(
         sandwich_diag.message,
-        "chart value labels overlap (4 labels overlapping bars)"
+        "chart value labels overlap (4 labels overlapping bars [\"1,094\", \"1,181\", \"1,220\", +1 more])"
     );
 
     // Negative shorter bar (`Below` label) next to deeper negative bar also triggers collision.
@@ -1564,6 +1584,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
         y_lim: None,
         show_values: true,
+        category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),

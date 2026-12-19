@@ -34,8 +34,8 @@ use crate::charts::multi_scenario_lines::series::{
 use crate::charts::scales::{BandScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64, pt_from_f64,
-    pt_non_neg_from_f64,
+    ChartTextBaseline, LabeledRect, MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64,
+    pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};
@@ -1051,8 +1051,8 @@ fn margin_band_limit(
     match (ctx.orientation, side) {
         (ChartOrientation::Vertical, BracketSide::High) => {
             let mut limit = env.viewport_aabb.top + pad_outer + metrics.outer_gap;
-            for &rect in ctx.external_legend_boxes {
-                let b = Aabb::from_rect(rect);
+            for entry in ctx.external_legend_boxes {
+                let b = Aabb::from_rect(entry.rect);
                 if b.bottom <= env.plot_aabb.top {
                     limit = limit.max(b.bottom + metrics.outer_gap);
                 }
@@ -1067,8 +1067,8 @@ fn margin_band_limit(
         }
         (ChartOrientation::Vertical, BracketSide::Low) => {
             let mut limit = env.viewport_aabb.bottom - pad_outer - metrics.outer_gap;
-            for &rect in ctx.external_legend_boxes {
-                let b = Aabb::from_rect(rect);
+            for entry in ctx.external_legend_boxes {
+                let b = Aabb::from_rect(entry.rect);
                 if b.top >= env.plot_aabb.bottom {
                     limit = limit.min(b.top - metrics.outer_gap);
                 }
@@ -2148,7 +2148,10 @@ pub(super) fn render_growth_arrows<'a>(
         if let Some(chosen) = best {
             let pill_rect = chosen.pill_aabb.to_rect("growth_arrow.pill")?;
             let own_hard_obs_idx = hard_obstacles.len();
-            outcome.mark_label_boxes.push(pill_rect);
+            outcome.mark_label_boxes.push(LabeledRect {
+                rect: pill_rect,
+                text: arrow.mark.label.to_owned(),
+            });
             hard_obstacles.push(Aabb::from_rect(pill_rect));
             let obs = active_obstacles.get_or_insert_with(|| env.series_obstacles.clone());
             obs.segments.extend_from_slice(chosen.segments.as_slice());

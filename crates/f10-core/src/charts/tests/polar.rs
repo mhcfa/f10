@@ -8,10 +8,10 @@ use crate::charts::tests::{
 };
 use crate::charts::theme::choose_contrasting_color;
 use crate::charts::{
-    ChartClipState, ChartError, ChartPolarStats, ChartPrimitive, ChartRenderSpec,
-    ChartSliceLabelStats, ChartText, ChartTextAnchor, ChartTheme, ChartViewport, DonutInput,
-    PathCommand, PieInput, PieLegendLoc, PieSliceInput, SliceLabelMode, SliceLabelPlacement,
-    render_chart, render_donut, render_pie,
+    ChartClipState, ChartError, ChartExternalLegendLoc, ChartLegendStats, ChartPolarStats,
+    ChartPrimitive, ChartRenderSpec, ChartSliceLabelStats, ChartText, ChartTextAnchor, ChartTheme,
+    ChartViewport, DonutInput, PathCommand, PieInput, PieLegendLoc, PieSliceInput, SliceLabelMode,
+    SliceLabelPlacement, render_chart, render_donut, render_pie,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -1249,6 +1249,7 @@ fn c10_regression_auto_step2_spill_reserves_margin_and_too_small() {
     );
     assert!(tight_out.scene.primitives.is_empty());
     assert_eq!(tight_out.scene.polar, None);
+    assert_eq!(tight_out.scene.legend, None);
 }
 
 #[test]
@@ -1798,4 +1799,114 @@ fn polar_monotonic_scenario_5_step1_step2_cascade_margin_reservation_and_too_sma
     );
     assert!(tight_out.scene.primitives.is_empty());
     assert_eq!(tight_out.scene.polar, None);
+    assert_eq!(tight_out.scene.legend, None);
+}
+
+#[test]
+fn telemetry_polar_legend_stats_and_named_collision_culprits() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    // 1. External legend stats match resolved loc and row count; None omits scene.legend.
+    let mut pie = sample_pie(vec![
+        slice("Equities", 55.0),
+        slice("Bonds", 30.0),
+        slice("Cash", 15.0),
+    ]);
+    pie.legend_loc = Some(PieLegendLoc::Right);
+    let out_right = render_pie(&pie, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        out_right.scene.legend,
+        Some(ChartLegendStats::External {
+            loc: ChartExternalLegendLoc::Right,
+            rows: NonZeroUsize::new(3).unwrap(),
+        })
+    );
+    pie.legend_loc = Some(PieLegendLoc::None);
+    let out_none = render_pie(&pie, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_none.scene.legend, None);
+
+    // 2. Inside slice overflow & donut center overflow include exact quoted culprit labels.
+    let mut inside_ov = sample_pie(vec![slice("Major", 97.0), slice("Tiny", 3.0)]);
+    inside_ov.slice_labels = SliceLabelMode::Percent;
+    inside_ov.label_placement = SliceLabelPlacement::Inside;
+    inside_ov.legend_loc = Some(PieLegendLoc::None);
+    let out_inside = render_pie(&inside_ov, vp, &theme, &shaper).unwrap();
+    let inside_diag = out_inside
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected inside slice overflow collision");
+    assert!(
+        inside_diag
+            .message
+            .contains("1 inside slice label overflowing wedge [\"3%\"]"),
+        "expected quoted slice culprit, got: {}",
+        inside_diag.message
+    );
+
+    let donut_center_ov = DonutInput {
+        slices: vec![slice("A", 60.0), slice("B", 40.0)],
+        inner_radius_ratio: Some(0.25),
+        center_value: Some("$999,999,999,999.00".to_owned()),
+        center_label: Some("Consolidated Total Enterprise Value".to_owned()),
+        value_fmt: None,
+        percent_fmt: None,
+        slice_labels: SliceLabelMode::None,
+        label_placement: SliceLabelPlacement::Auto,
+        legend_loc: Some(PieLegendLoc::None),
+        legend_ncol: None,
+    };
+    let out_center = render_donut(
+        &donut_center_ov,
+        ChartViewport::new(pt(180.0), pt(140.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let center_diag = out_center
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected donut center overflow collision");
+    assert!(
+        center_diag
+            .message
+            .contains("donut center lines overflowing inner radius [\"$999,999,999,999.00\""),
+        "expected quoted center culprits, got: {}",
+        center_diag.message
+    );
+
+    // 3. Overflowing external polar legend entry reports its quoted entry label.
+    let mut leg_ov = sample_pie(vec![
+        slice(
+            "Extremely Wide Polar Legend Series Label Exceeding Viewport",
+            60.0,
+        ),
+        slice("Other", 40.0),
+    ]);
+    leg_ov.slice_labels = SliceLabelMode::None;
+    leg_ov.legend_loc = Some(PieLegendLoc::Bottom);
+    leg_ov.legend_ncol = Some(NonZeroUsize::new(1).unwrap());
+    let out_leg = render_pie(
+        &leg_ov,
+        ChartViewport::new(pt(150.0), pt(160.0)).unwrap(),
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let leg_diag = out_leg
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
+        .expect("expected overflowing polar legend diagnostic");
+    assert!(
+        leg_diag
+            .message
+            .contains("1 legend entry outside chart bounds [\"Extremely Wide Polar Leg...\"]"),
+        "expected quoted legend culprit, got: {}",
+        leg_diag.message
+    );
 }

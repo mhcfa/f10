@@ -19,7 +19,7 @@ use crate::charts::marks::{
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    pt_from_f64, pt_non_neg_from_f64,
+    LabeledRect, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
@@ -221,7 +221,7 @@ pub(super) fn splice_reference_line_segments<'a>(
     pending_ref_lines: Vec<PendingReferenceLine>,
     plot_aabb: Aabb,
     primary_label_boxes: impl Iterator<Item = &'a Rect> + Clone,
-    mark_label_boxes: &'a [Rect],
+    mark_label_boxes: &'a [LabeledRect],
 ) -> Result<(), ChartError> {
     if pending_ref_lines.is_empty() {
         return Ok(());
@@ -231,7 +231,7 @@ pub(super) fn splice_reference_line_segments<'a>(
         let other_mark_labels = mark_label_boxes
             .iter()
             .enumerate()
-            .filter_map(|(idx, rect)| (pending.own_label_idx != Some(idx)).then_some(rect));
+            .filter_map(|(idx, entry)| (pending.own_label_idx != Some(idx)).then_some(&entry.rect));
         emit_reference_line_segments(
             &mut ref_line_prims,
             pending.span_orientation,

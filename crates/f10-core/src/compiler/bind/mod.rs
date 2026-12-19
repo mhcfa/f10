@@ -15,8 +15,9 @@ use indexmap::IndexMap;
 use crate::charts::{ChartRenderSpec, ChartTheme};
 use crate::compiler::bind::table::{BoundTable, BoundTableStyle};
 use crate::compiler::ingest::{
-    ValidatedDocument, ValidatedEdges, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
-    ValidatedLinkTarget, ValidatedMetadata, ValidatedRow, ValidatedStack,
+    ValidatedBusBranch, ValidatedConnectorLabel, ValidatedDocument, ValidatedEdgeRoute,
+    ValidatedEdges, ValidatedElbowBend, ValidatedGradientPoint, ValidatedGrid, ValidatedLayer,
+    ValidatedLinkTarget, ValidatedMetadata, ValidatedPort, ValidatedRow, ValidatedStack,
 };
 use crate::error::F10Error;
 use crate::fonts::FontSet;
@@ -26,8 +27,8 @@ use crate::id::{FontFaceId, NodeId};
 use crate::images::ImageBytes;
 use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
-    Align, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba, StrokeStyle,
-    TableStyleId, TextAlign, TextStyleId, ThemeId,
+    Align, AnchorId, ArrowHead, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba,
+    StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Binds static page tokens, scoped theme surfaces, hermetic font stacks, image assets, and flat inline runs.
@@ -270,12 +271,71 @@ pub(crate) enum BoundNode {
     Row(ValidatedRow),
     Grid(ValidatedGrid),
     Layer(ValidatedLayer),
+    Diagram(BoundDiagram),
     Text(BoundText),
     List(BoundList),
     Table(BoundTable),
     Image(BoundImage),
     Chart(Box<BoundChart>),
     Rule(BoundRule),
+}
+
+impl BoundNode {
+    /// Returns the canonical lowercase IR kind name for this bound node.
+    pub(crate) const fn kind_str(&self) -> &'static str {
+        match self {
+            Self::Box(_) => "box",
+            Self::Stack(_) => "stack",
+            Self::Row(_) => "row",
+            Self::Grid(_) => "grid",
+            Self::Layer(_) => "layer",
+            Self::Diagram(_) => "diagram",
+            Self::Text(_) => "text",
+            Self::List(_) => "list",
+            Self::Table(_) => "table",
+            Self::Image(_) => "image",
+            Self::Chart(_) => "chart",
+            Self::Rule(_) => "rule",
+        }
+    }
+}
+
+/// Bound 1-to-1 edge connector with concrete `Rgba` stroke color.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundEdgeConnector {
+    pub from: ValidatedPort,
+    pub to: ValidatedPort,
+    pub route: ValidatedEdgeRoute,
+    pub stroke: BoundStrokeSide,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
+/// Bound 1-to-N / N-to-1 orthogonal bus connector with concrete `Rgba` stroke color.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundBusConnector {
+    pub from: ValidatedPort,
+    pub branches: Vec<ValidatedBusBranch>,
+    pub bend: ValidatedElbowBend,
+    pub stroke: BoundStrokeSide,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
+    pub labels: Vec<ValidatedConnectorLabel>,
+}
+
+/// Bound connector inside a `diagram`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum BoundConnector {
+    Edge(BoundEdgeConnector),
+    Bus(BoundBusConnector),
+}
+
+/// Bound `diagram` pass-through container with concrete connector strokes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundDiagram {
+    pub child: NodeId,
+    pub connectors: Vec<BoundConnector>,
 }
 
 /// Bound `chart` leaf pairing resolved theme (`Arc<ChartTheme>`) and preset specification.
@@ -307,6 +367,7 @@ pub(crate) struct BoundBox {
     pub opacity: f32,
     pub align: Align,
     pub valign: Align,
+    pub anchor: Option<AnchorId>,
     pub child: Option<NodeId>,
 }
 
@@ -351,9 +412,14 @@ impl BoundBox {
         self.height.is_some() || self.aspect.is_some()
     }
 
+    /// Returns `true` when this box paints a fill or stroke surface.
+    pub(crate) const fn is_painted(&self) -> bool {
+        self.fill.is_some() || self.stroke.is_some()
+    }
+
     /// Returns `true` when this childless box paints a fill or stroke surface (visual leaf).
     pub(crate) const fn is_painted_leaf(&self) -> bool {
-        self.child.is_none() && (self.fill.is_some() || self.stroke.is_some())
+        self.child.is_none() && self.is_painted()
     }
 }
 
@@ -364,6 +430,8 @@ pub(crate) struct BoundRule {
     pub weight: Pt,
     pub color: Rgba,
     pub style: StrokeStyle,
+    pub start_arrow: ArrowHead,
+    pub end_arrow: ArrowHead,
 }
 
 /// Fully cascaded concrete inline run style consumed directly by Pass 3 text shaping.

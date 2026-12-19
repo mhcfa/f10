@@ -12,7 +12,7 @@ use crate::compiler::ingest::ValidatedGradientPoint;
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::Rect;
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{ArrowHead, Rgba, StrokeStyle};
 use crate::text::ShapedParagraph;
 
 /// DrawingML `<a:ln>` alignment mode.
@@ -20,6 +20,26 @@ use crate::text::ShapedParagraph;
 pub(super) enum StrokeAlign {
     Center,
     Inset,
+}
+
+/// DrawingML `<a:path>` fill mode for `<a:custGeom>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CustomGeomFill {
+    Default,
+    None,
+}
+
+/// Local integer-EMU path command for `<a:custGeom><a:pathLst><a:path>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EmuPathCmd {
+    MoveTo(i64, i64),
+    LineTo(i64, i64),
+    CubicTo {
+        ctrl1: (i64, i64),
+        ctrl2: (i64, i64),
+        to: (i64, i64),
+    },
+    Close,
 }
 
 /// Projected OOXML linear gradient (`ang` + remapped & padded `[0..=100_000]` stops).
@@ -193,12 +213,40 @@ pub(super) const fn prst_dash_val(style: StrokeStyle) -> &'static str {
     }
 }
 
+/// Maps `ArrowHead` to DrawingML `<a:headEnd>` / `<a:tailEnd>` `type` (`None` omits the element).
+const fn arrow_end_type(head: ArrowHead) -> Option<&'static str> {
+    match head {
+        ArrowHead::None => None,
+        ArrowHead::Triangle => Some("triangle"),
+    }
+}
+
 /// Writes `<a:ln w="..." cap="flat" [algn="in"]>` with solid color + preset dash.
 pub(super) fn write_ln(
     w: &mut XmlWriter,
     side: BoundStrokeSide,
     inherited_opacity: f64,
     align: StrokeAlign,
+) -> Result<(), F10Error> {
+    write_ln_with_arrows(
+        w,
+        side,
+        inherited_opacity,
+        align,
+        ArrowHead::None,
+        ArrowHead::None,
+    )
+}
+
+/// Writes `<a:ln w="..." cap="flat" [algn="in"]>` with solid color, preset dash, and optional
+/// `<a:headEnd>` / `<a:tailEnd>` elements in ECMA-376 `CT_LineProperties` child order.
+pub(super) fn write_ln_with_arrows(
+    w: &mut XmlWriter,
+    side: BoundStrokeSide,
+    inherited_opacity: f64,
+    align: StrokeAlign,
+    start_arrow: ArrowHead,
+    end_arrow: ArrowHead,
 ) -> Result<(), F10Error> {
     let width_emu = Emu::from_line_width_pt(side.weight)?;
     let width_str = width_emu.to_string();
@@ -209,7 +257,20 @@ pub(super) fn write_ln(
     };
     w.elem("a:ln", attrs, |w| {
         write_solid_fill(w, side.color, inherited_opacity)?;
-        w.empty("a:prstDash", &[("val", dash)])
+        w.empty("a:prstDash", &[("val", dash)])?;
+        if let Some(head_type) = arrow_end_type(start_arrow) {
+            w.empty(
+                "a:headEnd",
+                &[("type", head_type), ("w", "med"), ("len", "med")],
+            )?;
+        }
+        if let Some(tail_type) = arrow_end_type(end_arrow) {
+            w.empty(
+                "a:tailEnd",
+                &[("type", tail_type), ("w", "med"), ("len", "med")],
+            )?;
+        }
+        Ok(())
     })
 }
 
@@ -233,6 +294,92 @@ pub(super) fn write_rect_xfrm(w: &mut XmlWriter, rect: Rect) -> Result<(), F10Er
         w.empty("a:off", &[("x", x.as_str()), ("y", y.as_str())])?;
         w.empty("a:ext", &[("cx", cx.as_str()), ("cy", cy.as_str())])
     })
+}
+
+/// Writes `<a:xfrm [flipH="1"] [flipV="1"]><a:off .../><a:ext .../></a:xfrm>` from integer EMU.
+pub(super) fn write_emu_xfrm(
+    w: &mut XmlWriter,
+    x: i64,
+    y: i64,
+    cx: i64,
+    cy: i64,
+    flip_h: bool,
+    flip_v: bool,
+) -> Result<(), F10Error> {
+    let x_str = x.to_string();
+    let y_str = y.to_string();
+    let cx_str = cx.to_string();
+    let cy_str = cy.to_string();
+    let attrs: &[(&str, &str)] = match (flip_h, flip_v) {
+        (false, false) => &[],
+        (true, false) => &[("flipH", "1")],
+        (false, true) => &[("flipV", "1")],
+        (true, true) => &[("flipH", "1"), ("flipV", "1")],
+    };
+    w.elem("a:xfrm", attrs, |w| {
+        w.empty("a:off", &[("x", x_str.as_str()), ("y", y_str.as_str())])?;
+        w.empty("a:ext", &[("cx", cx_str.as_str()), ("cy", cy_str.as_str())])
+    })
+}
+
+/// Writes `<a:custGeom>` in strict ECMA-376 `CT_CustomGeometry2D` child order
+/// (`avLst -> gdLst -> ahLst -> cxnLst -> rect -> pathLst`).
+pub(super) fn write_cust_geom(
+    w: &mut XmlWriter,
+    path_w: i64,
+    path_h: i64,
+    fill_mode: CustomGeomFill,
+    cmds: &[EmuPathCmd],
+) -> Result<(), F10Error> {
+    let w_str = path_w.to_string();
+    let h_str = path_h.to_string();
+    let path_attrs: &[(&str, &str)] = match fill_mode {
+        CustomGeomFill::None => &[
+            ("w", w_str.as_str()),
+            ("h", h_str.as_str()),
+            ("fill", "none"),
+        ],
+        CustomGeomFill::Default => &[("w", w_str.as_str()), ("h", h_str.as_str())],
+    };
+
+    w.elem("a:custGeom", &[], |w| {
+        w.empty("a:avLst", &[])?;
+        w.empty("a:gdLst", &[])?;
+        w.empty("a:ahLst", &[])?;
+        w.empty("a:cxnLst", &[])?;
+        w.empty("a:rect", &[("l", "l"), ("t", "t"), ("r", "r"), ("b", "b")])?;
+        w.elem("a:pathLst", &[], |w| {
+            w.elem("a:path", path_attrs, |w| {
+                for cmd in cmds {
+                    match *cmd {
+                        EmuPathCmd::MoveTo(px, py) => {
+                            w.elem("a:moveTo", &[], |w| write_emu_pt(w, px, py))?;
+                        }
+                        EmuPathCmd::LineTo(px, py) => {
+                            w.elem("a:lnTo", &[], |w| write_emu_pt(w, px, py))?;
+                        }
+                        EmuPathCmd::CubicTo { ctrl1, ctrl2, to } => {
+                            w.elem("a:cubicBezTo", &[], |w| {
+                                write_emu_pt(w, ctrl1.0, ctrl1.1)?;
+                                write_emu_pt(w, ctrl2.0, ctrl2.1)?;
+                                write_emu_pt(w, to.0, to.1)
+                            })?;
+                        }
+                        EmuPathCmd::Close => {
+                            w.empty("a:close", &[])?;
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })
+    })
+}
+
+fn write_emu_pt(w: &mut XmlWriter, x: i64, y: i64) -> Result<(), F10Error> {
+    let x_str = x.to_string();
+    let y_str = y.to_string();
+    w.empty("a:pt", &[("x", x_str.as_str()), ("y", y_str.as_str())])
 }
 
 /// Writes `<a:prstGeom prst="roundRect">` with `adj` when `clamped_radius > 0`, else `prst="rect"`.
@@ -957,5 +1104,90 @@ mod tests {
                 cs: "FallbackFont",
             }
         );
+    }
+
+    #[test]
+    fn write_ln_with_arrows_emits_schema_ordered_head_and_tail_ends() {
+        use crate::compiler::bind::BoundStrokeSide;
+        use crate::compiler::emit::pptx::style::{StrokeAlign, write_ln, write_ln_with_arrows};
+        use crate::spec::{ArrowHead, StrokeStyle};
+
+        let render = |side: BoundStrokeSide,
+                      opacity: f64,
+                      align: StrokeAlign,
+                      start: ArrowHead,
+                      end: ArrowHead|
+         -> String {
+            let mut w = XmlWriter::new();
+            w.elem("root", &[], |w| {
+                write_ln_with_arrows(w, side, opacity, align, start, end)
+            })
+            .unwrap();
+            String::from_utf8(w.finish().unwrap()).unwrap()
+        };
+
+        let side = BoundStrokeSide {
+            weight: Pt::new("w", 1.5).unwrap(),
+            color: RED,
+            style: StrokeStyle::Dashed,
+        };
+
+        // Arrowless matches write_ln byte-for-byte with no headEnd/tailEnd.
+        let mut plain_w = XmlWriter::new();
+        plain_w
+            .elem("root", &[], |w| write_ln(w, side, 1.0, StrokeAlign::Center))
+            .unwrap();
+        let plain_expected = String::from_utf8(plain_w.finish().unwrap()).unwrap();
+        let plain = render(
+            side,
+            1.0,
+            StrokeAlign::Center,
+            ArrowHead::None,
+            ArrowHead::None,
+        );
+        assert_eq!(plain, plain_expected);
+        assert!(!plain.contains("headEnd"));
+        assert!(!plain.contains("tailEnd"));
+
+        // Start-only emits headEnd after prstDash.
+        let start_only = render(
+            side,
+            1.0,
+            StrokeAlign::Center,
+            ArrowHead::Triangle,
+            ArrowHead::None,
+        );
+        assert!(start_only.contains(
+            r#"<a:ln w="19050" cap="flat"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="dash"/><a:headEnd type="triangle" w="med" len="med"/></a:ln>"#
+        ));
+
+        // End-only emits tailEnd after prstDash.
+        let end_only = render(
+            side,
+            0.5,
+            StrokeAlign::Center,
+            ArrowHead::None,
+            ArrowHead::Triangle,
+        );
+        assert!(end_only.contains(
+            r#"<a:ln w="19050" cap="flat"><a:solidFill><a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr></a:solidFill><a:prstDash val="dash"/><a:tailEnd type="triangle" w="med" len="med"/></a:ln>"#
+        ));
+
+        // Both arrows emit solidFill -> prstDash -> headEnd -> tailEnd in exact order.
+        let dotted_side = BoundStrokeSide {
+            weight: Pt::new("w", 2.0).unwrap(),
+            color: BLUE,
+            style: StrokeStyle::Dotted,
+        };
+        let both = render(
+            dotted_side,
+            1.0,
+            StrokeAlign::Inset,
+            ArrowHead::Triangle,
+            ArrowHead::Triangle,
+        );
+        assert!(both.contains(
+            r#"<a:ln w="25400" cap="flat" algn="in"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:prstDash val="sysDot"/><a:headEnd type="triangle" w="med" len="med"/><a:tailEnd type="triangle" w="med" len="med"/></a:ln>"#
+        ));
     }
 }

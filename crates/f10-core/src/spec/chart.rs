@@ -155,6 +155,25 @@ impl SegmentLabelMode {
     }
 }
 
+/// Stacking normalization mode for `stackedArea` charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StackMode {
+    #[default]
+    Absolute,
+    Percent,
+}
+
+impl StackMode {
+    /// Returns `true` when this mode is the default `Absolute`.
+    pub const fn is_absolute(&self) -> bool {
+        match self {
+            Self::Absolute => true,
+            Self::Percent => false,
+        }
+    }
+}
+
 /// Complete, self-contained chart styling block inside `ThemeSpec.chart`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -443,8 +462,9 @@ pub struct VarianceBridgeStepSpec {
     pub value: f64,
 }
 
-/// Single named dense bar series inside `StackedTimelineBarsSpec`, `StackedHorizontalBarsSpec`,
-/// `GroupedBarsSpec`, and `GroupedHorizontalBarsSpec`.
+/// Single named dense bar or area series inside `StackedTimelineBarsSpec`,
+/// `StackedHorizontalBarsSpec`, `GroupedBarsSpec`, `GroupedHorizontalBarsSpec`, and
+/// `StackedAreaSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BarSeriesSpec {
@@ -493,6 +513,8 @@ pub struct TimelineBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
@@ -519,6 +541,8 @@ pub struct StackedTimelineBarsSpec {
     #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
     pub segment_labels: SegmentLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
@@ -540,6 +564,8 @@ pub struct GroupedBarsSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_values")]
     pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -566,6 +592,38 @@ pub struct MultiScenarioLinesSpec {
     pub domain_mode: Option<ValueDomainMode>,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMarkSpec>,
+}
+
+/// Canonical `stackedArea` vertical stacked area chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackedAreaSpec {
+    pub categories: Vec<String>,
+    pub series: Vec<BarSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_start: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "StackMode::is_absolute")]
+    pub stack_mode: StackMode,
+    #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
+    pub end_labels: EndLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -599,6 +657,8 @@ pub struct VarianceBridgeSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_values")]
     pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1059,6 +1119,257 @@ pub struct DonutSpec {
     pub legend_ncol: Option<u32>,
 }
 
+/// Ribbon color inheritance mode for `sankey` flow charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SankeyLinkColorMode {
+    #[default]
+    Source,
+    Target,
+    Neutral,
+}
+
+impl SankeyLinkColorMode {
+    /// Returns `true` when this mode is the default `Source`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Source => true,
+            Self::Target | Self::Neutral => false,
+        }
+    }
+}
+
+/// Node label formatting mode for `sankey` flow charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SankeyNodeLabelMode {
+    #[default]
+    NameAndValue,
+    NameAndPercent,
+    NameValueAndPercent,
+    Name,
+    None,
+}
+
+impl SankeyNodeLabelMode {
+    /// Returns `true` when this mode is the default `NameAndValue`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::NameAndValue => true,
+            Self::NameAndPercent | Self::NameValueAndPercent | Self::Name | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when node labels are disabled (`None`).
+    pub(crate) const fn is_none(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::NameAndValue | Self::NameAndPercent | Self::NameValueAndPercent | Self::Name => {
+                false
+            }
+        }
+    }
+}
+
+/// Single uniquely identified node inside a `SankeyStageSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeyNodeSpec {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+}
+
+/// Ordered stage column containing vertical top-to-bottom nodes inside `SankeySpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeyStageSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub nodes: Vec<SankeyNodeSpec>,
+}
+
+/// Directed forward flow link between two declared nodes in `SankeySpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeyLinkSpec {
+    pub source: String,
+    pub target: String,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Canonical `sankey` staged flow diagram chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SankeySpec {
+    pub stages: Vec<SankeyStageSpec>,
+    pub links: Vec<SankeyLinkSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(default, skip_serializing_if = "SankeyNodeLabelMode::is_default")]
+    pub node_labels: SankeyNodeLabelMode,
+    #[serde(default, skip_serializing_if = "SankeyLinkColorMode::is_default")]
+    pub link_color_mode: SankeyLinkColorMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f32>,
+}
+
+/// Sorting order applied before squarified treemap layout (`descending` by value or `none` declaration order).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapSort {
+    #[default]
+    Descending,
+    None,
+}
+
+impl TreemapSort {
+    /// Returns `true` when this sort order is the default `Descending`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Descending => true,
+            Self::None => false,
+        }
+    }
+}
+
+/// Content mode for treemap tile labels and `groupedTreemap` group header strips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapLabelMode {
+    NameAndPercent,
+    NameAndValue,
+    NameValueAndPercent,
+    Name,
+    None,
+}
+
+impl TreemapLabelMode {
+    /// Default label mode for treemap tiles (`nameAndPercent`).
+    pub const fn default_tile_labels() -> Self {
+        Self::NameAndPercent
+    }
+
+    /// Returns `true` when this mode is the default tile label mode (`NameAndPercent`).
+    pub const fn is_default_tile_labels(&self) -> bool {
+        match self {
+            Self::NameAndPercent => true,
+            Self::NameAndValue | Self::NameValueAndPercent | Self::Name | Self::None => false,
+        }
+    }
+
+    /// Default label mode for `groupedTreemap` group headers (`name`).
+    pub const fn default_group_labels() -> Self {
+        Self::Name
+    }
+
+    /// Returns `true` when this mode is the default group header label mode (`Name`).
+    pub const fn is_default_group_labels(&self) -> bool {
+        match self {
+            Self::Name => true,
+            Self::NameAndPercent | Self::NameAndValue | Self::NameValueAndPercent | Self::None => {
+                false
+            }
+        }
+    }
+
+    /// Returns `true` when labels are disabled (`None`).
+    pub(crate) const fn is_none(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::NameAndPercent | Self::NameAndValue | Self::NameValueAndPercent | Self::Name => {
+                false
+            }
+        }
+    }
+}
+
+/// Placement of the optional external legend on `treemap` and `groupedTreemap` charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapLegendLoc {
+    Top,
+    Bottom,
+    Right,
+    None,
+}
+
+/// Single labeled positive tile inside `TreemapSpec` and `TreemapGroupSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreemapItemSpec {
+    pub label: String,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Named 2-level group containing positive items inside `GroupedTreemapSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreemapGroupSpec {
+    pub label: String,
+    pub items: Vec<TreemapItemSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Canonical `treemap` 1-level proportional-area chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreemapSpec {
+    pub items: Vec<TreemapItemSpec>,
+    #[serde(default, skip_serializing_if = "TreemapSort::is_default")]
+    pub sort: TreemapSort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(
+        default = "TreemapLabelMode::default_tile_labels",
+        skip_serializing_if = "TreemapLabelMode::is_default_tile_labels"
+    )]
+    pub tile_labels: TreemapLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<TreemapLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+}
+
+/// Canonical `groupedTreemap` 2-level hierarchical proportional-area chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupedTreemapSpec {
+    pub groups: Vec<TreemapGroupSpec>,
+    #[serde(default, skip_serializing_if = "TreemapSort::is_default")]
+    pub sort: TreemapSort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_fmt: Option<String>,
+    #[serde(
+        default = "TreemapLabelMode::default_tile_labels",
+        skip_serializing_if = "TreemapLabelMode::is_default_tile_labels"
+    )]
+    pub tile_labels: TreemapLabelMode,
+    #[serde(
+        default = "TreemapLabelMode::default_group_labels",
+        skip_serializing_if = "TreemapLabelMode::is_default_group_labels"
+    )]
+    pub group_labels: TreemapLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<TreemapLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+}
+
 /// Tagged chart preset union embedded inside `ChartNodeSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -1067,6 +1378,7 @@ pub enum ChartSpec {
     StackedTimelineBars(StackedTimelineBarsSpec),
     GroupedBars(GroupedBarsSpec),
     MultiScenarioLines(MultiScenarioLinesSpec),
+    StackedArea(StackedAreaSpec),
     VarianceBridge(VarianceBridgeSpec),
     HorizontalBars(HorizontalBarsSpec),
     GroupedHorizontalBars(GroupedHorizontalBarsSpec),
@@ -1076,6 +1388,9 @@ pub enum ChartSpec {
     Bubble(BubbleSpec),
     Pie(PieSpec),
     Donut(DonutSpec),
+    Sankey(SankeySpec),
+    Treemap(TreemapSpec),
+    GroupedTreemap(GroupedTreemapSpec),
 }
 
 /// Canonical `chart` layout leaf node.

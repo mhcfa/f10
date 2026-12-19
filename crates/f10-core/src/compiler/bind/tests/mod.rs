@@ -3119,4 +3119,256 @@ fn parent_links_and_nearest_ancestor_label_handle_all_containers_and_cycles() {
     assert_eq!(bound.nearest_ancestor_label(stack_id), None);
 }
 
+#[test]
+fn bind_rule_preserves_arrowheads() {
+    use crate::spec::ArrowHead;
+
+    let doc = two_theme_base_doc(json!([{
+        "type": "page",
+        "root": {
+            "type": "stack",
+            "children": [
+                { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink" } },
+                { "node": { "type": "rule", "direction": "horizontal", "weight": 1.5, "color": "ink", "startArrow": "triangle", "endArrow": "triangle" } }
+            ]
+        }
+    }]));
+    let fonts = default_latin_fonts();
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let BoundNode::Rule(plain) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected BoundNode::Rule at node 1");
+    };
+    assert_eq!(plain.start_arrow, ArrowHead::None);
+    assert_eq!(plain.end_arrow, ArrowHead::None);
+
+    let BoundNode::Rule(arrowed) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected BoundNode::Rule at node 2");
+    };
+    assert_eq!(arrowed.start_arrow, ArrowHead::Triangle);
+    assert_eq!(arrowed.end_arrow, ArrowHead::Triangle);
+}
+
+#[test]
+fn bind_diagram_links_child_and_labels_to_parent_and_resolves_theme_and_pageref() {
+    use crate::compiler::bind::BoundConnector;
+    use crate::spec::ArrowHead;
+
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "theme": "dark",
+                "child": {
+                    "type": "diagram",
+                    "label": "flow-diag",
+                    "child": {
+                        "type": "row",
+                        "children": [
+                            { "node": { "type": "box", "anchor": "src", "width": 60.0, "height": 30.0 } },
+                            { "node": { "type": "box", "anchor": "dst", "width": 60.0, "height": 30.0 } }
+                        ]
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "src", "side": "right" },
+                        "to": { "anchor": "dst", "side": "left" },
+                        "stroke": { "weight": 1.5, "color": "accent" },
+                        "endArrow": "triangle",
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "text", "text": "see p." },
+                                    { "type": "pageRef", "targetId": "p2" }
+                                ]
+                            }
+                        }]
+                    }]
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2",
+            "pageNumber": "9",
+            "root": { "type": "box", "width": 10.0, "height": 10.0 }
+        }
+    ]));
+
+    let fonts = default_latin_fonts();
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let by_path = |path: &str| -> NodeId {
+        bound
+            .nodes()
+            .iter()
+            .find(|n| n.ast_path == path)
+            .unwrap_or_else(|| panic!("missing node at {path}"))
+            .id
+    };
+
+    let diag_id = by_path("pages[0].root.child");
+    let row_id = by_path("pages[0].root.child.child");
+    let src_id = by_path("pages[0].root.child.child.children[0].node");
+    let label_id = by_path("pages[0].root.child.connectors[0].labels[0].node");
+
+    // Parent links point both child and connector labels directly to diagram_id.
+    assert_eq!(bound.node(row_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.node(label_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.nearest_ancestor_label(row_id), Some("flow-diag"));
+    assert_eq!(bound.nearest_ancestor_label(label_id), Some("flow-diag"));
+
+    // Anchor preserved on BoundBox.
+    let BoundNode::Box(src_box) = &bound.node(src_id).unwrap().kind else {
+        panic!("expected BoundNode::Box");
+    };
+    assert_eq!(src_box.anchor.as_ref().map(|a| a.as_str()), Some("src"));
+
+    // Connector stroke resolved under inherited "dark" theme (`accent` = #38bdf8).
+    let BoundNode::Diagram(bound_diag) = &bound.node(diag_id).unwrap().kind else {
+        panic!("expected BoundNode::Diagram");
+    };
+    let BoundConnector::Edge(bound_edge) = &bound_diag.connectors[0] else {
+        panic!("expected BoundConnector::Edge");
+    };
+    assert_eq!(bound_edge.stroke.color, rgba(0x38, 0xbd, 0xf8, 0xff));
+    assert_eq!(bound_edge.end_arrow, ArrowHead::Triangle);
+    assert_eq!(bound_edge.labels.len(), 1);
+    assert_eq!(bound_edge.labels[0].node, label_id);
+
+    // Label text inherited dark theme (`ink` = #f8fafc) and resolved `pageRef("p2")` -> "9".
+    let BoundNode::Text(label_text) = &bound.node(label_id).unwrap().kind else {
+        panic!("expected BoundNode::Text for connector label");
+    };
+    assert_eq!(label_text.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+    let combined: String = label_text.runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(combined, "see p.9");
+}
+
+#[test]
+fn bus_scenario_4_bind_resolves_theme_stroke_pageref_and_parent_links() {
+    use crate::compiler::bind::BoundConnector;
+    use crate::spec::ArrowHead;
+
+    let doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "theme": "dark",
+                "label": "arch",
+                "child": {
+                    "type": "diagram",
+                    "child": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 30.0 } },
+                            {
+                                "node": {
+                                    "type": "row",
+                                    "children": [
+                                        { "node": { "type": "box", "anchor": "b1", "width": 60.0, "height": 30.0 } },
+                                        { "node": { "type": "box", "anchor": "b2", "width": 60.0, "height": 30.0 } }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                    "connectors": [{
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "branches": [
+                            {
+                                "to": { "anchor": "b1", "side": "top" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [
+                                            { "type": "text", "text": "b1 p." },
+                                            { "type": "pageRef", "targetId": "p2" }
+                                        ]
+                                    }
+                                }]
+                            },
+                            {
+                                "to": { "anchor": "b2", "side": "top" }
+                            }
+                        ],
+                        "stroke": { "weight": 1.5, "color": "accent" },
+                        "startArrow": "triangle",
+                        "endArrow": "triangle",
+                        "labels": [{
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "text", "text": "trunk p." },
+                                    { "type": "pageRef", "targetId": "p2" }
+                                ]
+                            }
+                        }]
+                    }]
+                }
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2",
+            "pageNumber": "9",
+            "root": { "type": "box", "width": 10.0, "height": 10.0 }
+        }
+    ]));
+
+    let fonts = default_latin_fonts();
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let by_path = |path: &str| -> NodeId {
+        bound
+            .nodes()
+            .iter()
+            .find(|n| n.ast_path == path)
+            .unwrap_or_else(|| panic!("missing node at {path}"))
+            .id
+    };
+
+    let diag_id = by_path("pages[0].root.child");
+    let trunk_lbl_id = by_path("pages[0].root.child.connectors[0].labels[0].node");
+    let branch_lbl_id = by_path("pages[0].root.child.connectors[0].branches[0].labels[0].node");
+
+    // Parent links point both trunk and branch label roots to diagram_id; nearest_ancestor_label resolves to "arch".
+    assert_eq!(bound.node(trunk_lbl_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.node(branch_lbl_id).unwrap().parent, Some(diag_id));
+    assert_eq!(bound.nearest_ancestor_label(trunk_lbl_id), Some("arch"));
+    assert_eq!(bound.nearest_ancestor_label(branch_lbl_id), Some("arch"));
+
+    // Bus stroke color resolved under "dark" theme (`accent` = #38bdf8).
+    let BoundNode::Diagram(bound_diag) = &bound.node(diag_id).unwrap().kind else {
+        panic!("expected BoundNode::Diagram");
+    };
+    let BoundConnector::Bus(bound_bus) = &bound_diag.connectors[0] else {
+        panic!("expected BoundConnector::Bus");
+    };
+    assert_eq!(bound_bus.stroke.color, rgba(0x38, 0xbd, 0xf8, 0xff));
+    assert_eq!(bound_bus.start_arrow, ArrowHead::Triangle);
+    assert_eq!(bound_bus.end_arrow, ArrowHead::Triangle);
+    assert_eq!(bound_bus.labels[0].node, trunk_lbl_id);
+    assert_eq!(bound_bus.branches[0].labels[0].node, branch_lbl_id);
+
+    // Trunk and branch label texts resolved dark theme ink (#f8fafc) and pageRef("p2") -> "9".
+    for (lbl_id, expected_text) in [(trunk_lbl_id, "trunk p.9"), (branch_lbl_id, "b1 p.9")] {
+        let BoundNode::Text(txt) = &bound.node(lbl_id).unwrap().kind else {
+            panic!("expected BoundNode::Text");
+        };
+        assert_eq!(txt.base_style.color, rgba(0xf8, 0xfa, 0xfc, 0xff));
+        let combined: String = txt.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(combined, expected_text);
+    }
+}
+
 mod charts;

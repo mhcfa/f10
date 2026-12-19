@@ -63,6 +63,7 @@ pub struct VarianceBridgeInput {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_values: bool,
+    pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub marks: Vec<ChartMark>,
@@ -360,6 +361,7 @@ pub fn render_variance_bridge(
         secondary_axis,
         forecast_start: None,
         forecast_tick_color: None,
+        category_tick_step: spec.category_tick_step,
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
@@ -635,7 +637,7 @@ pub fn render_variance_bridge(
                             && !ctx
                                 .external_legend_boxes
                                 .iter()
-                                .any(|&r| cand.overlaps(Aabb::from_rect(r)))
+                                .any(|entry| cand.overlaps(Aabb::from_rect(entry.rect)))
                             && !ctx
                                 .frame_label_boxes
                                 .iter()
