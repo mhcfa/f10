@@ -212,9 +212,10 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
   - `Instrument Sans` -> `Calibri` (narrower, avoiding overflow; `Aptos` is a modern M365 option).
   - `Newsreader` -> `Times New Roman` (tighter, avoiding title overflow; `Aptos Serif` or `Cambria` work when titles have slack).
   - `JetBrains Mono` -> `Cascadia Mono` (Windows 11) or `Consolas` (older Windows/macOS).
-  - CJK examples: `Noto Sans CJK SC` -> `Microsoft YaHei`, `Noto Serif CJK SC` -> `SimSun`.
+  - CJK sans: map `Noto Sans CJK SC` -> `Microsoft YaHei` on Windows (native Bold weight and clean 1.0em CJK metrics).
+  - CJK serif: install static `Noto Serif CJK SC` on the host and omit its mapping for exact Songti parity, or fall back to `Microsoft YaHei` on Windows (`Songti SC` on macOS). Avoid mapping tight or bold `Noto Serif CJK SC` blocks to `SimSun`, because its faux bold and small-size bitmap metrics widen lines.
 - For tightest dual PDF/PPTX parity on external decks, compile with metric-compatible OFL fonts and map at emit time (`Carlito` -> `Calibri`, `Liberation Serif`/`Tinos` -> `Times New Roman`, `Liberation Sans`/`Arimo` -> `Arial`, `Caladea` -> `Cambria`).
-- Leave ~5–10% horizontal slack on tight titles and labels when mapping across non-metric-compatible families (`wrap="none"` activates on single-line text boxes with `< 4pt` horizontal slack to prevent unwanted wraps).
+- Leave ~5–10% horizontal slack on tight titles and labels when mapping across non-metric-compatible families. `wrap="none"` activates automatically on non-soft-wrapped text boxes (single-line or explicit-`\n` blocks) with horizontal slack below `max(4pt, 8% of text width)`.
 - Set explicit `align: "end"` or `align: "center"` on single-line `text` nodes placed at the right or center via container `align` or `row` `justify`: omitted `text.align` emits `algn="l"` verbatim, causing substituted or edited text to pull off the right/center edge.
 - Rely on host fonts with tabular default digits (`Calibri`, `Times New Roman`, `Arial`, `Aptos`, `Cascadia Mono`, `Consolas`) for aligned figures, since DrawingML has no OpenType `tnum` toggle.
 - Prefer static `.ttf` fonts or map to standard Office/system typefaces via `fontMap` for macOS PowerPoint recipients (third-party variable fonts render inconsistently on macOS).

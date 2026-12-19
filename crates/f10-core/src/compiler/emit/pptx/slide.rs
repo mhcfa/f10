@@ -41,7 +41,8 @@ const XMLNS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const XMLNS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const XMLNS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 
-const ANTI_WRAP_SLACK_PT: f64 = 4.0;
+const ANTI_WRAP_MIN_SLACK_PT: f64 = 4.0;
+const ANTI_WRAP_SLACK_RATIO: f64 = 0.08;
 const STRETCH_WIDTH_EPS_PT: f32 = 1e-3;
 const ROUNDED_IMAGE_RECT_EPS_PT: f32 = 1e-3;
 const ROUND_RECT_PAD_EPS_PT: f64 = 1e-6;
@@ -1792,9 +1793,18 @@ fn write_list_marker_ppr(
     }
 }
 
+/// Disables PowerPoint word-wrapping (`wrap="none"`) when `paragraph` never soft-wrapped
+/// (every shaped line comes from an explicit `\n` break, matching `<a:p>` count) and horizontal
+/// headroom is below `max(4pt, 8% of paragraph width)` so slight fallback-font growth cannot
+/// trigger an unexpected wrap.
 fn should_disable_wrap(paragraph: &ShapedParagraph, effective_text_w: f64) -> bool {
-    paragraph.lines.len() <= 1
-        && (effective_text_w - f64::from(paragraph.width.get())) < ANTI_WRAP_SLACK_PT
+    let explicit_paragraphs = paragraph.text.bytes().filter(|&b| b == b'\n').count() + 1;
+    if paragraph.lines.len() > explicit_paragraphs {
+        return false;
+    }
+    let text_w = f64::from(paragraph.width.get());
+    let threshold = ANTI_WRAP_MIN_SLACK_PT.max(text_w * ANTI_WRAP_SLACK_RATIO);
+    (effective_text_w - text_w) < threshold
 }
 
 fn rects_match(a: Rect, b: Rect, eps: f32) -> bool {

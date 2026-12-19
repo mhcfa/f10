@@ -1601,9 +1601,10 @@ mod enabled {
     fn scenario_8_text_typography_half_leading_newlines_superscripts_and_anti_wrap() {
         let fonts = default_latin_fonts();
         let images = ImageAssets::new();
-        // Measure exact shaped width of `"Status Badge"` (body 10pt) so the merged roundRect pill
-        // has raw `box.w` slack >= 4pt and padding-only inner slack >= 4pt, while effective slack
-        // `box.w - (lIns + hidden) - (rIns + hidden) - paragraph.width` is strictly < 4pt.
+        // Measure exact shaped widths of `"Status Badge"` (body 10pt) and a wide single-line
+        // headline so both the roundRect hidden-inset threshold and the proportional 8% slack
+        // threshold are tested against exact measured bounds.
+        let wide_headline = "Grid-Forming Utility Storage Scaling Inflection Across Core Markets";
         let measure_spec = json!({
             "defaultPageSize": { "width": 960.0, "height": 540.0 },
             "themes": minimal_themes(),
@@ -1612,19 +1613,40 @@ mod enabled {
                 "type": "page",
                 "root": {
                     "type": "stack",
-                    "children": [{
-                        "node": {
-                            "type": "text",
-                            "textStyle": "body",
-                            "runs": [{ "type": "text", "text": "Status Badge" }]
+                    "children": [
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Status Badge" }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": wide_headline }]
+                            }
                         }
-                    }]
+                    ]
                 }
             }]
         });
         let measure_doc = compile_ok(&measure_spec, &fonts, &images);
         let (_, measure_parsed) = emit_and_parse(&measure_doc, &PptxOptions::default());
-        let pill_text_cx_emu: f64 = measure_parsed.slide_shapes(1).unwrap()[0]
+        let measure_shapes = measure_parsed.slide_shapes(1).unwrap();
+        let pill_text_cx_emu: f64 = measure_shapes[0]
+            .child("p:spPr")
+            .unwrap()
+            .child("a:xfrm")
+            .unwrap()
+            .child("a:ext")
+            .unwrap()
+            .attr("cx")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let wide_headline_cx_emu: f64 = measure_shapes[1]
             .child("p:spPr")
             .unwrap()
             .child("a:xfrm")
@@ -1636,6 +1658,7 @@ mod enabled {
             .parse()
             .unwrap();
         let pill_text_w_pt = pill_text_cx_emu / 12_700.0;
+        let pill_threshold = 4.0_f64.max(pill_text_w_pt * 0.08);
         let pill_h = 40.0_f64;
         let pill_radius = 20.0_f64;
         let pill_pad_x = 2.0_f64;
@@ -1646,165 +1669,255 @@ mod enabled {
             "pill width ({pill_w}) must exceed height ({pill_h}) so clamped radius == 20pt"
         );
         assert!(
-            pill_w - pill_text_w_pt >= 4.0,
-            "raw box.w slack must be >= 4pt"
+            pill_w - pill_text_w_pt >= pill_threshold,
+            "raw box.w slack must be >= threshold ({pill_threshold})"
         );
         assert!(
-            pill_w - 2.0 * pill_pad_x - pill_text_w_pt >= 4.0,
-            "padding-only inner slack must be >= 4pt"
+            pill_w - 2.0 * pill_pad_x - pill_text_w_pt >= pill_threshold,
+            "padding-only inner slack must be >= threshold ({pill_threshold})"
         );
         assert!(
-            pill_w - 2.0 * pill_hidden - pill_text_w_pt < 4.0,
-            "effective roundRect text slack accounting for hidden corner insets must be < 4pt"
+            pill_w - 2.0 * pill_hidden - pill_text_w_pt < pill_threshold,
+            "effective roundRect text slack accounting for hidden corner insets must be < threshold ({pill_threshold})"
         );
 
+        let wide_headline_w_pt = wide_headline_cx_emu / 12_700.0;
+        let wide_threshold = 4.0_f64.max(wide_headline_w_pt * 0.08);
+        assert!(
+            wide_threshold > 10.0,
+            "wide headline 8% threshold ({wide_threshold}) must exceed 10pt for proportional check"
+        );
+        let wide_tight_box_w = ((wide_headline_w_pt + 10.0) * 100.0).round() / 100.0;
+        let wide_loose_box_w =
+            ((wide_headline_w_pt + wide_threshold + 10.0) * 100.0).round() / 100.0;
+
+        let page1 = json!({
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "children": [
+                    { "node": { "type": "text", "textStyle": "body", "runs": [] } },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 400.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "span", "style": { "weight": 400 }, "runs": [{ "type": "text", "text": "w400" }] },
+                                    { "type": "span", "style": { "weight": 500 }, "runs": [{ "type": "text", "text": "w500" }] },
+                                    { "type": "span", "style": { "weight": 600 }, "runs": [{ "type": "text", "text": "w600" }] },
+                                    {
+                                        "type": "link",
+                                        "href": "https://example.com",
+                                        "runs": [{
+                                            "type": "span",
+                                            "style": { "weight": 700, "italic": true, "letterSpacing": 1.5 },
+                                            "runs": [{ "type": "text", "text": "w700" }]
+                                        }]
+                                    },
+                                    { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
+                                    { "type": "text", "text": "\n\nThird" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "tight",
+                            "runs": [{ "type": "text", "text": "Tight KPI" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "generous",
+                                "runs": [{ "type": "text", "text": "Wide single line" }]
+                            }
+                        }
+                    },
+                    // 3: tight explicit-\n multi-line with zero soft wraps (slack == 0 => wrap="none").
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "Line A\nLine B" }]
+                        }
+                    },
+                    // 4: wide explicit-\n multi-line with ample slack => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Line A\nLine B" }]
+                            }
+                        }
+                    },
+                    // 5: soft-wrapped multi-line (0 explicit \n, wraps into 2+ lines) => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 70.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Alpha Beta Gamma Delta" }]
+                            }
+                        }
+                    },
+                    // 6: mixed explicit-\n where paragraph 1 soft-wraps => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 70.0,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Alpha Beta Gamma Delta\nShort" }]
+                            }
+                        }
+                    },
+                    // 7: wide single-line headline with slack = 10pt (>= 4pt, < 8% ratio) => wrap="none".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": wide_tight_box_w,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": wide_headline }]
+                            }
+                        }
+                    },
+                    // 8: same wide single-line headline with slack > 8% ratio => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": wide_loose_box_w,
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": wide_headline }]
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+        let page2 = json!({
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "children": [
+                    // Merged narrow single-line rect box -> text (slack == 0 < 4pt => wrap="none").
+                    {
+                        "node": {
+                            "type": "box",
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "start",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Narrow Rect" }]
+                            }
+                        }
+                    },
+                    // Merged narrow single-line roundRect pill where raw box.w slack >= threshold,
+                    // but `box.w - (lIns + hidden) - (rIns + hidden)` slack < threshold => wrap="none".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": pill_w,
+                            "height": pill_h,
+                            "radius": pill_radius,
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 0.0, "right": pill_pad_x, "bottom": 0.0, "left": pill_pad_x },
+                            "align": "center",
+                            "valign": "center",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "align": "center",
+                                "runs": [{ "type": "text", "text": "Status Badge" }]
+                            }
+                        }
+                    },
+                    // Merged wide single-line box -> text (slack >> threshold => wrap="square").
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Wide Merged" }]
+                            }
+                        }
+                    },
+                    // Merged narrow explicit-\n box -> text with zero soft wraps (slack == 0 => wrap="none").
+                    {
+                        "node": {
+                            "type": "box",
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "start",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Narrow Line 1\nNarrow Line 2" }]
+                            }
+                        }
+                    },
+                    // Merged soft-wrapped multi-line box -> text => wrap="square".
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 90.0,
+                            "fill": { "type": "solid", "color": "surface" },
+                            "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                            "align": "stretch",
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Alpha Beta Gamma Delta" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        });
         let spec = json!({
             "defaultPageSize": { "width": 960.0, "height": 540.0 },
             "themes": minimal_themes(),
             "defaultTheme": "light",
-            "pages": [
-                {
-                    "type": "page",
-                    "root": {
-                        "type": "stack",
-                        "gap": 8.0,
-                        "children": [
-                            { "node": { "type": "text", "textStyle": "body", "runs": [] } },
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": 400.0,
-                                    "align": "stretch",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [
-                                            { "type": "span", "style": { "weight": 400 }, "runs": [{ "type": "text", "text": "w400" }] },
-                                            { "type": "span", "style": { "weight": 500 }, "runs": [{ "type": "text", "text": "w500" }] },
-                                            { "type": "span", "style": { "weight": 600 }, "runs": [{ "type": "text", "text": "w600" }] },
-                                            {
-                                                "type": "link",
-                                                "href": "https://example.com",
-                                                "runs": [{
-                                                    "type": "span",
-                                                    "style": { "weight": 700, "italic": true, "letterSpacing": 1.5 },
-                                                    "runs": [{ "type": "text", "text": "w700" }]
-                                                }]
-                                            },
-                                            { "type": "sup", "runs": [{ "type": "text", "text": "1" }] },
-                                            { "type": "text", "text": "\n\nThird" }
-                                        ]
-                                    }
-                                }
-                            },
-                            {
-                                "node": {
-                                    "type": "text",
-                                    "textStyle": "tight",
-                                    "runs": [{ "type": "text", "text": "Tight KPI" }]
-                                }
-                            },
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": 300.0,
-                                    "align": "stretch",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "generous",
-                                        "runs": [{ "type": "text", "text": "Wide single line" }]
-                                    }
-                                }
-                            },
-                            {
-                                "node": {
-                                    "type": "text",
-                                    "textStyle": "body",
-                                    "runs": [{ "type": "text", "text": "Line A\nLine B" }]
-                                }
-                            }
-                        ]
-                    }
-                },
-                {
-                    "type": "page",
-                    "root": {
-                        "type": "stack",
-                        "gap": 8.0,
-                        "children": [
-                            // Merged narrow single-line rect box -> text (slack == 0 < 4pt => wrap="none").
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
-                                    "align": "start",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [{ "type": "text", "text": "Narrow Rect" }]
-                                    }
-                                }
-                            },
-                            // Merged narrow single-line roundRect pill where raw box.w slack >= 4pt,
-                            // but `box.w - (lIns + hidden) - (rIns + hidden)` slack < 4pt => wrap="none".
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": pill_w,
-                                    "height": pill_h,
-                                    "radius": pill_radius,
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 0.0, "right": pill_pad_x, "bottom": 0.0, "left": pill_pad_x },
-                                    "align": "center",
-                                    "valign": "center",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "align": "center",
-                                        "runs": [{ "type": "text", "text": "Status Badge" }]
-                                    }
-                                }
-                            },
-                            // Merged wide single-line box -> text (slack >> 4pt => wrap="square").
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "width": 300.0,
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
-                                    "align": "stretch",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [{ "type": "text", "text": "Wide Merged" }]
-                                    }
-                                }
-                            },
-                            // Merged narrow multi-line box -> text (slack == 0 < 4pt, 2 lines => wrap="square").
-                            {
-                                "node": {
-                                    "type": "box",
-                                    "fill": { "type": "solid", "color": "surface" },
-                                    "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
-                                    "align": "start",
-                                    "child": {
-                                        "type": "text",
-                                        "textStyle": "body",
-                                        "runs": [{ "type": "text", "text": "Narrow Line 1\nNarrow Line 2" }]
-                                    }
-                                }
-                            }
-                        ]
-                    }
-                }
-            ]
+            "pages": [page1, page2]
         });
 
         let doc = compile_ok(&spec, &fonts, &images);
         let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
         let shapes = parsed.slide_shapes(1).unwrap();
-        assert_eq!(shapes.len(), 4);
+        assert_eq!(shapes.len(), 9);
 
         let paras = shapes[0].child("p:txBody").unwrap().children_named("a:p");
         assert_eq!(paras.len(), 3);
@@ -1840,11 +1953,30 @@ mod enabled {
         assert!(bp2.attr("tIns").unwrap().parse::<i64>().unwrap() > 0);
         assert_eq!(bp2.attr("wrap"), Some("square"));
 
-        assert_eq!(shape_body_pr(shapes[3]).attr("wrap"), Some("square"));
+        // 3: tight explicit-\n multi-line without soft wraps => wrap="none".
+        assert_eq!(shape_body_pr(shapes[3]).attr("wrap"), Some("none"));
+        // 4: wide explicit-\n multi-line with ample slack => wrap="square".
+        assert_eq!(shape_body_pr(shapes[4]).attr("wrap"), Some("square"));
+        // 5: soft-wrapped multi-line (2+ lines, 0 explicit \n) => wrap="square".
+        assert!(
+            shapes[5].sp_pr_xfrm().unwrap().3 >= 2 * 14 * 12_700,
+            "fixture 5 must actually soft-wrap to >= 2 lines"
+        );
+        assert_eq!(shape_body_pr(shapes[5]).attr("wrap"), Some("square"));
+        // 6: mixed explicit-\n + soft-wrapped paragraph (3+ lines, 1 explicit \n) => wrap="square".
+        assert!(
+            shapes[6].sp_pr_xfrm().unwrap().3 >= 3 * 14 * 12_700,
+            "fixture 6 must actually soft-wrap to >= 3 lines"
+        );
+        assert_eq!(shape_body_pr(shapes[6]).attr("wrap"), Some("square"));
+        // 7: wide single-line headline below 8% proportional threshold => wrap="none".
+        assert_eq!(shape_body_pr(shapes[7]).attr("wrap"), Some("none"));
+        // 8: wide single-line headline above 8% proportional threshold => wrap="square".
+        assert_eq!(shape_body_pr(shapes[8]).attr("wrap"), Some("square"));
 
-        // Slide 2: merged `box -> text` anti-wrap assertions (all 4 boxes merged into 1 <p:sp> each).
+        // Slide 2: merged `box -> text` anti-wrap assertions (all 5 boxes merged into 1 <p:sp> each).
         let merged_shapes = parsed.slide_shapes(2).unwrap();
-        assert_eq!(merged_shapes.len(), 4);
+        assert_eq!(merged_shapes.len(), 5);
         for shape in &merged_shapes {
             assert_eq!(
                 shape
@@ -1878,7 +2010,7 @@ mod enabled {
         assert_eq!(shape_body_pr(merged_shapes[0]).attr("wrap"), Some("none"));
 
         // 1: narrow single-line merged roundRect pill => wrap="none" because hidden corner insets
-        //    push effective slack below 4pt even though raw box.w slack >= 4pt.
+        //    push effective slack below threshold even though raw box.w slack >= threshold.
         assert_eq!(
             merged_shapes[1]
                 .child("p:spPr")
@@ -1897,7 +2029,7 @@ mod enabled {
         // 2: wide single-line merged box -> text => wrap="square".
         assert_eq!(shape_body_pr(merged_shapes[2]).attr("wrap"), Some("square"));
 
-        // 3: narrow multi-line merged box -> text => wrap="square" with 2 paragraphs.
+        // 3: narrow explicit-\n merged box -> text with zero soft wraps => wrap="none" with 2 paragraphs.
         assert_eq!(
             merged_shapes[3]
                 .child("p:txBody")
@@ -1906,7 +2038,14 @@ mod enabled {
                 .len(),
             2
         );
-        assert_eq!(shape_body_pr(merged_shapes[3]).attr("wrap"), Some("square"));
+        assert_eq!(shape_body_pr(merged_shapes[3]).attr("wrap"), Some("none"));
+
+        // 4: soft-wrapped merged box -> text (2+ lines + 8pt vertical padding) => wrap="square".
+        assert!(
+            merged_shapes[4].sp_pr_xfrm().unwrap().3 >= (2 * 14 + 8) * 12_700,
+            "merged fixture 4 must actually soft-wrap to >= 2 lines"
+        );
+        assert_eq!(shape_body_pr(merged_shapes[4]).attr("wrap"), Some("square"));
     }
 
     #[test]

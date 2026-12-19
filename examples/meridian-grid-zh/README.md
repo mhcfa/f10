@@ -35,17 +35,19 @@
 ./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts -o examples/meridian-grid-zh/out/brief-4x5.pdf
 ./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts -o examples/meridian-grid-zh/out/tearsheet-letter.pdf
 
-# 渲染可编辑 PPTX
+# 渲染可编辑 PPTX（免装字体防溢出默认映射：中文字体统一回退至 Microsoft YaHei）
 ./dist/node/bin.js render examples/meridian-grid-zh/deck-16x9.ts --font-dir examples/meridian-grid-zh/fonts \
   -o examples/meridian-grid-zh/out/deck-16x9.pptx \
   --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" \
-  --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun"
+  --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=Microsoft YaHei"
 ./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts \
   -o examples/meridian-grid-zh/out/brief-4x5.pptx \
   --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" \
-  --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun"
+  --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=Microsoft YaHei"
 ./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts \
   -o examples/meridian-grid-zh/out/tearsheet-letter.pptx \
   --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" \
-  --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=SimSun"
+  --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=Microsoft YaHei"
 ```
+
+**PPTX 中文衬线体说明：** 如需在 PowerPoint 中保留完整宋体视觉效果并与 PDF 严格一致，建议在本机安装静态版 `Noto Serif CJK SC` 字体并省略 `--font-map "Noto Serif CJK SC=..."` 参数（macOS 也可映射至系统自带的 `Songti SC`）。若未安装该字体，推荐回退至具备原生粗体的 `Microsoft YaHei`；Windows 自带的 `SimSun` 缺少原生粗体且小字号含点阵度量，在紧凑或加粗段落中易略微变宽导致额外换行。
