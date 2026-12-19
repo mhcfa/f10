@@ -30,6 +30,7 @@ export class CompiledDocument implements Disposable {
   private constructor();
   free(): void;
   [Symbol.dispose](): void;
+  checkCaptions(requestJson: string): string;
   diagnostics(): string;
   emitDebugPdf(optionsJson?: string | null): Uint8Array;
   emitPdf(): Uint8Array;
@@ -47,8 +48,10 @@ export class RasterSession implements Disposable {
   lastFrameHeight(): number;
   lastFrameWidth(): number;
   pagePixelSize(pageJson: string): string;
-  renderFrame(pageJson: string): Uint8Array;
-  renderPng(pageJson: string): Uint8Array;
+  renderFrame(pageJson: string, stateJson?: string | null): Uint8Array;
+  renderPng(pageJson: string, stateJson?: string | null): Uint8Array;
+  renderTransition(fromPageJson: string, toPageJson: string, transitionJson: string): Uint8Array;
+  renderTransitionPng(fromPageJson: string, toPageJson: string, transitionJson: string): Uint8Array;
 }
 
 export class FontSet implements Disposable {

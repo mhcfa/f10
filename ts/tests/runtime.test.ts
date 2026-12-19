@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  CAPTION_DIAGNOSTIC_CODES,
   CompiledDocument,
   F10Error,
   FontSet,
@@ -38,6 +39,7 @@ import {
   image,
   init,
   initSync,
+  isCaptionDiagnosticCode,
   isF10Error,
   isInitialized,
   layer,
@@ -69,17 +71,22 @@ import {
 } from "../src/index.js";
 import type {
   ArrowHead,
+  CaptionCheckReport,
+  CaptionCheckRequest,
   ChartThemeSpec,
   DocumentSpec,
   DocumentTargets,
   ErrorCode,
+  FrameState,
   PixelSize,
   RasterFrame,
   RasterOptions,
   RasterSize,
+  TransitionSpec,
   WasmResponseLike,
 } from "../src/index.js";
 import {
+  decodeCaptionCheckReport,
   decodeDiagnosticList,
   decodeDocumentTargets,
   decodeFontFaceInfoList,
@@ -3448,5 +3455,282 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
       "INVALID_RASTER_OPTIONS",
     );
     expectF10Error(() => overflowDoc.rasterSession(), "EMIT_BLOCKED");
+  });
+
+  it("renders animated FrameState overrides, cross-page transitions with stationary outerBar, hermetic checkCaptions, and rejects NaN/Infinity on optional fields", () => {
+    expect(CAPTION_DIAGNOSTIC_CODES).toEqual([
+      "MISSING_GLYPH",
+      "CAPTION_LINE_LIMIT_EXCEEDED",
+      "CAPTION_OVERFLOW",
+    ]);
+    expect(isCaptionDiagnosticCode("MISSING_GLYPH")).toBe(true);
+
+    const spec = document({
+      metadata: { title: "Increment 3 TS Runtime Test" },
+      defaultPageSize: { width: 640, height: 360 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "s1", fill: "#1e3a8a" },
+          box(
+            { id: "card1", padding: 24, fill: "#2563eb" },
+            text("body", "Animated slide one headline", { id: "title1" }),
+          ),
+        ),
+        page(
+          { id: "s2", fill: "#14532d" },
+          box(
+            { id: "card2", padding: 24, fill: "#16a34a" },
+            text("body", "Animated slide two headline", { id: "title2" }),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(spec);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    // 1. Hermetic checkCaptions(): clean, missing glyph (error), >2 lines (warning), overflow (warning), 720p == 1080p wrap parity.
+    const checkReq720: CaptionCheckRequest = {
+      canvasWidth: 1280,
+      canvasHeight: 720,
+      mode: "outerBar",
+      maxLines: 2,
+      entries: [
+        { id: "ok", text: "Clean single-line subtitle." },
+        { id: "cjk", text: "Missing CJK: \u4E2D\u6587" },
+        {
+          id: "long",
+          text: "Line one breaks cleanly.\nLine two breaks cleanly.\nLine three exceeds limit.",
+        },
+        {
+          id: "tight",
+          text: "Overflowing tight safe zone subtitle text.",
+          mode: "safeZone",
+          style: { safeZone: { x: 0.45, y: 0.45, width: 0.1, height: 0.04 } },
+        },
+      ],
+    };
+    const report720: CaptionCheckReport = compiled.checkCaptions(checkReq720);
+    expect(Object.isFrozen(report720)).toBe(true);
+    expect(Object.isFrozen(report720.entries)).toBe(true);
+    expect(Object.isFrozen(report720.diagnostics)).toBe(true);
+    expect(Object.isFrozen(report720.entries[0])).toBe(true);
+    expect(report720.hasErrors).toBe(true);
+    expect(report720.errorCount).toBe(1);
+    expect(report720.warningCount).toBeGreaterThanOrEqual(2);
+    expect(report720.entries).toHaveLength(4);
+    expect(report720.entries[0]?.entryId).toBe("ok");
+    expect(report720.entries[1]?.missingGlyphCount).toBeGreaterThanOrEqual(2);
+    expect(report720.entries[2]?.lineCount).toBe(3);
+    expect(report720.entries[3]?.overflowsBox).toBe(true);
+    expect(
+      report720.diagnostics.some((d) => d.code === "MISSING_GLYPH" && d.severity === "error"),
+    ).toBe(true);
+    expect(
+      report720.diagnostics.some(
+        (d) => d.code === "CAPTION_LINE_LIMIT_EXCEEDED" && d.severity === "warning",
+      ),
+    ).toBe(true);
+    expect(
+      report720.diagnostics.some((d) => d.code === "CAPTION_OVERFLOW" && d.severity === "warning"),
+    ).toBe(true);
+
+    const report1080 = compiled.checkCaptions({
+      ...checkReq720,
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+    });
+    expect(report1080.entries.map((e) => e.lineCount)).toEqual(
+      report720.entries.map((e) => e.lineCount),
+    );
+
+    // Non-finite JS numbers on optional numeric fields inside CaptionCheckRequest fail fast with INVALID_CAPTION_OPTIONS (never silently null -> None).
+    for (const badReq of [
+      { ...checkReq720, style: { fontSize: Number.NaN } },
+      { ...checkReq720, style: { leading: Number.POSITIVE_INFINITY } },
+      { ...checkReq720, style: { barHeightRatio: Number.NEGATIVE_INFINITY } },
+      { ...checkReq720, canvasWidth: Number.NaN },
+    ] satisfies readonly CaptionCheckRequest[]) {
+      expectF10Error(() => compiled.checkCaptions(badReq), "INVALID_CAPTION_OPTIONS");
+    }
+
+    // 2. Animated renderFrame / renderPng & resting identity parity.
+    using sess = compiled.rasterSession({ size: { type: "canvas", width: 640, height: 360 } });
+    const rest1 = sess.renderFrame(1);
+    const restEmpty = sess.renderFrame(1, {});
+    expect(Buffer.compare(restEmpty.data, rest1.data)).toBe(0);
+
+    const animState: FrameState = {
+      overrides: [
+        {
+          target: { type: "node", id: "card1" },
+          opacity: 0.5,
+          transform: { translateY: 4.5, scaleX: 0.98, scaleY: 0.98 },
+        },
+        {
+          target: { type: "node", id: "title1" },
+          textReveal: {
+            cutoff: { type: "progress", progress: 0.5, unit: "char" },
+            cursor: { width: 2, color: "#16a34a", opacity: 1 },
+          },
+        },
+      ],
+      emphasisBoxes: [
+        {
+          region: { type: "target", target: { type: "node", id: "card1" } },
+          strokeColor: "#dc2626",
+          strokeWidth: 2,
+          padding: 4,
+        },
+      ],
+      caption: {
+        mode: "outerBar",
+        text: "Stationary caption bar.",
+      },
+    };
+    const animFrame = sess.renderFrame("s1", animState);
+    expect(animFrame.width).toBe(640);
+    expect(animFrame.height).toBe(360);
+    expect(Buffer.compare(animFrame.data, rest1.data)).not.toBe(0);
+    const animPng = sess.renderPng("s1", animState);
+    expect(animPng.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+
+    // 3. Cross-page renderTransition / renderTransitionPng with stationary outerBar.
+    const cap = { mode: "outerBar" as const, text: "Stationary transition caption." };
+    const startRef = sess.renderFrame("s1", { caption: cap });
+    const endRef = sess.renderFrame("s2", { caption: cap });
+    const t0: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 0,
+      caption: cap,
+    };
+    const t50: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 0.5,
+      caption: cap,
+    };
+    const t100: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 1,
+      caption: cap,
+    };
+    const f0 = sess.renderTransition("s1", "s2", t0);
+    const f50 = sess.renderTransition("s1", "s2", t50);
+    const f100 = sess.renderTransition("s1", "s2", t100);
+    expect(Buffer.compare(f0.data, startRef.data)).toBe(0);
+    expect(Buffer.compare(f100.data, endRef.data)).toBe(0);
+    expect(Buffer.compare(f50.data, f0.data)).not.toBe(0);
+    expect(Buffer.compare(f50.data, f100.data)).not.toBe(0);
+    // Stationary outerBar bottom rows (`y >= 360 - round(360 * 112 / 1080) = 323`) are byte-identical!
+    const barByteStart = 323 * 640 * 4;
+    expect(Buffer.compare(f0.data.subarray(barByteStart), f50.data.subarray(barByteStart))).toBe(0);
+    expect(Buffer.compare(f0.data.subarray(barByteStart), f100.data.subarray(barByteStart))).toBe(
+      0,
+    );
+
+    const tPng = sess.renderTransitionPng("s1", "s2", t50);
+    expect(tPng.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+
+    // 4. Non-finite JS numbers on optional FrameState & TransitionSpec fields fail fast with exact error codes!
+    expectF10Error(
+      () =>
+        sess.renderFrame(1, {
+          overrides: [{ target: { type: "node", id: "card1" }, opacity: Number.NaN }],
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderPng(1, {
+          overrides: [
+            {
+              target: { type: "node", id: "card1" },
+              transform: { translateX: Number.POSITIVE_INFINITY },
+            },
+          ],
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderFrame(1, {
+          caption: { mode: "outerBar", style: { fontSize: Number.NaN } },
+        }),
+      "INVALID_CAPTION_OPTIONS",
+    );
+    expectF10Error(
+      () =>
+        sess.renderTransition(1, 2, {
+          kind: { type: "fade" },
+          progress: Number.NaN,
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderTransition(1, 2, {
+          kind: { type: "fade" },
+          progress: 0.5,
+          caption: { mode: "outerBar", style: { barHeightRatio: Number.POSITIVE_INFINITY } },
+        }),
+      "INVALID_CAPTION_OPTIONS",
+    );
+    expectF10Error(
+      () =>
+        sess.renderTransition(1, 2, {
+          kind: { type: "fade" },
+          progress: 0,
+          fromState: { caption: cap },
+        }),
+      "INVALID_FRAME_STATE",
+    );
+
+    // 5. decodeCaptionCheckReport strict error guards.
+    for (const badPayload of [
+      "{bad",
+      "[]",
+      JSON.stringify({
+        hasErrors: true,
+        errorCount: 0,
+        warningCount: 0,
+        entries: [],
+        diagnostics: [],
+      }),
+      JSON.stringify({
+        hasErrors: false,
+        errorCount: 0,
+        warningCount: 0,
+        entries: [],
+        diagnostics: [],
+        extra: 1,
+      }),
+      JSON.stringify({
+        hasErrors: false,
+        errorCount: 0,
+        warningCount: 0,
+        entries: [{ entryIndex: -1, lineCount: 1, overflowsBox: false, missingGlyphCount: 0 }],
+        diagnostics: [],
+      }),
+      JSON.stringify({
+        hasErrors: true,
+        errorCount: 1,
+        warningCount: 0,
+        entries: [],
+        diagnostics: [
+          { code: "UNKNOWN_CODE", severity: "error", entryIndex: 0, lineCount: 1, message: "x" },
+        ],
+      }),
+    ]) {
+      expectF10Error(() => decodeCaptionCheckReport(badPayload), "INVALID_JSON");
+    }
+
+    // 6. Disposed handles throw HANDLE_DISPOSED on new methods too.
+    sess.dispose();
+    expectF10Error(() => sess.renderTransition(1, 2, t50), "HANDLE_DISPOSED");
+    expectF10Error(() => sess.renderTransitionPng(1, 2, t50), "HANDLE_DISPOSED");
+    compiled.dispose();
+    expectF10Error(() => compiled.checkCaptions(checkReq720), "HANDLE_DISPOSED");
   });
 });

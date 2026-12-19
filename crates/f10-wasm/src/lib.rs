@@ -8,9 +8,10 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 use crate::bridge::{
-    PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
-    parse_markdown_options, parse_markdown_view, parse_page_selector, parse_pptx_options,
-    parse_raster_options, serialize_json,
+    PixelSizePayload, format_number_value, format_signed_delta_value, parse_caption_check_request,
+    parse_debug_pdf_options, parse_frame_state, parse_markdown_options, parse_markdown_view,
+    parse_page_selector, parse_pptx_options, parse_raster_options, parse_transition_spec,
+    serialize_json,
 };
 use crate::error::WasmErrorPayload;
 
@@ -281,7 +282,8 @@ pub fn compile(
     Ok(CompiledDocument { inner })
 }
 
-/// Opaque compiled document handle exposing the 8-method audit, target inventory, PDF, PPTX, and raster facade.
+/// Opaque compiled document handle exposing the audit, target inventory, caption verification,
+/// PDF, PPTX, and raster facade.
 #[wasm_bindgen]
 pub struct CompiledDocument {
     inner: f10_core::CompiledDocument,
@@ -357,6 +359,22 @@ impl CompiledDocument {
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())
     }
 
+    /// Verifies caption cues hermetically against this compiled document's `FontSet` and `defaultTheme`;
+    /// works unconditionally regardless of `raster`/`svg`/`pptx` feature flags.
+    #[wasm_bindgen(js_name = checkCaptions)]
+    pub fn check_captions(
+        &self,
+        #[wasm_bindgen(js_name = requestJson)] request_json: &str,
+    ) -> Result<String, JsValue> {
+        let request =
+            parse_caption_check_request(request_json).map_err(WasmErrorPayload::into_js_error)?;
+        let report = self
+            .inner
+            .check_captions(&request)
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
+        serialize_json(&report, "caption check report").map_err(WasmErrorPayload::into_js_error)
+    }
+
     /// Creates an owned stateful `RasterSession` for deterministic RGBA8 and PNG frame rendering;
     /// rejects invalid options, disabled `raster` feature, or hard Pass 3 errors (`EMIT_BLOCKED`).
     #[wasm_bindgen(js_name = rasterSession)]
@@ -403,44 +421,94 @@ impl RasterSession {
             .map_err(WasmErrorPayload::into_js_error)
     }
 
-    /// Renders `pageJson` to opaque straight-RGBA8 bytes (`width * height * 4`, `alpha == 255`)
-    /// and updates `lastFrameWidth()` / `lastFrameHeight()` on success.
+    /// Renders `pageJson` (with optional animated `stateJson`) to opaque straight-RGBA8 bytes
+    /// (`width * height * 4`, `alpha == 255`) and updates `lastFrameWidth()` / `lastFrameHeight()` on success.
     #[wasm_bindgen(js_name = renderFrame)]
     pub fn render_frame(
         &mut self,
         #[wasm_bindgen(js_name = pageJson)] page_json: &str,
+        #[wasm_bindgen(js_name = stateJson)] state_json: Option<String>,
     ) -> Result<Vec<u8>, JsValue> {
         let selector = parse_page_selector(page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let state =
+            parse_frame_state(state_json.as_deref()).map_err(WasmErrorPayload::into_js_error)?;
         let frame = self
             .inner
-            .render_frame(&selector)
+            .render_frame(&selector, state.as_ref())
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
         self.last_width = frame.width();
         self.last_height = frame.height();
         Ok(frame.into_pixels())
     }
 
-    /// Pixel width of the most recent successful `renderFrame()` call (`0` before any call).
+    /// Pixel width of the most recent successful `renderFrame()` or `renderTransition()` call (`0` before any call).
     #[wasm_bindgen(js_name = lastFrameWidth)]
     pub fn last_frame_width(&self) -> u32 {
         self.last_width
     }
 
-    /// Pixel height of the most recent successful `renderFrame()` call (`0` before any call).
+    /// Pixel height of the most recent successful `renderFrame()` or `renderTransition()` call (`0` before any call).
     #[wasm_bindgen(js_name = lastFrameHeight)]
     pub fn last_frame_height(&self) -> u32 {
         self.last_height
     }
 
-    /// Renders `pageJson` to a deterministic PNG byte buffer.
+    /// Renders `pageJson` (with optional animated `stateJson`) to a deterministic PNG byte buffer.
     #[wasm_bindgen(js_name = renderPng)]
     pub fn render_png(
         &mut self,
         #[wasm_bindgen(js_name = pageJson)] page_json: &str,
+        #[wasm_bindgen(js_name = stateJson)] state_json: Option<String>,
     ) -> Result<Vec<u8>, JsValue> {
         let selector = parse_page_selector(page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let state =
+            parse_frame_state(state_json.as_deref()).map_err(WasmErrorPayload::into_js_error)?;
         self.inner
-            .render_png(&selector)
+            .render_png(&selector, state.as_ref())
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())
+    }
+
+    /// Renders a cross-page transition between `fromPageJson` and `toPageJson` using `transitionJson`
+    /// to opaque straight-RGBA8 bytes and updates `lastFrameWidth()` / `lastFrameHeight()` on success.
+    #[wasm_bindgen(js_name = renderTransition)]
+    pub fn render_transition(
+        &mut self,
+        #[wasm_bindgen(js_name = fromPageJson)] from_page_json: &str,
+        #[wasm_bindgen(js_name = toPageJson)] to_page_json: &str,
+        #[wasm_bindgen(js_name = transitionJson)] transition_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let from_selector =
+            parse_page_selector(from_page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let to_selector =
+            parse_page_selector(to_page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let transition =
+            parse_transition_spec(transition_json).map_err(WasmErrorPayload::into_js_error)?;
+        let frame = self
+            .inner
+            .render_transition(&from_selector, &to_selector, &transition)
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
+        self.last_width = frame.width();
+        self.last_height = frame.height();
+        Ok(frame.into_pixels())
+    }
+
+    /// Renders a cross-page transition between `fromPageJson` and `toPageJson` using `transitionJson`
+    /// to a deterministic PNG byte buffer.
+    #[wasm_bindgen(js_name = renderTransitionPng)]
+    pub fn render_transition_png(
+        &mut self,
+        #[wasm_bindgen(js_name = fromPageJson)] from_page_json: &str,
+        #[wasm_bindgen(js_name = toPageJson)] to_page_json: &str,
+        #[wasm_bindgen(js_name = transitionJson)] transition_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let from_selector =
+            parse_page_selector(from_page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let to_selector =
+            parse_page_selector(to_page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let transition =
+            parse_transition_spec(transition_json).map_err(WasmErrorPayload::into_js_error)?;
+        self.inner
+            .render_transition_png(&from_selector, &to_selector, &transition)
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())
     }
 }
@@ -631,11 +699,28 @@ mod tests {
             assert_ne!(wasm_pptx, wasm_mapped_pptx);
         }
 
+        let cap_req_json = r#"{"canvasWidth":1280,"canvasHeight":720,"mode":"outerBar","entries":[{"id":"c1","text":"Hello WASM captions"}]}"#;
+        let Ok(wasm_cap) = wasm_doc.check_captions(cap_req_json) else {
+            panic!("wasm check_captions() should succeed");
+        };
+        let Ok(parsed_cap_req) =
+            serde_json::from_str::<f10_core::CaptionCheckRequest>(cap_req_json)
+        else {
+            panic!("caption request should parse");
+        };
+        let Ok(core_cap_report) = core_doc.check_captions(&parsed_cap_req) else {
+            panic!("core check_captions() should succeed");
+        };
+        let Ok(core_cap) = serde_json::to_string(&core_cap_report) else {
+            panic!("core caption report should serialize");
+        };
+        assert_eq!(wasm_cap, core_cap);
+
         #[cfg(feature = "raster")]
         {
             use std::num::NonZeroU32;
 
-            use f10_core::{PageSelector, RasterOptions, RasterSize};
+            use f10_core::{FrameState, PageSelector, RasterOptions, RasterSize, TransitionSpec};
 
             let Ok(mut wasm_sess) = wasm_doc.raster_session(None) else {
                 panic!("wasm raster_session(None) should succeed");
@@ -659,23 +744,57 @@ mod tests {
             };
             assert_eq!(size_json, format!(r#"{{"width":{cw},"height":{ch}}}"#));
 
-            let Ok(wasm_rgba) = wasm_sess.render_frame("1") else {
+            let Ok(wasm_rgba) = wasm_sess.render_frame("1", None) else {
                 panic!("wasm render_frame should succeed");
             };
-            let Ok(core_frame) = core_sess.render_frame(&sel) else {
+            let Ok(core_frame) = core_sess.render_frame(&sel, None) else {
                 panic!("core render_frame should succeed");
             };
             assert_eq!(wasm_sess.last_frame_width(), core_frame.width());
             assert_eq!(wasm_sess.last_frame_height(), core_frame.height());
             assert_eq!(wasm_rgba, core_frame.pixels());
 
-            let Ok(wasm_png) = wasm_sess.render_png(r#""p1""#) else {
+            let anim_state_json =
+                r#"{"overrides":[{"target":{"type":"node","id":"hello"},"opacity":0.5}]}"#;
+            let Ok(anim_state) = serde_json::from_str::<FrameState>(anim_state_json) else {
+                panic!("anim_state should parse");
+            };
+            let Ok(wasm_anim_rgba) = wasm_sess.render_frame("1", Some(anim_state_json.to_owned()))
+            else {
+                panic!("wasm animated render_frame should succeed");
+            };
+            let Ok(core_anim_frame) = core_sess.render_frame(&sel, Some(&anim_state)) else {
+                panic!("core animated render_frame should succeed");
+            };
+            assert_eq!(wasm_anim_rgba, core_anim_frame.pixels());
+
+            let Ok(wasm_png) = wasm_sess.render_png(r#""p1""#, None) else {
                 panic!("wasm render_png should succeed");
             };
-            let Ok(core_png) = core_sess.render_png(&PageSelector::Id("p1".to_owned())) else {
+            let Ok(core_png) = core_sess.render_png(&PageSelector::Id("p1".to_owned()), None)
+            else {
                 panic!("core render_png should succeed");
             };
             assert_eq!(wasm_png, core_png);
+
+            let tr_json = r#"{"kind":{"type":"fade"},"progress":0.5}"#;
+            let Ok(tr_spec) = serde_json::from_str::<TransitionSpec>(tr_json) else {
+                panic!("transition spec should parse");
+            };
+            let Ok(wasm_tr_rgba) = wasm_sess.render_transition("1", "1", tr_json) else {
+                panic!("wasm render_transition should succeed");
+            };
+            let Ok(core_tr_frame) = core_sess.render_transition(&sel, &sel, &tr_spec) else {
+                panic!("core render_transition should succeed");
+            };
+            assert_eq!(wasm_tr_rgba, core_tr_frame.pixels());
+            let Ok(wasm_tr_png) = wasm_sess.render_transition_png("1", "1", tr_json) else {
+                panic!("wasm render_transition_png should succeed");
+            };
+            let Ok(core_tr_png) = core_sess.render_transition_png(&sel, &sel, &tr_spec) else {
+                panic!("core render_transition_png should succeed");
+            };
+            assert_eq!(wasm_tr_png, core_tr_png);
 
             let canvas_opts_json = r#"{"size":{"type":"canvas","width":640,"height":360}}"#;
             let Ok(mut wasm_canvas) = wasm_doc.raster_session(Some(canvas_opts_json.to_owned()))
@@ -690,10 +809,10 @@ mod tests {
             }) else {
                 panic!("core canvas raster_session should succeed");
             };
-            let Ok(wasm_canvas_png) = wasm_canvas.render_png("1") else {
+            let Ok(wasm_canvas_png) = wasm_canvas.render_png("1", None) else {
                 panic!("wasm canvas render_png should succeed");
             };
-            let Ok(core_canvas_png) = core_canvas.render_png(&sel) else {
+            let Ok(core_canvas_png) = core_canvas.render_png(&sel, None) else {
                 panic!("core canvas render_png should succeed");
             };
             assert_eq!(wasm_canvas_png, core_canvas_png);

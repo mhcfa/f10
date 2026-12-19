@@ -1,6 +1,6 @@
 # Diagnostics, Audit, Export, and CLI Reference
 
-`CompiledDocument` inspection and emit API, `RasterSession` RGBA8/PNG rendering, Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and editable PPTX authoring guidance.
+`CompiledDocument` inspection, caption audit, and emit API, `RasterSession` animated RGBA8/PNG and transition rendering, Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and editable PPTX authoring guidance.
 
 ## 1. `CompiledDocument` API
 
@@ -38,17 +38,25 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   2. Invalid `fontMap` (blank key/target, control char, XML 1.0 illegal `U+FFFE`/`U+FFFF`, or case-insensitive duplicate keys) -> `INVALID_PPTX_OPTIONS`.
   3. Any Pass 3 hard error (`errorCount > 0`) -> `EMIT_BLOCKED`.
   4. Mixed page sizes across pages or dimensions outside `72..=4032pt` (`1..=56in`) -> `PPTX_EMIT_FAILED`.
+- `checkCaptions(request: CaptionCheckRequest): CaptionCheckReport`: Hermetically audits caption cues against the compiled document's snapshotted `FontSet` and `defaultTheme` body font stack (`system_fonts: false`, `ref_scale = min(canvasWidth, canvasHeight) / 540` so 720p and 1080p wrap identically). Succeeds even when Pass 3 emits hard errors or `hasRasterSupport() === false`:
+  - `request`: `{ canvasWidth (1..=16384), canvasHeight (1..=16384), mode: "none" | "outerBar" | "safeZone", style?, maxLines? (default 2), entries: readonly [{ id?, text, mode?, style? }] }`. Malformed canvas dimensions, non-finite numbers, invalid `SafeZoneRect` bounds, unknown `fontFamilies`, bad hex colors, or forbidden control characters throw `INVALID_CAPTION_OPTIONS`; unknown keys or wrong JSON types throw `INVALID_JSON`.
+  - Returns a deep-frozen `{ hasErrors, errorCount, warningCount, entries, diagnostics }` report using `CAPTION_DIAGNOSTIC_CODES` (guard: `isCaptionDiagnosticCode`): `MISSING_GLYPH` (`error`), `CAPTION_LINE_LIMIT_EXCEEDED` (`warning`), and `CAPTION_OVERFLOW` (`warning`).
 - `rasterSession(options?: RasterOptions): RasterSession`: Opens an owned pure-Rust rasterizer handle (`tiny-skia` + `skrifa` + `resvg`) sharing compiled state independently of `CompiledDocument`.
   - Options: `{ size?: { type: "scale", scale } | { type: "canvas", width, height } }`. Default is `{ type: "scale", scale: 2.0 }` (144 DPI); `canvas` scales pages uniformly with centered `contain` fit, `Page.fill`-matched mattes, and MediaBox clipping. Unknown keys or malformed/non-finite values throw `INVALID_JSON`.
   - Preconditions (checked in order):
     1. Disabled raster feature (`!hasRasterSupport()`) -> `RASTER_EMIT_FAILED`.
     2. Invalid `RasterOptions` (`scale <= 0` or `> 64`, zero or `> 16384` edge, or canvas `> 256 MiB`) -> `INVALID_RASTER_OPTIONS`.
     3. Any Pass 3 hard error (`errorCount > 0`) -> `EMIT_BLOCKED` (advisory warnings allowed).
-  - Session methods (reusing per-session glyph, image, chart-text, pixmap, and mask caches):
+  - Session methods (reusing per-session glyph, image, chart-text, dashed-path, caption, pixmap, and transition scratch caches):
     - `pagePixelSize(page: PageSelector): PixelSize` — returns resolved `{ width, height }` in pixels.
-    - `renderFrame(page: PageSelector): RasterFrame` — returns `{ width, height, data }` as opaque `#FFFFFF`-backed straight RGBA8 (`alpha === 255` everywhere).
-    - `renderPng(page: PageSelector): Uint8Array` — encodes deterministic PNG bytes matching `renderFrame(page)` pixel-for-pixel.
-    - Out-of-range or unknown `page` throws `INVALID_PAGE_SELECTOR`; malformed selectors throw `INVALID_JSON`; resolved frames exceeding `16384px` per edge or `256 MiB` throw `RASTER_EMIT_FAILED`.
+    - `renderFrame(page: PageSelector, state?: FrameState): RasterFrame` — returns `{ width, height, data }` as opaque `#FFFFFF`-backed straight RGBA8 (`alpha === 255` everywhere). Omitted, empty, or identity `state` produces byte-identical resting output.
+    - `renderPng(page: PageSelector, state?: FrameState): Uint8Array` — encodes deterministic PNG bytes matching `renderFrame(page, state)` pixel-for-pixel.
+    - `renderTransition(fromPage: PageSelector, toPage: PageSelector, transition: TransitionSpec): RasterFrame` and `renderTransitionPng(fromPage: PageSelector, toPage: PageSelector, transition: TransitionSpec): Uint8Array` — composites `kind: { type: "fade" } | { type: "slide", direction: "left" | "right" | "up" | "down" }` (`progress` in `0..=1`) with optional `fromState`, `toState`, and stationary `caption` (`outerBar` / `safeZone`). Rejects `fromState.caption` or `toState.caption` with `INVALID_FRAME_STATE` and mismatched `scale`-mode page pixel sizes with `RASTER_EMIT_FAILED`.
+  - `FrameState` (`{ overrides?, emphasisBoxes?, caption? }`):
+    - `overrides`: Address `node`, `chartRole`, `chart` (`ChartTarget` + optional `ChartPart`), `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `listItem`, `diagramConnector`, `diagramBusBranch`, and `diagramConnectorLabel`. Supports isolated tight-bbox `opacity`, affine/baseline-anchored `transform` (`Transform2D`), `clip` (`rect` or directional `wipe`), `strokeReveal` (geometric arc-length and pre-dashed `0 px` drift plus `bus` fan-out on `rule`, chart strokes, and connectors), `textReveal` (RTL/BiDi-safe logical `char`/`word`/`line`/`byteOffset` typewriter with optional `cursor`), and `imageTransform` (`kenBurns` scale/pan clipped inside `image` slots).
+    - `emphasisBoxes`: Draws post-page stroked/filled highlight boxes around a `target` or explicit page `rect`.
+    - `caption`: Burns in hermetic `outerBar` (reserves bottom bar and `contain`-scales the inner page viewport with `Page.fill`-matched mattes) or aspect-aware `safeZone` backdrop pill captions.
+    - Validation errors: Unknown target IDs, wrong node kinds, out-of-bounds indices, duplicate targets, incompatible override fields, non-finite numbers, or out-of-range values throw `INVALID_FRAME_STATE`; invalid `caption` styles or text throw `INVALID_CAPTION_OPTIONS`; unknown keys throw `INVALID_JSON`; out-of-range or unknown `page` throws `INVALID_PAGE_SELECTOR`; resolved frames exceeding `16384px` per edge or `256 MiB` throw `RASTER_EMIT_FAILED`.
 - Disposal: `CompiledDocument` and `RasterSession` expose idempotent `dispose()` and `[Symbol.dispose]()`, and `.disposed` never throws. Active `RasterSession` handles remain valid after `compiled.dispose()`; calling methods on a disposed handle throws `F10Error("HANDLE_DISPOSED")` (no `astPath`).
 
 ### Reading `toMarkdown("layout")` Output
@@ -135,7 +143,7 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
   - Exclusions & obstacle bounds: Excludes only proper enclosing ancestors (e.g. painted swimlanes or wrapping `group` containers); non-ancestor endpoints still warn if a segment pierces their interior (`> 1e-3pt`) or a label overlaps them, segments also check sibling connectors' labels (`entry.connector_index != conn_idx`), `text` obstacles use exact visible-line ink bounds (so stretched `Tight` headings never block empty side channels), painted-card hits stop descending to avoid child spam, and culprits cap at 3 items with `, +K more`.
   - Fix: Widen gutters or spacers (`gap`, `colGap`, `vSpacer`, or `padding` inside `diagram.child`), adjust `port.side`/`port.at`, `bend`, or `corridorRoute` clearance, or offset/shorten connector labels.
 
-## 3. Fail-Fast Errors (`F10Error` & 45 `ERROR_CODES`)
+## 3. Fail-Fast Errors (`F10Error` & 47 `ERROR_CODES`)
 
 ```ts
 class F10Error extends Error {
@@ -146,7 +154,7 @@ class F10Error extends Error {
 }
 ```
 
-`ERROR_CODES` (45) concatenates `CORE_ERROR_CODES` (41, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
+`ERROR_CODES` (47) concatenates `CORE_ERROR_CODES` (43, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
 
 - Geometry & JSON: `INVALID_GEOMETRY`, `INVALID_JSON`, `INVALID_VALUE`, `CONTROL_CHARACTER`, `INVALID_IDENTIFIER`, `INVALID_COLOR`.
 - Fonts (`FontSet` / Pass 1–2): `EMPTY_FONT_DATA`, `INVALID_FONT`, `FONT_REGISTRY_CAPACITY_EXCEEDED`, `UNKNOWN_FONT_ROLE` (Pass 1–2 and TS theme helpers), `UNKNOWN_FONT_FAMILY`.
@@ -155,7 +163,7 @@ class F10Error extends Error {
 - Node invariants: `INVALID_BOX_SIZING`, `INVALID_BOX_STROKE`, `INVALID_GRID`, `INVALID_TABLE`, `TABLE_FILL_CONFLICT`, `NESTED_INLINE`, `INVALID_LINK_URL`.
 - Diagrams (Pass 1): `DUPLICATE_ANCHOR`, `UNKNOWN_ANCHOR`, `INVALID_DIAGRAM`.
 - Charts (Pass 1 & fatal Pass 3): `MISSING_CHART_THEME`, `INVALID_CHART`.
-- Pass 4 audit & emit: `EMIT_BLOCKED`, `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, `INVALID_PPTX_OPTIONS`, `RASTER_EMIT_FAILED`, `INVALID_RASTER_OPTIONS`, `INVALID_PAGE_SELECTOR`.
+- Pass 4 audit & emit: `EMIT_BLOCKED`, `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, `INVALID_PPTX_OPTIONS`, `RASTER_EMIT_FAILED`, `INVALID_RASTER_OPTIONS`, `INVALID_FRAME_STATE`, `INVALID_CAPTION_OPTIONS`, `INVALID_PAGE_SELECTOR`.
 - Runtime lifecycle (TS only, no `astPath`): `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`.
 
 ## 4. CLI (`f10`)

@@ -272,6 +272,7 @@ pub(crate) struct ShapedGlyphRun {
     pub blob_id: FontBlobId,
     pub face_index: u32,
     pub font_size: Pt,
+    pub is_rtl: bool,
     pub x: Pt,
     pub baseline_y: Pt,
     pub advance: Pt,

@@ -2,13 +2,17 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
+import { CAPTION_DIAGNOSTIC_CODES, isCaptionDiagnosticCode } from "../src/audit.js";
 import type {
+  CaptionCheckReport,
+  CaptionCheckRequest,
   ChartTarget,
   DebugPdfOptions,
   DocumentSummary,
   DocumentTargets,
   FontAxisInfo,
   FontFaceInfo,
+  FrameState,
   MarkdownOptions,
   PageSummary,
   PixelSize,
@@ -16,6 +20,7 @@ import type {
   RasterFrame,
   RasterOptions,
   RasterSize,
+  TransitionSpec,
 } from "../src/audit.js";
 import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
 import type { DocumentInput } from "../src/built.js";
@@ -61,9 +66,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 41 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(41);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(41);
+  it("enumerates all 43 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(43);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(43);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -106,6 +111,8 @@ describe("errors contract", () => {
       "DUPLICATE_NODE_ID",
       "RASTER_EMIT_FAILED",
       "INVALID_RASTER_OPTIONS",
+      "INVALID_FRAME_STATE",
+      "INVALID_CAPTION_OPTIONS",
     ]);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
@@ -115,8 +122,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(45);
-    expect(new Set(ERROR_CODES).size).toBe(45);
+    expect(ERROR_CODES).toHaveLength(47);
+    expect(new Set(ERROR_CODES).size).toBe(47);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -156,6 +163,8 @@ describe("errors contract", () => {
       "INVALID_PPTX_OPTIONS",
       "RASTER_EMIT_FAILED",
       "INVALID_RASTER_OPTIONS",
+      "INVALID_FRAME_STATE",
+      "INVALID_CAPTION_OPTIONS",
     ] as const) {
       const rehydratedEmit = rehydrateF10Error({
         name: "F10Error",
@@ -177,6 +186,53 @@ describe("errors contract", () => {
     expect(rehydratedDupId?.code).toBe("DUPLICATE_NODE_ID");
     expect(rehydratedDupId?.astPath).toBe("pages[0].root.children[1].node.id");
     expect(rehydratedDupId !== undefined && Object.hasOwn(rehydratedDupId, "astPath")).toBe(true);
+
+    expect(CAPTION_DIAGNOSTIC_CODES).toEqual([
+      "MISSING_GLYPH",
+      "CAPTION_LINE_LIMIT_EXCEEDED",
+      "CAPTION_OVERFLOW",
+    ]);
+    for (const code of CAPTION_DIAGNOSTIC_CODES) {
+      expect(isCaptionDiagnosticCode(code)).toBe(true);
+    }
+    for (const bad of ["OVERFLOW", "", 123, null, undefined]) {
+      expect(isCaptionDiagnosticCode(bad)).toBe(false);
+    }
+
+    // Type-level check of Increment 3 DTO shapes.
+    const sampleFrameState: FrameState = {
+      overrides: [{ target: { type: "node", id: "hero" }, opacity: 0.5 }],
+      caption: { mode: "outerBar", text: "Cue" },
+    };
+    const sampleTransition: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 0.5,
+      fromState: sampleFrameState,
+    };
+    const sampleCapReq: CaptionCheckRequest = {
+      canvasWidth: 1280,
+      canvasHeight: 720,
+      mode: "outerBar",
+      entries: [{ id: "c1", text: "Hello" }],
+    };
+    const sampleCapReport: CaptionCheckReport = {
+      hasErrors: false,
+      errorCount: 0,
+      warningCount: 0,
+      entries: [
+        {
+          entryIndex: 0,
+          entryId: "c1",
+          lineCount: 1,
+          overflowsBox: false,
+          missingGlyphCount: 0,
+        },
+      ],
+      diagnostics: [],
+    };
+    expect(sampleTransition.progress).toBe(0.5);
+    expect(sampleCapReq.mode).toBe("outerBar");
+    expect(sampleCapReport.hasErrors).toBe(false);
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {

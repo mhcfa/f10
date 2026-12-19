@@ -40,7 +40,7 @@ fn assert_opaque_rgba_and_png_roundtrip(
     selector: &PageSelector,
 ) -> (crate::RasterFrame, Vec<u8>) {
     let expected_size = session.page_pixel_size(selector).unwrap();
-    let frame = session.render_frame(selector).unwrap();
+    let frame = session.render_frame(selector, None).unwrap();
     assert_eq!((frame.width(), frame.height()), expected_size);
     assert_eq!(
         frame.pixels().len(),
@@ -56,7 +56,7 @@ fn assert_opaque_rgba_and_png_roundtrip(
         "every rendered pixel must be opaque (alpha == 255)"
     );
 
-    let png_bytes = session.render_png(selector).unwrap();
+    let png_bytes = session.render_png(selector, None).unwrap();
     assert!(
         png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
         "render_png must emit valid PNG signature"
@@ -208,7 +208,7 @@ fn scenario_1_opaque_frame_and_png_roundtrip_across_page_fills_and_size_modes() 
 
     // Check semi-transparent #11182780 composited over #FFFFFF -> non-white, non-black, alpha=255.
     let semi = scale_sess
-        .render_frame(&PageSelector::Id("semi-solid".to_owned()))
+        .render_frame(&PageSelector::Id("semi-solid".to_owned()), None)
         .unwrap();
     let c = px(&semi, 100, 100);
     assert_eq!(c[3], 255);
@@ -1782,7 +1782,7 @@ fn scenario_5_all_17_chart_presets_and_11_marks_render_and_cache_chart_text() {
     );
 
     // Re-render page 1 and confirm chart-text cache is reused without growing.
-    let _ = session.render_frame(&p1()).unwrap();
+    let _ = session.render_frame(&p1(), None).unwrap();
     assert_eq!(session.cache_stats(), stats_after_first_pass);
 }
 
@@ -2108,8 +2108,8 @@ fn scenario_8_validation_and_error_contracts() {
     ] {
         for err in [
             sess.page_pixel_size(&bad_sel).unwrap_err(),
-            sess.render_frame(&bad_sel).unwrap_err(),
-            sess.render_png(&bad_sel).unwrap_err(),
+            sess.render_frame(&bad_sel, None).unwrap_err(),
+            sess.render_png(&bad_sel, None).unwrap_err(),
         ] {
             assert_eq!(err.code(), ErrorCode::InvalidPageSelector);
             assert_eq!(err.ast_path(), None);
@@ -2124,8 +2124,8 @@ fn scenario_8_validation_and_error_contracts() {
         .unwrap();
     for err in [
         huge_sess.page_pixel_size(&p1()).unwrap_err(),
-        huge_sess.render_frame(&p1()).unwrap_err(),
-        huge_sess.render_png(&p1()).unwrap_err(),
+        huge_sess.render_frame(&p1(), None).unwrap_err(),
+        huge_sess.render_png(&p1(), None).unwrap_err(),
     ] {
         assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
         assert_eq!(err.ast_path(), None);

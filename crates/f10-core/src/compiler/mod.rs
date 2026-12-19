@@ -3,12 +3,18 @@
 use std::fmt::Write as _;
 
 pub(crate) mod bind;
+pub(crate) mod caption;
 pub(crate) mod compiled;
 pub(crate) mod emit;
 pub(crate) mod ingest;
 pub(crate) mod inspect;
 pub(crate) mod layout;
 
+pub use caption::{
+    CaptionCheckEntry, CaptionCheckEntryResult, CaptionCheckReport, CaptionCheckRequest,
+    CaptionDiagnostic, CaptionDiagnosticCode, CaptionMode, CaptionOverlay, CaptionStyle,
+    SafeZoneRect,
+};
 pub use compiled::{
     ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, CompiledDocument,
     DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
@@ -17,7 +23,13 @@ pub use compiled::{
     TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
     TargetNodeDetail, TargetNodeKind,
 };
-pub use emit::{PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize};
+pub use emit::{
+    ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
+    ImageTransform, MarkerReveal, PptxOptions, RasterFrame, RasterOptions, RasterSession,
+    RasterSize, SlideDirection, StrokeReveal, StrokeRevealMode, TargetOverride, TextCursor,
+    TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeDirection,
+};
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 
 use crate::diagnostic::Diagnostic;

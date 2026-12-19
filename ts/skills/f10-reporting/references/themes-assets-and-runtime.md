@@ -99,7 +99,7 @@ class FontSet implements Disposable {
 ```
 
 - `FontFaceInfo`: `{ id, blobId, faceIndex, family, weight, slant: "normal" | "italic" | "oblique", axes?: readonly FontAxisInfo[] }` (`axes` omitted on static faces; `FontAxisInfo`: `{ tag, min, default, max }`).
-- Snapshot semantics: `CompiledDocument` snapshots `FontSet` and retains decoded referenced images at compile time, so mutating or disposing `FontSet` or `ImageAssets` afterward never affects emission.
+- Snapshot semantics: `CompiledDocument` snapshots `FontSet` and retains decoded referenced images at compile time, so mutating or disposing `FontSet` or `ImageAssets` afterward never affects emission, `checkCaptions()`, or `RasterSession` caption rendering.
 
 ## 3. Binary Image Assets & `BuiltDocument`
 
@@ -161,7 +161,7 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 
 ### Compile, Probes & Formatters
 
-- Probes & formatters (`"f10-engine"` only, not re-exported by `"f10-engine/node"`): `hasBundledFonts()`, `hasPptxSupport()`, `hasRasterSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, and `formatSignedDelta(value, format?)`.
+- Probes, guards & formatters (`"f10-engine"` only, not re-exported by `"f10-engine/node"`): `hasBundledFonts()`, `hasPptxSupport()`, `hasRasterSupport()`, `hasSvgSupport()`, `CAPTION_DIAGNOSTIC_CODES` / `isCaptionDiagnosticCode()`, `formatNumber(value, format?)`, and `formatSignedDelta(value, format?)`. `CompiledDocument.checkCaptions()` works unconditionally even when `hasRasterSupport() === false`.
 - Root `compile(input, options?: { fonts?, images? })`: Defaults `fonts` to an auto-disposed `FontSet.withBundledLatin()`, hydrates `assetBytes`, and rejects `assetFile` (`INVALID_VALUE`) uniformly in browser and Node.
 - Node `compile(input, options?: { fonts?, images?, baseDir? })` (`"f10-engine/node"`): Hydrates both `assetBytes` and `assetFile` relative to `baseDir ?? process.cwd()` (`INVALID_IMAGE_ASSET` on read error or blank path).
 
@@ -177,7 +177,7 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 ### Options, Path & Handle Validation
 
 - Strict options objects: `compile` (root and Node), `savePdf`, and all 5 disk loaders enforce plain objects with only allowed own keys, non-blank string `baseDir`, and boolean `bundledLatin` (`INVALID_VALUE`).
-- Pass-through emitter options: `saveDebugPdf`, `savePptx`, and `savePng` validate `options` as a plain object and `baseDir` as a non-blank string (`INVALID_VALUE`), strip `baseDir`, and forward remaining own enumerable keys to WASM (`emitDebugPdf` / `emitPptx` / `rasterSession`), where unknown keys fail with `INVALID_JSON`.
+- Pass-through emitter & animation options: `saveDebugPdf`, `savePptx`, and `savePng` validate `options` as a plain object and `baseDir` as a non-blank string (`INVALID_VALUE`), strip `baseDir`, and forward remaining own enumerable keys to WASM (`emitDebugPdf` / `emitPptx` / `rasterSession`), where unknown keys fail with `INVALID_JSON` (`savePng` renders static resting frames; use `RasterSession` directly for `FrameState` overrides, `renderTransition()`, and `renderTransitionPng()`). `checkCaptions()` and `RasterSession` animation/transition methods enforce finite-number serialization upfront so JS `NaN`/`±Infinity` throw `INVALID_CAPTION_OPTIONS` or `INVALID_FRAME_STATE` rather than serializing to `null`, while unknown keys fail in WASM with `INVALID_JSON`.
 - Blank-path error-code split (non-string paths always throw `INVALID_VALUE`):
   - `INVALID_VALUE`: `assetFile("   ")`, `baseDir: "   "`, `savePdf`, `saveDebugPdf`, `savePptx`, `savePng`.
   - `INVALID_IMAGE_ASSET`: `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw `{ type: "file", path: "   " }`.

@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::geometry::{Point, Pt};
 
 /// Semantic role classification derived exhaustively from `ChartTag`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ChartRole {
     Chrome,
     Data,
@@ -23,7 +24,8 @@ pub enum ChartChromeKind {
 }
 
 /// Semantic sub-part of a targeted chart element or overlay mark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ChartPart {
     Shape,
     Stroke,
@@ -45,7 +47,7 @@ pub enum ChartGeometryAnchor {
 
 /// Canonical 16-variant semantic target identifying a chart data element, container, or mark.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ChartTarget {
     #[serde(rename_all = "camelCase")]
     Bar {
@@ -86,7 +88,7 @@ pub enum ChartTarget {
     Slice {
         slice_index: usize,
     },
-    DonutCenter,
+    DonutCenter {},
     #[serde(rename_all = "camelCase")]
     Tile {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,7 +144,7 @@ impl ChartTag {
                 | ChartTarget::Range { .. }
                 | ChartTarget::XyPoint { .. }
                 | ChartTarget::Slice { .. }
-                | ChartTarget::DonutCenter
+                | ChartTarget::DonutCenter {}
                 | ChartTarget::Tile { .. }
                 | ChartTarget::TreemapGroup { .. }
                 | ChartTarget::SankeyStage { .. }
@@ -207,7 +209,7 @@ mod tests {
                 point_index: 4,
             },
             ChartTarget::Slice { slice_index: 2 },
-            ChartTarget::DonutCenter,
+            ChartTarget::DonutCenter {},
             ChartTarget::Tile {
                 group_index: None,
                 item_index: 0,
@@ -292,7 +294,10 @@ mod tests {
                 ChartTarget::Slice { slice_index: 3 },
                 json!({ "kind": "slice", "sliceIndex": 3 }),
             ),
-            (ChartTarget::DonutCenter, json!({ "kind": "donutCenter" })),
+            (
+                ChartTarget::DonutCenter {},
+                json!({ "kind": "donutCenter" }),
+            ),
             (
                 ChartTarget::Tile {
                     group_index: None,

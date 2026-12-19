@@ -123,6 +123,8 @@ export {
 
 export { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../index.js";
 
+export { CAPTION_DIAGNOSTIC_CODES, isCaptionDiagnosticCode } from "../index.js";
+
 export { DIAGNOSTIC_CODES, isDiagnosticCode } from "../index.js";
 
 export {

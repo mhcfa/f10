@@ -1094,7 +1094,7 @@ fn emit_donut_center_readout(
         });
         text_primitives.push(ChartPrimitive::tagged_one(
             ChartTag::target(
-                ChartTarget::DonutCenter,
+                ChartTarget::DonutCenter {},
                 ChartPart::Label,
                 Some(ChartGeometryAnchor::Center(circle_center)),
             ),

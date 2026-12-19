@@ -901,7 +901,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         matches!(
             t,
             ChartTag::Target {
-                target: ChartTarget::DonutCenter,
+                target: ChartTarget::DonutCenter {},
                 part: ChartPart::Label,
                 anchor: Some(ChartGeometryAnchor::Center(_)),
             }

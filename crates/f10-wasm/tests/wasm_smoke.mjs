@@ -747,12 +747,13 @@ describe("f10-wasm S15 acceptance scenarios", () => {
   });
 
   test("Scenario 3: end-to-end live bit-for-bit parity with native f10-core (clean rich document)", () => {
-    // Verify CompiledDocument exports strictly the 8 facade methods plus wasm-bindgen lifecycle hooks.
+    // Verify CompiledDocument exports strictly the facade methods plus wasm-bindgen lifecycle hooks.
     const protoMethods = Object.getOwnPropertyNames(
       defaultMod.CompiledDocument.prototype,
     ).sort();
     assert.deepStrictEqual(protoMethods, [
       "__destroy_into_raw",
+      "checkCaptions",
       "constructor",
       "diagnostics",
       "emitDebugPdf",
@@ -1169,8 +1170,14 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     assert.match(minimalDts, /emitPptx\(optionsJson\?: string \| null\): Uint8Array;/);
     assert.match(defaultDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
     assert.match(minimalDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
+    assert.match(defaultDts, /checkCaptions\(requestJson: string\): string;/);
+    assert.match(minimalDts, /checkCaptions\(requestJson: string\): string;/);
     assert.match(defaultDts, /export class RasterSession/);
     assert.match(minimalDts, /export class RasterSession/);
+    assert.match(defaultDts, /renderFrame\(pageJson: string, stateJson\?: string \| null\): Uint8Array;/);
+    assert.match(defaultDts, /renderPng\(pageJson: string, stateJson\?: string \| null\): Uint8Array;/);
+    assert.match(defaultDts, /renderTransition\(fromPageJson: string, toPageJson: string, transitionJson: string\): Uint8Array;/);
+    assert.match(defaultDts, /renderTransitionPng\(fromPageJson: string, toPageJson: string, transitionJson: string\): Uint8Array;/);
 
     assert.strictEqual(minimalMod.hasBundledFonts(), false);
     assert.strictEqual(minimalMod.hasSvgSupport(), false);
@@ -1240,6 +1247,18 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           () => doc.rasterSession('{"unknown":true}'),
           "INVALID_JSON",
         );
+        // Hermetic checkCaptions() works unconditionally even under --no-default-features!
+        const animSpec = readOracleUtf8("fixtures", "animation", "spec.json");
+        const capReqJson = readOracleUtf8("fixtures", "animation", "caption_request.json");
+        const expectedCapReport = readOracleUtf8("fixtures", "animation", "caption_report.json");
+        const emptyImgs = new minimalMod.ImageAssets();
+        const animDoc = minimalMod.compile(animSpec, fonts, emptyImgs);
+        try {
+          assert.strictEqual(animDoc.checkCaptions(capReqJson), expectedCapReport);
+        } finally {
+          animDoc.free();
+          emptyImgs.free();
+        }
       } finally {
         doc.free();
       }
@@ -1506,6 +1525,8 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "pagePixelSize",
       "renderFrame",
       "renderPng",
+      "renderTransition",
+      "renderTransitionPng",
     ]);
     assert.strictEqual(
       typeof defaultMod.RasterSession.prototype[Symbol.dispose],
@@ -1736,5 +1757,163 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       disposableSess[Symbol.dispose]();
       assert.throws(() => disposableSess.pagePixelSize("1"), Error);
     }
+  });
+
+  test("Scenario 11: Increment 3 animated FrameState, transitions, hermetic checkCaptions parity, and error contracts", () => {
+    using fonts = defaultMod.FontSet.withBundledLatin();
+    using images = new defaultMod.ImageAssets();
+    const animSpec = readOracleUtf8("fixtures", "animation", "spec.json");
+    const capReqJson = readOracleUtf8("fixtures", "animation", "caption_request.json");
+    const expectedCapReport = readOracleUtf8("fixtures", "animation", "caption_report.json");
+    const frameStateJson = readOracleUtf8("fixtures", "animation", "frame_state.json");
+    const expectedAnimSize = JSON.parse(
+      readOracleUtf8("fixtures", "animation", "anim_frame_size.json"),
+    );
+    const expectedAnimRgba = readOracleBytes("fixtures", "animation", "anim_frame.rgba");
+    const expectedAnimPng = readOracleBytes("fixtures", "animation", "anim_frame.png");
+    const fadeJson = readOracleUtf8("fixtures", "animation", "transition_fade.json");
+    const expectedFadeRgba = readOracleBytes("fixtures", "animation", "transition_fade.rgba");
+    const expectedFadePng = readOracleBytes("fixtures", "animation", "transition_fade.png");
+    const slideJson = readOracleUtf8("fixtures", "animation", "transition_slide.json");
+    const expectedSlideRgba = readOracleBytes("fixtures", "animation", "transition_slide.rgba");
+    const expectedSlidePng = readOracleBytes("fixtures", "animation", "transition_slide.png");
+
+    using doc = defaultMod.compile(animSpec, fonts, images);
+
+    // 1. Hermetic checkCaptions bit-for-bit JSON parity + error contracts.
+    assert.strictEqual(doc.checkCaptions(capReqJson), expectedCapReport);
+    assertF10Error(() => doc.checkCaptions("{bad"), "INVALID_JSON");
+    assertF10Error(
+      () => doc.checkCaptions('{"canvasWidth":1280,"canvasHeight":720,"entries":[]}'),
+      "INVALID_JSON",
+    );
+    assertF10Error(
+      () =>
+        doc.checkCaptions(
+          '{"canvasWidth":0,"canvasHeight":720,"mode":"outerBar","entries":[]}',
+        ),
+      "INVALID_CAPTION_OPTIONS",
+    );
+    assertF10Error(
+      () =>
+        doc.checkCaptions(
+          '{"canvasWidth":1280,"canvasHeight":720,"mode":"outerBar","style":{"fontFamilies":["NoSuchFont"]},"entries":[]}',
+        ),
+      "INVALID_CAPTION_OPTIONS",
+    );
+
+    // 2. Animated renderFrame / renderPng & resting identity parity.
+    using sess = doc.rasterSession('{"size":{"type":"canvas","width":640,"height":360}}');
+    const restingDefault = sess.renderFrame("1");
+    const restingNull = sess.renderFrame("1", null);
+    const restingEmpty = sess.renderFrame("1", "{}");
+    assertBytesEqual(restingNull, restingDefault, "renderFrame(1, null) resting identity");
+    assertBytesEqual(restingEmpty, restingDefault, "renderFrame(1, '{}') resting identity");
+
+    const actualAnimRgba = sess.renderFrame("1", frameStateJson);
+    assert.strictEqual(sess.lastFrameWidth(), expectedAnimSize.width);
+    assert.strictEqual(sess.lastFrameHeight(), expectedAnimSize.height);
+    assertBytesEqual(actualAnimRgba, expectedAnimRgba, "animated renderFrame RGBA8 parity");
+    assertBytesEqual(
+      sess.renderPng("1", frameStateJson),
+      expectedAnimPng,
+      "animated renderPng parity",
+    );
+
+    // 3. Cross-page renderTransition / renderTransitionPng parity (fade & slide + outerBar).
+    const actualFadeRgba = sess.renderTransition("1", '"scene2"', fadeJson);
+    assert.strictEqual(sess.lastFrameWidth(), 640);
+    assert.strictEqual(sess.lastFrameHeight(), 360);
+    assertBytesEqual(actualFadeRgba, expectedFadeRgba, "transition fade RGBA8 parity");
+    assertBytesEqual(
+      sess.renderTransitionPng("1", '"scene2"', fadeJson),
+      expectedFadePng,
+      "transition fade PNG parity",
+    );
+
+    const actualSlideRgba = sess.renderTransition("1", '"scene2"', slideJson);
+    assert.strictEqual(sess.lastFrameWidth(), 640);
+    assert.strictEqual(sess.lastFrameHeight(), 360);
+    assertBytesEqual(actualSlideRgba, expectedSlideRgba, "transition slide RGBA8 parity");
+    assertBytesEqual(
+      sess.renderTransitionPng("1", '"scene2"', slideJson),
+      expectedSlidePng,
+      "transition slide PNG parity",
+    );
+
+    // 4. Error contracts on animated frames & transitions.
+    assertF10Error(() => sess.renderFrame("1", "{bad"), "INVALID_JSON");
+    assertF10Error(() => sess.renderFrame("1", '{"unknown":1}'), "INVALID_JSON");
+    assertF10Error(
+      () =>
+        sess.renderFrame(
+          "1",
+          '{"overrides":[{"target":{"type":"node","id":"missing"},"opacity":0.5}]}',
+        ),
+      "INVALID_FRAME_STATE",
+    );
+    assertF10Error(
+      () =>
+        sess.renderFrame(
+          "1",
+          '{"caption":{"mode":"outerBar","text":"bad\\u0007ctrl"}}',
+        ),
+      "INVALID_CAPTION_OPTIONS",
+    );
+    assertF10Error(
+      () => sess.renderTransition("1", '"scene2"', "{bad"),
+      "INVALID_JSON",
+    );
+    assertF10Error(
+      () =>
+        sess.renderTransition(
+          "1",
+          '"scene2"',
+          '{"kind":{"type":"fade"},"progress":1.5}',
+        ),
+      "INVALID_FRAME_STATE",
+    );
+    assertF10Error(
+      () =>
+        sess.renderTransition(
+          "1",
+          '"scene2"',
+          '{"kind":{"type":"fade"},"progress":0.0,"fromState":{"caption":{"mode":"outerBar","text":"no"}}}',
+        ),
+      "INVALID_FRAME_STATE",
+    );
+    assertF10Error(
+      () =>
+        sess.renderTransition(
+          "99",
+          '"scene2"',
+          '{"kind":{"type":"fade"},"progress":0.5}',
+        ),
+      "INVALID_PAGE_SELECTOR",
+    );
+
+    // Mixed-size document under Scale mode rejects renderTransition with RASTER_EMIT_FAILED.
+    const cleanSpec = readOracleUtf8("fixtures", "clean", "spec.json");
+    using cleanImgs = populateCleanImages(defaultMod, true);
+    using cleanDoc = defaultMod.compile(cleanSpec, fonts, cleanImgs);
+    using cleanScale = cleanDoc.rasterSession('{"size":{"type":"scale","scale":1}}');
+    assertF10Error(
+      () =>
+        cleanScale.renderTransition(
+          "1",
+          '"exhibit"',
+          '{"kind":{"type":"fade"},"progress":0.5}',
+        ),
+      "RASTER_EMIT_FAILED",
+    );
+    assertF10Error(
+      () =>
+        cleanScale.renderTransitionPng(
+          "1",
+          '"exhibit"',
+          '{"kind":{"type":"fade"},"progress":0.5}',
+        ),
+      "RASTER_EMIT_FAILED",
+    );
   });
 });

@@ -1,6 +1,7 @@
 //! Pass 4 deterministic in-memory PDF (`krilla 0.8`), PPTX (OOXML), and pure-Rust raster/PNG emitters.
 
 mod common;
+pub(crate) mod frame;
 mod pdf;
 #[cfg(feature = "pptx")]
 mod pptx;
@@ -20,6 +21,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "raster")]
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
+pub use crate::compiler::emit::frame::{
+    ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
+    ImageTransform, MarkerReveal, SlideDirection, StrokeReveal, StrokeRevealMode, TargetOverride,
+    TextCursor, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor,
+    TransitionKind, TransitionSpec, WipeDirection,
+};
 #[cfg(feature = "pptx")]
 pub(crate) use crate::compiler::emit::pptx::ValidatedFontMap;
 #[cfg(feature = "raster")]
@@ -42,7 +49,6 @@ pub(crate) const DEFAULT_RASTER_SCALE: f32 = 2.0;
 pub(crate) const MAX_RASTER_SCALE: f32 = 64.0;
 
 /// Maximum pixel dimension along either axis (`16,384px`).
-#[cfg(feature = "raster")]
 pub(crate) const MAX_RASTER_EDGE_PX: u32 = 16_384;
 
 /// Maximum RGBA8 canvas buffer budget (`256 MiB`).
@@ -134,13 +140,43 @@ impl RasterSession {
         })
     }
 
-    pub fn render_frame(&mut self, _page: &PageSelector) -> Result<RasterFrame, F10Error> {
+    pub fn render_frame(
+        &mut self,
+        _page: &PageSelector,
+        _state: Option<&FrameState>,
+    ) -> Result<RasterFrame, F10Error> {
         Err(F10Error::RasterEmitFailed {
             reason: "raster support is disabled (enable the `raster` Cargo feature)".to_owned(),
         })
     }
 
-    pub fn render_png(&mut self, _page: &PageSelector) -> Result<Vec<u8>, F10Error> {
+    pub fn render_png(
+        &mut self,
+        _page: &PageSelector,
+        _state: Option<&FrameState>,
+    ) -> Result<Vec<u8>, F10Error> {
+        Err(F10Error::RasterEmitFailed {
+            reason: "raster support is disabled (enable the `raster` Cargo feature)".to_owned(),
+        })
+    }
+
+    pub fn render_transition(
+        &mut self,
+        _from_page: &PageSelector,
+        _to_page: &PageSelector,
+        _transition: &TransitionSpec,
+    ) -> Result<RasterFrame, F10Error> {
+        Err(F10Error::RasterEmitFailed {
+            reason: "raster support is disabled (enable the `raster` Cargo feature)".to_owned(),
+        })
+    }
+
+    pub fn render_transition_png(
+        &mut self,
+        _from_page: &PageSelector,
+        _to_page: &PageSelector,
+        _transition: &TransitionSpec,
+    ) -> Result<Vec<u8>, F10Error> {
         Err(F10Error::RasterEmitFailed {
             reason: "raster support is disabled (enable the `raster` Cargo feature)".to_owned(),
         })

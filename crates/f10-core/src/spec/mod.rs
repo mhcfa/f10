@@ -31,7 +31,9 @@ pub(crate) use chart::{
     ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec, XyBandMarkSpec,
     XyCalloutMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
 };
-pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
+pub(crate) use color::{
+    ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba, parse_hex_rgba,
+};
 pub(crate) use id::{
     AnchorId, AssetKey, ColorId, ElementId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId,
 };
@@ -41,10 +43,11 @@ pub(crate) use node::{
     EdgesSpec, ElbowBendSpec, FlexItemSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
     GridSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerSpec, ListItemSpec, ListMarkerSpec,
     ListSpec, NodeSpec, PortSide, PortSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec,
-    StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+    StackSpec, StrokeSideSpec, TextSpec,
 };
 #[cfg(test)]
 pub(crate) use node::{LayerItemSpec, OffsetSpec};
+pub use node::{StrokeStyle, TextAlign};
 pub use table::TableRowKind;
 pub(crate) use table::{
     CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableSpec, TableStyleSpec,

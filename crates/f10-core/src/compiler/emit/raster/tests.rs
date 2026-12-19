@@ -6,10 +6,14 @@ use std::num::NonZeroU32;
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use tiny_skia::{Color, Mask, Pixmap};
+use tiny_skia::{Color, Mask, PathBuilder, PathSegment, Pixmap, Transform};
 
 use super::chart::{ChartRasterContext, paint_chart_scene};
 use super::paint::{MaskPool, RenderTarget, paint_box_stroke};
+use super::stroke::{
+    DashedPathCache, append_revealed_subpath, parse_path, stroke_path_with_reveal,
+};
+use super::table_rows_share_split_transform;
 use super::text::{GlyphOutlineCache, paint_paragraph};
 use crate::charts::tag::ChartChromeKind;
 use crate::charts::{
@@ -18,7 +22,13 @@ use crate::charts::{
 };
 use crate::compile;
 use crate::compiler::bind::{BoundBoxStroke, BoundRunStyle, BoundStrokeSide, FontStackId};
-use crate::compiler::emit::{RasterOptions, RasterSize};
+use crate::compiler::emit::frame::{
+    ClipOverride, Transform2D, TransformAnchor, ValidatedTableOverrides, ValidatedTargetOverride,
+    WipeDirection,
+};
+use crate::compiler::emit::{
+    ArrowheadReveal, MarkerReveal, RasterOptions, RasterSize, StrokeReveal, StrokeRevealMode,
+};
 use crate::compiler::inspect::PageSelector;
 use crate::error::ErrorCode;
 use crate::fonts::FontSet;
@@ -146,7 +156,7 @@ fn opaque_alpha_and_gradients_render_accurately() {
             size: RasterSize::Scale { scale: 1.0 },
         })
         .unwrap();
-    let frame = session.render_frame(&page1()).unwrap();
+    let frame = session.render_frame(&page1(), None).unwrap();
     assert_eq!((frame.width(), frame.height()), (100, 50));
     assert_all_opaque(&frame);
 
@@ -192,7 +202,7 @@ fn rounded_box_clip_masks_corners_while_preserving_center() {
             size: RasterSize::Scale { scale: 1.0 },
         })
         .unwrap();
-    let frame = session.render_frame(&page1()).unwrap();
+    let frame = session.render_frame(&page1(), None).unwrap();
     assert_all_opaque(&frame);
     // Corners outside the 30pt radius must stay pure white.
     assert_eq!(pixel_at(&frame, 1, 1), [255, 255, 255, 255]);
@@ -278,7 +288,7 @@ fn isolated_box_opacity_prevents_overlapping_child_bleedthrough_and_zero_emits_n
             size: RasterSize::Scale { scale: 1.0 },
         })
         .unwrap();
-    let frame = session.render_frame(&page1()).unwrap();
+    let frame = session.render_frame(&page1(), None).unwrap();
     assert_all_opaque(&frame);
 
     // Overlap center at (30, 30): pure blue at 0.5 over white -> R == G (~128), B == 255.
@@ -357,7 +367,7 @@ fn exif_orientations_1_through_8_place_corner_colors_identically() {
                 size: RasterSize::Scale { scale: 2.0 },
             })
             .unwrap();
-        let frame = session.render_frame(&page1()).unwrap();
+        let frame = session.render_frame(&page1(), None).unwrap();
         assert_all_opaque(&frame);
 
         let w = frame.width();
@@ -426,7 +436,7 @@ fn svg_viewport_clip_rounded_box_clip_and_embedded_text_render_cleanly() {
             size: RasterSize::Scale { scale: 2.0 },
         })
         .unwrap();
-    let frame = session.render_frame(&page1()).unwrap();
+    let frame = session.render_frame(&page1(), None).unwrap();
     assert_all_opaque(&frame);
 
     // Outside SVG viewBox to the right (page x=60pt -> px 120) must remain pure white.
@@ -520,7 +530,7 @@ fn svg_clip_path_cover_fit_without_box_clip_and_fractional_placement() {
             size: RasterSize::Scale { scale: 1.0 },
         })
         .unwrap();
-    let frame = session.render_frame(&page1()).unwrap();
+    let frame = session.render_frame(&page1(), None).unwrap();
     assert_all_opaque(&frame);
 
     // Zero ink anywhere outside [20..61, 20..61] (slot is [20.5..60.5, 20.5..60.5]):
@@ -617,8 +627,8 @@ fn multi_script_variable_cjk_ttc_and_arabic_rtl_glyphs_render_and_cache() {
     .unwrap();
     let mut reg_sess = reg_doc.raster_session(&RasterOptions::default()).unwrap();
     let mut bold_sess = bold_doc.raster_session(&RasterOptions::default()).unwrap();
-    let reg_frame = reg_sess.render_frame(&page1()).unwrap();
-    let bold_frame = bold_sess.render_frame(&page1()).unwrap();
+    let reg_frame = reg_sess.render_frame(&page1(), None).unwrap();
+    let bold_frame = bold_sess.render_frame(&page1(), None).unwrap();
     let reg_ink = count_non_white_pixels(&reg_frame);
     let bold_ink = count_non_white_pixels(&bold_frame);
     assert!(reg_ink > 100);
@@ -667,9 +677,9 @@ fn multi_script_variable_cjk_ttc_and_arabic_rtl_glyphs_render_and_cache() {
         multi_doc.diagnostics()
     );
     let mut sess = multi_doc.raster_session(&RasterOptions::default()).unwrap();
-    let frame1 = sess.render_frame(&page1()).unwrap();
+    let frame1 = sess.render_frame(&page1(), None).unwrap();
     let stats1 = sess.cache_stats();
-    let frame2 = sess.render_frame(&page1()).unwrap();
+    let frame2 = sess.render_frame(&page1(), None).unwrap();
     let stats2 = sess.cache_stats();
 
     assert_all_opaque(&frame1);
@@ -894,6 +904,7 @@ fn paint_paragraph_underlined_link_clips_strictly_to_matching_link_spans() {
                 blob_id,
                 face_index,
                 font_size: pt(14.0),
+                is_rtl: false,
                 x: pt(10.0),
                 baseline_y: pt(20.0),
                 advance: pt(100.0),
@@ -1043,11 +1054,14 @@ fn paint_chart_scene_zero_area_clip_rect_keeps_text_cursor_aligned() {
         let mut mask_pool = MaskPool::new();
         let mut glyph_cache = GlyphOutlineCache::new();
         let mut chart_texts = IndexMap::new();
+        let mut dashed_paths = DashedPathCache::new();
         let mut target = RenderTarget::new(&mut pixmap, &mut mask_pool, 1.0, 0.0, 0.0);
         let mut ctx = ChartRasterContext {
             fonts: &fonts,
             glyph_cache: &mut glyph_cache,
             chart_texts: &mut chart_texts,
+            dashed_paths: &mut dashed_paths,
+            overrides: None,
         };
         paint_chart_scene(&mut target, &mut ctx, NodeId::new(0), 0.0, 0.0, scene).unwrap();
         target.finish();
@@ -1086,4 +1100,293 @@ fn paint_chart_scene_zero_area_clip_rect_keeps_text_cursor_aligned() {
         blue_bottom > 50,
         "expected visible blue AFTER glyphs below y=55, got {blue_bottom}"
     );
+}
+
+#[test]
+fn stroke_reveal_cubic_bezier_zero_deriv_early_close_miter_and_zero_dash_drift() {
+    // 1. Cubic Bézier with zero-derivative start (`p0 == p1`) + non-trivial curve.
+    let mut cubic_pb = PathBuilder::new();
+    cubic_pb.move_to(10.0, 20.0);
+    cubic_pb.cubic_to(10.0, 20.0, 50.0, 90.0, 110.0, 20.0);
+    let cubic_path = cubic_pb.finish().unwrap();
+    let parsed_cubic = parse_path(&cubic_path);
+    assert_eq!(parsed_cubic.subpaths.len(), 1);
+    assert!(parsed_cubic.total_len > 100.0 && parsed_cubic.total_len < 160.0);
+
+    // Zero-derivative start (`budget = 1e-4`) must still yield a finite unit tangent.
+    let mut cache = DashedPathCache::new();
+    let mut tiny_pb = PathBuilder::new();
+    let start_tip = append_revealed_subpath(
+        &parsed_cubic.subpaths[0],
+        1e-4,
+        None,
+        &Transform::identity(),
+        &mut cache,
+        &mut tiny_pb,
+    )
+    .expect("tiny cubic prefix should produce an active tip");
+    let (tx, ty) = start_tip.1;
+    assert!(tx.is_finite() && ty.is_finite());
+    assert!(
+        (tx.hypot(ty) - 1.0).abs() < 1e-6,
+        "tangent must be unit length, got ({tx}, {ty})"
+    );
+
+    // 2. Closed triangle truncated early at `p = 0.5` must stay OPEN (zero `PathSegment::Close`).
+    let mut tri_pb = PathBuilder::new();
+    tri_pb.move_to(10.0, 10.0);
+    tri_pb.line_to(90.0, 10.0);
+    tri_pb.line_to(50.0, 70.0);
+    tri_pb.close();
+    let tri_path = tri_pb.finish().unwrap();
+    let parsed_tri = parse_path(&tri_path);
+    assert_eq!(parsed_tri.subpaths.len(), 1);
+    assert!(parsed_tri.subpaths[0].closed);
+
+    let mut half_tri_pb = PathBuilder::new();
+    let _ = append_revealed_subpath(
+        &parsed_tri.subpaths[0],
+        parsed_tri.total_len * 0.5,
+        None,
+        &Transform::identity(),
+        &mut cache,
+        &mut half_tri_pb,
+    );
+    let half_tri_path = half_tri_pb.finish().unwrap();
+    assert!(
+        !half_tri_path
+            .segments()
+            .any(|seg| matches!(seg, PathSegment::Close)),
+        "partially truncated closed subpath must never emit premature PathSegment::Close"
+    );
+
+    // 3. Dashed cubic Bézier rendered at `p = 0.50`, `0.75`, `1.00`: `0 px` drift behind advancing tip
+    //    and cache hit reuse on repeated renders.
+    let render_cubic = |progress: f32, dashed_cache: &mut DashedPathCache| -> Pixmap {
+        let mut pm = Pixmap::new(130, 100).unwrap();
+        pm.fill(Color::WHITE);
+        let mut pool = MaskPool::new();
+        let mut target = RenderTarget::new(&mut pm, &mut pool, 1.0, 0.0, 0.0);
+        let side = BoundStrokeSide {
+            weight: pt(3.0),
+            color: rgba(0x25, 0x63, 0xeb, 255),
+            style: StrokeStyle::Dashed,
+        };
+        let reveal = StrokeReveal {
+            progress,
+            mode: StrokeRevealMode::Sequential,
+            arrowhead: ArrowheadReveal::LateFade,
+            markers: MarkerReveal::AtEnd,
+        };
+        let _ =
+            stroke_path_with_reveal(&mut target, dashed_cache, &cubic_path, side, reveal).unwrap();
+        target.finish();
+        pm
+    };
+
+    let mut dash_cache = DashedPathCache::new();
+    let pm_00 = render_cubic(0.0, &mut dash_cache);
+    let pm_50 = render_cubic(0.50, &mut dash_cache);
+    let pm_75 = render_cubic(0.75, &mut dash_cache);
+    let pm_100 = render_cubic(1.00, &mut dash_cache);
+    assert!(
+        dash_cache.len() >= 1 && dash_cache.hit_count() >= 1,
+        "expected DashedPathCache hit across repeated cubic renders, got len={} hits={}",
+        dash_cache.len(),
+        dash_cache.hit_count()
+    );
+    // `p = 0.0` draws zero ink.
+    assert!(
+        pm_00
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [255, 255, 255, 255])
+    );
+    // Every pixel strictly inside the left prefix (`x in 0..42`, well behind the `p = 0.50` tip)
+    // must match `p = 1.00` bit-for-bit across `p = 0.50` and `p = 0.75` (`0 px` dash drift!).
+    let mut prefix_ink_px = 0_usize;
+    for y in 0..100 {
+        for x in 0..42 {
+            let p50 = pixmap_px(&pm_50, x, y);
+            let p75 = pixmap_px(&pm_75, x, y);
+            let p100 = pixmap_px(&pm_100, x, y);
+            assert_eq!(
+                p50, p100,
+                "dashed cubic drifted at p=0.50 vs resting at ({x}, {y}): {p50:?} vs {p100:?}"
+            );
+            assert_eq!(
+                p75, p100,
+                "dashed cubic drifted at p=0.75 vs resting at ({x}, {y}): {p75:?} vs {p100:?}"
+            );
+            if p100 != [255, 255, 255, 255] {
+                prefix_ink_px += 1;
+            }
+        }
+    }
+    assert!(
+        prefix_ink_px > 40,
+        "expected non-trivial dashed cubic ink in prefix, got {prefix_ink_px}"
+    );
+    // Right half (`x >= 80`) must remain completely blank at `p = 0.50` and have ink at `p = 1.00`.
+    let mut right_50 = 0_usize;
+    let mut right_100 = 0_usize;
+    for y in 0..100 {
+        for x in 80..130 {
+            if pixmap_px(&pm_50, x, y) != [255, 255, 255, 255] {
+                right_50 += 1;
+            }
+            if pixmap_px(&pm_100, x, y) != [255, 255, 255, 255] {
+                right_100 += 1;
+            }
+        }
+    }
+    assert_eq!(right_50, 0, "p=0.50 must not draw unrevealed tail");
+    assert!(right_100 > 40, "p=1.00 must draw tail");
+
+    // 4. 90-degree corner polyline truncated right at the corner (`p = 0.5` and `p = 0.5 + 1e-8`)
+    //    must suppress tiny stubs and emit ZERO rogue miter spike past `x = 72`.
+    let mut corner_pb = PathBuilder::new();
+    corner_pb.move_to(20.0, 20.0);
+    corner_pb.line_to(70.0, 20.0);
+    corner_pb.line_to(70.0, 70.0);
+    let corner_path = corner_pb.finish().unwrap();
+    for p in [0.5_f32, 0.5 + 1e-7] {
+        let mut pm = Pixmap::new(100, 100).unwrap();
+        pm.fill(Color::WHITE);
+        let mut pool = MaskPool::new();
+        let mut target = RenderTarget::new(&mut pm, &mut pool, 1.0, 0.0, 0.0);
+        let side = BoundStrokeSide {
+            weight: pt(4.0),
+            color: rgba(0x11, 0x18, 0x27, 255),
+            style: StrokeStyle::Solid,
+        };
+        let reveal = StrokeReveal {
+            progress: p,
+            mode: StrokeRevealMode::Sequential,
+            arrowhead: ArrowheadReveal::LateFade,
+            markers: MarkerReveal::AtEnd,
+        };
+        let _ = stroke_path_with_reveal(&mut target, &mut dash_cache, &corner_path, side, reveal)
+            .unwrap();
+        target.finish();
+        for y in 0..100 {
+            for x in 74..100 {
+                assert_eq!(
+                    pixmap_px(&pm, x, y),
+                    [255, 255, 255, 255],
+                    "rogue miter spike bled past corner at p={p} ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn table_rows_share_split_transform_normalizes_identity_and_compares_resolved_matrices() {
+    let row0_bbox = [10.0, 40.0, 310.0, 66.0];
+    let row1_bbox = [10.0, 66.0, 310.0, 92.0];
+    let mk_ov =
+        |transform: Option<Transform2D>, clip: Option<ClipOverride>| ValidatedTargetOverride {
+            opacity: None,
+            transform,
+            clip,
+            stroke_reveal: None,
+            text_reveal: None,
+            image_transform: None,
+        };
+
+    // 1. Explicit identity Transform2D / Wipe(progress: 1.0) on row 0 matches untargeted row 1.
+    let mut ov = ValidatedTableOverrides::default();
+    ov.row_overrides.insert(
+        0,
+        mk_ov(
+            Some(Transform2D::default()),
+            Some(ClipOverride::Wipe {
+                direction: WipeDirection::LeftToRight,
+                progress: 1.0,
+            }),
+        ),
+    );
+    assert!(
+        table_rows_share_split_transform(&ov, 0, row0_bbox, 1, row1_bbox),
+        "explicit identity transform/wipe on row 0 must equal untargeted row 1"
+    );
+
+    // 2. Identical non-identity Center-pivoted scale on distinct rows has DIFFERENT resolved matrices.
+    let mut center_scale = ValidatedTableOverrides::default();
+    let tr_center_scale = Transform2D {
+        scale_y: 1.5,
+        anchor: TransformAnchor::Center {},
+        ..Default::default()
+    };
+    center_scale
+        .row_overrides
+        .insert(0, mk_ov(Some(tr_center_scale), None));
+    center_scale
+        .row_overrides
+        .insert(1, mk_ov(Some(tr_center_scale), None));
+    assert!(
+        !table_rows_share_split_transform(&center_scale, 0, row0_bbox, 1, row1_bbox),
+        "rows with different Center pivots must NOT be treated as sharing a split transform"
+    );
+
+    // 3. Shared Point-anchored scale and pure translation resolve to identical page-space matrices.
+    let mut point_scale = ValidatedTableOverrides::default();
+    let tr_point_scale = Transform2D {
+        scale_y: 1.5,
+        anchor: TransformAnchor::Point { x: 160.0, y: 66.0 },
+        ..Default::default()
+    };
+    point_scale
+        .row_overrides
+        .insert(0, mk_ov(Some(tr_point_scale), None));
+    point_scale
+        .row_overrides
+        .insert(1, mk_ov(Some(tr_point_scale), None));
+    assert!(
+        table_rows_share_split_transform(&point_scale, 0, row0_bbox, 1, row1_bbox),
+        "identical Point-anchored scale resolves to identical page-space matrix"
+    );
+
+    let mut pure_translate = ValidatedTableOverrides::default();
+    let tr_translate = Transform2D {
+        translate_x: 12.0,
+        translate_y: -4.0,
+        ..Default::default()
+    };
+    pure_translate
+        .row_overrides
+        .insert(0, mk_ov(Some(tr_translate), None));
+    pure_translate
+        .row_overrides
+        .insert(1, mk_ov(Some(tr_translate), None));
+    assert!(
+        table_rows_share_split_transform(&pure_translate, 0, row0_bbox, 1, row1_bbox),
+        "identical pure translation resolves to identical page-space matrix"
+    );
+
+    // 4. Horizontal wipes align across rows, whereas vertical wipes clip distinct Y-bands.
+    let mut h_wipe = ValidatedTableOverrides::default();
+    let cw_h = ClipOverride::Wipe {
+        direction: WipeDirection::LeftToRight,
+        progress: 0.5,
+    };
+    h_wipe.row_overrides.insert(0, mk_ov(None, Some(cw_h)));
+    h_wipe.row_overrides.insert(1, mk_ov(None, Some(cw_h)));
+    assert!(table_rows_share_split_transform(
+        &h_wipe, 0, row0_bbox, 1, row1_bbox
+    ));
+
+    let mut v_wipe = ValidatedTableOverrides::default();
+    let cw_v = ClipOverride::Wipe {
+        direction: WipeDirection::TopToBottom,
+        progress: 0.5,
+    };
+    v_wipe.row_overrides.insert(0, mk_ov(None, Some(cw_v)));
+    v_wipe.row_overrides.insert(1, mk_ov(None, Some(cw_v)));
+    assert!(!table_rows_share_split_transform(
+        &v_wipe, 0, row0_bbox, 1, row1_bbox
+    ));
 }

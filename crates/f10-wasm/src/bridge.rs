@@ -2,7 +2,8 @@
 
 use f10_core::format::ValueFormatSpec;
 use f10_core::{
-    DebugPdfOptions, MarkdownOptions, MarkdownView, PageSelector, PptxOptions, RasterOptions,
+    CaptionCheckRequest, DebugPdfOptions, FrameState, MarkdownOptions, MarkdownView, PageSelector,
+    PptxOptions, RasterOptions, TransitionSpec,
 };
 use serde::Serialize;
 
@@ -64,6 +65,31 @@ pub(crate) fn parse_page_selector(page_json: &str) -> Result<PageSelector, WasmE
         .map_err(|err| WasmErrorPayload::invalid_options_json("page selector", &err))
 }
 
+pub(crate) fn parse_frame_state(
+    state_json: Option<&str>,
+) -> Result<Option<FrameState>, WasmErrorPayload> {
+    let Some(raw) = state_json else {
+        return Ok(None);
+    };
+    serde_json::from_str::<FrameState>(raw)
+        .map(Some)
+        .map_err(|err| WasmErrorPayload::invalid_options_json("frame state", &err))
+}
+
+pub(crate) fn parse_transition_spec(
+    transition_json: &str,
+) -> Result<TransitionSpec, WasmErrorPayload> {
+    serde_json::from_str::<TransitionSpec>(transition_json)
+        .map_err(|err| WasmErrorPayload::invalid_options_json("transition spec", &err))
+}
+
+pub(crate) fn parse_caption_check_request(
+    request_json: &str,
+) -> Result<CaptionCheckRequest, WasmErrorPayload> {
+    serde_json::from_str::<CaptionCheckRequest>(request_json)
+        .map_err(|err| WasmErrorPayload::invalid_options_json("caption check request", &err))
+}
+
 pub(crate) fn serialize_json<T: Serialize + ?Sized>(
     value: &T,
     context: &str,
@@ -102,15 +128,17 @@ mod tests {
     use std::num::NonZeroU32;
 
     use f10_core::{
-        DebugPdfOptions, ErrorCode, MarkdownOptions, MarkdownView, PageSelector, PptxOptions,
-        RasterOptions, RasterSize, WrapperDisplay,
+        CaptionMode, DebugPdfOptions, ErrorCode, FrameState, MarkdownOptions, MarkdownView,
+        PageSelector, PptxOptions, RasterOptions, RasterSize, SlideDirection, TransitionKind,
+        WrapperDisplay,
     };
     use indexmap::IndexMap;
 
     use crate::bridge::{
-        PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
+        PixelSizePayload, format_number_value, format_signed_delta_value,
+        parse_caption_check_request, parse_debug_pdf_options, parse_frame_state,
         parse_markdown_options, parse_markdown_view, parse_page_selector, parse_pptx_options,
-        parse_raster_options, serialize_json,
+        parse_raster_options, parse_transition_spec, serialize_json,
     };
 
     #[test]
@@ -444,6 +472,88 @@ mod tests {
             };
             assert_eq!(delta_err.code, expected_code);
             assert_eq!(delta_err.ast_path, None);
+        }
+    }
+
+    #[test]
+    fn parse_frame_state_transition_spec_and_caption_check_request_contracts() {
+        assert_eq!(parse_frame_state(None), Ok(None));
+        assert_eq!(
+            parse_frame_state(Some("{}")),
+            Ok(Some(FrameState::default()))
+        );
+        let Ok(Some(parsed_fs)) = parse_frame_state(Some(
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"opacity":0.5}]}"#,
+        )) else {
+            panic!("valid frame state JSON should parse");
+        };
+        assert_eq!(parsed_fs.overrides.len(), 1);
+        for bad in [
+            "",
+            "{bad",
+            "null",
+            r#"{"unknown":1}"#,
+            r#"{"overrides":null}"#,
+        ] {
+            let Err(err) = parse_frame_state(Some(bad)) else {
+                panic!("expected INVALID_JSON for frame state {bad:?}");
+            };
+            assert_eq!(err.code, ErrorCode::InvalidJson);
+            assert_eq!(err.ast_path, None);
+            assert!(err.message.contains("frame state"));
+        }
+
+        let Ok(parsed_tr) =
+            parse_transition_spec(r#"{"kind":{"type":"slide","direction":"left"},"progress":0.5}"#)
+        else {
+            panic!("valid transition spec JSON should parse");
+        };
+        assert_eq!(
+            parsed_tr.kind,
+            TransitionKind::Slide {
+                direction: SlideDirection::Left
+            }
+        );
+        assert_eq!(parsed_tr.progress, 0.5);
+        for bad in [
+            "",
+            "{bad",
+            "null",
+            "{}",
+            r#"{"kind":{"type":"fade","extra":1},"progress":0.5}"#,
+            r#"{"kind":{"type":"wipe"},"progress":0.5}"#,
+        ] {
+            let Err(err) = parse_transition_spec(bad) else {
+                panic!("expected INVALID_JSON for transition spec {bad:?}");
+            };
+            assert_eq!(err.code, ErrorCode::InvalidJson);
+            assert_eq!(err.ast_path, None);
+            assert!(err.message.contains("transition spec"));
+        }
+
+        let Ok(parsed_cap) = parse_caption_check_request(
+            r#"{"canvasWidth":1280,"canvasHeight":720,"mode":"outerBar","entries":[{"id":"c1","text":"Hello"}]}"#,
+        ) else {
+            panic!("valid caption check request JSON should parse");
+        };
+        assert_eq!(parsed_cap.canvas_width, 1280);
+        assert_eq!(parsed_cap.canvas_height, 720);
+        assert_eq!(parsed_cap.mode, CaptionMode::OuterBar);
+        assert_eq!(parsed_cap.entries.len(), 1);
+        for bad in [
+            "",
+            "{bad",
+            "null",
+            "{}",
+            r#"{"canvasWidth":1280,"canvasHeight":720,"entries":[]}"#,
+            r#"{"canvasWidth":1280,"canvasHeight":720,"mode":"outerBar","entries":[],"extra":true}"#,
+        ] {
+            let Err(err) = parse_caption_check_request(bad) else {
+                panic!("expected INVALID_JSON for caption request {bad:?}");
+            };
+            assert_eq!(err.code, ErrorCode::InvalidJson);
+            assert_eq!(err.ast_path, None);
+            assert!(err.message.contains("caption check request"));
         }
     }
 }

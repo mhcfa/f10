@@ -31,7 +31,7 @@ use crate::spec::{
     GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
     ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, Rgba,
     RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TableStyleId,
-    TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
+    TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, parse_hex_rgba,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2201,39 +2201,6 @@ pub(super) fn validate_color_spec(
         });
     }
     Ok(ColorSpec::Token(ColorId::new_unchecked(raw.to_owned())))
-}
-
-fn parse_hex_rgba(raw: &str) -> Option<Rgba> {
-    let hex = raw.strip_prefix('#')?;
-    let bytes = hex.as_bytes();
-    match bytes {
-        [r1, r2, g1, g2, b1, b2] => Some(Rgba {
-            r: parse_hex_byte(*r1, *r2)?,
-            g: parse_hex_byte(*g1, *g2)?,
-            b: parse_hex_byte(*b1, *b2)?,
-            a: 255,
-        }),
-        [r1, r2, g1, g2, b1, b2, a1, a2] => Some(Rgba {
-            r: parse_hex_byte(*r1, *r2)?,
-            g: parse_hex_byte(*g1, *g2)?,
-            b: parse_hex_byte(*b1, *b2)?,
-            a: parse_hex_byte(*a1, *a2)?,
-        }),
-        _ => None,
-    }
-}
-
-fn parse_hex_byte(hi: u8, lo: u8) -> Option<u8> {
-    Some((hex_nibble(hi)? << 4) | hex_nibble(lo)?)
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 pub(super) fn check_control_chars(

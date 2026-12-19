@@ -617,7 +617,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                 push_target_entry(&mut targets, target, Some(slice.label.clone()), p);
             }
             if spec.center_value.is_some() || spec.center_label.is_some() {
-                let target = ChartTarget::DonutCenter;
+                let target = ChartTarget::DonutCenter {};
                 let p = direct_presence(&presence, &target);
                 let label = spec
                     .center_label

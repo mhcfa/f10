@@ -9,7 +9,13 @@ import type {
   WasmContractInitInput,
 } from "#f10-wasm";
 
+import { isCaptionDiagnosticCode } from "./audit.js";
 import type {
+  CaptionCheckEntryResult,
+  CaptionCheckReport,
+  CaptionCheckRequest,
+  CaptionDiagnostic,
+  CaptionDiagnosticCode,
   ChartMarkKind,
   ChartMarkTargetInfo,
   ChartPreset,
@@ -24,6 +30,7 @@ import type {
   FontAxisInfo,
   FontFaceInfo,
   FontSlant,
+  FrameState,
   ListItemTargetInfo,
   MarkdownOptions,
   MarkdownView,
@@ -43,6 +50,7 @@ import type {
   TableRowTargetInfo,
   TargetNodeDetail,
   TargetNodeKind,
+  TransitionSpec,
 } from "./audit.js";
 import { BUILT_DOCUMENT_KEYS, isBuiltDocument, isGenuineUint8Array } from "./built.js";
 import type { DocumentInput } from "./built.js";
@@ -250,6 +258,227 @@ function serializeOptionsJson(options: unknown, context: string): string {
     }
     throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
   }
+}
+
+type NonFiniteOptionsCode = "INVALID_FRAME_STATE" | "INVALID_CAPTION_OPTIONS";
+
+function assertFiniteNestedNumbers(
+  value: unknown,
+  context: string,
+  activeCode: NonFiniteOptionsCode,
+  captionCode: NonFiniteOptionsCode | undefined,
+  seen: WeakSet<object>,
+): void {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new F10Error(activeCode, `${context} contains non-finite number (${String(value)})`);
+    }
+    return;
+  }
+  if (typeof value !== "object" || value === null) {
+    return;
+  }
+  if (seen.has(value)) {
+    return;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let idx = 0; idx < value.length; idx += 1) {
+      assertFiniteNestedNumbers(value[idx], `${context}[${idx}]`, activeCode, captionCode, seen);
+    }
+    return;
+  }
+  if (isPlainRecord(value)) {
+    for (const key of Object.keys(value)) {
+      const nextCode = key === "caption" && captionCode !== undefined ? captionCode : activeCode;
+      assertFiniteNestedNumbers(
+        Reflect.get(value, key),
+        `${context}.${key}`,
+        nextCode,
+        captionCode,
+        seen,
+      );
+    }
+  }
+}
+
+function serializeFiniteOptionsJson(
+  options: unknown,
+  context: string,
+  defaultNonFiniteCode: NonFiniteOptionsCode,
+  captionNonFiniteCode?: NonFiniteOptionsCode,
+): string {
+  assertFiniteNestedNumbers(
+    options,
+    context,
+    defaultNonFiniteCode,
+    captionNonFiniteCode,
+    new WeakSet<object>(),
+  );
+  try {
+    const json = JSON.stringify(options, (key: string, val: unknown): unknown => {
+      if (typeof val === "number" && !Number.isFinite(val)) {
+        const code =
+          key === "caption" && captionNonFiniteCode !== undefined
+            ? captionNonFiniteCode
+            : defaultNonFiniteCode;
+        throw new F10Error(
+          code,
+          `${context}${key.length > 0 ? `.${key}` : ""} contains non-finite number (${String(val)})`,
+        );
+      }
+      return val;
+    });
+    if (typeof json !== "string") {
+      throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`);
+    }
+    return json;
+  } catch (err: unknown) {
+    if (isF10Error(err)) {
+      throw err;
+    }
+    throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
+  }
+}
+
+const CAPTION_REPORT_KEYS: ReadonlySet<string> = new Set([
+  "hasErrors",
+  "errorCount",
+  "warningCount",
+  "entries",
+  "diagnostics",
+]);
+const CAPTION_ENTRY_RESULT_KEYS: ReadonlySet<string> = new Set([
+  "entryIndex",
+  "entryId",
+  "lineCount",
+  "overflowsBox",
+  "missingGlyphCount",
+]);
+const CAPTION_DIAGNOSTIC_KEYS: ReadonlySet<string> = new Set([
+  "code",
+  "severity",
+  "entryIndex",
+  "entryId",
+  "lineCount",
+  "message",
+]);
+
+function assertJsonAllowedKeys(obj: object, allowed: ReadonlySet<string>, context: string): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      throw new F10Error("INVALID_JSON", `unexpected key "${key}" in ${context}`);
+    }
+  }
+}
+
+/**
+ * Internal helper decoding and deeply freezing serialized `CaptionCheckReport` JSON from WASM.
+ *
+ * @internal
+ */
+export function decodeCaptionCheckReport(raw: string): CaptionCheckReport {
+  const parsed = parseJson(raw, "caption check report");
+  if (!isPlainRecord(parsed)) {
+    throw new F10Error("INVALID_JSON", "expected caption check report JSON object");
+  }
+  assertJsonAllowedKeys(parsed, CAPTION_REPORT_KEYS, "CaptionCheckReport");
+
+  const hasErrors = getOwnProperty(parsed, "hasErrors");
+  const errorCount = getOwnProperty(parsed, "errorCount");
+  const warningCount = getOwnProperty(parsed, "warningCount");
+  const rawEntries = getOwnProperty(parsed, "entries");
+  const rawDiagnostics = getOwnProperty(parsed, "diagnostics");
+
+  if (
+    typeof hasErrors !== "boolean" ||
+    !isNonNegativeInt(errorCount) ||
+    !isNonNegativeInt(warningCount) ||
+    !Array.isArray(rawEntries) ||
+    !Array.isArray(rawDiagnostics) ||
+    hasErrors !== errorCount > 0
+  ) {
+    throw new F10Error("INVALID_JSON", "malformed CaptionCheckReport payload");
+  }
+
+  const entries: CaptionCheckEntryResult[] = [];
+  for (let idx = 0; idx < rawEntries.length; idx += 1) {
+    const item: unknown = rawEntries[idx];
+    if (!isPlainRecord(item)) {
+      throw new F10Error("INVALID_JSON", `expected object at caption report entries[${idx}]`);
+    }
+    assertJsonAllowedKeys(item, CAPTION_ENTRY_RESULT_KEYS, `CaptionCheckReport.entries[${idx}]`);
+    const entryIndex = getOwnProperty(item, "entryIndex");
+    const entryId = getOwnProperty(item, "entryId");
+    const lineCount = getOwnProperty(item, "lineCount");
+    const overflowsBox = getOwnProperty(item, "overflowsBox");
+    const missingGlyphCount = getOwnProperty(item, "missingGlyphCount");
+    if (
+      !isNonNegativeInt(entryIndex) ||
+      (entryId !== undefined && typeof entryId !== "string") ||
+      !isNonNegativeInt(lineCount) ||
+      typeof overflowsBox !== "boolean" ||
+      !isNonNegativeInt(missingGlyphCount)
+    ) {
+      throw new F10Error("INVALID_JSON", `malformed CaptionCheckEntryResult at index ${idx}`);
+    }
+    const entry: {
+      entryIndex: number;
+      entryId?: string;
+      lineCount: number;
+      overflowsBox: boolean;
+      missingGlyphCount: number;
+    } = { entryIndex, lineCount, overflowsBox, missingGlyphCount };
+    if (entryId !== undefined) {
+      entry.entryId = entryId;
+    }
+    entries.push(Object.freeze(entry));
+  }
+
+  const diagnostics: CaptionDiagnostic[] = [];
+  for (let idx = 0; idx < rawDiagnostics.length; idx += 1) {
+    const item: unknown = rawDiagnostics[idx];
+    if (!isPlainRecord(item)) {
+      throw new F10Error("INVALID_JSON", `expected object at caption report diagnostics[${idx}]`);
+    }
+    assertJsonAllowedKeys(item, CAPTION_DIAGNOSTIC_KEYS, `CaptionCheckReport.diagnostics[${idx}]`);
+    const code = getOwnProperty(item, "code");
+    const severity = getOwnProperty(item, "severity");
+    const entryIndex = getOwnProperty(item, "entryIndex");
+    const entryId = getOwnProperty(item, "entryId");
+    const lineCount = getOwnProperty(item, "lineCount");
+    const message = getOwnProperty(item, "message");
+    if (
+      !isCaptionDiagnosticCode(code) ||
+      !isSeverity(severity) ||
+      !isNonNegativeInt(entryIndex) ||
+      (entryId !== undefined && typeof entryId !== "string") ||
+      !isNonNegativeInt(lineCount) ||
+      typeof message !== "string"
+    ) {
+      throw new F10Error("INVALID_JSON", `malformed CaptionDiagnostic at index ${idx}`);
+    }
+    const diag: {
+      code: CaptionDiagnosticCode;
+      severity: Severity;
+      entryIndex: number;
+      entryId?: string;
+      lineCount: number;
+      message: string;
+    } = { code, severity, entryIndex, lineCount, message };
+    if (entryId !== undefined) {
+      diag.entryId = entryId;
+    }
+    diagnostics.push(Object.freeze(diag));
+  }
+
+  return Object.freeze({
+    hasErrors,
+    errorCount,
+    warningCount,
+    entries: Object.freeze(entries),
+    diagnostics: Object.freeze(diagnostics),
+  });
 }
 
 function isPrintableAsciiTag(value: unknown): value is string {
@@ -1675,10 +1904,19 @@ export class RasterSession implements Disposable {
     return decodePixelSize(json);
   }
 
-  renderFrame(page: PageSelector): RasterFrame {
+  renderFrame(page: PageSelector, state?: FrameState): RasterFrame {
     const raw = this.#requireRaw();
     const pageJson = serializeOptionsJson(page, "page selector");
-    const data = callWasm(() => raw.renderFrame(pageJson));
+    const stateJson =
+      state !== undefined
+        ? serializeFiniteOptionsJson(
+            state,
+            "frame state",
+            "INVALID_FRAME_STATE",
+            "INVALID_CAPTION_OPTIONS",
+          )
+        : undefined;
+    const data = callWasm(() => raw.renderFrame(pageJson, stateJson));
     const width = callWasm(() => raw.lastFrameWidth());
     const height = callWasm(() => raw.lastFrameHeight());
     if (!isPositiveU32(width) || !isPositiveU32(height)) {
@@ -1690,10 +1928,62 @@ export class RasterSession implements Disposable {
     return Object.freeze({ width, height, data });
   }
 
-  renderPng(page: PageSelector): Uint8Array {
+  renderPng(page: PageSelector, state?: FrameState): Uint8Array {
     const raw = this.#requireRaw();
     const pageJson = serializeOptionsJson(page, "page selector");
-    return callWasm(() => raw.renderPng(pageJson));
+    const stateJson =
+      state !== undefined
+        ? serializeFiniteOptionsJson(
+            state,
+            "frame state",
+            "INVALID_FRAME_STATE",
+            "INVALID_CAPTION_OPTIONS",
+          )
+        : undefined;
+    return callWasm(() => raw.renderPng(pageJson, stateJson));
+  }
+
+  renderTransition(
+    fromPage: PageSelector,
+    toPage: PageSelector,
+    transition: TransitionSpec,
+  ): RasterFrame {
+    const raw = this.#requireRaw();
+    const fromPageJson = serializeOptionsJson(fromPage, "fromPage selector");
+    const toPageJson = serializeOptionsJson(toPage, "toPage selector");
+    const transitionJson = serializeFiniteOptionsJson(
+      transition,
+      "transition spec",
+      "INVALID_FRAME_STATE",
+      "INVALID_CAPTION_OPTIONS",
+    );
+    const data = callWasm(() => raw.renderTransition(fromPageJson, toPageJson, transitionJson));
+    const width = callWasm(() => raw.lastFrameWidth());
+    const height = callWasm(() => raw.lastFrameHeight());
+    if (!isPositiveU32(width) || !isPositiveU32(height)) {
+      throw new F10Error(
+        "RASTER_EMIT_FAILED",
+        "WASM raster session returned invalid transition frame dimensions",
+      );
+    }
+    return Object.freeze({ width, height, data });
+  }
+
+  renderTransitionPng(
+    fromPage: PageSelector,
+    toPage: PageSelector,
+    transition: TransitionSpec,
+  ): Uint8Array {
+    const raw = this.#requireRaw();
+    const fromPageJson = serializeOptionsJson(fromPage, "fromPage selector");
+    const toPageJson = serializeOptionsJson(toPage, "toPage selector");
+    const transitionJson = serializeFiniteOptionsJson(
+      transition,
+      "transition spec",
+      "INVALID_FRAME_STATE",
+      "INVALID_CAPTION_OPTIONS",
+    );
+    return callWasm(() => raw.renderTransitionPng(fromPageJson, toPageJson, transitionJson));
   }
 }
 
@@ -1808,6 +2098,17 @@ export class CompiledDocument implements Disposable {
     const optionsJson =
       options !== undefined ? serializeOptionsJson(options, "PPTX options") : undefined;
     return callWasm(() => raw.emitPptx(optionsJson));
+  }
+
+  checkCaptions(request: CaptionCheckRequest): CaptionCheckReport {
+    const raw = this.#requireRaw();
+    const requestJson = serializeFiniteOptionsJson(
+      request,
+      "caption check request",
+      "INVALID_CAPTION_OPTIONS",
+    );
+    const json = callWasm(() => raw.checkCaptions(requestJson));
+    return decodeCaptionCheckReport(json);
   }
 
   rasterSession(options?: RasterOptions): RasterSession {

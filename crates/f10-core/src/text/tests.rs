@@ -3590,3 +3590,68 @@ fn wrap_text_latin_kerning_whitespace_cjk_rtl_missing_glyphs_and_edge_cases() {
     let freight_again = shaper.wrap_text("Freight Rail", &name_style, pt(40.0));
     assert_eq!(freight, freight_again);
 }
+
+#[test]
+fn shaped_glyph_run_is_rtl_tracks_ltr_rtl_and_mixed_bidi_runs() {
+    let mut fonts = default_latin_font_set();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+    let families = ["Instrument Sans", "Test Arabic"];
+    let style = sans_run_style(&families, 12.0);
+
+    let (ltr_runs, base, leading, align) =
+        single_run_spec("Revenue Q4", style, 16.0, TextAlign::Start);
+    let ltr = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: base,
+            leading,
+            align,
+            runs: &ltr_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(!ltr.is_rtl);
+    assert!(!ltr.lines[0].glyph_runs.is_empty());
+    assert!(ltr.lines[0].glyph_runs.iter().all(|run| !run.is_rtl));
+
+    let (rtl_runs, base, leading, align) =
+        single_run_spec("\u{0627}\u{0628}\u{062A}", style, 16.0, TextAlign::Start);
+    let rtl = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: base,
+            leading,
+            align,
+            runs: &rtl_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(rtl.is_rtl);
+    assert!(!rtl.lines[0].glyph_runs.is_empty());
+    assert!(rtl.lines[0].glyph_runs.iter().all(|run| run.is_rtl));
+
+    let (bidi_runs, base, leading, align) = single_run_spec(
+        "Order \u{0627}\u{0628}\u{062A} 2026",
+        style,
+        16.0,
+        TextAlign::Start,
+    );
+    let bidi = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: base,
+            leading,
+            align,
+            runs: &bidi_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(!bidi.is_rtl);
+    let runs = &bidi.lines[0].glyph_runs;
+    assert!(
+        runs.iter().any(|run| !run.is_rtl),
+        "mixed BiDi paragraph must contain at least one LTR run"
+    );
+    assert!(
+        runs.iter().any(|run| run.is_rtl),
+        "mixed BiDi paragraph must contain at least one RTL run"
+    );
+}

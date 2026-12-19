@@ -18,7 +18,7 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
 - Single ownership: Put dimensions, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), diagram `anchor` IDs, and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never the container inside its parent.
 - Hermetic assets: Pass binary fonts (`FontSet`) and images (`ImageAssets` or `BuiltDocument.assets`) as `Uint8Array` buffers or Node-hydrated `assetFile` paths, never base64 inside `DocumentSpec` JSON. WASM performs zero OS font discovery or filesystem I/O.
 - Two-stage error lifecycle:
-  - Fail-fast `F10Error` (45 `ErrorCode`s = 41 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
+  - Fail-fast `F10Error` (47 `ErrorCode`s = 43 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
   - Pass 3 (layout, glyphs, charts, diagrams) collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()`, `emitPptx()`, and `rasterSession()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders an X-ray PDF.
 
 ## Workflow
@@ -28,8 +28,8 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
    - In browsers or non-Node runtimes, import from `"f10-engine"` and call `await init()` or `initSync(wasmBytes)` until `isInitialized() === true` before invoking any runtime class, probe, formatter, or `compile()`.
 2. Author the document: Build a `DocumentSpec` (or `builtDocument({ spec, assets })` when bundling images) with `"f10-engine"` builders so shorthands lower cleanly and upfront finiteness checks pass.
 3. Compile synchronously: Call `compile(input, options?)` (`init()` is the only async runtime API) and resolve any Pass 1–2 or input `F10Error` until a `CompiledDocument` handle returns.
-4. Audit before emitting: Inspect `compiled.diagnostics()`, `compiled.summary()`, and `compiled.toMarkdown("layout")` until `compiled.hasErrors() === false` and layout slack, clipping, and wrapping match intent. Call `compiled.targets()` to inspect named-node inventories or `emitDebugPdf()` when debugging geometry.
-5. Emit and dispose: Call `emitPdf()`, `emitDebugPdf(options?)`, `emitPptx(options?)`, or `compiled.rasterSession(options?)` (`renderFrame()` / `renderPng()`), or Node `savePdf()`/`saveDebugPdf()`/`savePptx()`/`savePng()` (creating parent directories only after emission succeeds). Release WASM memory on `CompiledDocument`, `RasterSession`, `FontSet`, and `ImageAssets` via `using` or `.dispose()`.
+4. Audit before emitting: Inspect `compiled.diagnostics()`, `compiled.summary()`, and `compiled.toMarkdown("layout")` until `compiled.hasErrors() === false` and layout slack, clipping, and wrapping match intent. Call `compiled.targets()` to inspect named-node inventories, `compiled.checkCaptions(request)` to audit caption cues hermetically against `FontSet`, or `emitDebugPdf()` when debugging geometry.
+5. Emit and dispose: Call `emitPdf()`, `emitDebugPdf(options?)`, `emitPptx(options?)`, or `compiled.rasterSession(options?)` (`renderFrame(page, state?)` / `renderPng(page, state?)` / `renderTransition()` / `renderTransitionPng()`), or Node `savePdf()`/`saveDebugPdf()`/`savePptx()`/`savePng()` (creating parent directories only after emission succeeds). Release WASM memory on `CompiledDocument`, `RasterSession`, `FontSet`, and `ImageAssets` via `using` or `.dispose()`.
 
 ## CLI Quick Reference
 
@@ -59,4 +59,4 @@ Load only the references needed for the current task:
 - `references/primitives-and-layout.md`: Document/page shell, node `id`, shorthands, 6 containers (`diagram` and connectors), `text`/`list`/`image`/`rule` leaves, `BoxConstraints` boundedness law, and Pass 1 numeric/string rules.
 - `references/tables-and-charts.md`: `table` styling and column solver, all 17 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled font coverage, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder/serialization guards.
-- `references/diagnostics-and-cli.md`: `CompiledDocument` inspection (`targets()`) and emit API, Markdown layout cues, `DiagnosticCode` and `ErrorCode` catalogs, CLI flags, and editable PPTX authoring.
+- `references/diagnostics-and-cli.md`: `CompiledDocument` inspection (`targets()`, `checkCaptions()`), emit and `RasterSession` animation/transition/caption API, Markdown layout cues, `DiagnosticCode` and `ErrorCode` catalogs, CLI flags, and editable PPTX authoring.

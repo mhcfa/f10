@@ -21,11 +21,20 @@ pub use targets::{
     TargetNodeDetail, TargetNodeKind,
 };
 
-use crate::charts::ChartTarget;
+use crate::charts::{ChartPart, ChartRole, ChartTarget};
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
+use crate::compiler::caption::{
+    self, CaptionCheckEntry, CaptionCheckEntryResult, CaptionCheckReport, CaptionCheckRequest,
+    CaptionDiagnostic, CaptionDiagnosticCode, CaptionMode, CaptionOverlay, CaptionStyle,
+    SafeZoneRect,
+};
 use crate::compiler::emit::{
-    self, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
+    self, ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
+    ImageTransform, MarkerReveal, PptxOptions, RasterFrame, RasterOptions, RasterSession,
+    RasterSize, SlideDirection, StrokeReveal, StrokeRevealMode, TargetOverride, TextCursor,
+    TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeDirection,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
@@ -35,7 +44,7 @@ use crate::fonts::FontSet;
 use crate::geometry::Size;
 
 const _: fn() = || {
-    fn assert_send_sync<T: Send + Sync>() {}
+    fn assert_send_sync<T: Send + Sync + 'static>() {}
     assert_send_sync::<CompiledDocument>();
     assert_send_sync::<MarkdownView>();
     assert_send_sync::<WrapperDisplay>();
@@ -50,7 +59,40 @@ const _: fn() = || {
     assert_send_sync::<RasterSession>();
     assert_send_sync::<PageSummary>();
     assert_send_sync::<DocumentSummary>();
+    assert_send_sync::<ChartRole>();
+    assert_send_sync::<ChartPart>();
     assert_send_sync::<ChartTarget>();
+    assert_send_sync::<FrameTarget>();
+    assert_send_sync::<TransformAnchor>();
+    assert_send_sync::<Transform2D>();
+    assert_send_sync::<WipeDirection>();
+    assert_send_sync::<ClipOverride>();
+    assert_send_sync::<StrokeRevealMode>();
+    assert_send_sync::<ArrowheadReveal>();
+    assert_send_sync::<MarkerReveal>();
+    assert_send_sync::<StrokeReveal>();
+    assert_send_sync::<TextRevealUnit>();
+    assert_send_sync::<TextRevealCutoff>();
+    assert_send_sync::<TextCursor>();
+    assert_send_sync::<TextReveal>();
+    assert_send_sync::<ImageTransform>();
+    assert_send_sync::<TargetOverride>();
+    assert_send_sync::<EmphasisBoxRegion>();
+    assert_send_sync::<EmphasisBox>();
+    assert_send_sync::<CaptionMode>();
+    assert_send_sync::<SafeZoneRect>();
+    assert_send_sync::<CaptionStyle>();
+    assert_send_sync::<CaptionOverlay>();
+    assert_send_sync::<FrameState>();
+    assert_send_sync::<SlideDirection>();
+    assert_send_sync::<TransitionKind>();
+    assert_send_sync::<TransitionSpec>();
+    assert_send_sync::<CaptionDiagnosticCode>();
+    assert_send_sync::<CaptionCheckEntry>();
+    assert_send_sync::<CaptionCheckRequest>();
+    assert_send_sync::<CaptionDiagnostic>();
+    assert_send_sync::<CaptionCheckEntryResult>();
+    assert_send_sync::<CaptionCheckReport>();
     assert_send_sync::<DocumentTargets>();
     assert_send_sync::<PageTargets>();
     assert_send_sync::<TargetNodeKind>();
@@ -247,6 +289,15 @@ impl CompiledDocument {
     /// Returns the unconditional per-page semantic target inventory of all named (`id`-bearing) nodes.
     pub fn targets(&self) -> DocumentTargets {
         targets::extract_document_targets(self)
+    }
+
+    /// Hermetically audits caption cues against the document's `FontSet` and `defaultTheme`
+    /// without requiring rasterization (`--no-default-features` safe).
+    pub fn check_captions(
+        &self,
+        request: &CaptionCheckRequest,
+    ) -> Result<CaptionCheckReport, F10Error> {
+        caption::check_captions(&self.inner.doc, &self.inner.fonts, request)
     }
 
     /// Renders a deterministic Markdown audit report for the requested view and page filter.

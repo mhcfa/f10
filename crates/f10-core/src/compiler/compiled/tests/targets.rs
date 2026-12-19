@@ -576,7 +576,7 @@ fn scenario_5_targets_symmetric_container_aggregation_and_declaration_order_stab
     let center = donut
         .targets
         .iter()
-        .find(|e| e.target == ChartTarget::DonutCenter)
+        .find(|e| e.target == ChartTarget::DonutCenter {})
         .expect("expected DonutCenter entry");
     assert_eq!(center.label.as_deref(), Some("Total"));
     assert!(!center.has_shape && center.has_label);
