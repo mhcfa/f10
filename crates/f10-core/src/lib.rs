@@ -18,9 +18,9 @@ pub use compiler::{
     DebugPdfOptions, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
     DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary, DocumentTargets,
     ListItemTargetInfo, ListTargets, MarkdownOptions, MarkdownView, NodeTargetInfo, PageSelector,
-    PageSummary, PageTargets, PptxOptions, SankeyStageTargetInfo, TableBodyRowTargetInfo,
-    TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
-    WrapperDisplay, compile,
+    PageSummary, PageTargets, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
+    SankeyStageTargetInfo, TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo,
+    TableTargets, TargetNodeDetail, TargetNodeKind, WrapperDisplay, compile,
 };
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 pub use error::{EmitTarget, ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};

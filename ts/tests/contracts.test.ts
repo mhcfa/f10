@@ -11,7 +11,11 @@ import type {
   FontFaceInfo,
   MarkdownOptions,
   PageSummary,
+  PixelSize,
   PptxOptions,
+  RasterFrame,
+  RasterOptions,
+  RasterSize,
 } from "../src/audit.js";
 import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
 import type { DocumentInput } from "../src/built.js";
@@ -57,9 +61,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 39 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(39);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(39);
+  it("enumerates all 41 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(41);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(41);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -100,6 +104,8 @@ describe("errors contract", () => {
       "UNKNOWN_ANCHOR",
       "INVALID_DIAGRAM",
       "DUPLICATE_NODE_ID",
+      "RASTER_EMIT_FAILED",
+      "INVALID_RASTER_OPTIONS",
     ]);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
@@ -109,8 +115,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(43);
-    expect(new Set(ERROR_CODES).size).toBe(43);
+    expect(ERROR_CODES).toHaveLength(45);
+    expect(new Set(ERROR_CODES).size).toBe(45);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -145,15 +151,20 @@ describe("errors contract", () => {
     expect(rehydrated?.code).toBe("HANDLE_DISPOSED");
     expect(rehydrated !== undefined && Object.hasOwn(rehydrated, "astPath")).toBe(false);
 
-    for (const pptxCode of ["PPTX_EMIT_FAILED", "INVALID_PPTX_OPTIONS"] as const) {
-      const rehydratedPptx = rehydrateF10Error({
+    for (const emitCode of [
+      "PPTX_EMIT_FAILED",
+      "INVALID_PPTX_OPTIONS",
+      "RASTER_EMIT_FAILED",
+      "INVALID_RASTER_OPTIONS",
+    ] as const) {
+      const rehydratedEmit = rehydrateF10Error({
         name: "F10Error",
-        code: pptxCode,
-        message: `synthetic ${pptxCode}`,
+        code: emitCode,
+        message: `synthetic ${emitCode}`,
       });
-      expect(rehydratedPptx).toBeInstanceOf(F10Error);
-      expect(rehydratedPptx?.code).toBe(pptxCode);
-      expect(rehydratedPptx !== undefined && Object.hasOwn(rehydratedPptx, "astPath")).toBe(false);
+      expect(rehydratedEmit).toBeInstanceOf(F10Error);
+      expect(rehydratedEmit?.code).toBe(emitCode);
+      expect(rehydratedEmit !== undefined && Object.hasOwn(rehydratedEmit, "astPath")).toBe(false);
     }
 
     const rehydratedDupId = rehydrateF10Error({
@@ -333,6 +344,15 @@ describe("diagnostics & audit wire contracts", () => {
     const mdOpts: MarkdownOptions = { pages: [1, "summary"], wrappers: "collapsed" };
     const debugOpts: DebugPdfOptions = { pages: [1], wrappers: "expanded" };
     const pptxOpts: PptxOptions = { fontMap: { "Instrument Sans": "Arial" } };
+    const rasterScaleSize: RasterSize = { type: "scale", scale: 2 };
+    const rasterCanvasSize: RasterSize = { type: "canvas", width: 1920, height: 1080 };
+    const rasterOpts: RasterOptions = { size: rasterScaleSize };
+    const pixelSize: PixelSize = { width: 1920, height: 1080 };
+    const rasterFrame: RasterFrame = {
+      width: 1,
+      height: 1,
+      data: new Uint8Array([255, 255, 255, 255]),
+    };
     const pageSummary: PageSummary = {
       page: 1,
       pageId: "p1",
@@ -389,6 +409,10 @@ describe("diagnostics & audit wire contracts", () => {
     expect(mdOpts.wrappers).toBe("collapsed");
     expect(debugOpts.wrappers).toBe("expanded");
     expect(pptxOpts.fontMap).toEqual({ "Instrument Sans": "Arial" });
+    expect(rasterOpts.size).toEqual(rasterScaleSize);
+    expect(rasterCanvasSize.type).toBe("canvas");
+    expect(pixelSize).toEqual({ width: 1920, height: 1080 });
+    expect(rasterFrame.data.byteLength).toBe(4);
     expect(docSummary.canEmitPdf).toBe(true);
   });
 });

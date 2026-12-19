@@ -8,8 +8,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 use crate::bridge::{
-    format_number_value, format_signed_delta_value, parse_debug_pdf_options,
-    parse_markdown_options, parse_markdown_view, parse_pptx_options, serialize_json,
+    PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
+    parse_markdown_options, parse_markdown_view, parse_page_selector, parse_pptx_options,
+    parse_raster_options, serialize_json,
 };
 use crate::error::WasmErrorPayload;
 
@@ -130,6 +131,12 @@ pub fn has_svg_support() -> bool {
 #[wasm_bindgen(js_name = hasPptxSupport)]
 pub fn has_pptx_support() -> bool {
     cfg!(feature = "pptx")
+}
+
+/// Returns `true` when this WASM build supports pure-Rust frame/PNG rasterization (`raster` feature).
+#[wasm_bindgen(js_name = hasRasterSupport)]
+pub fn has_raster_support() -> bool {
+    cfg!(feature = "raster")
 }
 
 /// Formats a finite `f64` using `f10-core`'s canonical `ValueFormatSpec` syntax.
@@ -274,7 +281,7 @@ pub fn compile(
     Ok(CompiledDocument { inner })
 }
 
-/// Opaque compiled document handle exposing the 7-method audit, target inventory, PDF, and PPTX emission facade.
+/// Opaque compiled document handle exposing the 8-method audit, target inventory, PDF, PPTX, and raster facade.
 #[wasm_bindgen]
 pub struct CompiledDocument {
     inner: f10_core::CompiledDocument,
@@ -349,17 +356,108 @@ impl CompiledDocument {
             .emit_pptx(&parsed_options)
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())
     }
+
+    /// Creates an owned stateful `RasterSession` for deterministic RGBA8 and PNG frame rendering;
+    /// rejects invalid options, disabled `raster` feature, or hard Pass 3 errors (`EMIT_BLOCKED`).
+    #[wasm_bindgen(js_name = rasterSession)]
+    pub fn raster_session(
+        &self,
+        #[wasm_bindgen(js_name = optionsJson)] options_json: Option<String>,
+    ) -> Result<RasterSession, JsValue> {
+        let parsed_options = parse_raster_options(options_json.as_deref())
+            .map_err(WasmErrorPayload::into_js_error)?;
+        let inner = self
+            .inner
+            .raster_session(&parsed_options)
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
+        Ok(RasterSession {
+            inner,
+            last_width: 0,
+            last_height: 0,
+        })
+    }
+}
+
+/// Owned stateful pure-Rust rasterization session independent of `CompiledDocument` lifetime.
+#[wasm_bindgen]
+pub struct RasterSession {
+    inner: f10_core::RasterSession,
+    last_width: u32,
+    last_height: u32,
+}
+
+#[wasm_bindgen]
+impl RasterSession {
+    /// Returns JSON-serialized `{"width":u32,"height":u32}` pixel dimensions for `pageJson`.
+    #[wasm_bindgen(js_name = pagePixelSize)]
+    pub fn page_pixel_size(
+        &self,
+        #[wasm_bindgen(js_name = pageJson)] page_json: &str,
+    ) -> Result<String, JsValue> {
+        let selector = parse_page_selector(page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let (width, height) = self
+            .inner
+            .page_pixel_size(&selector)
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
+        serialize_json(&PixelSizePayload { width, height }, "pixel size")
+            .map_err(WasmErrorPayload::into_js_error)
+    }
+
+    /// Renders `pageJson` to opaque straight-RGBA8 bytes (`width * height * 4`, `alpha == 255`)
+    /// and updates `lastFrameWidth()` / `lastFrameHeight()` on success.
+    #[wasm_bindgen(js_name = renderFrame)]
+    pub fn render_frame(
+        &mut self,
+        #[wasm_bindgen(js_name = pageJson)] page_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let selector = parse_page_selector(page_json).map_err(WasmErrorPayload::into_js_error)?;
+        let frame = self
+            .inner
+            .render_frame(&selector)
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
+        self.last_width = frame.width();
+        self.last_height = frame.height();
+        Ok(frame.into_pixels())
+    }
+
+    /// Pixel width of the most recent successful `renderFrame()` call (`0` before any call).
+    #[wasm_bindgen(js_name = lastFrameWidth)]
+    pub fn last_frame_width(&self) -> u32 {
+        self.last_width
+    }
+
+    /// Pixel height of the most recent successful `renderFrame()` call (`0` before any call).
+    #[wasm_bindgen(js_name = lastFrameHeight)]
+    pub fn last_frame_height(&self) -> u32 {
+        self.last_height
+    }
+
+    /// Renders `pageJson` to a deterministic PNG byte buffer.
+    #[wasm_bindgen(js_name = renderPng)]
+    pub fn render_png(
+        &mut self,
+        #[wasm_bindgen(js_name = pageJson)] page_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let selector = parse_page_selector(page_json).map_err(WasmErrorPayload::into_js_error)?;
+        self.inner
+            .render_png(&selector)
+            .map_err(|err| WasmErrorPayload::from(err).into_js_error())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{FontSet, ImageAssets, has_bundled_fonts, has_pptx_support, has_svg_support};
+    use crate::{
+        FontSet, ImageAssets, has_bundled_fonts, has_pptx_support, has_raster_support,
+        has_svg_support,
+    };
 
     #[test]
     fn capability_probes_match_compile_time_features() {
         assert_eq!(has_bundled_fonts(), cfg!(feature = "bundled-fonts"));
         assert_eq!(has_svg_support(), cfg!(feature = "svg"));
         assert_eq!(has_pptx_support(), cfg!(feature = "pptx"));
+        assert_eq!(has_raster_support(), cfg!(feature = "raster"));
     }
 
     #[test]
@@ -531,6 +629,74 @@ mod tests {
             };
             assert_eq!(wasm_mapped_pptx, core_mapped_pptx);
             assert_ne!(wasm_pptx, wasm_mapped_pptx);
+        }
+
+        #[cfg(feature = "raster")]
+        {
+            use std::num::NonZeroU32;
+
+            use f10_core::{PageSelector, RasterOptions, RasterSize};
+
+            let Ok(mut wasm_sess) = wasm_doc.raster_session(None) else {
+                panic!("wasm raster_session(None) should succeed");
+            };
+            let Ok(mut core_sess) = core_doc.raster_session(&RasterOptions::default()) else {
+                panic!("core raster_session() should succeed");
+            };
+            let Some(p1) = NonZeroU32::new(1) else {
+                panic!("1 is non-zero");
+            };
+            let sel = PageSelector::Number(p1);
+
+            assert_eq!(wasm_sess.last_frame_width(), 0);
+            assert_eq!(wasm_sess.last_frame_height(), 0);
+
+            let Ok(size_json) = wasm_sess.page_pixel_size("1") else {
+                panic!("wasm page_pixel_size should succeed");
+            };
+            let Ok((cw, ch)) = core_sess.page_pixel_size(&sel) else {
+                panic!("core page_pixel_size should succeed");
+            };
+            assert_eq!(size_json, format!(r#"{{"width":{cw},"height":{ch}}}"#));
+
+            let Ok(wasm_rgba) = wasm_sess.render_frame("1") else {
+                panic!("wasm render_frame should succeed");
+            };
+            let Ok(core_frame) = core_sess.render_frame(&sel) else {
+                panic!("core render_frame should succeed");
+            };
+            assert_eq!(wasm_sess.last_frame_width(), core_frame.width());
+            assert_eq!(wasm_sess.last_frame_height(), core_frame.height());
+            assert_eq!(wasm_rgba, core_frame.pixels());
+
+            let Ok(wasm_png) = wasm_sess.render_png(r#""p1""#) else {
+                panic!("wasm render_png should succeed");
+            };
+            let Ok(core_png) = core_sess.render_png(&PageSelector::Id("p1".to_owned())) else {
+                panic!("core render_png should succeed");
+            };
+            assert_eq!(wasm_png, core_png);
+
+            let canvas_opts_json = r#"{"size":{"type":"canvas","width":640,"height":360}}"#;
+            let Ok(mut wasm_canvas) = wasm_doc.raster_session(Some(canvas_opts_json.to_owned()))
+            else {
+                panic!("wasm canvas raster_session should succeed");
+            };
+            let Ok(mut core_canvas) = core_doc.raster_session(&RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 640,
+                    height: 360,
+                },
+            }) else {
+                panic!("core canvas raster_session should succeed");
+            };
+            let Ok(wasm_canvas_png) = wasm_canvas.render_png("1") else {
+                panic!("wasm canvas render_png should succeed");
+            };
+            let Ok(core_canvas_png) = core_canvas.render_png(&sel) else {
+                panic!("core canvas render_png should succeed");
+            };
+            assert_eq!(wasm_canvas_png, core_canvas_png);
         }
     }
 }

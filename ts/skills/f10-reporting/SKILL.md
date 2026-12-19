@@ -1,15 +1,15 @@
 ---
 name: f10-reporting
 description: >-
-  Author, compile, inspect, and render fixed-page PDF and editable PPTX documents with the f10
-  TypeScript SDK and Node CLI. Use when building, auditing, debugging, or exporting f10
+  Author, compile, inspect, and render fixed-page PDF, editable PPTX, and RGBA8/PNG documents with
+  the f10 TypeScript SDK and Node CLI. Use when building, auditing, debugging, or exporting f10
   DocumentSpec specs, layouts, tables, charts, diagrams, or themes in TypeScript, JavaScript, or
   JSON. Do not use for non-f10 document generators or modifying f10 Rust compiler internals.
 ---
 
 # f10 Document Compiler Guide
 
-Deterministic in-memory document compiler, WebAssembly layout engine, and TypeScript SDK. Compiles fixed-page canonical `DocumentSpec` JSON and binary font/image assets into exact PostScript-point (`1pt = 1/72in`) layouts, structured diagnostics, PDF 1.7 bytes, and editable OOXML `.pptx` decks.
+Deterministic in-memory document compiler, WebAssembly layout engine, and TypeScript SDK. Compiles fixed-page canonical `DocumentSpec` JSON and binary font/image assets into exact PostScript-point (`1pt = 1/72in`) layouts, structured diagnostics, PDF 1.7 bytes, editable OOXML `.pptx` decks, and deterministic RGBA8/PNG frames.
 
 ## Mental Model
 
@@ -18,18 +18,18 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
 - Single ownership: Put dimensions, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), diagram `anchor` IDs, and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never the container inside its parent.
 - Hermetic assets: Pass binary fonts (`FontSet`) and images (`ImageAssets` or `BuiltDocument.assets`) as `Uint8Array` buffers or Node-hydrated `assetFile` paths, never base64 inside `DocumentSpec` JSON. WASM performs zero OS font discovery or filesystem I/O.
 - Two-stage error lifecycle:
-  - Fail-fast `F10Error` (43 `ErrorCode`s = 39 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
-  - Pass 3 (layout, glyphs, charts, diagrams) collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()` and `emitPptx()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders an X-ray PDF.
+  - Fail-fast `F10Error` (45 `ErrorCode`s = 41 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
+  - Pass 3 (layout, glyphs, charts, diagrams) collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()`, `emitPptx()`, and `rasterSession()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders an X-ray PDF.
 
 ## Workflow
 
 1. Select runtime entrypoint:
-   - In Node.js (`>=22.18.0`), import builders, helpers, `FontSet`, `ImageAssets`, probes, formatters, `compile`, and `F10Error` from `"f10-engine"` (lazy WASM auto-init on first runtime call; root `compile()` rejects `assetFile`). Import disk loaders, `assetFile`-hydrating `compile()`, `initNode()`, and `savePdf()`/`saveDebugPdf()`/`savePptx()` from `"f10-engine/node"`.
+   - In Node.js (`>=22.18.0`), import builders, helpers, `FontSet`, `ImageAssets`, `RasterSession`, probes, formatters, `compile`, and `F10Error` from `"f10-engine"` (lazy WASM auto-init on first runtime call; root `compile()` rejects `assetFile`). Import disk loaders, `assetFile`-hydrating `compile()`, `initNode()`, and `savePdf()`/`saveDebugPdf()`/`savePptx()`/`savePng()` from `"f10-engine/node"`.
    - In browsers or non-Node runtimes, import from `"f10-engine"` and call `await init()` or `initSync(wasmBytes)` until `isInitialized() === true` before invoking any runtime class, probe, formatter, or `compile()`.
 2. Author the document: Build a `DocumentSpec` (or `builtDocument({ spec, assets })` when bundling images) with `"f10-engine"` builders so shorthands lower cleanly and upfront finiteness checks pass.
 3. Compile synchronously: Call `compile(input, options?)` (`init()` is the only async runtime API) and resolve any Pass 1–2 or input `F10Error` until a `CompiledDocument` handle returns.
 4. Audit before emitting: Inspect `compiled.diagnostics()`, `compiled.summary()`, and `compiled.toMarkdown("layout")` until `compiled.hasErrors() === false` and layout slack, clipping, and wrapping match intent. Call `compiled.targets()` to inspect named-node inventories or `emitDebugPdf()` when debugging geometry.
-5. Emit and dispose: Call `emitPdf()`, `emitDebugPdf(options?)`, or `emitPptx(options?)` (or Node `savePdf()`/`saveDebugPdf()`/`savePptx()`, creating parent directories only after emission succeeds). Release WASM memory on `CompiledDocument`, `FontSet`, and `ImageAssets` via `using` or `.dispose()`.
+5. Emit and dispose: Call `emitPdf()`, `emitDebugPdf(options?)`, `emitPptx(options?)`, or `compiled.rasterSession(options?)` (`renderFrame()` / `renderPng()`), or Node `savePdf()`/`saveDebugPdf()`/`savePptx()`/`savePng()` (creating parent directories only after emission succeeds). Release WASM memory on `CompiledDocument`, `RasterSession`, `FontSet`, and `ImageAssets` via `using` or `.dispose()`.
 
 ## CLI Quick Reference
 

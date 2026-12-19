@@ -47,6 +47,7 @@ impl fmt::Display for NestedInlineKind {
 pub enum EmitTarget {
     Pdf,
     Pptx,
+    Raster,
 }
 
 impl fmt::Display for EmitTarget {
@@ -54,6 +55,7 @@ impl fmt::Display for EmitTarget {
         match self {
             Self::Pdf => f.write_str("PDF"),
             Self::Pptx => f.write_str("PPTX"),
+            Self::Raster => f.write_str("raster"),
         }
     }
 }
@@ -101,6 +103,8 @@ pub enum ErrorCode {
     UnknownAnchor,
     InvalidDiagram,
     DuplicateNodeId,
+    RasterEmitFailed,
+    InvalidRasterOptions,
 }
 
 impl ErrorCode {
@@ -146,6 +150,8 @@ impl ErrorCode {
             Self::UnknownAnchor => "UNKNOWN_ANCHOR",
             Self::InvalidDiagram => "INVALID_DIAGRAM",
             Self::DuplicateNodeId => "DUPLICATE_NODE_ID",
+            Self::RasterEmitFailed => "RASTER_EMIT_FAILED",
+            Self::InvalidRasterOptions => "INVALID_RASTER_OPTIONS",
         }
     }
 }
@@ -275,6 +281,10 @@ pub enum F10Error {
     InvalidDiagram { ast_path: String, reason: String },
     #[error("duplicate node id `{node_id}` at `{ast_path}`")]
     DuplicateNodeId { ast_path: String, node_id: String },
+    #[error("raster emission failed: {reason}")]
+    RasterEmitFailed { reason: String },
+    #[error("invalid raster options: {reason}")]
+    InvalidRasterOptions { reason: String },
 }
 
 impl F10Error {
@@ -320,6 +330,8 @@ impl F10Error {
             Self::UnknownAnchor { .. } => ErrorCode::UnknownAnchor,
             Self::InvalidDiagram { .. } => ErrorCode::InvalidDiagram,
             Self::DuplicateNodeId { .. } => ErrorCode::DuplicateNodeId,
+            Self::RasterEmitFailed { .. } => ErrorCode::RasterEmitFailed,
+            Self::InvalidRasterOptions { .. } => ErrorCode::InvalidRasterOptions,
         }
     }
 
@@ -336,7 +348,9 @@ impl F10Error {
             | Self::PdfEmitFailed { .. }
             | Self::PptxEmitFailed { .. }
             | Self::InvalidPptxOptions { .. }
-            | Self::InvalidPageSelector { .. } => None,
+            | Self::InvalidPageSelector { .. }
+            | Self::RasterEmitFailed { .. }
+            | Self::InvalidRasterOptions { .. } => None,
             Self::EmptyDocument => Some("pages"),
             Self::DuplicatePageId { ast_path, .. }
             | Self::ControlCharacter { ast_path, .. }
@@ -699,6 +713,26 @@ mod tests {
                 "cannot emit PPTX: document has 2 hard layout errors",
             ),
             (
+                F10Error::EmitBlocked {
+                    target: EmitTarget::Raster,
+                    error_count: NonZeroUsize::new(1).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit raster: document has 1 hard layout error",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    target: EmitTarget::Raster,
+                    error_count: NonZeroUsize::new(2).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit raster: document has 2 hard layout errors",
+            ),
+            (
                 F10Error::PdfEmitFailed {
                     reason: "missing cached font".to_owned(),
                 },
@@ -795,6 +829,24 @@ mod tests {
                 Some("pages[0].root.children[1].node.id"),
                 "duplicate node id `hero-title` at `pages[0].root.children[1].node.id`",
             ),
+            (
+                F10Error::RasterEmitFailed {
+                    reason: "canvas exceeds limit".to_owned(),
+                },
+                ErrorCode::RasterEmitFailed,
+                "\"RASTER_EMIT_FAILED\"",
+                None,
+                "raster emission failed: canvas exceeds limit",
+            ),
+            (
+                F10Error::InvalidRasterOptions {
+                    reason: "scale must be positive".to_owned(),
+                },
+                ErrorCode::InvalidRasterOptions,
+                "\"INVALID_RASTER_OPTIONS\"",
+                None,
+                "invalid raster options: scale must be positive",
+            ),
         ];
 
         for (error, expected_code, expected_json, expected_path, expected_substr) in cases {
@@ -834,8 +886,13 @@ mod tests {
             serde_json::to_string(&EmitTarget::Pptx).unwrap(),
             "\"pptx\""
         );
+        assert_eq!(
+            serde_json::to_string(&EmitTarget::Raster).unwrap(),
+            "\"raster\""
+        );
         assert_eq!(EmitTarget::Pdf.to_string(), "PDF");
         assert_eq!(EmitTarget::Pptx.to_string(), "PPTX");
+        assert_eq!(EmitTarget::Raster.to_string(), "raster");
     }
 
     #[test]
@@ -880,9 +937,11 @@ mod tests {
             ErrorCode::UnknownAnchor,
             ErrorCode::InvalidDiagram,
             ErrorCode::DuplicateNodeId,
+            ErrorCode::RasterEmitFailed,
+            ErrorCode::InvalidRasterOptions,
         ];
 
-        assert_eq!(all_codes.len(), 39);
+        assert_eq!(all_codes.len(), 41);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {

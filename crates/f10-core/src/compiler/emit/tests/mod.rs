@@ -8071,3 +8071,4 @@ fn diagram_collision_scenario_9_debug_pdf_xray_overlays_fontless_and_layering() 
 }
 
 mod charts;
+mod raster;

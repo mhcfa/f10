@@ -156,7 +156,7 @@ pub(super) fn decode_svg(data: &ImageBytes, fonts: &FontSet) -> Result<DecodedIm
         format: ImageFormat::Svg,
         natural_width,
         natural_height,
-        #[cfg(any(feature = "pptx", test))]
+        #[cfg(any(feature = "pptx", feature = "raster", test))]
         raw_bytes: data.clone(),
         payload: DecodedImagePayload::Svg {
             tree: Arc::new(tree),

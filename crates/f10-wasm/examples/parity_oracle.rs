@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::env;
 use std::error::Error;
 use std::fs;
+#[cfg(feature = "raster")]
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use f10_core::{
@@ -14,10 +16,14 @@ use f10_core::{
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
+#[cfg(any(feature = "svg", feature = "raster"))]
+use f10_core::PageSelector;
 #[cfg(feature = "pptx")]
 use f10_core::PptxOptions;
 #[cfg(feature = "svg")]
-use f10_core::{PageSelector, WrapperDisplay};
+use f10_core::WrapperDisplay;
+#[cfg(feature = "raster")]
+use f10_core::{CompiledDocument, RasterOptions, RasterSize};
 #[cfg(feature = "pptx")]
 use indexmap::IndexMap;
 
@@ -105,6 +111,35 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(feature = "raster")]
+fn write_raster_oracle(
+    dir: &Path,
+    compiled: &CompiledDocument,
+    prefix: &str,
+    page: &PageSelector,
+    options: &RasterOptions,
+) -> Result<(), Box<dyn Error>> {
+    let mut session = compiled.raster_session(options)?;
+    let (width, height) = session.page_pixel_size(page)?;
+    let frame = session.render_frame(page)?;
+    if frame.width() != width || frame.height() != height {
+        return Err(format!(
+            "raster oracle {prefix}: size mismatch ({}x{} vs {width}x{height})",
+            frame.width(),
+            frame.height()
+        )
+        .into());
+    }
+    let png = session.render_png(page)?;
+    fs::write(
+        dir.join(format!("{prefix}_size.json")),
+        format!(r#"{{"width":{width},"height":{height}}}"#),
+    )?;
+    fs::write(dir.join(format!("{prefix}.rgba")), frame.pixels())?;
+    fs::write(dir.join(format!("{prefix}.png")), &png)?;
+    Ok(())
+}
+
 #[cfg(feature = "svg")]
 fn write_clean_fixture(
     dir: &Path,
@@ -162,6 +197,43 @@ fn write_clean_fixture(
         &debug_filtered_options_json,
     )?;
     fs::write(dir.join("debug_filtered.pdf"), &debug_filtered)?;
+
+    #[cfg(feature = "raster")]
+    {
+        let p1 = PageSelector::Number(NonZeroU32::MIN);
+        let exhibit = PageSelector::Id("exhibit".to_owned());
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_cover_scale1",
+            &p1,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_cover_canvas",
+            &p1,
+            &RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 960,
+                    height: 540,
+                },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_scale1",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+    }
+
     Ok(())
 }
 
@@ -200,6 +272,34 @@ fn write_raster_fixture(
         dir.join("debug_default.pdf"),
         compiled.emit_debug_pdf(&DebugPdfOptions::default())?,
     )?;
+
+    #[cfg(feature = "raster")]
+    {
+        let p1 = PageSelector::Number(NonZeroU32::MIN);
+        let exhibit = PageSelector::Id("exhibit".to_owned());
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_cover_scale1",
+            &p1,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_canvas",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 640,
+                    height: 480,
+                },
+            },
+        )?;
+    }
+
     Ok(())
 }
 
@@ -240,6 +340,17 @@ fn write_failing_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Erro
             return Err(format!(
                 "expected EmitBlocked on failing fixture PPTX, got {:?}",
                 other.map(|bytes| bytes.len())
+            )
+            .into());
+        }
+    }
+
+    #[cfg(feature = "raster")]
+    match compiled.raster_session(&RasterOptions::default()) {
+        Err(err) if err.code() == ErrorCode::EmitBlocked => {}
+        other => {
+            return Err(format!(
+                "expected EmitBlocked on failing fixture raster_session, got {other:?}"
             )
             .into());
         }
@@ -829,6 +940,33 @@ fn write_pptx_fixture(
     fs::write(dir.join("output.pptx"), &pptx)?;
     fs::write(dir.join("mapped_options.json"), &mapped_options_json)?;
     fs::write(dir.join("output_mapped.pptx"), &pptx_mapped)?;
+
+    #[cfg(feature = "raster")]
+    {
+        let exhibit = PageSelector::Id("exhibit".to_owned());
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_scale1",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_canvas",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 800,
+                    height: 450,
+                },
+            },
+        )?;
+    }
+
     Ok(())
 }
 

@@ -9,6 +9,7 @@ import {
   F10Error,
   FontSet,
   ImageAssets,
+  RasterSession,
   assetBytes,
   assetFile,
   box,
@@ -31,6 +32,7 @@ import {
   grid,
   hasBundledFonts,
   hasPptxSupport,
+  hasRasterSupport,
   hasSvgSupport,
   hRule,
   image,
@@ -71,6 +73,10 @@ import type {
   DocumentSpec,
   DocumentTargets,
   ErrorCode,
+  PixelSize,
+  RasterFrame,
+  RasterOptions,
+  RasterSize,
   WasmResponseLike,
 } from "../src/index.js";
 import {
@@ -110,6 +116,85 @@ function readWasmBytes(): Uint8Array {
 
 function pdfHeaderOf(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes.subarray(0, 8));
+}
+
+function readWasmTargetFeatures(
+  wasmBytes: Uint8Array,
+): readonly { readonly prefix: string; readonly name: string }[] {
+  if (
+    wasmBytes.byteLength < 8 ||
+    wasmBytes[0] !== 0x00 ||
+    wasmBytes[1] !== 0x61 ||
+    wasmBytes[2] !== 0x73 ||
+    wasmBytes[3] !== 0x6d
+  ) {
+    throw new Error("invalid WASM magic header");
+  }
+  const features: { readonly prefix: string; readonly name: string }[] = [];
+  const decoder = new TextDecoder();
+  let offset = 8;
+  const readUleb128 = (limit: number): number => {
+    let result = 0;
+    let shift = 0;
+    while (offset < limit) {
+      const byte = wasmBytes[offset] ?? 0;
+      offset += 1;
+      result |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) {
+        return result >>> 0;
+      }
+      shift += 7;
+    }
+    throw new Error("truncated LEB128 in WASM binary");
+  };
+  while (offset < wasmBytes.byteLength) {
+    const sectionId = wasmBytes[offset] ?? 0;
+    offset += 1;
+    const sectionLen = readUleb128(wasmBytes.byteLength);
+    const sectionEnd = offset + sectionLen;
+    if (sectionEnd > wasmBytes.byteLength) {
+      throw new Error("truncated WASM section");
+    }
+    if (sectionId === 0) {
+      const nameLen = readUleb128(sectionEnd);
+      const sectionName = decoder.decode(wasmBytes.subarray(offset, offset + nameLen));
+      offset += nameLen;
+      if (sectionName === "target_features") {
+        const count = readUleb128(sectionEnd);
+        for (let i = 0; i < count; i += 1) {
+          const prefixByte = wasmBytes[offset] ?? 0;
+          offset += 1;
+          const prefix = String.fromCharCode(prefixByte);
+          const len = readUleb128(sectionEnd);
+          const name = decoder.decode(wasmBytes.subarray(offset, offset + len));
+          offset += len;
+          features.push({ prefix, name });
+        }
+      }
+    }
+    offset = sectionEnd;
+  }
+  return features;
+}
+
+function invokeRawRasterSession(doc: CompiledDocument, rawOptions: unknown): unknown {
+  const method: unknown = Reflect.get(doc, "rasterSession");
+  if (typeof method !== "function") {
+    throw new Error("expected rasterSession method on CompiledDocument");
+  }
+  return Reflect.apply(method, doc, [rawOptions]);
+}
+
+function invokeRawSessionMethod(
+  session: RasterSession,
+  methodName: "pagePixelSize" | "renderFrame" | "renderPng",
+  rawPage: unknown,
+): unknown {
+  const method: unknown = Reflect.get(session, methodName);
+  if (typeof method !== "function") {
+    throw new Error(`expected ${methodName} method on RasterSession`);
+  }
+  return Reflect.apply(method, session, [rawPage]);
 }
 
 function invokeRawEmitPptx(doc: CompiledDocument, rawOptions: unknown): unknown {
@@ -228,6 +313,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     const calls: readonly (() => unknown)[] = [
       () => hasBundledFonts(),
       () => hasPptxSupport(),
+      () => hasRasterSupport(),
       () => hasSvgSupport(),
       () => formatNumber(42),
       () => formatSignedDelta(42),
@@ -299,6 +385,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     expect(isInitialized()).toBe(true);
     expect(hasBundledFonts()).toBe(true);
     expect(hasPptxSupport()).toBe(true);
+    expect(hasRasterSupport()).toBe(true);
     expect(hasSvgSupport()).toBe(true);
   });
 
@@ -322,6 +409,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     expect(responseMod.isInitialized()).toBe(true);
     expect(responseMod.hasBundledFonts()).toBe(true);
     expect(responseMod.hasPptxSupport()).toBe(true);
+    expect(responseMod.hasRasterSupport()).toBe(true);
     expect(responseMod.hasSvgSupport()).toBe(true);
 
     // Direct raw Uint8Array bytes (with non-zero byteOffset subarray) on a fresh module.
@@ -336,6 +424,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     expect(bytesMod.isInitialized()).toBe(true);
     expect(bytesMod.hasBundledFonts()).toBe(true);
     expect(bytesMod.hasPptxSupport()).toBe(true);
+    expect(bytesMod.hasRasterSupport()).toBe(true);
     expect(bytesMod.hasSvgSupport()).toBe(true);
     vi.resetModules();
   });
@@ -370,6 +459,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
       () => freshMod.initSync(wasmBytes),
       () => freshMod.hasBundledFonts(),
       () => freshMod.hasPptxSupport(),
+      () => freshMod.hasRasterSupport(),
       () => freshMod.hasSvgSupport(),
       () => freshMod.formatNumber(12),
       () => freshMod.formatSignedDelta(12),
@@ -3191,5 +3281,172 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
     for (const payload of malformedPayloads) {
       expectF10Error(() => decodeDocumentTargets(payload), "INVALID_JSON");
     }
+  });
+});
+
+describe("RasterSession, PNG output, and release WASM SIMD128 verification", () => {
+  it("preserves +simd128 in the release stripped dist/wasm/f10_wasm_bg.wasm target_features section", () => {
+    const features = readWasmTargetFeatures(readWasmBytes());
+    expect(features.some((f) => f.prefix === "+" && f.name === "simd128")).toBe(true);
+  });
+
+  it("renders opaque RGBA8 frames and deterministic PNGs across Scale and Canvas letterboxing modes, survives CompiledDocument disposal, and enforces all error contracts", () => {
+    expect(hasRasterSupport()).toBe(true);
+
+    const spec = document({
+      metadata: { title: "Raster Runtime Test" },
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "cover", fill: "#111827" },
+          box({ padding: 16, fill: "#FFFFFF", radius: 6 }, text("body", "Raster cover")),
+        ),
+        page(
+          { id: "square", size: { width: 200, height: 200 }, fill: "#0F172A" },
+          box({ width: 200, height: 200, fill: "#2563EB" }),
+        ),
+      ],
+    });
+
+    const doc = compile(spec);
+    let detachedSession: RasterSession | null = null;
+    let expectedDetachedRgba: Uint8Array;
+    let expectedDetachedPng: Uint8Array;
+    try {
+      // Default Scale { scale: 2.0 } -> 800x480 for cover, 400x400 for square.
+      using defaultSession = doc.rasterSession();
+      expect(defaultSession).toBeInstanceOf(RasterSession);
+      expect(defaultSession.disposed).toBe(false);
+
+      const coverSize: PixelSize = defaultSession.pagePixelSize(1);
+      expect(coverSize).toEqual({ width: 800, height: 480 });
+      expect(defaultSession.pagePixelSize("cover")).toEqual(coverSize);
+      expect(defaultSession.pagePixelSize("square")).toEqual({ width: 400, height: 400 });
+
+      const frame1: RasterFrame = defaultSession.renderFrame(1);
+      expect(frame1.width).toBe(800);
+      expect(frame1.height).toBe(480);
+      expect(frame1.data).toBeInstanceOf(Uint8Array);
+      expect(frame1.data.byteLength).toBe(800 * 480 * 4);
+      let allOpaque = true;
+      for (let i = 3; i < frame1.data.byteLength; i += 4) {
+        if (frame1.data[i] !== 255) {
+          allOpaque = false;
+          break;
+        }
+      }
+      expect(allOpaque).toBe(true);
+
+      const png1 = defaultSession.renderPng("cover");
+      expect(png1.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+      expect(Buffer.compare(defaultSession.renderFrame("cover").data, frame1.data)).toBe(0);
+      expect(Buffer.compare(defaultSession.renderPng(1), png1)).toBe(0);
+
+      // Canvas letterboxing: 200x200 square inside 400x200 canvas -> centered at x=100..300,
+      // left/right mattes carry Page.fill (#0F172A) with opaque alpha=255.
+      const canvasSize: RasterSize = { type: "canvas", width: 400, height: 200 };
+      const canvasOpts: RasterOptions = { size: canvasSize };
+      using canvasSession = doc.rasterSession(canvasOpts);
+      expect(canvasSession.pagePixelSize("square")).toEqual({ width: 400, height: 200 });
+      const letterboxed = canvasSession.renderFrame("square");
+      expect(letterboxed.width).toBe(400);
+      expect(letterboxed.height).toBe(200);
+      const pxAt = (x: number, y: number): readonly number[] => {
+        const off = (y * letterboxed.width + x) * 4;
+        return [
+          letterboxed.data[off] ?? -1,
+          letterboxed.data[off + 1] ?? -1,
+          letterboxed.data[off + 2] ?? -1,
+          letterboxed.data[off + 3] ?? -1,
+        ];
+      };
+      expect(pxAt(10, 100)).toEqual([0x0f, 0x17, 0x2a, 255]);
+      expect(pxAt(200, 100)).toEqual([0x25, 0x63, 0xeb, 255]);
+      expect(pxAt(390, 100)).toEqual([0x0f, 0x17, 0x2a, 255]);
+
+      // Error contracts on valid doc.
+      for (const badOpts of [
+        { unknown: true },
+        { size: { type: "pixel", width: 100 } },
+        { size: { type: "scale", scale: Number.NaN } },
+        { size: { type: "scale", scale: Number.POSITIVE_INFINITY } },
+      ]) {
+        expectF10Error(() => invokeRawRasterSession(doc, badOpts), "INVALID_JSON");
+      }
+
+      for (const invalidOpts of [
+        { size: { type: "scale", scale: 0 } },
+        { size: { type: "scale", scale: -1 } },
+        { size: { type: "scale", scale: 100 } },
+        { size: { type: "canvas", width: 0, height: 100 } },
+        { size: { type: "canvas", width: 100, height: 0 } },
+        { size: { type: "canvas", width: 20_000, height: 100 } },
+        { size: { type: "canvas", width: 16_384, height: 16_384 } },
+      ] satisfies readonly RasterOptions[]) {
+        expectF10Error(() => doc.rasterSession(invalidOpts), "INVALID_RASTER_OPTIONS");
+      }
+
+      for (const badPage of [0, -1, 1.5, null, undefined, Number.NaN, {}]) {
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "pagePixelSize", badPage),
+          "INVALID_JSON",
+        );
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "renderFrame", badPage),
+          "INVALID_JSON",
+        );
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "renderPng", badPage),
+          "INVALID_JSON",
+        );
+      }
+
+      for (const missingPage of [99, "", "missing"] as const) {
+        expectF10Error(() => defaultSession.pagePixelSize(missingPage), "INVALID_PAGE_SELECTOR");
+        expectF10Error(() => defaultSession.renderFrame(missingPage), "INVALID_PAGE_SELECTOR");
+        expectF10Error(() => defaultSession.renderPng(missingPage), "INVALID_PAGE_SELECTOR");
+      }
+
+      // Scale { scale: 50 } on 400x240pt -> 20000x12000 > MAX_RASTER_EDGE_PX -> RASTER_EMIT_FAILED.
+      using overflowScaleSession = doc.rasterSession({ size: { type: "scale", scale: 50 } });
+      expectF10Error(() => overflowScaleSession.pagePixelSize(1), "RASTER_EMIT_FAILED");
+      expectF10Error(() => overflowScaleSession.renderFrame(1), "RASTER_EMIT_FAILED");
+      expectF10Error(() => overflowScaleSession.renderPng(1), "RASTER_EMIT_FAILED");
+
+      detachedSession = doc.rasterSession({ size: { type: "scale", scale: 1 } });
+      expectedDetachedRgba = detachedSession.renderFrame(1).data;
+      expectedDetachedPng = detachedSession.renderPng(1);
+    } finally {
+      doc.dispose();
+    }
+
+    // Disposed CompiledDocument rejects rasterSession with HANDLE_DISPOSED.
+    expectF10Error(() => doc.rasterSession(), "HANDLE_DISPOSED");
+
+    // Detached RasterSession survives CompiledDocument disposal and yields byte-identical output.
+    expect(detachedSession).not.toBeNull();
+    if (detachedSession !== null) {
+      expect(detachedSession.pagePixelSize(1)).toEqual({ width: 400, height: 240 });
+      expect(Buffer.compare(detachedSession.renderFrame(1).data, expectedDetachedRgba)).toBe(0);
+      expect(Buffer.compare(detachedSession.renderPng(1), expectedDetachedPng)).toBe(0);
+
+      detachedSession.dispose();
+      expect(detachedSession.disposed).toBe(true);
+      // Idempotent double-dispose is a safe no-op.
+      detachedSession.dispose();
+      expectF10Error(() => detachedSession?.pagePixelSize(1), "HANDLE_DISPOSED");
+      expectF10Error(() => detachedSession?.renderFrame(1), "HANDLE_DISPOSED");
+      expectF10Error(() => detachedSession?.renderPng(1), "HANDLE_DISPOSED");
+    }
+
+    // Pass 3 error document blocks rasterSession with EMIT_BLOCKED, while invalid options fail first.
+    using overflowDoc = compile(makeOverflowSpec());
+    expectF10Error(
+      () => overflowDoc.rasterSession({ size: { type: "scale", scale: 0 } }),
+      "INVALID_RASTER_OPTIONS",
+    );
+    expectF10Error(() => overflowDoc.rasterSession(), "EMIT_BLOCKED");
   });
 });

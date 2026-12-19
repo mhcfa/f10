@@ -2876,8 +2876,10 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout).toBe(skillOverview);
     expect(overview.stdout).toContain("6 containers");
     expect(overview.stdout).toContain("`diagram`");
-    expect(overview.stdout).toContain("43 `ErrorCode`s = 39 core + 4 runtime");
+    expect(overview.stdout).toContain("45 `ErrorCode`s = 41 core + 4 runtime");
     expect(overview.stdout).toContain("compiled.targets()");
+    expect(overview.stdout).toContain("compiled.rasterSession(options?)");
+    expect(overview.stdout).toContain("savePng()");
     expect(overview.stdout).toContain("8 `DiagnosticCode`s");
     expect(overview.stdout).toContain("CONNECTOR_COLLISION");
 
@@ -2943,9 +2945,12 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     const diagnosticsGuide = topicOutputs.get("diagnostics") ?? "";
     expect(diagnosticsGuide).toContain("8 Codes");
     expect(diagnosticsGuide).toContain("CONNECTOR_COLLISION");
-    expect(diagnosticsGuide).toContain("43 `ERROR_CODES`");
+    expect(diagnosticsGuide).toContain("45 `ERROR_CODES`");
     expect(diagnosticsGuide).toContain("DUPLICATE_NODE_ID");
+    expect(diagnosticsGuide).toContain("RASTER_EMIT_FAILED");
+    expect(diagnosticsGuide).toContain("INVALID_RASTER_OPTIONS");
     expect(diagnosticsGuide).toContain("targets(): DocumentTargets");
+    expect(diagnosticsGuide).toContain("rasterSession(options?: RasterOptions): RasterSession");
     expect(diagnosticsGuide).toContain("straightConnector1");
     expect(diagnosticsGuide).toContain("<a:custGeom>");
 
@@ -2953,6 +2958,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(themesGuide).toContain("`diagram`");
     expect(themesGuide).toContain("`corridorRoute`");
     expect(themesGuide).toContain("`connectorLabel`");
+    expect(themesGuide).toContain("hasRasterSupport()");
+    expect(themesGuide).toContain("savePng(");
 
     const expectedAll = `${expectedParts.join("\n\n---\n\n")}\n`;
     const allFlagRun = await captureCli(["guide", "--all"]);

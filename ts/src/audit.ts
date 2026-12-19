@@ -44,6 +44,25 @@ export interface PptxOptions {
   readonly fontMap?: Readonly<Record<string, string>>;
 }
 
+export type RasterSize =
+  | { readonly type: "scale"; readonly scale: number }
+  | { readonly type: "canvas"; readonly width: number; readonly height: number };
+
+export interface RasterOptions {
+  readonly size?: RasterSize;
+}
+
+export interface PixelSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface RasterFrame {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
 export interface Size {
   readonly width: number;
   readonly height: number;

@@ -5,6 +5,7 @@ import type {
   CompiledDocument as WasmCompiledDocument,
   FontSet as WasmFontSet,
   ImageAssets as WasmImageAssets,
+  RasterSession as WasmRasterSession,
   WasmContractInitInput,
 } from "#f10-wasm";
 
@@ -27,9 +28,13 @@ import type {
   MarkdownOptions,
   MarkdownView,
   NodeTargetInfo,
+  PageSelector,
   PageSummary,
   PageTargets,
+  PixelSize,
   PptxOptions,
+  RasterFrame,
+  RasterOptions,
   Rect,
   SankeyStageTargetInfo,
   Size,
@@ -685,6 +690,19 @@ function decodeNonNegativeSize(raw: unknown, context: string): Size {
     throw new F10Error("INVALID_JSON", `malformed Size at ${context}`);
   }
   return Object.freeze({ width: normalizeZero(width), height: normalizeZero(height) });
+}
+
+function decodePixelSize(raw: string): PixelSize {
+  const parsed = parseJson(raw, "pixel size");
+  if (!isPlainRecord(parsed)) {
+    throw new F10Error("INVALID_JSON", "expected PixelSize JSON object");
+  }
+  const width = getOwnProperty(parsed, "width");
+  const height = getOwnProperty(parsed, "height");
+  if (!isPositiveU32(width) || !isPositiveU32(height)) {
+    throw new F10Error("INVALID_JSON", "malformed PixelSize JSON");
+  }
+  return Object.freeze({ width, height });
 }
 
 function decodeRect(raw: unknown, context: string): Rect {
@@ -1390,6 +1408,14 @@ export function hasPptxSupport(): boolean {
 }
 
 /**
+ * Returns `true` when the active WASM build supports pure-Rust frame/PNG rasterization.
+ */
+export function hasRasterSupport(): boolean {
+  assertInitialized();
+  return callWasm(() => wasm.hasRasterSupport());
+}
+
+/**
  * Returns `true` when the active WASM build supports SVG image assets.
  */
 export function hasSvgSupport(): boolean {
@@ -1600,6 +1626,77 @@ export class ImageAssets implements Disposable {
   }
 }
 
+let makeRasterSession = (_raw: WasmRasterSession): RasterSession => {
+  throw new Error("RasterSession factory not initialized");
+};
+
+/**
+ * Owned stateful pure-Rust rasterization session independent of `CompiledDocument` lifetime.
+ */
+export class RasterSession implements Disposable {
+  #raw: WasmRasterSession | null;
+
+  static {
+    makeRasterSession = (raw: WasmRasterSession): RasterSession => new RasterSession(raw);
+  }
+
+  private constructor(raw: WasmRasterSession) {
+    this.#raw = raw;
+  }
+
+  get disposed(): boolean {
+    return this.#raw === null;
+  }
+
+  dispose(): void {
+    const raw = this.#raw;
+    if (raw === null) {
+      return;
+    }
+    this.#raw = null;
+    raw.free();
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+
+  #requireRaw(): WasmRasterSession {
+    if (this.#raw === null) {
+      throw new F10Error("HANDLE_DISPOSED", "RasterSession handle has been disposed");
+    }
+    return this.#raw;
+  }
+
+  pagePixelSize(page: PageSelector): PixelSize {
+    const raw = this.#requireRaw();
+    const pageJson = serializeOptionsJson(page, "page selector");
+    const json = callWasm(() => raw.pagePixelSize(pageJson));
+    return decodePixelSize(json);
+  }
+
+  renderFrame(page: PageSelector): RasterFrame {
+    const raw = this.#requireRaw();
+    const pageJson = serializeOptionsJson(page, "page selector");
+    const data = callWasm(() => raw.renderFrame(pageJson));
+    const width = callWasm(() => raw.lastFrameWidth());
+    const height = callWasm(() => raw.lastFrameHeight());
+    if (!isPositiveU32(width) || !isPositiveU32(height)) {
+      throw new F10Error(
+        "RASTER_EMIT_FAILED",
+        "WASM raster session returned invalid frame dimensions",
+      );
+    }
+    return Object.freeze({ width, height, data });
+  }
+
+  renderPng(page: PageSelector): Uint8Array {
+    const raw = this.#requireRaw();
+    const pageJson = serializeOptionsJson(page, "page selector");
+    return callWasm(() => raw.renderPng(pageJson));
+  }
+}
+
 let makeCompiledDocument = (_raw: WasmCompiledDocument): CompiledDocument => {
   throw new Error("CompiledDocument factory not initialized");
 };
@@ -1711,6 +1808,14 @@ export class CompiledDocument implements Disposable {
     const optionsJson =
       options !== undefined ? serializeOptionsJson(options, "PPTX options") : undefined;
     return callWasm(() => raw.emitPptx(optionsJson));
+  }
+
+  rasterSession(options?: RasterOptions): RasterSession {
+    const raw = this.#requireRaw();
+    const optionsJson =
+      options !== undefined ? serializeOptionsJson(options, "raster options") : undefined;
+    const rawSession = callWasm(() => raw.rasterSession(optionsJson));
+    return makeRasterSession(rawSession);
   }
 }
 

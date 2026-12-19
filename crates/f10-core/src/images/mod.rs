@@ -179,8 +179,8 @@ impl ExifOrientation {
     }
 }
 
-/// Output pixel layout produced by shared raster decoders (`decode_jpeg_pixels` / `decode_webp_pixels`).
-#[cfg(any(feature = "pptx", test))]
+/// Output pixel layout produced by shared raster decoders (`decode_png_pixels` / `decode_jpeg_pixels` / `decode_webp_pixels`).
+#[cfg(any(feature = "pptx", feature = "raster", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DecodedPixelFormat {
     Gray8,
@@ -189,7 +189,7 @@ pub(crate) enum DecodedPixelFormat {
 }
 
 /// Decoded raw pixel buffer + metadata produced by shared raster decoders.
-#[cfg(any(feature = "pptx", test))]
+#[cfg(any(feature = "pptx", feature = "raster", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DecodedRasterPixels {
     pub width: u32,
@@ -275,7 +275,7 @@ pub(crate) struct DecodedImage {
     pub format: ImageFormat,
     pub natural_width: f64,
     pub natural_height: f64,
-    #[cfg(any(feature = "pptx", test))]
+    #[cfg(any(feature = "pptx", feature = "raster", test))]
     pub raw_bytes: ImageBytes,
     pub payload: DecodedImagePayload,
 }
@@ -383,12 +383,106 @@ pub(super) fn decode_png(data: &ImageBytes) -> Result<DecodedImage, String> {
         format: ImageFormat::Png,
         natural_width: f64::from(width),
         natural_height: f64::from(height),
-        #[cfg(any(feature = "pptx", test))]
+        #[cfg(any(feature = "pptx", feature = "raster", test))]
         raw_bytes: data.clone(),
         payload: DecodedImagePayload::Raster {
             image,
             orientation: ExifOrientation::Normal,
         },
+    })
+}
+
+/// Decodes PNG bytes normalizing 1/2/4/8/16-bit, indexed (+ `tRNS`), and gray-alpha inputs
+/// to 8-bit `Gray8`, `Rgb8`, or `Rgba8` (`GrayscaleAlpha` expands `[g, a] -> [g, g, g, a]`).
+#[cfg(any(feature = "raster", test))]
+pub(crate) fn decode_png_pixels(bytes: &[u8]) -> Result<DecodedRasterPixels, String> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder
+        .read_info()
+        .map_err(|err| format!("invalid PNG header: {err}"))?;
+
+    let width = reader.info().width;
+    let height = reader.info().height;
+    if width == 0 || height == 0 {
+        return Err("PNG has zero width or height".to_owned());
+    }
+
+    let buf_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "PNG image dimensions overflow buffer size".to_owned())?;
+    if buf_size > MAX_RASTER_DECODE_BYTES {
+        return Err(format!(
+            "PNG decoded buffer size ({buf_size} bytes) exceeds limit"
+        ));
+    }
+
+    let mut frame_buf = vec![0_u8; buf_size];
+    let output_info = reader
+        .next_frame(&mut frame_buf)
+        .map_err(|err| format!("corrupt or truncated PNG body: {err}"))?;
+    let used_len = output_info.buffer_size();
+    if used_len > frame_buf.len() {
+        return Err("PNG output frame size exceeds allocated buffer".to_owned());
+    }
+    frame_buf.truncate(used_len);
+
+    if output_info.bit_depth != png::BitDepth::Eight {
+        return Err(format!(
+            "PNG normalization produced unsupported bit depth: {:?}",
+            output_info.bit_depth
+        ));
+    }
+
+    let (format, pixels) = match output_info.color_type {
+        png::ColorType::Grayscale => (DecodedPixelFormat::Gray8, frame_buf),
+        png::ColorType::Rgb => (DecodedPixelFormat::Rgb8, frame_buf),
+        png::ColorType::Rgba => (DecodedPixelFormat::Rgba8, frame_buf),
+        png::ColorType::GrayscaleAlpha => {
+            let pixel_count = usize::try_from(output_info.width)
+                .ok()
+                .and_then(|w| {
+                    usize::try_from(output_info.height)
+                        .ok()
+                        .and_then(|h| w.checked_mul(h))
+                })
+                .ok_or_else(|| "PNG image dimensions overflow pixel count".to_owned())?;
+            let expected_ga = pixel_count
+                .checked_mul(2)
+                .ok_or_else(|| "PNG grayscale-alpha buffer size overflow".to_owned())?;
+            if frame_buf.len() != expected_ga {
+                return Err(format!(
+                    "PNG grayscale-alpha buffer length ({}) does not match {}x{}x2",
+                    frame_buf.len(),
+                    output_info.width,
+                    output_info.height
+                ));
+            }
+            let expanded_len = pixel_count
+                .checked_mul(4)
+                .ok_or_else(|| "PNG RGBA8 buffer size overflow".to_owned())?;
+            if expanded_len > MAX_RASTER_DECODE_BYTES {
+                return Err(format!(
+                    "PNG expanded RGBA8 buffer size ({expanded_len} bytes) exceeds limit"
+                ));
+            }
+            let mut rgba = Vec::with_capacity(expanded_len);
+            for &[g, a] in frame_buf.as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[g, g, g, a]);
+            }
+            (DecodedPixelFormat::Rgba8, rgba)
+        }
+        png::ColorType::Indexed => {
+            return Err("PNG normalization left unsupported indexed color type".to_owned());
+        }
+    };
+
+    Ok(DecodedRasterPixels {
+        width: output_info.width,
+        height: output_info.height,
+        format,
+        pixels,
+        orientation: ExifOrientation::Normal,
     })
 }
 
@@ -450,7 +544,7 @@ fn decode_jpeg_core(
     Ok((width, height, orientation, out_cs, pixels))
 }
 
-#[cfg(any(feature = "pptx", test))]
+#[cfg(any(feature = "pptx", feature = "raster", test))]
 pub(crate) fn decode_jpeg_pixels(bytes: &[u8]) -> Result<DecodedRasterPixels, String> {
     let (width, height, orientation, out_cs, pixels) = decode_jpeg_core(bytes)?;
     let format = match out_cs {
@@ -485,7 +579,7 @@ pub(super) fn decode_jpeg(data: &ImageBytes) -> Result<DecodedImage, String> {
         format: ImageFormat::Jpeg,
         natural_width,
         natural_height,
-        #[cfg(any(feature = "pptx", test))]
+        #[cfg(any(feature = "pptx", feature = "raster", test))]
         raw_bytes: data.clone(),
         payload: DecodedImagePayload::Raster { image, orientation },
     })
@@ -699,7 +793,7 @@ fn decode_webp_core(bytes: &[u8]) -> Result<(u32, u32, bool, Vec<u8>), String> {
     Ok((width, height, has_alpha, pixels))
 }
 
-#[cfg(any(feature = "pptx", test))]
+#[cfg(any(feature = "pptx", feature = "raster", test))]
 pub(crate) fn decode_webp_pixels(bytes: &[u8]) -> Result<DecodedRasterPixels, String> {
     let (width, height, has_alpha, pixels) = decode_webp_core(bytes)?;
     let format = if has_alpha {
@@ -726,7 +820,7 @@ pub(super) fn decode_webp(data: &ImageBytes) -> Result<DecodedImage, String> {
         format: ImageFormat::Webp,
         natural_width: f64::from(width),
         natural_height: f64::from(height),
-        #[cfg(any(feature = "pptx", test))]
+        #[cfg(any(feature = "pptx", feature = "raster", test))]
         raw_bytes: data.clone(),
         payload: DecodedImagePayload::Raster {
             image,
@@ -742,8 +836,8 @@ mod tests {
     use crate::fonts::FontSet;
     use crate::images::{
         DecodedImagePayload, DecodedPixelFormat, ExifOrientation, ImageAssets, ImageBytes,
-        ImageFormat, decode_image, decode_jpeg_pixels, decode_webp_pixels, detect_image_format,
-        parse_tiff_orientation,
+        ImageFormat, decode_image, decode_jpeg_pixels, decode_png_pixels, decode_webp_pixels,
+        detect_image_format, parse_tiff_orientation,
     };
     use crate::test_support::image_fixtures::{
         JpegColorMode, TiffByteOrder, make_asymmetric_jpeg, make_gif89a_bytes, make_jpeg,
@@ -1508,5 +1602,152 @@ mod tests {
         let png = make_png_rgb(5, 3);
         let img_png = decode_image(&png.clone().into(), &fonts).unwrap();
         assert_eq!(img_png.raw_bytes.as_ref(), png.as_slice());
+    }
+
+    #[test]
+    fn decode_png_pixels_normalizes_all_color_types_trns_palette_and_16bit() {
+        let encode_png = |width: u32,
+                          height: u32,
+                          color: png::ColorType,
+                          depth: png::BitDepth,
+                          palette: Option<&[u8]>,
+                          trns: Option<&[u8]>,
+                          data: &[u8]|
+         -> Vec<u8> {
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, width, height);
+                enc.set_color(color);
+                enc.set_depth(depth);
+                if let Some(p) = palette {
+                    enc.set_palette(p);
+                }
+                if let Some(t) = trns {
+                    enc.set_trns(t);
+                }
+                let mut writer = enc.write_header().unwrap();
+                writer.write_image_data(data).unwrap();
+            }
+            out
+        };
+
+        // 1. 8-bit RGB
+        let rgb_raw = encode_png(
+            2,
+            1,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            None,
+            &[10, 20, 30, 40, 50, 60],
+        );
+        let decoded = decode_png_pixels(&rgb_raw).unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.format, DecodedPixelFormat::Rgb8);
+        assert_eq!(decoded.orientation, ExifOrientation::Normal);
+        assert_eq!(decoded.pixels, vec![10, 20, 30, 40, 50, 60]);
+
+        // 2. 8-bit RGBA
+        let rgba_raw = encode_png(
+            2,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            None,
+            None,
+            &[10, 20, 30, 128, 40, 50, 60, 255],
+        );
+        let decoded = decode_png_pixels(&rgba_raw).unwrap();
+        assert_eq!(decoded.format, DecodedPixelFormat::Rgba8);
+        assert_eq!(decoded.pixels, vec![10, 20, 30, 128, 40, 50, 60, 255]);
+
+        // 3. 8-bit Grayscale
+        let gray_raw = encode_png(
+            2,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::Eight,
+            None,
+            None,
+            &[15, 240],
+        );
+        let decoded = decode_png_pixels(&gray_raw).unwrap();
+        assert_eq!(decoded.format, DecodedPixelFormat::Gray8);
+        assert_eq!(decoded.pixels, vec![15, 240]);
+
+        // 4. 8-bit GrayscaleAlpha -> expanded [g, g, g, a] in Rgba8
+        let ga_raw = encode_png(
+            2,
+            1,
+            png::ColorType::GrayscaleAlpha,
+            png::BitDepth::Eight,
+            None,
+            None,
+            &[50, 100, 200, 255],
+        );
+        let decoded = decode_png_pixels(&ga_raw).unwrap();
+        assert_eq!(decoded.format, DecodedPixelFormat::Rgba8);
+        assert_eq!(decoded.pixels, vec![50, 50, 50, 100, 200, 200, 200, 255]);
+
+        // 5. Grayscale + tRNS (expands to GrayscaleAlpha -> Rgba8)
+        let gray_trns_raw = encode_png(
+            2,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::Eight,
+            None,
+            Some(&[0, 15]),
+            &[15, 240],
+        );
+        let decoded = decode_png_pixels(&gray_trns_raw).unwrap();
+        assert_eq!(decoded.format, DecodedPixelFormat::Rgba8);
+        assert_eq!(decoded.pixels, vec![15, 15, 15, 0, 240, 240, 240, 255]);
+
+        // 6. Indexed palette + tRNS (expands to Rgba8)
+        let palette = [255, 0, 0, 0, 255, 0, 0, 0, 255];
+        let trns = [64, 255];
+        let idx_raw = encode_png(
+            3,
+            1,
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            Some(&palette),
+            Some(&trns),
+            &[0, 1, 2],
+        );
+        let decoded = decode_png_pixels(&idx_raw).unwrap();
+        assert_eq!(decoded.format, DecodedPixelFormat::Rgba8);
+        assert_eq!(
+            decoded.pixels,
+            vec![255, 0, 0, 64, 0, 255, 0, 255, 0, 0, 255, 255]
+        );
+
+        // 7. 16-bit RGB -> stripped to 8-bit Rgb8 (high bytes kept)
+        let rgb16_raw = encode_png(
+            1,
+            1,
+            png::ColorType::Rgb,
+            png::BitDepth::Sixteen,
+            None,
+            None,
+            &[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC],
+        );
+        let decoded = decode_png_pixels(&rgb16_raw).unwrap();
+        assert_eq!(decoded.format, DecodedPixelFormat::Rgb8);
+        assert_eq!(decoded.pixels, vec![0x12, 0x56, 0x9A]);
+
+        // 8. 16-bit GrayscaleAlpha -> stripped + expanded to Rgba8
+        let ga16_raw = encode_png(
+            1,
+            1,
+            png::ColorType::GrayscaleAlpha,
+            png::BitDepth::Sixteen,
+            None,
+            None,
+            &[0xAB, 0x00, 0x7F, 0x00],
+        );
+        let decoded = decode_png_pixels(&ga16_raw).unwrap();
+        assert_eq!(decoded.format, DecodedPixelFormat::Rgba8);
+        assert_eq!(decoded.pixels, vec![0xAB, 0xAB, 0xAB, 0x7F]);
     }
 }

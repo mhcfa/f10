@@ -1,4 +1,6 @@
-//! Shared backend-neutral Pass 4 emission helpers reused by PDF and PPTX emitters.
+//! Shared backend-neutral Pass 4 emission helpers reused by PDF, PPTX, and raster emitters.
+
+use std::f32::consts::SQRT_2;
 
 use crate::compiler::bind::table::BoundTable;
 use crate::compiler::bind::{BoundDocument, BoundFill, BoundGradientStop, BoundListItem};
@@ -7,9 +9,14 @@ use crate::compiler::layout::LaidOutDocument;
 use crate::compiler::layout::table::LaidOutTable;
 use crate::error::{EmitTarget, F10Error};
 use crate::fonts::FontSet;
+use crate::geometry::Point;
 use crate::id::NodeId;
-use crate::spec::{PageId, Rgba};
+use crate::images::ExifOrientation;
+use crate::spec::{ArrowDimensions, ArrowHead, PageId, Rgba, StrokeStyle};
 use crate::text::TextShaper;
+
+/// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
+pub(super) const KAPPA: f32 = 4.0 * (SQRT_2 - 1.0) / 3.0;
 
 /// Lazily initialized or borrowed `TextShaper` shared across chart emission passes.
 pub(super) enum SharedTextShaper<'f, 'b> {
@@ -51,7 +58,445 @@ pub(super) fn emit_failed(target: EmitTarget, reason: String) -> F10Error {
     match target {
         EmitTarget::Pdf => F10Error::PdfEmitFailed { reason },
         EmitTarget::Pptx => F10Error::PptxEmitFailed { reason },
+        EmitTarget::Raster => F10Error::RasterEmitFailed { reason },
     }
+}
+
+/// Backend-neutral EXIF orientation placement transform mapping raw image extent `(raw_w, raw_h)`
+/// into destination rect `(dx, dy, dw, dh)` using column-major affine entries `(sx, ky, kx, sy, tx, ty)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ExifTransform {
+    pub raw_w: f32,
+    pub raw_h: f32,
+    pub sx: f32,
+    pub ky: f32,
+    pub kx: f32,
+    pub sy: f32,
+    pub tx: f32,
+    pub ty: f32,
+}
+
+/// Computes the exact EXIF `1..=8` orientation matrix shared across PDF and raster image emitters.
+pub(super) fn exif_image_transform(
+    orientation: ExifOrientation,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+) -> ExifTransform {
+    match orientation {
+        ExifOrientation::Normal => ExifTransform {
+            raw_w: dw,
+            raw_h: dh,
+            sx: 1.0,
+            ky: 0.0,
+            kx: 0.0,
+            sy: 1.0,
+            tx: dx,
+            ty: dy,
+        },
+        ExifOrientation::FlipH => ExifTransform {
+            raw_w: dw,
+            raw_h: dh,
+            sx: -1.0,
+            ky: 0.0,
+            kx: 0.0,
+            sy: 1.0,
+            tx: dx + dw,
+            ty: dy,
+        },
+        ExifOrientation::Rotate180 => ExifTransform {
+            raw_w: dw,
+            raw_h: dh,
+            sx: -1.0,
+            ky: 0.0,
+            kx: 0.0,
+            sy: -1.0,
+            tx: dx + dw,
+            ty: dy + dh,
+        },
+        ExifOrientation::FlipV => ExifTransform {
+            raw_w: dw,
+            raw_h: dh,
+            sx: 1.0,
+            ky: 0.0,
+            kx: 0.0,
+            sy: -1.0,
+            tx: dx,
+            ty: dy + dh,
+        },
+        ExifOrientation::Transpose => ExifTransform {
+            raw_w: dh,
+            raw_h: dw,
+            sx: 0.0,
+            ky: 1.0,
+            kx: 1.0,
+            sy: 0.0,
+            tx: dx,
+            ty: dy,
+        },
+        ExifOrientation::Rotate90Cw => ExifTransform {
+            raw_w: dh,
+            raw_h: dw,
+            sx: 0.0,
+            ky: 1.0,
+            kx: -1.0,
+            sy: 0.0,
+            tx: dx + dw,
+            ty: dy,
+        },
+        ExifOrientation::Transverse => ExifTransform {
+            raw_w: dh,
+            raw_h: dw,
+            sx: 0.0,
+            ky: -1.0,
+            kx: -1.0,
+            sy: 0.0,
+            tx: dx + dw,
+            ty: dy + dh,
+        },
+        ExifOrientation::Rotate270Cw => ExifTransform {
+            raw_w: dh,
+            raw_h: dw,
+            sx: 0.0,
+            ky: -1.0,
+            kx: 1.0,
+            sy: 0.0,
+            tx: dx,
+            ty: dy + dh,
+        },
+    }
+}
+
+/// Computes the canonical `[on, off]` stroke dash array in `pt` for `style` and `weight`.
+pub(super) fn stroke_dash_pattern(
+    style: StrokeStyle,
+    weight: f32,
+    target: EmitTarget,
+) -> Result<Option<[f32; 2]>, F10Error> {
+    match style {
+        StrokeStyle::Solid => Ok(None),
+        StrokeStyle::Dashed => {
+            let on = 4.0 * weight;
+            let off = 2.0 * weight;
+            if !on.is_finite() || !off.is_finite() {
+                return Err(emit_failed(
+                    target,
+                    format!("dashed stroke pattern overflows f32 for weight {weight}pt"),
+                ));
+            }
+            Ok(Some([on, off]))
+        }
+        StrokeStyle::Dotted => {
+            let off = 2.0 * weight;
+            if !off.is_finite() {
+                return Err(emit_failed(
+                    target,
+                    format!("dotted stroke pattern overflows f32 for weight {weight}pt"),
+                ));
+            }
+            Ok(Some([weight, off]))
+        }
+    }
+}
+
+/// Trimmed shaft segment and optional filled triangle arrowheads for a 2-point arrowed segment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TrimmedArrowSegment {
+    pub shaft: Option<((f32, f32), (f32, f32))>,
+    pub start_head: Option<[(f32, f32); 3]>,
+    pub end_head: Option<[(f32, f32); 3]>,
+}
+
+/// Trimmed polyline shaft vertices and optional filled triangle arrowheads for a multi-point connector.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TrimmedConnectorPolyline {
+    pub shaft_points: Vec<(f32, f32)>,
+    pub start_head: Option<[(f32, f32); 3]>,
+    pub end_head: Option<[(f32, f32); 3]>,
+}
+
+/// Computes the 3 triangle vertices `[tip, base_left, base_right]` for an arrowhead in `pt`.
+pub(super) fn triangle_arrowhead_vertices(
+    tip: (f64, f64),
+    dir: (f64, f64),
+    dims: ArrowDimensions,
+    target: EmitTarget,
+) -> Result<[(f32, f32); 3], F10Error> {
+    let (tx, ty) = tip;
+    let (dx, dy) = dir;
+    let half_w = dims.width * 0.5;
+    let bx = tx - dx * dims.length;
+    let by = ty - dy * dims.length;
+    let px = -dy;
+    let py = dx;
+
+    let v0x = tx as f32;
+    let v0y = ty as f32;
+    let v1x = (bx + px * half_w) as f32;
+    let v1y = (by + py * half_w) as f32;
+    let v2x = (bx - px * half_w) as f32;
+    let v2y = (by - py * half_w) as f32;
+
+    if !v0x.is_finite()
+        || !v0y.is_finite()
+        || !v1x.is_finite()
+        || !v1y.is_finite()
+        || !v2x.is_finite()
+        || !v2y.is_finite()
+    {
+        return Err(emit_failed(
+            target,
+            format!("arrowhead triangle coordinates overflow f32 at tip ({tx}, {ty})"),
+        ));
+    }
+
+    Ok([(v0x, v0y), (v1x, v1y), (v2x, v2y)])
+}
+
+fn resolve_arrowhead_vertices(
+    head: ArrowHead,
+    tip: (f64, f64),
+    dir: (f64, f64),
+    weight_f64: f64,
+    target: EmitTarget,
+) -> Result<Option<[(f32, f32); 3]>, F10Error> {
+    match head {
+        ArrowHead::None => Ok(None),
+        ArrowHead::Triangle => {
+            let Some(dims) = head.dimensions(weight_f64) else {
+                return Ok(None);
+            };
+            triangle_arrowhead_vertices(tip, dir, dims, target).map(Some)
+        }
+    }
+}
+
+/// Computes trimmed shaft endpoints and start/end triangle vertices for an arrowed line segment.
+pub(super) fn trim_arrowed_segment(
+    start: (f32, f32),
+    end: (f32, f32),
+    weight: f32,
+    start_arrow: ArrowHead,
+    end_arrow: ArrowHead,
+    target: EmitTarget,
+) -> Result<TrimmedArrowSegment, F10Error> {
+    let (x1, y1) = start;
+    let (x2, y2) = end;
+    if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+        return Err(emit_failed(
+            target,
+            format!("non-finite arrowed segment endpoints ({x1}, {y1}) -> ({x2}, {y2})"),
+        ));
+    }
+
+    let x1_f64 = f64::from(x1);
+    let y1_f64 = f64::from(y1);
+    let x2_f64 = f64::from(x2);
+    let y2_f64 = f64::from(y2);
+    let dx = x2_f64 - x1_f64;
+    let dy = y2_f64 - y1_f64;
+    let segment_len = dx.hypot(dy);
+    if !segment_len.is_finite() {
+        return Err(emit_failed(
+            target,
+            format!("arrowed segment length overflows finite range ({x1}, {y1}) -> ({x2}, {y2})"),
+        ));
+    }
+    if segment_len <= 0.0 {
+        return Ok(TrimmedArrowSegment {
+            shaft: None,
+            start_head: None,
+            end_head: None,
+        });
+    }
+
+    let ux = dx / segment_len;
+    let uy = dy / segment_len;
+    let weight_f64 = f64::from(weight);
+    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    if !start_trim.is_finite() || !end_trim.is_finite() {
+        return Err(emit_failed(
+            target,
+            format!("arrowhead dimensions overflow finite range for weight {weight}pt"),
+        ));
+    }
+
+    let shaft = if segment_len > start_trim + end_trim {
+        let sx1 = (x1_f64 + ux * start_trim) as f32;
+        let sy1 = (y1_f64 + uy * start_trim) as f32;
+        let sx2 = (x2_f64 - ux * end_trim) as f32;
+        let sy2 = (y2_f64 - uy * end_trim) as f32;
+        if !sx1.is_finite() || !sy1.is_finite() || !sx2.is_finite() || !sy2.is_finite() {
+            return Err(emit_failed(
+                target,
+                format!(
+                    "trimmed arrowed shaft coordinates overflow f32 ({sx1}, {sy1}) -> ({sx2}, {sy2})"
+                ),
+            ));
+        }
+        Some(((sx1, sy1), (sx2, sy2)))
+    } else {
+        None
+    };
+
+    let start_head = resolve_arrowhead_vertices(
+        start_arrow,
+        (x1_f64, y1_f64),
+        (-ux, -uy),
+        weight_f64,
+        target,
+    )?;
+    let end_head =
+        resolve_arrowhead_vertices(end_arrow, (x2_f64, y2_f64), (ux, uy), weight_f64, target)?;
+
+    Ok(TrimmedArrowSegment {
+        shaft,
+        start_head,
+        end_head,
+    })
+}
+
+/// Computes trimmed polyline shaft points and start/end triangle vertices for a `diagram` connector polyline (`render_points.len() >= 3`).
+pub(super) fn trim_connector_polyline(
+    render_points: &[Point],
+    weight: f32,
+    start_arrow: ArrowHead,
+    end_arrow: ArrowHead,
+    target: EmitTarget,
+) -> Result<TrimmedConnectorPolyline, F10Error> {
+    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(render_points.len());
+    for pt in render_points {
+        let x = f64::from(pt.x.get());
+        let y = f64::from(pt.y.get());
+        if !x.is_finite() || !y.is_finite() {
+            return Err(emit_failed(
+                target,
+                format!("non-finite diagram connector point ({x}, {y})"),
+            ));
+        }
+        pts.push((x, y));
+    }
+
+    let weight_f64 = f64::from(weight);
+    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    if !start_trim.is_finite() || !end_trim.is_finite() {
+        return Err(emit_failed(
+            target,
+            format!("connector arrowhead dimensions overflow finite range for weight {weight}pt"),
+        ));
+    }
+
+    let [p0, p1, ..] = pts.as_slice() else {
+        return Ok(TrimmedConnectorPolyline {
+            shaft_points: Vec::new(),
+            start_head: None,
+            end_head: None,
+        });
+    };
+    let [.., pm, pn] = pts.as_slice() else {
+        return Ok(TrimmedConnectorPolyline {
+            shaft_points: Vec::new(),
+            start_head: None,
+            end_head: None,
+        });
+    };
+    let p0 = *p0;
+    let p1 = *p1;
+    let pm = *pm;
+    let pn = *pn;
+
+    let sdx = p1.0 - p0.0;
+    let sdy = p1.1 - p0.1;
+    let s_len = sdx.hypot(sdy);
+    if !s_len.is_finite() {
+        return Err(emit_failed(
+            target,
+            "connector start segment length overflows finite range".to_owned(),
+        ));
+    }
+
+    let edx = pn.0 - pm.0;
+    let edy = pn.1 - pm.1;
+    let e_len = edx.hypot(edy);
+    if !e_len.is_finite() {
+        return Err(emit_failed(
+            target,
+            "connector end segment length overflows finite range".to_owned(),
+        ));
+    }
+
+    let mut shaft = pts;
+    if start_trim > 0.0 {
+        if start_trim >= s_len {
+            shaft.remove(0);
+        } else if s_len > 0.0
+            && let Some(first) = shaft.first_mut()
+        {
+            *first = (
+                p0.0 + (sdx / s_len) * start_trim,
+                p0.1 + (sdy / s_len) * start_trim,
+            );
+        }
+    }
+    if end_trim > 0.0 {
+        if end_trim >= e_len {
+            shaft.pop();
+        } else if e_len > 0.0
+            && let Some(last) = shaft.last_mut()
+        {
+            *last = (
+                pn.0 - (edx / e_len) * end_trim,
+                pn.1 - (edy / e_len) * end_trim,
+            );
+        }
+    }
+
+    let mut distinct_f32: Vec<(f32, f32)> = Vec::with_capacity(shaft.len());
+    for (x, y) in shaft {
+        let xf = x as f32;
+        let yf = y as f32;
+        if !xf.is_finite() || !yf.is_finite() {
+            return Err(emit_failed(
+                target,
+                format!("diagram connector shaft coordinate ({xf}, {yf}) overflows f32"),
+            ));
+        }
+        if distinct_f32.last().copied() != Some((xf, yf)) {
+            distinct_f32.push((xf, yf));
+        }
+    }
+
+    let start_head = if !start_arrow.is_none() && s_len > 0.0 {
+        resolve_arrowhead_vertices(
+            start_arrow,
+            p0,
+            (-sdx / s_len, -sdy / s_len),
+            weight_f64,
+            target,
+        )?
+    } else {
+        None
+    };
+    let end_head = if !end_arrow.is_none() && e_len > 0.0 {
+        resolve_arrowhead_vertices(
+            end_arrow,
+            pn,
+            (edx / e_len, edy / e_len),
+            weight_f64,
+            target,
+        )?
+    } else {
+        None
+    };
+
+    Ok(TrimmedConnectorPolyline {
+        shaft_points: distinct_f32,
+        start_head,
+        end_head,
+    })
 }
 
 /// Clamps corner radius to `0..=min(width, height) / 2` (returning `0` on invalid/non-positive inputs).
@@ -355,5 +800,9 @@ mod tests {
         let pptx = emit_failed(EmitTarget::Pptx, "boom".to_owned());
         assert_eq!(pptx.code(), ErrorCode::PptxEmitFailed);
         assert!(pptx.to_string().contains("PPTX emission failed: boom"));
+
+        let raster = emit_failed(EmitTarget::Raster, "boom".to_owned());
+        assert_eq!(raster.code(), ErrorCode::RasterEmitFailed);
+        assert!(raster.to_string().contains("raster emission failed: boom"));
     }
 }

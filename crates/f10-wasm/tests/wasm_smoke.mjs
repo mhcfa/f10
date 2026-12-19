@@ -44,6 +44,42 @@ function readOracleUtf8(...segments) {
   return fs.readFileSync(path.join(oracleDir, ...segments), "utf8");
 }
 
+function readTargetFeatures(wasmBytes) {
+  const wasmModule = new WebAssembly.Module(wasmBytes);
+  const sections = WebAssembly.Module.customSections(
+    wasmModule,
+    "target_features",
+  );
+  const features = [];
+  const decoder = new TextDecoder();
+  for (const buf of sections) {
+    const bytes = new Uint8Array(buf);
+    let offset = 0;
+    const readUleb128 = () => {
+      let result = 0;
+      let shift = 0;
+      while (offset < bytes.length) {
+        const byte = bytes[offset++];
+        result |= (byte & 0x7f) << shift;
+        if ((byte & 0x80) === 0) {
+          return result >>> 0;
+        }
+        shift += 7;
+      }
+      throw new Error("truncated LEB128 in target_features section");
+    };
+    const count = readUleb128();
+    for (let i = 0; i < count; i += 1) {
+      const prefix = String.fromCharCode(bytes[offset++]);
+      const len = readUleb128();
+      const name = decoder.decode(bytes.subarray(offset, offset + len));
+      offset += len;
+      features.push({ prefix, name });
+    }
+  }
+  return features;
+}
+
 function assertBytesEqual(actual, expected, label) {
   assert.ok(actual instanceof Uint8Array, `${label}: expected Uint8Array`);
   assert.strictEqual(
@@ -296,6 +332,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     assert.strictEqual(defaultMod.hasBundledFonts(), true);
     assert.strictEqual(defaultMod.hasSvgSupport(), true);
     assert.strictEqual(defaultMod.hasPptxSupport(), true);
+    assert.strictEqual(defaultMod.hasRasterSupport(), true);
 
     const bundled = defaultMod.FontSet.withBundledLatin();
     try {
@@ -710,7 +747,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
   });
 
   test("Scenario 3: end-to-end live bit-for-bit parity with native f10-core (clean rich document)", () => {
-    // Verify CompiledDocument exports strictly the 7 facade methods plus wasm-bindgen lifecycle hooks.
+    // Verify CompiledDocument exports strictly the 8 facade methods plus wasm-bindgen lifecycle hooks.
     const protoMethods = Object.getOwnPropertyNames(
       defaultMod.CompiledDocument.prototype,
     ).sort();
@@ -722,6 +759,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "emitPdf",
       "emitPptx",
       "free",
+      "rasterSession",
       "summary",
       "targets",
       "toMarkdown",
@@ -939,11 +977,20 @@ describe("f10-wasm S15 acceptance scenarios", () => {
 
       assertF10Error(() => doc.emitPdf(), "EMIT_BLOCKED");
       assertF10Error(() => doc.emitPptx(), "EMIT_BLOCKED");
-      // Malformed JSON and invalid fontMap fail ahead of EMIT_BLOCKED.
+      assertF10Error(() => doc.rasterSession(), "EMIT_BLOCKED");
+      // Malformed JSON and invalid options fail ahead of EMIT_BLOCKED.
       assertF10Error(() => doc.emitPptx('{"unknown":true}'), "INVALID_JSON");
       assertF10Error(
         () => doc.emitPptx('{"fontMap":{"":"Arial"}}'),
         "INVALID_PPTX_OPTIONS",
+      );
+      assertF10Error(
+        () => doc.rasterSession('{"unknown":true}'),
+        "INVALID_JSON",
+      );
+      assertF10Error(
+        () => doc.rasterSession('{"size":{"type":"scale","scale":0}}'),
+        "INVALID_RASTER_OPTIONS",
       );
 
       const debugPdf = doc.emitDebugPdf();
@@ -1116,12 +1163,19 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     assert.doesNotMatch(minimalDts, /withBundledLatin/);
     assert.match(defaultDts, /export function hasPptxSupport\(\): boolean;/);
     assert.match(minimalDts, /export function hasPptxSupport\(\): boolean;/);
+    assert.match(defaultDts, /export function hasRasterSupport\(\): boolean;/);
+    assert.match(minimalDts, /export function hasRasterSupport\(\): boolean;/);
     assert.match(defaultDts, /emitPptx\(optionsJson\?: string \| null\): Uint8Array;/);
     assert.match(minimalDts, /emitPptx\(optionsJson\?: string \| null\): Uint8Array;/);
+    assert.match(defaultDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
+    assert.match(minimalDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
+    assert.match(defaultDts, /export class RasterSession/);
+    assert.match(minimalDts, /export class RasterSession/);
 
     assert.strictEqual(minimalMod.hasBundledFonts(), false);
     assert.strictEqual(minimalMod.hasSvgSupport(), false);
     assert.strictEqual(minimalMod.hasPptxSupport(), false);
+    assert.strictEqual(minimalMod.hasRasterSupport(), false);
     assert.strictEqual(minimalMod.FontSet.withBundledLatin, undefined);
     assert.strictEqual("withBundledLatin" in minimalMod.FontSet, false);
 
@@ -1172,6 +1226,20 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           "PPTX_EMIT_FAILED",
         );
         assertF10Error(() => doc.emitPptx('{"unknown":true}'), "INVALID_JSON");
+        // Rasterization is gated cleanly behind the `raster` feature; JSON parse still precedes feature gate.
+        assertF10Error(() => doc.rasterSession(), "RASTER_EMIT_FAILED");
+        assertF10Error(
+          () => doc.rasterSession('{"size":{"type":"scale","scale":1}}'),
+          "RASTER_EMIT_FAILED",
+        );
+        assertF10Error(
+          () => doc.rasterSession('{"size":{"type":"scale","scale":0}}'),
+          "RASTER_EMIT_FAILED",
+        );
+        assertF10Error(
+          () => doc.rasterSession('{"unknown":true}'),
+          "INVALID_JSON",
+        );
       } finally {
         doc.free();
       }
@@ -1409,6 +1477,264 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     } finally {
       images.free();
       fonts.free();
+    }
+  });
+
+  test("Scenario 10: WASM SIMD128 verification, bit-for-bit RGBA8/PNG parity, lifetime independence, and raster error contracts", () => {
+    assert.strictEqual(defaultMod.hasRasterSupport(), true);
+
+    // Verify `simd128` is recorded in the compiled dev .wasm `target_features` custom section.
+    const defaultWasmBytes = fs.readFileSync(
+      path.join(defaultPkgDir, "f10_wasm_bg.wasm"),
+    );
+    const targetFeatures = readTargetFeatures(defaultWasmBytes);
+    assert.ok(
+      targetFeatures.some((f) => f.prefix === "+" && f.name === "simd128"),
+      `expected +simd128 in target_features, got ${JSON.stringify(targetFeatures)}`,
+    );
+
+    // Verify RasterSession prototype surface and disposal hooks.
+    const rasterProtoMethods = Object.getOwnPropertyNames(
+      defaultMod.RasterSession.prototype,
+    ).sort();
+    assert.deepStrictEqual(rasterProtoMethods, [
+      "__destroy_into_raw",
+      "constructor",
+      "free",
+      "lastFrameHeight",
+      "lastFrameWidth",
+      "pagePixelSize",
+      "renderFrame",
+      "renderPng",
+    ]);
+    assert.strictEqual(
+      typeof defaultMod.RasterSession.prototype[Symbol.dispose],
+      "function",
+    );
+
+    const assertOracleParity = (session, fixture, prefix, pageJson, label) => {
+      const expectedSizeJson = readOracleUtf8(
+        "fixtures",
+        fixture,
+        `${prefix}_size.json`,
+      );
+      const expectedSize = JSON.parse(expectedSizeJson);
+      const expectedRgba = readOracleBytes("fixtures", fixture, `${prefix}.rgba`);
+      const expectedPng = readOracleBytes("fixtures", fixture, `${prefix}.png`);
+
+      assert.strictEqual(session.pagePixelSize(pageJson), expectedSizeJson);
+      const actualRgba = session.renderFrame(pageJson);
+      assert.strictEqual(session.lastFrameWidth(), expectedSize.width);
+      assert.strictEqual(session.lastFrameHeight(), expectedSize.height);
+      assertBytesEqual(actualRgba, expectedRgba, `${label} RGBA8 parity`);
+
+      const actualPng = session.renderPng(pageJson);
+      assertBytesEqual(actualPng, expectedPng, `${label} PNG parity`);
+    };
+
+    // 1. Clean rich document (SVG, EXIF 6 cover+rounded clip, gradients, opacity, tables, lists, text)
+    //    under both Scale and Canvas letterboxing modes, plus lifetime independence after freeing doc/fonts/images.
+    let detachedSession = null;
+    {
+      const fonts = defaultMod.FontSet.withBundledLatin();
+      const images = populateCleanImages(defaultMod, true);
+      const cleanSpec = readOracleUtf8("fixtures", "clean", "spec.json");
+      const doc = defaultMod.compile(cleanSpec, fonts, images);
+      try {
+        using scaleSession = doc.rasterSession(
+          '{"size":{"type":"scale","scale":1}}',
+        );
+        assert.strictEqual(scaleSession.lastFrameWidth(), 0);
+        assert.strictEqual(scaleSession.lastFrameHeight(), 0);
+        assertOracleParity(
+          scaleSession,
+          "clean",
+          "raster_cover_scale1",
+          "1",
+          "clean cover scale=1",
+        );
+        assertOracleParity(
+          scaleSession,
+          "clean",
+          "raster_exhibit_scale1",
+          '"exhibit"',
+          "clean exhibit scale=1",
+        );
+
+        using canvasSession = doc.rasterSession(
+          '{"size":{"type":"canvas","width":960,"height":540}}',
+        );
+        assertOracleParity(
+          canvasSession,
+          "clean",
+          "raster_cover_canvas",
+          "1",
+          "clean cover canvas 960x540",
+        );
+
+        detachedSession = doc.rasterSession(
+          '{"size":{"type":"scale","scale":1}}',
+        );
+      } finally {
+        doc.free();
+        images.free();
+        fonts.free();
+      }
+    }
+
+    // `doc`, `fonts`, and `images` are all freed; `detachedSession` must still render identically twice!
+    try {
+      assertOracleParity(
+        detachedSession,
+        "clean",
+        "raster_cover_scale1",
+        "1",
+        "detached session render 1",
+      );
+      assertOracleParity(
+        detachedSession,
+        "clean",
+        "raster_cover_scale1",
+        "1",
+        "detached session render 2",
+      );
+    } finally {
+      detachedSession.free();
+    }
+    assert.throws(() => detachedSession.pagePixelSize("1"), Error);
+    assert.throws(() => detachedSession.renderFrame("1"), Error);
+    assert.throws(() => detachedSession.renderPng("1"), Error);
+
+    // 2. Raster-only fixture (no SVG) + PPTX chart fixture under Scale & Canvas letterboxing.
+    {
+      using fonts = defaultMod.FontSet.withBundledLatin();
+      using rasterImages = populateCleanImages(defaultMod, false);
+      using rasterDoc = defaultMod.compile(
+        readOracleUtf8("fixtures", "raster", "spec.json"),
+        fonts,
+        rasterImages,
+      );
+      using rScale = rasterDoc.rasterSession(
+        '{"size":{"type":"scale","scale":1}}',
+      );
+      assertOracleParity(
+        rScale,
+        "raster",
+        "raster_cover_scale1",
+        "1",
+        "raster cover scale=1",
+      );
+      using rCanvas = rasterDoc.rasterSession(
+        '{"size":{"type":"canvas","width":640,"height":480}}',
+      );
+      assertOracleParity(
+        rCanvas,
+        "raster",
+        "raster_exhibit_canvas",
+        '"exhibit"',
+        "raster exhibit canvas 640x480",
+      );
+
+      using fullImages = populateCleanImages(defaultMod, true);
+      using pptxDoc = defaultMod.compile(
+        readOracleUtf8("fixtures", "pptx", "spec.json"),
+        fonts,
+        fullImages,
+      );
+      using pScale = pptxDoc.rasterSession(
+        '{"size":{"type":"scale","scale":1}}',
+      );
+      assertOracleParity(
+        pScale,
+        "pptx",
+        "raster_exhibit_scale1",
+        '"exhibit"',
+        "pptx chart exhibit scale=1",
+      );
+      using pCanvas = pptxDoc.rasterSession(
+        '{"size":{"type":"canvas","width":800,"height":450}}',
+      );
+      assertOracleParity(
+        pCanvas,
+        "pptx",
+        "raster_exhibit_canvas",
+        '"exhibit"',
+        "pptx chart exhibit canvas 800x450",
+      );
+
+      // Verify validation and error contracts across rasterSession / pagePixelSize / renderFrame / renderPng.
+      for (const badJson of [
+        "",
+        "{bad",
+        "null",
+        '{"unknown":true}',
+        '{"size":null}',
+        '{"size":{"type":"pixel","width":100}}',
+        '{"size":{"type":"scale","scale":null}}',
+      ]) {
+        assertF10Error(() => pptxDoc.rasterSession(badJson), "INVALID_JSON");
+      }
+
+      for (const badOpts of [
+        '{"size":{"type":"scale","scale":0}}',
+        '{"size":{"type":"scale","scale":-1}}',
+        '{"size":{"type":"scale","scale":100}}',
+        '{"size":{"type":"canvas","width":0,"height":100}}',
+        '{"size":{"type":"canvas","width":100,"height":0}}',
+        '{"size":{"type":"canvas","width":20000,"height":100}}',
+        '{"size":{"type":"canvas","width":16384,"height":16384}}',
+      ]) {
+        assertF10Error(
+          () => pptxDoc.rasterSession(badOpts),
+          "INVALID_RASTER_OPTIONS",
+        );
+      }
+
+      for (const badSelectorJson of ["", "{bad", "0", "-1", "null", "{}"]) {
+        assertF10Error(
+          () => pScale.pagePixelSize(badSelectorJson),
+          "INVALID_JSON",
+        );
+        assertF10Error(
+          () => pScale.renderFrame(badSelectorJson),
+          "INVALID_JSON",
+        );
+        assertF10Error(
+          () => pScale.renderPng(badSelectorJson),
+          "INVALID_JSON",
+        );
+      }
+
+      for (const missingSelector of ["99", '""', '"missing"']) {
+        assertF10Error(
+          () => pScale.pagePixelSize(missingSelector),
+          "INVALID_PAGE_SELECTOR",
+        );
+        assertF10Error(
+          () => pScale.renderFrame(missingSelector),
+          "INVALID_PAGE_SELECTOR",
+        );
+        assertF10Error(
+          () => pScale.renderPng(missingSelector),
+          "INVALID_PAGE_SELECTOR",
+        );
+      }
+
+      // Valid Scale { scale: 25 } on 792x612pt page overflows MAX_RASTER_EDGE_PX (19800 > 16384) -> RASTER_EMIT_FAILED.
+      using overflowSess = pptxDoc.rasterSession(
+        '{"size":{"type":"scale","scale":25}}',
+      );
+      assertF10Error(
+        () => overflowSess.pagePixelSize("1"),
+        "RASTER_EMIT_FAILED",
+      );
+      assertF10Error(() => overflowSess.renderFrame("1"), "RASTER_EMIT_FAILED");
+      assertF10Error(() => overflowSess.renderPng("1"), "RASTER_EMIT_FAILED");
+
+      // Explicit [Symbol.dispose]() disposal test.
+      const disposableSess = pptxDoc.rasterSession();
+      disposableSess[Symbol.dispose]();
+      assert.throws(() => disposableSess.pagePixelSize("1"), Error);
     }
   });
 });

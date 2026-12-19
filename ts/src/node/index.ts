@@ -13,6 +13,8 @@ export { saveDebugPdf, savePdf } from "./pdf.js";
 export type { SaveDebugPdfOptions } from "./pdf.js";
 export { savePptx } from "./pptx.js";
 export type { SavePptxOptions } from "./pptx.js";
+export { savePng } from "./png.js";
+export type { SavePngOptions } from "./png.js";
 
 export interface NodeCompileOptions extends CompileOptions {
   readonly baseDir?: string;

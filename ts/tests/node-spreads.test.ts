@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   F10Error,
   FontSet,
   ImageAssets,
+  RasterSession,
   assetBytes,
   assetFile,
   autoTrack,
@@ -61,10 +62,11 @@ import {
   loadImageFile,
   saveDebugPdf,
   savePdf,
+  savePng,
   savePptx,
   withFallbackFonts,
 } from "../src/node/index.js";
-import type { SaveDebugPdfOptions, SavePptxOptions } from "../src/node/index.js";
+import type { SaveDebugPdfOptions, SavePngOptions, SavePptxOptions } from "../src/node/index.js";
 import { resolveOutputPath } from "../src/node/output.js";
 import { parseZip } from "./helpers/zip.js";
 
@@ -1771,6 +1773,230 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         cleanDoc.dispose();
         overflowDoc.dispose();
         mixedDoc.dispose();
+      }
+    } finally {
+      rmSync(outRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("writes deterministic PNG files via savePng, strips baseDir, supports Scale and Canvas modes, disposes session on error, and enforces validation without premature mkdir", () => {
+    const outRoot = mkdtempSync(join(tmpdir(), "f10-save-png-"));
+    try {
+      const cleanSpec = document({
+        metadata: { title: "Save PNG Clean" },
+        defaultPageSize: { width: 400, height: 240 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page({ id: "p1", fill: "#F8FAFC" }, box({ padding: 20 }, text("body", "PNG page 1"))),
+          page({ id: "p2", fill: "#0F172A" }, box({ padding: 20 }, text("body", "PNG page 2"))),
+        ],
+      });
+      const overflowSpec = document({
+        metadata: { title: "Save PNG Overflow" },
+        defaultPageSize: { width: 200, height: 100 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1" },
+            box(
+              { padding: 10, height: 24, label: "tight" },
+              text("body", "Overflowing line 1 line 2 line 3 line 4 line 5 line 6 line 7 line 8"),
+            ),
+          ),
+        ],
+      });
+
+      const cleanDoc = compile(cleanSpec);
+      const overflowDoc = compile(overflowSpec);
+      try {
+        // Default savePng with baseDir creates nested parent dirs and matches RasterSession.renderPng().
+        using defaultSess = cleanDoc.rasterSession();
+        const expectedDefaultP1 = defaultSess.renderPng(1);
+        savePng(cleanDoc, 1, "nested/dir/page1.png", { baseDir: outRoot });
+        const writtenP1 = new Uint8Array(readFileSync(join(outRoot, "nested/dir/page1.png")));
+        expect(writtenP1).toEqual(expectedDefaultP1);
+        expect(writtenP1.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+
+        // Canvas letterboxing options with baseDir stripped cleanly and page selected by ID.
+        const canvasOpts: SavePngOptions = {
+          baseDir: outRoot,
+          size: { type: "canvas", width: 640, height: 360 },
+        };
+        using canvasSess = cleanDoc.rasterSession({
+          size: { type: "canvas", width: 640, height: 360 },
+        });
+        const expectedCanvasP2 = canvasSess.renderPng("p2");
+        savePng(cleanDoc, "p2", "nested/dir/page2-canvas.png", canvasOpts);
+        const writtenCanvasP2 = new Uint8Array(
+          readFileSync(join(outRoot, "nested/dir/page2-canvas.png")),
+        );
+        expect(writtenCanvasP2).toEqual(expectedCanvasP2);
+
+        // Omitted baseDir resolves relative to process.cwd().
+        const cwdRelPng = relative(process.cwd(), join(outRoot, "cwd-rel/page1.png"));
+        savePng(cleanDoc, 1, cwdRelPng);
+        expect(new Uint8Array(readFileSync(join(outRoot, "cwd-rel/page1.png")))).toEqual(
+          expectedDefaultP1,
+        );
+
+        // Prototype-chain baseDir is ignored and own baseDir getter is read once.
+        const objProto: unknown = Object.getPrototypeOf({});
+        if (typeof objProto === "object" && objProto !== null) {
+          Reflect.defineProperty(objProto, "baseDir", {
+            get(): never {
+              throw new Error("inherited baseDir getter must not be invoked");
+            },
+            configurable: true,
+          });
+          try {
+            const protoSafeRel = relative(process.cwd(), join(outRoot, "proto-safe/page1.png"));
+            savePng(cleanDoc, 1, protoSafeRel, { size: { type: "scale", scale: 2 } });
+            expect(new Uint8Array(readFileSync(join(outRoot, "proto-safe/page1.png")))).toEqual(
+              expectedDefaultP1,
+            );
+          } finally {
+            Reflect.deleteProperty(objProto, "baseDir");
+          }
+        }
+        let pngBaseDirReads = 0;
+        const singleReadOpts: SavePngOptions = {
+          get baseDir(): string {
+            pngBaseDirReads += 1;
+            return outRoot;
+          },
+          size: { type: "scale", scale: 2 },
+        };
+        savePng(cleanDoc, 1, "single-read/page1.png", singleReadOpts);
+        expect(pngBaseDirReads).toBe(1);
+        expect(new Uint8Array(readFileSync(join(outRoot, "single-read/page1.png")))).toEqual(
+          expectedDefaultP1,
+        );
+
+        // Forged non-CompiledDocument fails brand check with TypeError before mkdir.
+        const forgedDir = join(outRoot, "forged-png-dir");
+        expect(() => {
+          Reflect.apply(savePng, undefined, [
+            { rasterSession: () => defaultSess },
+            1,
+            "forged-png-dir/out.png",
+            { baseDir: outRoot },
+          ]);
+        }).toThrow(TypeError);
+        expect(existsSync(forgedDir)).toBe(false);
+
+        // Invalid paths fail with INVALID_VALUE before rendering or mkdir.
+        for (const badPath of ["", "   ", "\t\n", 123, null, undefined]) {
+          expectF10Error(
+            () =>
+              Reflect.apply(savePng, undefined, [overflowDoc, 1, badPath, { baseDir: outRoot }]),
+            "INVALID_VALUE",
+          );
+        }
+
+        // Non-plain options or bad baseDir fail with INVALID_VALUE before mkdir.
+        for (const badOpt of [
+          "not-obj",
+          42,
+          null,
+          [],
+          new Date(),
+          { baseDir: 123 },
+          { baseDir: "" },
+          { baseDir: "   " },
+        ]) {
+          expectF10Error(
+            () => Reflect.apply(savePng, undefined, [cleanDoc, 1, "bad-png-opt/out.png", badOpt]),
+            "INVALID_VALUE",
+          );
+        }
+        expect(existsSync(join(outRoot, "bad-png-opt"))).toBe(false);
+
+        // Unknown options fail with INVALID_JSON before mkdir.
+        expectF10Error(
+          () =>
+            Reflect.apply(savePng, undefined, [
+              cleanDoc,
+              1,
+              "unknown-png-opt/out.png",
+              { baseDir: outRoot, unknownField: true },
+            ]),
+          "INVALID_JSON",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "unknown-png-opt"))).toBe(false);
+
+        // Invalid RasterOptions fail with INVALID_RASTER_OPTIONS ahead of EMIT_BLOCKED without mkdir.
+        expectF10Error(
+          () =>
+            savePng(overflowDoc, 1, "invalid-raster-opt/out.png", {
+              baseDir: outRoot,
+              size: { type: "scale", scale: 0 },
+            }),
+          "INVALID_RASTER_OPTIONS",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "invalid-raster-opt"))).toBe(false);
+
+        // Hard Pass 3 errors fail with EMIT_BLOCKED without mkdir.
+        expectF10Error(
+          () => savePng(overflowDoc, 1, "blocked-png-dir/out.png", { baseDir: outRoot }),
+          "EMIT_BLOCKED",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "blocked-png-dir"))).toBe(false);
+
+        // Invalid page selector fails without mkdir AND guarantees temporary RasterSession disposal.
+        const disposeSpy = vi.spyOn(RasterSession.prototype, "dispose");
+        try {
+          expectF10Error(
+            () => savePng(cleanDoc, "missing", "bad-page-dir/out.png", { baseDir: outRoot }),
+            "INVALID_PAGE_SELECTOR",
+            undefined,
+            { expectCause: true },
+          );
+          expectF10Error(
+            () => savePng(cleanDoc, 0, "bad-page-dir/out.png", { baseDir: outRoot }),
+            "INVALID_JSON",
+            undefined,
+            { expectCause: true },
+          );
+          expect(disposeSpy).toHaveBeenCalledTimes(2);
+          expect(existsSync(join(outRoot, "bad-page-dir"))).toBe(false);
+        } finally {
+          disposeSpy.mockRestore();
+        }
+
+        // Unwritable paths wrap I/O failures as RASTER_EMIT_FAILED preserving cause.
+        const regularFile = join(outRoot, "png-blocker.txt");
+        writeFileSync(regularFile, "not a directory", "utf8");
+        expectF10Error(
+          () => savePng(cleanDoc, 1, "png-blocker.txt/out.png", { baseDir: outRoot }),
+          "RASTER_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => savePng(cleanDoc, 1, ".", { baseDir: outRoot }),
+          "RASTER_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+
+        // Disposed CompiledDocument throws HANDLE_DISPOSED without creating parent dirs.
+        cleanDoc.dispose();
+        expectF10Error(
+          () => savePng(cleanDoc, 1, "disposed-png-dir/out.png", { baseDir: outRoot }),
+          "HANDLE_DISPOSED",
+        );
+        expect(existsSync(join(outRoot, "disposed-png-dir"))).toBe(false);
+      } finally {
+        cleanDoc.dispose();
+        overflowDoc.dispose();
       }
     } finally {
       rmSync(outRoot, { recursive: true, force: true });

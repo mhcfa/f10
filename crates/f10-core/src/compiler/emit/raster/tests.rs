@@ -1,0 +1,1089 @@
+//! Unit tests for low-level raster painting, clip masking, opacity isolation,
+//! EXIF `1..=8` orientation parity, SVG viewport/clip masking, and multi-script typography.
+
+use std::num::NonZeroU32;
+
+use f10_fonts::DEFAULT_LATIN_FONTS;
+use indexmap::IndexMap;
+use serde_json::{Value, json};
+use tiny_skia::{Color, Mask, Pixmap};
+
+use super::chart::{ChartRasterContext, paint_chart_scene};
+use super::paint::{MaskPool, RenderTarget, paint_box_stroke};
+use super::text::{GlyphOutlineCache, paint_paragraph};
+use crate::charts::tag::ChartChromeKind;
+use crate::charts::{
+    ChartClipState, ChartCompactMode, ChartPrimitive, ChartScene, ChartTag, ChartText,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport,
+};
+use crate::compile;
+use crate::compiler::bind::{BoundBoxStroke, BoundRunStyle, BoundStrokeSide, FontStackId};
+use crate::compiler::emit::{RasterOptions, RasterSize};
+use crate::compiler::inspect::PageSelector;
+use crate::error::ErrorCode;
+use crate::fonts::FontSet;
+use crate::geometry::{Point, Pt, Rect};
+use crate::id::NodeId;
+use crate::images::{ImageAssets, decode_jpeg_pixels};
+use crate::spec::{Rgba, StrokeStyle};
+use crate::test_support::font_fixtures::{
+    StaticTtfSpec, build_format4_cmap, build_sfnt, build_static_ttf, build_synthetic_cjk_font,
+    build_utf16_name_table, pack_ttc, read_sfnt_tables, strip_variation_tables,
+};
+use crate::test_support::image_fixtures::{JpegColorMode, TiffByteOrder, make_asymmetric_jpeg};
+use crate::text::{ShapedGlyph, ShapedGlyphRun, ShapedLine, ShapedLinkSpan, ShapedParagraph};
+
+fn latin_fonts() -> FontSet {
+    let mut fonts = FontSet::new();
+    for bundled in DEFAULT_LATIN_FONTS {
+        fonts.register(bundled.bytes).unwrap();
+    }
+    fonts
+}
+
+fn page1() -> PageSelector {
+    PageSelector::Number(NonZeroU32::new(1).unwrap())
+}
+
+fn pixel_at(frame: &crate::RasterFrame, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * frame.width() + x) * 4) as usize;
+    let p = frame.pixels();
+    [p[idx], p[idx + 1], p[idx + 2], p[idx + 3]]
+}
+
+fn assert_all_opaque(frame: &crate::RasterFrame) {
+    assert_eq!(
+        frame.pixels().len(),
+        (frame.width() as usize) * (frame.height() as usize) * 4
+    );
+    assert!(
+        frame
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[3] == 255),
+        "every pixel in a rendered RasterFrame must have alpha == 255"
+    );
+}
+
+fn minimal_theme() -> Value {
+    json!({
+        "light": {
+            "colors": {
+                "bg": "#ffffff",
+                "ink": "#111827",
+                "red": "#ff0000",
+                "blue": "#0000ff",
+                "green": "#00ff00"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "serif": ["Newsreader"]
+            },
+            "textStyles": {
+                "body": {
+                    "fontRole": "sans",
+                    "size": 14.0,
+                    "weight": 400,
+                    "leading": 18.0,
+                    "color": "ink"
+                },
+                "bold": {
+                    "fontRole": "sans",
+                    "size": 14.0,
+                    "weight": 700,
+                    "leading": 18.0,
+                    "color": "ink"
+                },
+                "serifDisplay": {
+                    "fontRole": "serif",
+                    "size": 28.0,
+                    "weight": 400,
+                    "leading": 32.0,
+                    "color": "ink"
+                }
+            },
+            "tableStyles": {}
+        }
+    })
+}
+
+fn count_non_white_pixels(frame: &crate::RasterFrame) -> usize {
+    frame
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
+        .count()
+}
+
+#[test]
+fn opaque_alpha_and_gradients_render_accurately() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 50.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "fill": {
+                "type": "linearGradient",
+                "start": { "x": 0.0, "y": 0.0 },
+                "end": { "x": 1.0, "y": 0.0 },
+                "stops": [
+                    { "offset": 0.0, "color": "#ff000080" },
+                    { "offset": 1.0, "color": "#0000ff80" }
+                ]
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let frame = session.render_frame(&page1()).unwrap();
+    assert_eq!((frame.width(), frame.height()), (100, 50));
+    assert_all_opaque(&frame);
+
+    let left = pixel_at(&frame, 1, 25);
+    let mid = pixel_at(&frame, 50, 25);
+    let right = pixel_at(&frame, 98, 25);
+    // Semi-transparent red over white -> high R (~255), mid G/B (~128).
+    assert!(left[0] > 240 && left[1] > 100 && left[1] < 160 && left[2] > 100 && left[2] < 160);
+    // Semi-transparent blue over white -> high B (~255), mid R/G (~128).
+    assert!(right[2] > 240 && right[0] > 100 && right[0] < 160 && right[1] > 100 && right[1] < 160);
+    // Midpoint transitions smoothly between left and right.
+    assert!(mid[0] > right[0] && mid[2] > left[2]);
+}
+
+#[test]
+fn rounded_box_clip_masks_corners_while_preserving_center() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 100.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "width": 100.0,
+                "height": 100.0,
+                "radius": 30.0,
+                "clip": true,
+                "child": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "fill": { "type": "solid", "color": "#ff0000" }
+                }
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let frame = session.render_frame(&page1()).unwrap();
+    assert_all_opaque(&frame);
+    // Corners outside the 30pt radius must stay pure white.
+    assert_eq!(pixel_at(&frame, 1, 1), [255, 255, 255, 255]);
+    assert_eq!(pixel_at(&frame, 98, 1), [255, 255, 255, 255]);
+    assert_eq!(pixel_at(&frame, 1, 98), [255, 255, 255, 255]);
+    assert_eq!(pixel_at(&frame, 98, 98), [255, 255, 255, 255]);
+    // Center is solid red.
+    assert_eq!(pixel_at(&frame, 50, 50), [255, 0, 0, 255]);
+}
+
+#[test]
+fn isolated_box_opacity_prevents_overlapping_child_bleedthrough_and_zero_emits_no_ink() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // Two overlapping opaque children (red under blue) inside an `opacity: 0.5` box.
+    // With proper group isolation, blue completely covers red inside the offscreen layer,
+    // so the overlap pixel blends pure blue (#0000ff) at 0.5 over white -> (~128, ~128, 255).
+    // Without isolation (naively multiplying each child's alpha), red would bleed through!
+    let spec = json!({
+        "defaultPageSize": { "width": 120.0, "height": 60.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "row",
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 60.0,
+                            "height": 60.0,
+                            "opacity": 0.5,
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    {
+                                        "align": "stretch",
+                                        "valign": "stretch",
+                                        "node": {
+                                            "type": "box",
+                                            "fill": { "type": "solid", "color": "#ff0000" }
+                                        }
+                                    },
+                                    {
+                                        "align": "stretch",
+                                        "valign": "stretch",
+                                        "node": {
+                                            "type": "box",
+                                            "radius": 12.0,
+                                            "clip": true,
+                                            "fill": { "type": "solid", "color": "#0000ff" },
+                                            "child": {
+                                                "type": "box",
+                                                "width": 60.0,
+                                                "height": 60.0,
+                                                "fill": { "type": "solid", "color": "#0000ff" }
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 60.0,
+                            "height": 60.0,
+                            "opacity": 0.0,
+                            "fill": { "type": "solid", "color": "#111827" }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let frame = session.render_frame(&page1()).unwrap();
+    assert_all_opaque(&frame);
+
+    // Overlap center at (30, 30): pure blue at 0.5 over white -> R == G (~128), B == 255.
+    let center = pixel_at(&frame, 30, 30);
+    assert_eq!(center[2], 255);
+    assert!(
+        (i16::from(center[0]) - i16::from(center[1])).abs() <= 1,
+        "isolated opacity must not bleed underlying red through opaque blue: got {center:?}"
+    );
+    assert!(
+        (124..=132).contains(&center[0]),
+        "expected ~50% blended channel ~128, got {center:?}"
+    );
+
+    // Corner inside the first box outside the nested rounded clip shows 50% red over white.
+    let red_corner = pixel_at(&frame, 1, 1);
+    assert_eq!(red_corner[0], 255);
+    assert!((124..=132).contains(&red_corner[1]));
+    assert!((124..=132).contains(&red_corner[2]));
+
+    // Second box with `opacity: 0.0` emits zero ink (stays pure white).
+    assert_eq!(pixel_at(&frame, 90, 30), [255, 255, 255, 255]);
+}
+
+#[test]
+fn exif_orientations_1_through_8_place_corner_colors_identically() {
+    let fonts = latin_fonts();
+    // Raw 24x16 RGB asymmetric JPEG has 4 distinct corner colors (TL, TR, BL, BR).
+    let raw_baseline = make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Big, 1);
+    let raw_decoded = decode_jpeg_pixels(&raw_baseline).unwrap();
+    let raw_px = |x: usize, y: usize| -> [u8; 3] {
+        let off = (y * 24 + x) * 3;
+        [
+            raw_decoded.pixels[off],
+            raw_decoded.pixels[off + 1],
+            raw_decoded.pixels[off + 2],
+        ]
+    };
+    let raw_tl = raw_px(2, 2);
+    let raw_tr = raw_px(21, 2);
+    let raw_bl = raw_px(2, 13);
+    let raw_br = raw_px(21, 13);
+
+    // Expected rendered (TL, TR, BL, BR) corners for EXIF orientations 1..=8.
+    let expected_by_orientation: [(u16, f64, f64, [[u8; 3]; 4]); 8] = [
+        (1, 24.0, 16.0, [raw_tl, raw_tr, raw_bl, raw_br]),
+        (2, 24.0, 16.0, [raw_tr, raw_tl, raw_br, raw_bl]),
+        (3, 24.0, 16.0, [raw_br, raw_bl, raw_tr, raw_tl]),
+        (4, 24.0, 16.0, [raw_bl, raw_br, raw_tl, raw_tr]),
+        (5, 16.0, 24.0, [raw_tl, raw_bl, raw_tr, raw_br]),
+        (6, 16.0, 24.0, [raw_bl, raw_tl, raw_br, raw_tr]),
+        (7, 16.0, 24.0, [raw_br, raw_tr, raw_bl, raw_tl]),
+        (8, 16.0, 24.0, [raw_tr, raw_br, raw_tl, raw_bl]),
+    ];
+
+    for (ori, page_w, page_h, expected_corners) in expected_by_orientation {
+        let jpeg = make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Little, ori);
+        let mut images = ImageAssets::new();
+        images.insert("photo", jpeg);
+        let spec = json!({
+            "defaultPageSize": { "width": page_w, "height": page_h },
+            "themes": minimal_theme(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "image",
+                    "key": "photo",
+                    "fit": "fill"
+                }
+            }]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+        let mut session = compiled
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 2.0 },
+            })
+            .unwrap();
+        let frame = session.render_frame(&page1()).unwrap();
+        assert_all_opaque(&frame);
+
+        let w = frame.width();
+        let h = frame.height();
+        let sample_pts = [(4, 4), (w - 5, 4), (4, h - 5), (w - 5, h - 5)];
+        for (idx, ((sx, sy), expected)) in sample_pts.into_iter().zip(expected_corners).enumerate()
+        {
+            let actual = pixel_at(&frame, sx, sy);
+            for ch in 0..3 {
+                assert!(
+                    (i16::from(actual[ch]) - i16::from(expected[ch])).abs() <= 4,
+                    "EXIF orientation {ori} corner {idx} channel {ch}: got {actual:?}, expected {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_viewport_clip_rounded_box_clip_and_embedded_text_render_cleanly() {
+    let fonts = latin_fonts();
+    // SVG with viewBox 40x40, blue rect overflowing to x=80 (outside viewBox), a <clipPath>
+    // clipping a green overlay strictly to [22..36, 4..18], and hermetic text.
+    let svg =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+      <defs>
+        <clipPath id="badgeClip">
+          <rect x="22" y="4" width="14" height="14"/>
+        </clipPath>
+      </defs>
+      <rect x="0" y="0" width="80" height="40" fill="#2563eb"/>
+      <rect x="0" y="0" width="40" height="40" fill="#16a34a" clip-path="url(#badgeClip)"/>
+      <text x="4" y="32" font-family="Instrument Sans" font-size="14" fill="#ffffff">OK</text>
+    </svg>"##;
+    let mut images = ImageAssets::new();
+    images.insert("logo", svg.as_slice());
+
+    let spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 60.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                "child": {
+                    "type": "box",
+                    "width": 40.0,
+                    "height": 40.0,
+                    "radius": 14.0,
+                    "clip": true,
+                    "child": {
+                        "type": "image",
+                        "key": "logo",
+                        "fit": "fill"
+                    }
+                }
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let frame = session.render_frame(&page1()).unwrap();
+    assert_all_opaque(&frame);
+
+    // Outside SVG viewBox to the right (page x=60pt -> px 120) must remain pure white.
+    assert_eq!(pixel_at(&frame, 120, 60), [255, 255, 255, 255]);
+    // Rounded box corner at page (11pt, 11pt) -> px (22, 22) must be masked to pure white.
+    assert_eq!(pixel_at(&frame, 21, 21), [255, 255, 255, 255]);
+    // Inside the SVG blue rect outside <clipPath> (page 18pt, 18pt -> px 36, 36) must be blue.
+    let inside = pixel_at(&frame, 36, 36);
+    assert!(
+        inside[2] > 200 && inside[0] < 80,
+        "expected blue outside SVG clipPath, got {inside:?}"
+    );
+    // Inside <clipPath> [22..36, 4..18] -> page (38pt, 21pt) -> px (76, 42) must be green.
+    let clipped_green = pixel_at(&frame, 76, 42);
+    assert_eq!(
+        clipped_green,
+        [0x16, 0xa3, 0x4a, 255],
+        "expected green inside SVG <clipPath>"
+    );
+    // Embedded white text inside the SVG should render bright pixels near y=22..34pt (px 44..68).
+    let mut white_text_pixels = 0_usize;
+    for y in 52..88 {
+        for x in 28..88 {
+            let px = pixel_at(&frame, x, y);
+            if px[0] > 200 && px[1] > 200 && px[2] > 200 {
+                white_text_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        white_text_pixels > 20,
+        "expected hermetic SVG text ink inside blue rect, found only {white_text_pixels} bright pixels"
+    );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_clip_path_cover_fit_without_box_clip_and_fractional_placement() {
+    let fonts = latin_fonts();
+    // 2:1 SVG (80x40) with:
+    // - red rect extending past viewBox on all 4 sides (-40..120, -20..60),
+    // - amber (0..20) & purple (60..80) side strips cropped by fit="cover" in a 1:1 slot,
+    // - green center (20..60),
+    // - blue rect clipped by <clipPath> strictly to [28..52, 8..32].
+    let svg =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" viewBox="0 0 80 40">
+      <defs>
+        <clipPath id="innerClip">
+          <rect x="28" y="8" width="24" height="24"/>
+        </clipPath>
+      </defs>
+      <rect x="-40" y="-20" width="160" height="80" fill="#dc2626"/>
+      <rect x="0" y="0" width="20" height="40" fill="#f59e0b"/>
+      <rect x="60" y="0" width="20" height="40" fill="#9333ea"/>
+      <rect x="20" y="0" width="40" height="40" fill="#16a34a"/>
+      <rect x="0" y="0" width="80" height="40" fill="#2563eb" clip-path="url(#innerClip)"/>
+    </svg>"##;
+    let mut images = ImageAssets::new();
+    images.insert("wide_svg", svg.as_slice());
+
+    // Fractional padding (20.5pt) without box.clip places the 40x40 slot at [20.5..60.5, 20.5..60.5],
+    // directly exercising `exact_integer_aligned == false` and `fit: "cover"` clipping in `paint_svg_image`.
+    let spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 100.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.5, "right": 39.5, "bottom": 39.5, "left": 20.5 },
+                "child": {
+                    "type": "box",
+                    "width": 40.0,
+                    "height": 40.0,
+                    "align": "stretch",
+                    "valign": "stretch",
+                    "child": {
+                        "type": "image",
+                        "key": "wide_svg",
+                        "fit": "cover"
+                    }
+                }
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let frame = session.render_frame(&page1()).unwrap();
+    assert_all_opaque(&frame);
+
+    // Zero ink anywhere outside [20..61, 20..61] (slot is [20.5..60.5, 20.5..60.5]):
+    // proves both fit="cover" cropping of amber/purple sides and viewBox clipping of red overflow.
+    for y in 0..100 {
+        for x in 0..100 {
+            if !(20..61).contains(&x) || !(20..61).contains(&y) {
+                assert_eq!(
+                    pixel_at(&frame, x, y),
+                    [255, 255, 255, 255],
+                    "SVG fit=cover/viewBox overflow leaked outside fractional slot at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    // Center (40, 40) maps to SVG (40, 20), inside <clipPath> [28..52, 8..32] -> exact blue.
+    assert_eq!(pixel_at(&frame, 40, 40), [0x25, 0x63, 0xeb, 255]);
+    // (24, 24) and (56, 56) map to SVG (24, 4) and (56, 36), inside green band outside <clipPath> -> exact green.
+    assert_eq!(pixel_at(&frame, 24, 24), [0x16, 0xa3, 0x4a, 255]);
+    assert_eq!(pixel_at(&frame, 56, 56), [0x16, 0xa3, 0x4a, 255]);
+}
+
+#[test]
+fn multi_script_variable_cjk_ttc_and_arabic_rtl_glyphs_render_and_cache() {
+    let mut fonts = latin_fonts();
+
+    // Register a 2-face synthetic CJK `.ttc` collection (face 0 Regular, face 1 Bold) and synthetic Arabic RTL font.
+    let cjk_reg = build_synthetic_cjk_font();
+    let cjk_bold = build_static_ttf(&StaticTtfSpec {
+        base_bytes: &cjk_reg,
+        rename: Some(("Test CJK", "Bold", "TestCJK-Bold")),
+        os2_weight: Some(700),
+    });
+    let ttc = pack_ttc(&[&cjk_reg, &cjk_bold]);
+    fonts.register(ttc).unwrap();
+
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Test Arabic", "Regular", "TestArabic-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[(0x0020, 3), (0x0627, 4), (0x0628, 5), (0x062A, 6)]),
+    ));
+    fonts.register(build_sfnt(version, tables)).unwrap();
+
+    let images = ImageAssets::new();
+    let mut themes = minimal_theme();
+    themes["light"]["fonts"]["multi"] = json!(["Instrument Sans", "Test CJK", "Test Arabic"]);
+    themes["light"]["textStyles"]["multi"] = json!({
+        "fontRole": "multi",
+        "size": 14.0,
+        "weight": 400,
+        "leading": 20.0,
+        "color": "ink"
+    });
+
+    // Compare regular weight 400 vs bold weight 700 on variable `Instrument Sans`.
+    let make_single_text = |style: &str, text: &str| {
+        json!({
+            "defaultPageSize": { "width": 220.0, "height": 50.0 },
+            "themes": themes,
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                    "child": {
+                        "type": "text",
+                        "textStyle": style,
+                        "runs": [{ "type": "text", "text": text }]
+                    }
+                }
+            }]
+        })
+    };
+
+    let reg_doc = compile(
+        &make_single_text("body", "MMMMMM").to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let bold_doc = compile(
+        &make_single_text("bold", "MMMMMM").to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut reg_sess = reg_doc.raster_session(&RasterOptions::default()).unwrap();
+    let mut bold_sess = bold_doc.raster_session(&RasterOptions::default()).unwrap();
+    let reg_frame = reg_sess.render_frame(&page1()).unwrap();
+    let bold_frame = bold_sess.render_frame(&page1()).unwrap();
+    let reg_ink = count_non_white_pixels(&reg_frame);
+    let bold_ink = count_non_white_pixels(&bold_frame);
+    assert!(reg_ink > 100);
+    assert!(
+        bold_ink > reg_ink,
+        "variable font weight 700 ({bold_ink} ink px) must produce more ink than weight 400 ({reg_ink} ink px)"
+    );
+
+    // Multi-script Latin + CJK `.ttc` + Arabic RTL + Newsreader `opsz`.
+    let multi_spec = json!({
+        "defaultPageSize": { "width": 260.0, "height": 90.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "gap": 4.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "serifDisplay",
+                            "runs": [{ "type": "text", "text": "Optical 28pt" }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "multi",
+                            "runs": [
+                                { "type": "text", "text": "Latin \u{4E2D}\u{6587} " },
+                                { "type": "strong", "runs": [{ "type": "text", "text": "\u{4E2D}\u{6587}" }] },
+                                { "type": "text", "text": " \u{0627}\u{0628}\u{062A}" }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let multi_doc = compile(&multi_spec.to_string(), &fonts, &images).unwrap();
+    assert!(
+        multi_doc.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        multi_doc.diagnostics()
+    );
+    let mut sess = multi_doc.raster_session(&RasterOptions::default()).unwrap();
+    let frame1 = sess.render_frame(&page1()).unwrap();
+    let stats1 = sess.cache_stats();
+    let frame2 = sess.render_frame(&page1()).unwrap();
+    let stats2 = sess.cache_stats();
+
+    assert_all_opaque(&frame1);
+    assert!(count_non_white_pixels(&frame1) > 400);
+    assert_eq!(frame1, frame2);
+    assert!(
+        stats1.0 >= 3,
+        "expected >=3 cached glyph instances, got {stats1:?}"
+    );
+    assert!(
+        stats1.1 >= 10,
+        "expected >=10 cached glyph outlines, got {stats1:?}"
+    );
+    assert_eq!(
+        stats1, stats2,
+        "second frame must reuse all cached glyph instances and outlines"
+    );
+}
+
+fn pt(v: f32) -> Pt {
+    Pt::new("test", v).unwrap()
+}
+
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba { r, g, b, a }
+}
+
+fn pixmap_px(pixmap: &Pixmap, x: u32, y: u32) -> [u8; 4] {
+    let off = ((y * pixmap.width() + x) * 4) as usize;
+    let d = pixmap.data();
+    [d[off], d[off + 1], d[off + 2], d[off + 3]]
+}
+
+#[test]
+fn glyph_outline_extraction_propagates_unhinted_draw_errors_and_allows_empty_glyphs() {
+    // Build a valid static font whose `glyf` table is truncated so drawing a non-empty glyph
+    // fails in both hinted and unhinted skrifa draw paths, while a valid empty/space glyph still returns Ok(None).
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Corrupt Glyf", "Regular", "CorruptGlyf-Regular"),
+    ));
+
+    // Locate a 3+ contour simple glyph (e.g. 'B') in the unmodified font before mutating its contour order.
+    let clean_bytes = build_sfnt(version, tables.clone());
+    let (space_gid, letter_b_gid, glyph_start, glyph_end) = {
+        let clean_ref = skrifa::FontRef::from_index(&clean_bytes, 0).unwrap();
+        let charmap = skrifa::MetadataProvider::charmap(&clean_ref);
+        let space_gid = charmap.map(' ').unwrap().to_u32();
+        let letter_b_gid = charmap.map('B').unwrap().to_u32();
+        let loca = skrifa::raw::TableProvider::loca(&clean_ref, None).unwrap();
+        let glyph_start = loca
+            .get_raw(letter_b_gid as usize)
+            .expect("loca offset for 'B'") as usize;
+        let glyph_end = loca
+            .get_raw((letter_b_gid as usize) + 1)
+            .expect("loca next offset for 'B'") as usize;
+        (space_gid, letter_b_gid, glyph_start, glyph_end)
+    };
+    assert!(glyph_end > glyph_start + 16);
+
+    // Verify space glyph extracts cleanly as Ok(None) and 'B' as Ok(Some(Path)) on the valid font.
+    let mut clean_fonts = FontSet::new();
+    let clean_faces = clean_fonts.register(clean_bytes).unwrap();
+    let clean_blob = clean_faces[0].blob_id;
+    let mut clean_cache = GlyphOutlineCache::new();
+    let clean_inst = clean_cache
+        .resolve_instance_for_test(&clean_fonts, clean_blob, 0, 24.0, &[])
+        .unwrap();
+    assert!(
+        clean_cache
+            .get_or_build_outline_for_test(&clean_fonts, clean_inst, space_gid)
+            .unwrap()
+            .is_none(),
+        "valid empty space glyph must return Ok(None)"
+    );
+    assert!(
+        clean_cache
+            .get_or_build_outline_for_test(&clean_fonts, clean_inst, letter_b_gid)
+            .unwrap()
+            .is_some(),
+        "valid letter glyph must return Ok(Some(Path))"
+    );
+
+    // Swap `endPtsOfContours[0]` and `endPtsOfContours[1]` on 'B' (which has 3 contours, keeping
+    // the final contour end point intact so `outlines.get(gid)` succeeds while both hinted and
+    // unhinted `glyph.draw(...)` fail with `DrawError::Malformed`).
+
+    for (tag, data) in &mut tables {
+        if tag == b"glyf" {
+            let num_contours = i16::from_be_bytes([data[glyph_start], data[glyph_start + 1]]);
+            assert!(
+                num_contours >= 3,
+                "expected 'B' to be a >=3-contour simple glyph, got {num_contours}"
+            );
+            let e0 = [data[glyph_start + 10], data[glyph_start + 11]];
+            let e1 = [data[glyph_start + 12], data[glyph_start + 13]];
+            data[glyph_start + 10] = e1[0];
+            data[glyph_start + 11] = e1[1];
+            data[glyph_start + 12] = e0[0];
+            data[glyph_start + 13] = e0[1];
+        }
+    }
+    let corrupt_bytes = build_sfnt(version, tables);
+    let mut corrupt_fonts = FontSet::new();
+    let corrupt_faces = corrupt_fonts.register(corrupt_bytes).unwrap();
+    let corrupt_blob = corrupt_faces[0].blob_id;
+    let mut corrupt_cache = GlyphOutlineCache::new();
+    let corrupt_inst = corrupt_cache
+        .resolve_instance_for_test(&corrupt_fonts, corrupt_blob, 0, 24.0, &[])
+        .unwrap();
+    let err = corrupt_cache
+        .get_or_build_outline_for_test(&corrupt_fonts, corrupt_inst, letter_b_gid)
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&format!("failed to extract glyph {letter_b_gid} outline")),
+        "expected structured glyph extraction error message, got: {msg}"
+    );
+}
+
+#[test]
+fn mask_pool_release_evicts_oldest_mask_when_full() {
+    let mut pool = MaskPool::new();
+    for size in 10..18_u32 {
+        pool.release(Mask::new(size, size).unwrap());
+    }
+    assert_eq!(pool.pooled_sizes().len(), 8);
+    assert_eq!(pool.pooled_sizes()[0], (10, 10));
+
+    // Releasing a 9th mask must evict the oldest (10x10) and retain the new (99x99) mask.
+    pool.release(Mask::new(99, 99).unwrap());
+    let sizes = pool.pooled_sizes();
+    assert_eq!(sizes.len(), 8);
+    assert!(
+        !sizes.contains(&(10, 10)),
+        "oldest mask (10x10) must be evicted when pool is full: {sizes:?}"
+    );
+    assert_eq!(sizes[0], (11, 11));
+    assert_eq!(sizes[7], (99, 99));
+
+    // Acquiring (99, 99) reuses the pooled mask instead of allocating fresh.
+    let reused = pool.acquire(99, 99).unwrap();
+    assert_eq!((reused.width(), reused.height()), (99, 99));
+    assert_eq!(pool.pooled_sizes().len(), 7);
+}
+
+#[test]
+fn paint_box_stroke_degenerate_uniform_stroke_fills_rounded_outer_rect() {
+    let mut pixmap = Pixmap::new(80, 40).unwrap();
+    pixmap.fill(Color::WHITE);
+    let mut mask_pool = MaskPool::new();
+    let mut target = RenderTarget::new(&mut pixmap, &mut mask_pool, 1.0, 0.0, 0.0);
+
+    // Case 1: exact boundary `weight == min(w, h)` (`12.0 == min(24.0, 12.0)`), dashed style.
+    // Degenerate path fills the entire rounded outer rect solidly (ignoring dash pattern).
+    let stroke_eq = BoundBoxStroke::Uniform(BoundStrokeSide {
+        weight: pt(12.0),
+        color: rgba(0x25, 0x63, 0xeb, 255),
+        style: StrokeStyle::Dashed,
+    });
+    paint_box_stroke(&mut target, 10.0, 10.0, 24.0, 12.0, 4.0, &stroke_eq).unwrap();
+
+    // Case 2: strictly exceeding `weight > min(w, h)` (`24.0 > min(16.0, 16.0)`), dotted style.
+    let stroke_gt = BoundBoxStroke::Uniform(BoundStrokeSide {
+        weight: pt(24.0),
+        color: rgba(0xdc, 0x26, 0x26, 255),
+        style: StrokeStyle::Dotted,
+    });
+    paint_box_stroke(&mut target, 44.0, 10.0, 16.0, 16.0, 5.0, &stroke_gt).unwrap();
+    target.finish();
+
+    // Case 1 assertions: solid blue interior across full center, rounded corner & outside stay white.
+    assert_eq!(pixmap_px(&pixmap, 22, 16), [0x25, 0x63, 0xeb, 255]);
+    assert_eq!(pixmap_px(&pixmap, 15, 16), [0x25, 0x63, 0xeb, 255]);
+    assert_eq!(pixmap_px(&pixmap, 29, 16), [0x25, 0x63, 0xeb, 255]);
+    assert_eq!(pixmap_px(&pixmap, 10, 10), [255, 255, 255, 255]);
+    assert_eq!(pixmap_px(&pixmap, 8, 16), [255, 255, 255, 255]);
+    assert_eq!(pixmap_px(&pixmap, 36, 16), [255, 255, 255, 255]);
+
+    // Case 2 assertions: solid red interior, rounded corner & outside stay white.
+    assert_eq!(pixmap_px(&pixmap, 52, 18), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(pixmap_px(&pixmap, 44, 10), [255, 255, 255, 255]);
+    assert_eq!(pixmap_px(&pixmap, 42, 18), [255, 255, 255, 255]);
+    assert_eq!(pixmap_px(&pixmap, 62, 18), [255, 255, 255, 255]);
+}
+
+#[test]
+fn paint_paragraph_underlined_link_clips_strictly_to_matching_link_spans() {
+    let fonts = latin_fonts();
+    let blob_id = fonts.faces()[0].blob_id;
+    let face_index = fonts.faces()[0].face_index;
+    let font_ref =
+        skrifa::FontRef::from_index(fonts.blob_bytes(blob_id).unwrap(), face_index).unwrap();
+    let space_gid = skrifa::MetadataProvider::charmap(&font_ref)
+        .map(' ')
+        .unwrap()
+        .to_u32();
+
+    // Glyph run spans x = 10..110pt (advance = 100pt) with link_index = Some(0),
+    // while line.link_spans has matching link_index 0 ONLY on [30..70] and a foreign link_index 1 on [80..100].
+    let paragraph = ShapedParagraph {
+        text: " ".to_owned(),
+        width: pt(100.0),
+        height: pt(30.0),
+        is_rtl: false,
+        top_half_leading: Pt::ZERO,
+        missing_glyphs: Vec::new(),
+        lines: vec![ShapedLine {
+            top: Pt::ZERO,
+            height: pt(30.0),
+            baseline: pt(20.0),
+            offset_x: Pt::ZERO,
+            advance: pt(100.0),
+            visible_advance: pt(100.0),
+            text_range: 0..1,
+            glyph_runs: vec![ShapedGlyphRun {
+                run_index: 0,
+                blob_id,
+                face_index,
+                font_size: pt(14.0),
+                x: pt(10.0),
+                baseline_y: pt(20.0),
+                advance: pt(100.0),
+                underline_offset: pt(6.0),
+                underline_thickness: pt(2.0),
+                variations: Vec::new(),
+                glyphs: vec![ShapedGlyph {
+                    id: space_gid,
+                    x_offset: Pt::ZERO,
+                    y_offset: Pt::ZERO,
+                    x_advance: pt(100.0),
+                    text_range: 0..1,
+                }],
+            }],
+            link_spans: vec![
+                ShapedLinkSpan {
+                    link_index: 0,
+                    rect: Rect::new(pt(30.0), pt(8.0), pt(40.0), pt(16.0)).unwrap(),
+                },
+                ShapedLinkSpan {
+                    link_index: 1,
+                    rect: Rect::new(pt(80.0), pt(8.0), pt(20.0), pt(16.0)).unwrap(),
+                },
+            ],
+        }],
+    };
+
+    let mut pixmap = Pixmap::new(130, 40).unwrap();
+    pixmap.fill(Color::WHITE);
+    let mut mask_pool = MaskPool::new();
+    let mut glyph_cache = GlyphOutlineCache::new();
+    let mut target = RenderTarget::new(&mut pixmap, &mut mask_pool, 1.0, 0.0, 0.0);
+
+    paint_paragraph(
+        &mut target,
+        &fonts,
+        &mut glyph_cache,
+        &paragraph,
+        0.0,
+        0.0,
+        |_| {
+            Ok((
+                BoundRunStyle {
+                    font_stack: FontStackId::new(0),
+                    size: pt(14.0),
+                    weight: 400,
+                    italic: false,
+                    letter_spacing: Pt::ZERO,
+                    color: rgba(0xdc, 0x26, 0x26, 255),
+                    tnum: false,
+                    underline: true,
+                    superscript: false,
+                },
+                Some(0),
+            ))
+        },
+    )
+    .unwrap();
+    target.finish();
+
+    // Underline sits at y = 20 + 6 = 26 (thickness 2 -> y = 25..27) ONLY on x in [30..70].
+    for x in 31..69 {
+        assert_eq!(
+            pixmap_px(&pixmap, x, 26),
+            [0xdc, 0x26, 0x26, 255],
+            "expected red underline inside matching link_span at x={x}"
+        );
+    }
+    // No underline bleed left of link_span (x = 10..29) or right of link_span (x = 71..120, including link_index=1 at 80..100).
+    for y in 24..29 {
+        for x in (0..29).chain(71..130) {
+            assert_eq!(
+                pixmap_px(&pixmap, x, y),
+                [255, 255, 255, 255],
+                "underline bled outside matching link_span at ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn paint_chart_scene_zero_area_clip_rect_keeps_text_cursor_aligned() {
+    let fonts = latin_fonts();
+    let make_text = |content: &str, x: f32, y: f32, color: Rgba| {
+        ChartPrimitive::Text(ChartText {
+            content: content.to_owned(),
+            position: Point { x: pt(x), y: pt(y) },
+            anchor: ChartTextAnchor::Start,
+            baseline: ChartTextBaseline::Alphabetic,
+            size: pt(18.0),
+            weight: 600,
+            italic: false,
+            tnum: false,
+            color,
+        })
+    };
+
+    let red = rgba(0xdc, 0x26, 0x26, 255);
+    let blue = rgba(0x25, 0x63, 0xeb, 255);
+    let viewport = ChartViewport::new(pt(160.0), pt(110.0)).unwrap();
+    let plot_box = Rect::new(Pt::ZERO, Pt::ZERO, pt(160.0), pt(110.0)).unwrap();
+
+    let make_scene = |primitives: Vec<ChartPrimitive>| ChartScene {
+        viewport,
+        plot_box,
+        font_families: vec!["Instrument Sans".to_owned()],
+        primitives,
+        zero_baseline: None,
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
+        domains: None,
+        category_ticks: None,
+        legend: None,
+        segment_labels: None,
+        end_labels: None,
+        stacked_area: None,
+        polar: None,
+        sankey: None,
+        treemap: None,
+    };
+
+    let scene_with_zero_clips = make_scene(vec![
+        // Zero-width ClipRect containing direct Text + Tagged-nested Text (2 Text leaves).
+        ChartPrimitive::ClipRect {
+            rect: Rect::new(pt(10.0), pt(10.0), Pt::ZERO, pt(40.0)).unwrap(),
+            children: vec![
+                make_text("SKIP_A", 10.0, 22.0, red),
+                ChartPrimitive::Tagged {
+                    tag: ChartTag::Chrome(ChartChromeKind::Axis),
+                    children: vec![make_text("SKIP_B", 10.0, 38.0, red)],
+                },
+            ],
+        },
+        // Zero-height ClipRect containing 1 Text leaf.
+        ChartPrimitive::ClipRect {
+            rect: Rect::new(pt(10.0), pt(48.0), pt(100.0), Pt::ZERO).unwrap(),
+            children: vec![make_text("SKIP_C", 10.0, 52.0, red)],
+        },
+        // Visible Text leaf after both zero-area ClipRects (pre_shaped index 3).
+        make_text("AFTER", 20.0, 86.0, blue),
+    ]);
+    let reference_scene = make_scene(vec![make_text("AFTER", 20.0, 86.0, blue)]);
+
+    let render_scene = |scene: &ChartScene| -> Pixmap {
+        let mut pixmap = Pixmap::new(160, 110).unwrap();
+        pixmap.fill(Color::WHITE);
+        let mut mask_pool = MaskPool::new();
+        let mut glyph_cache = GlyphOutlineCache::new();
+        let mut chart_texts = IndexMap::new();
+        let mut target = RenderTarget::new(&mut pixmap, &mut mask_pool, 1.0, 0.0, 0.0);
+        let mut ctx = ChartRasterContext {
+            fonts: &fonts,
+            glyph_cache: &mut glyph_cache,
+            chart_texts: &mut chart_texts,
+        };
+        paint_chart_scene(&mut target, &mut ctx, NodeId::new(0), 0.0, 0.0, scene).unwrap();
+        target.finish();
+        pixmap
+    };
+
+    let actual = render_scene(&scene_with_zero_clips);
+    let expected = render_scene(&reference_scene);
+    assert_eq!(
+        actual.data(),
+        expected.data(),
+        "zero-area ClipRect must keep text_cursor aligned so subsequent Text renders identically to reference"
+    );
+
+    // Sanity-check that actual rendered zero red pixels, zero blue pixels above y=55, and real blue ink near y=65..95.
+    let mut blue_top = 0_usize;
+    let mut blue_bottom = 0_usize;
+    for y in 0..110 {
+        for x in 0..160 {
+            let p = pixmap_px(&actual, x, y);
+            assert!(
+                !(p[0] > 180 && p[1] < 80 && p[2] < 80),
+                "skipped zero-area ClipRect text leaked red ink at ({x}, {y}): {p:?}"
+            );
+            if p[2] > 180 && p[0] < 120 {
+                if y < 55 {
+                    blue_top += 1;
+                } else {
+                    blue_bottom += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(blue_top, 0);
+    assert!(
+        blue_bottom > 50,
+        "expected visible blue AFTER glyphs below y=55, got {blue_bottom}"
+    );
+}

@@ -84,6 +84,49 @@ pub(crate) struct CollapsedNode<'a> {
     pub enclosing_origin: Option<(f64, f64)>,
 }
 
+/// Resolves a single `PageSelector` (1-based page number or `Page.id`) into a 0-based page index.
+pub(crate) fn resolve_page_selector(
+    doc: &BoundDocument,
+    selector: &PageSelector,
+) -> Result<usize, F10Error> {
+    let page_count = doc.pages.len();
+    match selector {
+        PageSelector::Number(num) => {
+            let idx = usize::try_from(num.get())
+                .ok()
+                .and_then(|n| n.checked_sub(1));
+            if let Some(i) = idx
+                && i < page_count
+            {
+                Ok(i)
+            } else {
+                let unit = if page_count == 1 { "page" } else { "pages" };
+                Err(F10Error::InvalidPageSelector {
+                    selector: num.to_string(),
+                    reason: format!(
+                        "page {num} is out of range for document with {page_count} {unit}"
+                    ),
+                })
+            }
+        }
+        PageSelector::Id(id) => {
+            if id.is_empty() {
+                return Err(F10Error::InvalidPageSelector {
+                    selector: String::new(),
+                    reason: "page id must not be empty".to_owned(),
+                });
+            }
+            let Some(&idx) = doc.page_index_by_id.get(id.as_str()) else {
+                return Err(F10Error::InvalidPageSelector {
+                    selector: id.clone(),
+                    reason: "no page with this id exists".to_owned(),
+                });
+            };
+            Ok(idx)
+        }
+    }
+}
+
 /// Resolves optional `PageSelector` allowlist into deduplicated 0-based ascending physical page indices.
 pub(crate) fn resolve_selected_pages(
     doc: &BoundDocument,
@@ -93,44 +136,9 @@ pub(crate) fn resolve_selected_pages(
         return Ok(SelectedPages::All);
     };
 
-    let page_count = doc.pages.len();
     let mut selected = BTreeSet::new();
     for selector in selectors {
-        match selector {
-            PageSelector::Number(num) => {
-                let idx = usize::try_from(num.get())
-                    .ok()
-                    .and_then(|n| n.checked_sub(1));
-                if let Some(i) = idx
-                    && i < page_count
-                {
-                    selected.insert(i);
-                } else {
-                    let unit = if page_count == 1 { "page" } else { "pages" };
-                    return Err(F10Error::InvalidPageSelector {
-                        selector: num.to_string(),
-                        reason: format!(
-                            "page {num} is out of range for document with {page_count} {unit}"
-                        ),
-                    });
-                }
-            }
-            PageSelector::Id(id) => {
-                if id.is_empty() {
-                    return Err(F10Error::InvalidPageSelector {
-                        selector: String::new(),
-                        reason: "page id must not be empty".to_owned(),
-                    });
-                }
-                let Some(&idx) = doc.page_index_by_id.get(id.as_str()) else {
-                    return Err(F10Error::InvalidPageSelector {
-                        selector: id.clone(),
-                        reason: "no page with this id exists".to_owned(),
-                    });
-                };
-                selected.insert(idx);
-            }
-        }
+        selected.insert(resolve_page_selector(doc, selector)?);
     }
 
     Ok(SelectedPages::Filtered(selected))

@@ -17,12 +17,22 @@ pub use compiled::{
     TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
     TargetNodeDetail, TargetNodeKind,
 };
-pub use emit::PptxOptions;
+pub use emit::{PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize};
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 
+use crate::diagnostic::Diagnostic;
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::images::ImageAssets;
+
+/// Shared immutable compiled state owned via `Arc` by `CompiledDocument` and `RasterSession`.
+#[derive(Debug)]
+pub(crate) struct CompiledInner {
+    pub(crate) doc: bind::BoundDocument,
+    pub(crate) layout: layout::LaidOutDocument,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) fonts: FontSet,
+}
 
 /// Compiles canonical `DocumentSpec` JSON against hermetic `FontSet` and `ImageAssets` through Passes 1–3.
 pub fn compile(

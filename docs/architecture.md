@@ -1,6 +1,6 @@
 # f10 architecture
 
-Programmatic document compiler: author fixed-page spreads in TypeScript, verify layout deterministically in memory, and emit print-grade PDFs and editable PPTX decks via a pure Rust core compiled to WASM.
+Programmatic document compiler: author fixed-page spreads in TypeScript, verify layout deterministically in memory, and emit print-grade PDFs, editable PPTX decks, and deterministic RGBA8/PNG frames via a pure Rust core compiled to WASM.
 
 Scope: durable invariants, module boundaries, contracts, and entrypoints. Field-level schemas, validation micro-rules, `pt` constants, and internal helpers belong in source (`crates/f10-core/src/spec/`, `ts/src/spec.ts`) and authoring docs (`ts/skills/f10-reporting/`). Do not fold implementation details or step history here.
 
@@ -8,16 +8,16 @@ Scope: durable invariants, module boundaries, contracts, and entrypoints. Field-
 
 ## 1. Core invariants
 
-1. **Single layout brain:** Text shaping (`parley`), line breaking, container/table sizing, chart fitting, and PDF/PPTX emission (`krilla`, pure-Rust OOXML) run inside one Rust core using real font bytes. Never approximate text metrics in host SDKs or shell out to external binaries.
+1. **Single layout brain:** Text shaping (`parley`), line breaking, container/table sizing, chart fitting, and PDF/PPTX/raster emission (`krilla`, pure-Rust OOXML, `tiny-skia` + `skrifa` + `resvg`) run inside one Rust core using real font bytes. Never approximate text metrics in host SDKs or shell out to external binaries.
 2. **Canonical IR & explicit binary boundary:** `DocumentSpec` is pure canonical JSON (zero shorthand sugar, zero base64). Font and image bytes cross into Rust strictly as raw byte buffers via a reusable `FontSet` (`Arc<[u8]>` blobs) and borrowed per-compile `ImageAssets`.
 3. **Pure in-memory, hermetic core:** Zero filesystem I/O, subprocesses, or host OS font discovery inside `f10-core` or `f10-wasm`. `parley` runs with `system_fonts: false`; `usvg` binds strictly to `FontSet` with filesystem image resolution disabled. Unmapped codepoints emit `MISSING_GLYPH` rather than OS fallbacks.
 4. **Two-stage error lifecycle:**
    - Pass 1–2 (`Err(F10Error)`, fail-fast): strict `#[serde(deny_unknown_fields)]`, finite numbers, reference integrity, hermetic font resolution, and full asset validation abort `compile()` immediately.
-   - Pass 3 (`CompiledDocument.diagnostics()`, collected): layout, glyph, and chart diagnostics collect across all pages in one pass. `emit_pdf()` and `emit_pptx()` refuse `Error`-severity diagnostics (`EMIT_BLOCKED`); `emit_debug_pdf()` renders a visual X-ray PDF without any `force` bypass flag.
-5. **Bit-for-bit determinism:** Identical `DocumentSpec` JSON + identical asset bytes produce identical coordinates, diagnostics, `.pdf` bytes, and `.pptx` bytes (`IndexMap`/`IndexSet` ordering, AST-traversal asset deduplication ignoring unused inputs, no wall-clock PDF/ZIP timestamps).
+   - Pass 3 (`CompiledDocument.diagnostics()`, collected): layout, glyph, and chart diagnostics collect across all pages in one pass. `emit_pdf()`, `emit_pptx()`, and `raster_session()` refuse `Error`-severity diagnostics (`EMIT_BLOCKED`); `emit_debug_pdf()` renders a visual X-ray PDF without any `force` bypass flag.
+5. **Bit-for-bit determinism:** Identical `DocumentSpec` JSON + identical asset bytes produce identical coordinates, diagnostics, `.pdf`, `.pptx`, RGBA8 frame, and `.png` bytes across native and WASM SIMD128 (`IndexMap`/`IndexSet` ordering, AST-traversal asset deduplication ignoring unused inputs, no wall-clock PDF/ZIP/PNG timestamps).
 6. **Fixed-page spatial isolation:** Every deliverable is an ordered list of explicit, self-contained spreads with independent 1:1 `Page` -> `LaidOutPage` solving. Overflow emits `OVERFLOW` rather than silent clipping or surprise extra pages; `box.clip` is strictly a paint-time mask (only `image` `fit: "cover"` crops without overflowing).
 7. **Slot-first `1pt = 1pt` vector charts:** Layout solves container bounds first; `f10_core::charts` emits backend-neutral `ChartScene` primitives directly at the exact resolved `(widthPt, heightPt)` using core `FontMeasurer` and the active theme.
-8. **One-way build artifacts:** Emitted `.pdf` and `.pptx` files are compiled outputs, not two-way editable source.
+8. **One-way build artifacts:** Emitted `.pdf`, `.pptx`, and `.png` files are compiled outputs, not two-way editable source.
 
 ---
 
@@ -32,22 +32,23 @@ flowchart TD
     IR --> P1["Pass 1: Ingest & Validate (NodeId-indexed AST)"]
     P1 --> P2["Pass 2: Bind & Hydrate (themes, fonts, images, pageRef)"]
     P2 --> P3["Pass 3: Shape, Layout & Charts (parley + solver + charts)"]
-    P3 --> Compiled["CompiledDocument (validated AST + LaidOutDocument + diagnostics)"]
+    P3 --> Compiled["CompiledDocument (shared CompiledInner: AST + LaidOutDocument + diagnostics)"]
     Compiled --> Audit["Audit Facade (diagnostics, to_markdown, summary, targets)"]
     Compiled --> PDF["PDF Emitter (krilla: emit_pdf / emit_debug_pdf)"]
     Compiled --> PPTX["PPTX Emitter (pure-Rust OOXML: emit_pptx)"]
+    Compiled --> Raster["Raster Emitter (tiny-skia + skrifa + resvg: RasterSession)"]
     IR -.-> Web["Deferred: Read-Only Web Viewer"]
-    Compiled -.-> Future["Deferred: PNG/SVG Preview"]
+    Compiled -.-> Future["Deferred: SVG Preview"]
 ```
 
 | Pass | Module | Input -> Output | Failure mode | Responsibilities |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Ingest & validate** | `compiler/ingest/` | UTF-8 JSON -> `ValidatedDocument` | `Err(F10Error)` with 0-based `astPath` | Strict `camelCase` tagged unions (`#[serde(tag = "type", rename_all = "camelCase")]`, `deny_unknown_fields`); pre-order `NodeId` arena; finite `-0.0`-normalized numbers; control-character hygiene; color, token, URL/`#pageId`, page-unique `NodeSpec.id` (`ElementId`, `DUPLICATE_NODE_ID`), lexically scoped `diagram` anchor/connector, structural, table, format, and eager chart validation. |
 | **2. Bind & hydrate** | `compiler/bind/` | `ValidatedDocument` + `FontSet` + `ImageAssets` -> `BoundDocument` | `Err(F10Error)` with 0-based `astPath` | Theme-free lowering; eager font-family checks across all `Document.themes`; lexical `ColorSpec -> Rgba` scoping; static one-pass `pageNumber`/`totalPages`/`pageRef(Page.id)`; WYSIWYG inline run flattening (no core text transforms); table style resolution; deterministic AST-order image sniffing/decoding (`PNG`, `JPEG` + EXIF `1..=8`, `WebP`, feature-gated vector-only `SVG`/`SVGZ` rejecting applied `<filter>`). |
-| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver (Pass 3a) + two-phase post-place `diagram` connector routing, `Unbounded` label layout & unified collision audit (Pass 3b) in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`, variable-font `wght`/`wdth`/`ital`/`slnt` + auto-bound `opsz` + `MVAR` `cpht`); closed-form `Pt -> Auto -> Fr` table column sizing; layer-preserving semantically tagged `ChartScene` (`ChartPrimitive::Tagged`) emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()` / `emit_pptx()` on `Error`-severity diagnostics. |
-| **4. Audit & emit** | `compiler/{inspect,emit,compiled}/` | `CompiledDocument` -> text / JSON / PDF / PPTX bytes | `Err(F10Error)` (`InvalidPageSelector`, `InvalidPptxOptions`, `EmitBlocked`, `PdfEmitFailed`, `PptxEmitFailed`) | In-memory layout audit (`diagnostics`, `to_markdown`, `summary`, `targets`), strict `krilla` PDF 1.7 emission (`emit_pdf`), permissive pasteboard X-ray PDF (`emit_debug_pdf`), and feature-gated pure-Rust OOXML `.pptx` emission (`emit_pptx`: uniform-size slides, flat containers + `box -> text` merge, native `<a:tbl>` tables, deduplicated media + `<asvg:svgBlip>`/`resvg` SVG fallback, grouped `<p:grpSp>` charts, unglued native `straightConnector1` / `<p:sp>` `<a:custGeom>` diagram `edge`/`bus` connectors, and `PptxOptions.fontMap`; PDF/PPTX pass through `ChartPrimitive::Tagged` transparently). |
+| **3. Shape, layout & charts** | `compiler/layout/` | `BoundDocument` -> `LaidOutDocument` + sorted `Diagnostic[]` | Collected Pass 3 diagnostics (`ChartError` still fails fast) | Per-page `measure` -> `place` constraint solver (Pass 3a) + two-phase post-place `diagram` connector routing, `Unbounded` label layout & unified collision audit (Pass 3b) in top-left PostScript points (`1pt = 1/72in`); `parley` shaping (`'tnum' 1`, ligatures, LTR/RTL, CJK `.ttc`, variable-font `wght`/`wdth`/`ital`/`slnt` + auto-bound `opsz` + `MVAR` `cpht`); closed-form `Pt -> Auto -> Fr` table column sizing; layer-preserving semantically tagged `ChartScene` (`ChartPrimitive::Tagged`) emission at solved bounds; error-recovery traversal so every `NodeId` resolves for audit/debug while blocking `emit_pdf()` / `emit_pptx()` / `raster_session()` on `Error`-severity diagnostics. |
+| **4. Audit & emit** | `compiler/{inspect,emit,compiled}/` | `CompiledDocument` -> text / JSON / PDF / PPTX / RGBA8 / PNG bytes | `Err(F10Error)` (`InvalidPageSelector`, `InvalidPptxOptions`, `InvalidRasterOptions`, `EmitBlocked`, `PdfEmitFailed`, `PptxEmitFailed`, `RasterEmitFailed`) | In-memory layout audit (`diagnostics`, `to_markdown`, `summary`, `targets`), strict `krilla` PDF 1.7 emission (`emit_pdf`), permissive pasteboard X-ray PDF (`emit_debug_pdf`), feature-gated pure-Rust OOXML `.pptx` emission (`emit_pptx`: uniform-size slides, flat containers + `box -> text` merge, native `<a:tbl>` tables, deduplicated media + `<asvg:svgBlip>`/`resvg` SVG fallback, grouped `<p:grpSp>` charts, unglued native `straightConnector1` / `<p:sp>` `<a:custGeom>` diagram `edge`/`bus` connectors, and `PptxOptions.fontMap`), and feature-gated pure-Rust `tiny-skia` frame/PNG rasterization (`raster_session` -> `RasterSession`: default-on `raster` feature with `tiny-skia/simd`, opaque `#FFFFFF`-backed RGBA8, `skrifa` `SmoothMode::Light` hinted glyph outlines, isolated `resvg` SVG blitting, per-session caches, deterministic PNG output; PDF/PPTX/raster pass through `ChartPrimitive::Tagged` transparently). |
 
-- **Internal state:** `CompiledDocument` retains the validated AST alongside a `NodeId`-linked `LaidOutDocument` geometry tree without duplicating semantic payloads.
+- **Internal state:** `CompiledDocument` wraps immutable `Arc<CompiledInner>` (bound AST, `NodeId`-linked `LaidOutDocument` geometry tree, sorted diagnostics, and snapshot `FontSet`) in `compiler/mod.rs` so `RasterSession` shares compiled state in `O(1)` as an owned `'static + Send + Sync` handle without duplicating semantic payloads or coupling `emit/` to `compiled/`.
 - **Indexing convention:** User-facing APIs, `PageSelector`, `summary()`, and `Diagnostic.page` use **1-based** physical page numbers (`NonZeroU32`). JSON `astPath` strings use **0-based** indices (e.g., `pages[0].root`).
 
 ---
@@ -83,7 +84,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | **Chart marks (7 + 4 XY)** | Categorical (`ChartMarkSpec`): `referenceLine`, `categoryLine` (`start \| center \| end`, default `center`), `band`, `pointMarker`, `growthArrow`, `callout`, `lineOverlay` (vertical presets only; `primary` + at most one `secondary` right Y-axis). Dual-numeric (`XyChartMarkSpec`, `scatter`/`bubble` only): `referenceLine` (`axis: "x" \| "y"`), `band` (`span.type: "x" \| "y"`), `pointMarker` (`x`, `y`), `callout` (`x`, `y`) |
 
 - **Node identity (`NodeSpec.id`):** Optional page-unique `ElementId` across all 12 node specs (same strict syntax as `Page.id`/`box.anchor`, distinct namespaces; Pass 1 enforces per-page uniqueness via `DUPLICATE_NODE_ID`, including nodes inside `diagram` connector-label subtrees). Distinct from non-unique diagnostic `label` and `diagram`-local `box.anchor`.
-- **Outer chart chrome & semantic tagging:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot. All 17 presets and 11 marks emit layer-preserving `ChartPrimitive::Tagged` wrappers on `ChartScene` separating `Chrome` from authored-order `ChartTarget` data/mark primitives and geometry anchors (transparent to PDF/PPTX emission).
+- **Outer chart chrome & semantic tagging:** `ChartSpec` carries no `title`/`subtitle`/`source`; compose chrome with `text` / `exhibit` nodes outside the chart slot. All 17 presets and 11 marks emit layer-preserving `ChartPrimitive::Tagged` wrappers on `ChartScene` separating `Chrome` from authored-order `ChartTarget` data/mark primitives and geometry anchors (transparent to PDF/PPTX/raster emission).
 - **Themes & color:** Named complete themes in `Document.themes` (`colors`, `fonts`, `textStyles`, `tableStyles`, optional `chart`—required when rendering a `chart` under that theme via `MISSING_CHART_THEME`). `Theme.colors` accepts literal `#RRGGBB`/`#RRGGBBAA` hex only (no token aliases); `ColorSpec` disjointly parses `#...` as literal and non-`#` as token. Bidirectional theme switching works on `Page` and `box` (`sRGB` + alpha; `solid` and `linearGradient` fills).
 - **Zero-framework boundary:** Custom document layouts, themes, and external data compose in caller code on top of public `"f10-engine"` exports—no bundled opinionated document presets, runtime plugin registries, lifecycle hooks, core AST extensions, or built-in spreadsheet/`f8` adapters.
 
@@ -91,9 +92,9 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 ## 4. Diagnostics, audit facade & CLI
 
-- **Pass 3 diagnostics (`DiagnosticCode`, closed 8-variant enum):** Hard errors (`Severity::Error`): `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION` (aggregating deterministic capped culprit details across all chart families). Advisory warnings (`Severity::Warning`, non-blocking for `emit_pdf()`/`emit_pptx()` and `f10 check` exit code `0`): `CONNECTOR_COLLISION` (post-routing `diagram` segment-vs-obstacle, label-vs-obstacle, and label-vs-label intersections with capped culprits). Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
-- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 39 variants), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (39) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (43) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`). `F10Error::EmitBlocked` carries `EmitTarget::{Pdf, Pptx}`.
-- **`CompiledDocument` facade (7 methods):**
+- **Pass 3 diagnostics (`DiagnosticCode`, closed 8-variant enum):** Hard errors (`Severity::Error`): `OVERFLOW`, `UNBOUNDED_SIZE`, `GRID_COLLISION`, `GRID_OUT_OF_BOUNDS`, `MISSING_GLYPH`, `CHART_TOO_SMALL`, `CHART_LABEL_COLLISION` (aggregating deterministic capped culprit details across all chart families). Advisory warnings (`Severity::Warning`, non-blocking for `emit_pdf()`/`emit_pptx()`/`raster_session()` and `f10 check` exit code `0`): `CONNECTOR_COLLISION` (post-routing `diagram` segment-vs-obstacle, label-vs-obstacle, and label-vs-label intersections with capped culprits). Flat 9-field `Diagnostic` (`code`, `severity`, `page`, `pageId`, `nodeId`, `astPath`, `label`, `ancestorLabel` [mutually exclusive with `label` on compiler diagnostics], `message`), sorted deterministically by `sort_diagnostics`. No heuristic contrast or ink-density linters in core.
+- **Fail-fast errors (`ErrorCode`):** Unified flat enum at crate root (`f10_core::ErrorCode`, 41 variants, adding `RASTER_EMIT_FAILED` and `INVALID_RASTER_OPTIONS`), mirrored 1:1 in `f10-wasm` and TS `CORE_ERROR_CODES`. TS unions `CORE_ERROR_CODES` (41) + `RUNTIME_ERROR_CODES` (4 host lifecycle codes: `NOT_INITIALIZED`, `INIT_IN_PROGRESS`, `INIT_FAILED`, `HANDLE_DISPOSED`) into `ERROR_CODES` (45) on flat `F10Error` (`name = "F10Error"`, `code`, `message`, optional own `astPath`). `F10Error::EmitBlocked` carries `EmitTarget::{Pdf, Pptx, Raster}`.
+- **`CompiledDocument` facade (8 methods):**
   - `diagnostics()` — sorted Pass 3 diagnostics.
   - `summary()` — `DocumentSummary` with 1-based `PageSummary` entries, `canEmitPdf`, and `diagnosticsByCode`.
   - `targets()` — unconditional, deterministic AST-order `DocumentTargets` inventory across all pages (1-based `page`, `pageId`, `size`) and named (`NodeSpec.id`) nodes with resolved `Rect` and optional composite sub-target details for `chart` (presets, categories/series, marks, authored-order `ChartTarget` entries with `hasShape`/`hasLabel`), `table` (header/body rows, columns), `list` (DFS items with `depth`), and `diagram` (connectors, branches, and label `elementId`s).
@@ -101,6 +102,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
   - `emit_pdf()` — strict PDF 1.7 bytes; rejects documents with `Error`-severity diagnostics (`EMIT_BLOCKED`).
   - `emit_debug_pdf(options)` — permissive pasteboard X-ray PDF (`PageSelector` + `WrapperDisplay` collapse parity with `to_markdown`) highlighting slack, bounds, overflows, collisions, missing glyphs, chart plot boxes, and diagram X-ray overlays (teal scope frames, deduplicated port diamonds, `#<anchor>` pills, and amber colliding segment/obstacle/label/overlap highlights).
   - `emit_pptx(options)` — strict editable OOXML `.pptx` bytes with case-insensitive `PptxOptions.fontMap`; validates options (`INVALID_PPTX_OPTIONS`), rejects `Error`-severity diagnostics (`EMIT_BLOCKED`), emits unglued vector diagram `edge` (`straightConnector1` / `<p:sp>` `<a:custGeom>`) and `bus` (`1 + 1 + N` `straightConnector1`) connectors (never `<a:stCxn>`/`<a:endCxn>`), and requires uniform page sizes within `72..=4032pt` (`PPTX_EMIT_FAILED`).
+  - `raster_session(options)` / `rasterSession(options)` — opens an owned `'static + Send + Sync` `RasterSession` sharing `Arc<CompiledInner>` in `O(1)`; supports `RasterSize::Scale { scale }` (default `2.0`, max `64.0`) and `RasterSize::Canvas { width, height }` (uniform centered `contain` scaling with `Page.fill`-matched mattes and MediaBox clipping), validates `raster` feature (`RASTER_EMIT_FAILED`), options (`INVALID_RASTER_OPTIONS`), and `Error`-severity diagnostics (`EMIT_BLOCKED`, `EmitTarget::Raster`), and exposes `page_pixel_size(page)`, `render_frame(page)` (opaque `#FFFFFF`-backed RGBA8, `alpha == 255`), and `render_png(page)` (deterministic PNG bytes) capped at `16_384px` / `256 MiB`.
 - **CLI (`f10` -> `dist/node/bin.js`):** Zero-dependency Node CLI (`node:util` `parseArgs`) accepting `.json`, `-` (UTF-8 JSON stdin), and native Node ESM/CJS/TS modules exporting a `DocumentSpec`/`BuiltDocument` or zero-arg sync/async factory.
   - `f10 check` — `--format layout|summary|json`, `-p`/`--page`, `--wrappers collapsed|expanded`, `--font <path>`, `--font-dir <dir>`, `--no-bundled-fonts`, `--base-dir <dir>`.
   - `f10 render -o <path|->` — buffers strict PDF, `--debug` X-ray PDF, or editable PPTX fully in memory before creating missing parent directories and writing; `-f`/`--format <pdf|pptx>` (defaults to `pptx` when `-o` ends with `.pptx`, else `pdf`), repeatable `--font-map <from=to>` (PPTX only), and `--debug`/`-p`/`--wrappers` (PDF only).
@@ -117,29 +119,31 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 | Concern | Crates | Notes |
 | :--- | :--- | :--- |
 | **Schema & errors** | `serde`, `serde_json` (`float_roundtrip`), `thiserror`, `indexmap` | Strict exact-float JSON parsing, deterministic ordering, structured errors |
-| **Text shaping** | `parley` (`default-features = false, features = ["std"]`), `skrifa` | Hermetic in-memory shaping (`system_fonts: false`), `fvar` validation, and `MVAR`-aware `cap_height_pt` |
+| **Text shaping** | `parley` (`default-features = false, features = ["std"]`), `skrifa` | Hermetic in-memory shaping (`system_fonts: false`), `fvar` validation, `MVAR`-aware `cap_height_pt`, and `SmoothMode::Light` hinted glyph outlines |
 | **Layout & charts** | Internal `compiler/layout/` & `charts/` | Custom `measure` -> `place` solver + backend-neutral semantically tagged `ChartScene` (`ChartPrimitive::Tagged`) |
 | **Default fonts** | `f10-fonts` (optional `bundled-fonts` feature) | 6 variable Latin `.ttf` faces (`Instrument Sans`, `JetBrains Mono`, `Newsreader`, ~1.68 MiB); `f10-core` stays font-free |
 | **Images & PDF** | `krilla` (`raster-images`), `png`, `zune-jpeg`, `image-webp`, optional `krilla-svg` + `usvg` (`text`) + `resvg` + `tiny-skia` | Pure in-memory PDF 1.7 with static/variable font subsetting (`glyf`/`gvar`, `CFF2` -> static `CIDFontType2`), eager raster validation, and SVG fallback PNG rasterization; `svg` feature enabled by default |
 | **PPTX (OOXML)** | Optional `flate2`, `crc32fast` (`pptx` feature, enabled by default) | Pure-Rust deterministic ZIP + scoped XML 1.0 OOXML writer (`unsafe_code = "forbid"`, zero external binaries) |
-| **WASM bridge** | `wasm-bindgen`, `js-sys` | `--target web` pure ESM, zero `fs` imports |
+| **Raster / PNG** | Optional `tiny-skia` (`simd` via default-on `raster` feature), `skrifa`, `png`, optional `resvg` | Pure-Rust opaque `#FFFFFF`-backed RGBA8 frame and deterministic PNG emission (`RasterSession`); `[profile.release.package.tiny-skia]` & `tiny-skia-path` set `opt-level = 3` |
+| **WASM bridge** | `wasm-bindgen`, `js-sys` | `--target web` pure ESM, zero `fs` imports, `.cargo/config.toml` `-C target-feature=+simd128` for `wasm32-unknown-unknown` |
 
 ### WASM & package boundaries
 
-- **WASM transport (`crates/f10-wasm`, default features `bundled-fonts`, `svg`, `pptx`):**
+- **WASM transport (`crates/f10-wasm`, default features `bundled-fonts`, `svg`, `pptx`, `raster`; `wasm32-unknown-unknown` `+simd128` via `.cargo/config.toml`):**
   - Specs, options, and structured audit outputs cross strictly as UTF-8 JSON strings into/from `serde_json` (no `serde-wasm-bindgen`, no `any` in `ts/src/wasm-contract.d.ts`).
-  - Font and image bytes cross strictly as validated `Uint8Array` views (`FontSet` long-lived, `ImageAssets` per-compile).
-  - Handles expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes and stateless numeric formatters: `hasBundledFonts()`, `hasPptxSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, `formatSignedDelta(value, format?)`.
+  - Font, image, and emitted artifact/RGBA8 frame bytes cross strictly as validated `Uint8Array` views (`FontSet` long-lived, `ImageAssets` per-compile, `RasterSession` owned per-session returning raw RGBA8 `Uint8Array` + `lastFrameWidth()`/`lastFrameHeight()` with zero per-frame JSON overhead).
+  - Handles (`FontSet`, `ImageAssets`, `CompiledDocument`, `RasterSession`) expose deterministic `free()` / `[Symbol.dispose]()` (`dispose()` on TS wrappers). Module probes and stateless numeric formatters: `hasBundledFonts()`, `hasPptxSupport()`, `hasRasterSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, `formatSignedDelta(value, format?)`.
 - **Root `f10-engine` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
   - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node. All TS builders and sub-spec normalizers strictly reject unknown own keys and malformed object/array inputs upfront (`F10Error("INVALID_VALUE")`, keeping `INVALID_BOX_STROKE` on box strokes), while `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `document()`'s `themes[*]` canonical passthrough preserve unknown keys for Rust Pass 1 `deny_unknown_fields`.
-  - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` / `savePptx()` file writers.
+  - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` / `savePptx()` / `savePng()` (`ts/src/node/png.ts`) file writers.
   - Packaged TS agent skill: `ts/skills/f10-reporting/` (copied to `dist/skills/` on build).
 
 ### Workspace & module layout
 
 ```text
 <repo>/
-├── Cargo.toml                      # Rust workspace config & strict lints
+├── .cargo/config.toml              # Enables wasm32-unknown-unknown +simd128
+├── Cargo.toml                      # Rust workspace config, strict lints & tiny-skia release opt-level = 3
 ├── package.json                    # Root ESM package, exports, bin (`f10`), scripts
 ├── scripts/build-wasm.mjs          # Builds `f10-wasm` via `wasm-pack --target web` -> `dist/wasm/`
 ├── crates/
@@ -161,12 +165,12 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   │       ├── bind/               # Pass 2 static pageRef, theme scoping, asset binding
 │   │       ├── layout/             # Pass 3a BoxConstraints solver + Pass 3b `diagram.rs` connector/label layout
 │   │       ├── inspect.rs          # PageSelector, WrapperDisplay, slack/overflow inspection
-│   │       ├── emit/               # Pass 4 shared helpers (`common.rs`), `pdf/` (`krilla` + debug X-ray), `pptx/` (OOXML DAG)
+│   │       ├── emit/               # Pass 4 shared helpers (`common.rs`), `pdf/` (`krilla` + debug X-ray), `pptx/` (OOXML DAG), `raster/` (`tiny-skia` RGBA8/PNG)
 │   │       └── compiled/           # CompiledDocument facade (mod.rs, markdown.rs, targets.rs)
 │   ├── f10-fonts/                  # Optional bundled default Latin fonts
 │   └── f10-wasm/src/               # Thin WASM bindings (`lib.rs`, `bridge.rs`, `error.rs`)
 ├── ts/
-│   ├── src/                        # Browser-safe SDK + `node/` host loaders & `node/cli/`
+│   ├── src/                        # Browser-safe SDK + `node/` host loaders (`pdf.ts`, `pptx.ts`, `png.ts` `savePng()`) & `node/cli/`
 │   ├── skills/f10-reporting/       # Packaged TypeScript authoring skill + references
 │   └── tests/                      # Vitest suites
 ├── examples/
@@ -185,7 +189,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 - **Unidirectional dependencies:** `text/` and `charts/` depend only on foundational top-level modules (`geometry`, `id`, `diagnostic`, `format`, `fonts`, and pure value enums/types in `spec`) and never import `compiler/`. Inside `compiler/`, passes consume strictly upstream outputs (`ingest` -> `bind` -> `layout` -> `inspect` -> `emit` -> `compiled`).
 - **Decoupled shaping interface:** `text/` accepts borrowed shaping runs and opaque caller tags rather than `Bound*` compiler IR; `compiler/layout` adapts across the boundary.
-- **Narrow crate facade:** `compiler/` and `charts/` stay `pub(crate)`; `parley`, `krilla`, `skrifa`, `ChartTag`, `ChartScene`, and `LaidOutDocument` never leak through `crates/f10-core/src/lib.rs` (which re-exports `ChartTarget`, `TableRowKind`, and `DocumentTargets` DTOs).
+- **Narrow crate facade:** `compiler/` and `charts/` stay `pub(crate)`; `parley`, `krilla`, `skrifa`, `tiny_skia`, `resvg`, `CompiledInner`, `ChartTag`, `ChartScene`, and `LaidOutDocument` never leak through `crates/f10-core/src/lib.rs` (which re-exports `ChartTarget`, `TableRowKind`, `DocumentTargets`, and `Raster{Session,Options,Size,Frame}` DTOs).
 - **Flat error contracts:** Keep `error.rs` and `diagnostic.rs` unified at crate root rather than per-pass enums.
 
 ---
@@ -197,7 +201,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - Python SDK & PyO3 native bindings (`crates/f10-python`, `python/`).
 - Automatic multi-page pagination (`FlowSection`) via additive tagged page entries.
 - Read-only React / web viewer consuming `DocumentSpec` directly and reusing `f10-wasm` `ChartScene`.
-- Pure-Rust raster/SVG preview emitter and PDF/UA tagging.
+- Pure-Rust SVG preview emitter and PDF/UA tagging.
 - Advanced layout features: `row` wrapping, `layer` intrinsic base sizing, `grid` `auto` columns, cross-container optical alignment, baseline-grid snapping, elastic density fitting.
 
 ### Explicit non-goals (v1)

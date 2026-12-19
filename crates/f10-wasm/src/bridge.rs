@@ -1,10 +1,18 @@
 //! Native-testable pure-Rust bridge helpers for JSON options, view parsing, and bundled font loading.
 
 use f10_core::format::ValueFormatSpec;
-use f10_core::{DebugPdfOptions, MarkdownOptions, MarkdownView, PptxOptions};
+use f10_core::{
+    DebugPdfOptions, MarkdownOptions, MarkdownView, PageSelector, PptxOptions, RasterOptions,
+};
 use serde::Serialize;
 
 use crate::error::WasmErrorPayload;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct PixelSizePayload {
+    pub width: u32,
+    pub height: u32,
+}
 
 pub(crate) fn parse_markdown_view(view: &str) -> Result<MarkdownView, WasmErrorPayload> {
     serde_json::from_value::<MarkdownView>(serde_json::Value::String(view.to_owned()))
@@ -39,6 +47,21 @@ pub(crate) fn parse_pptx_options(
     };
     serde_json::from_str::<PptxOptions>(raw)
         .map_err(|err| WasmErrorPayload::invalid_options_json("PPTX options", &err))
+}
+
+pub(crate) fn parse_raster_options(
+    options_json: Option<&str>,
+) -> Result<RasterOptions, WasmErrorPayload> {
+    let Some(raw) = options_json else {
+        return Ok(RasterOptions::default());
+    };
+    serde_json::from_str::<RasterOptions>(raw)
+        .map_err(|err| WasmErrorPayload::invalid_options_json("raster options", &err))
+}
+
+pub(crate) fn parse_page_selector(page_json: &str) -> Result<PageSelector, WasmErrorPayload> {
+    serde_json::from_str::<PageSelector>(page_json)
+        .map_err(|err| WasmErrorPayload::invalid_options_json("page selector", &err))
 }
 
 pub(crate) fn serialize_json<T: Serialize + ?Sized>(
@@ -80,13 +103,14 @@ mod tests {
 
     use f10_core::{
         DebugPdfOptions, ErrorCode, MarkdownOptions, MarkdownView, PageSelector, PptxOptions,
-        WrapperDisplay,
+        RasterOptions, RasterSize, WrapperDisplay,
     };
     use indexmap::IndexMap;
 
     use crate::bridge::{
-        format_number_value, format_signed_delta_value, parse_debug_pdf_options,
-        parse_markdown_options, parse_markdown_view, parse_pptx_options, serialize_json,
+        PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
+        parse_markdown_options, parse_markdown_view, parse_page_selector, parse_pptx_options,
+        parse_raster_options, serialize_json,
     };
 
     #[test]
@@ -239,6 +263,95 @@ mod tests {
             assert_eq!(err.ast_path, None);
             assert!(err.message.contains("PPTX options"));
         }
+    }
+
+    #[test]
+    fn parse_raster_options_handles_defaults_variants_and_invalid_json() {
+        assert_eq!(parse_raster_options(None), Ok(RasterOptions::default()));
+        assert_eq!(
+            parse_raster_options(Some("{}")),
+            Ok(RasterOptions::default())
+        );
+        assert_eq!(
+            parse_raster_options(Some(r#"{"size":{"type":"scale","scale":1.5}}"#)),
+            Ok(RasterOptions {
+                size: RasterSize::Scale { scale: 1.5 },
+            })
+        );
+        assert_eq!(
+            parse_raster_options(Some(
+                r#"{"size":{"type":"canvas","width":1920,"height":1080}}"#
+            )),
+            Ok(RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 1920,
+                    height: 1080,
+                },
+            })
+        );
+
+        for bad in [
+            "",
+            "{bad",
+            "null",
+            "42",
+            r#""str""#,
+            r#"{"unknown":true}"#,
+            r#"{"size":null}"#,
+            r#"{"size":{"type":"pixel","width":100}}"#,
+            r#"{"size":{"type":"scale","scale":null}}"#,
+            r#"{"size":{"type":"scale","scale":"2"}}"#,
+            r#"{"size":{"type":"scale","scale":2,"extra":true}}"#,
+            r#"{"size":{"type":"canvas","width":1920}}"#,
+            r#"{"size":{"type":"canvas","width":-1,"height":1080}}"#,
+            r#"{"size":{"type":"canvas","width":1920.5,"height":1080}}"#,
+            r#"{"size":{"type":"canvas","width":1920,"height":1080,"extra":1}}"#,
+        ] {
+            let Err(err) = parse_raster_options(Some(bad)) else {
+                panic!("expected INVALID_JSON for {bad:?}");
+            };
+            assert_eq!(err.code, ErrorCode::InvalidJson);
+            assert_eq!(err.ast_path, None);
+            assert!(err.message.contains("raster options"));
+        }
+    }
+
+    #[test]
+    fn parse_page_selector_handles_numbers_ids_and_invalid_json() {
+        let Some(p1) = NonZeroU32::new(1) else {
+            panic!("1 is non-zero");
+        };
+        assert_eq!(parse_page_selector("1"), Ok(PageSelector::Number(p1)));
+        assert_eq!(
+            parse_page_selector(r#""cover""#),
+            Ok(PageSelector::Id("cover".to_owned()))
+        );
+        assert_eq!(
+            parse_page_selector(r#""""#),
+            Ok(PageSelector::Id(String::new()))
+        );
+
+        for bad in [
+            "", "{bad", "0", "-1", "1.5", "null", "true", "{}", "[]", "cover",
+        ] {
+            let Err(err) = parse_page_selector(bad) else {
+                panic!("expected INVALID_JSON for {bad:?}");
+            };
+            assert_eq!(err.code, ErrorCode::InvalidJson);
+            assert_eq!(err.ast_path, None);
+            assert!(err.message.contains("page selector"));
+        }
+
+        let Ok(size_json) = serialize_json(
+            &PixelSizePayload {
+                width: 1920,
+                height: 1080,
+            },
+            "pixel size",
+        ) else {
+            panic!("pixel size serialization should succeed");
+        };
+        assert_eq!(size_json, r#"{"width":1920,"height":1080}"#);
     }
 
     #[test]

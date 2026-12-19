@@ -149,7 +149,7 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 
 ## 4. Browser (`"f10-engine"`) vs Node.js (`"f10-engine/node"`) Runtime
 
-`init(source?)` (`Promise<void>`) is the only async runtime API; `initSync()`, `initNode()`, probes, formatters, `compile()`, and all `"f10-engine/node"` disk helpers are synchronous. Package `"."` exports a lazy-init Node wrapper under `"node"` and a browser-safe bundle (zero `node:*` imports) under `"browser"`/`"default"`, sharing identical `FontSet`, `ImageAssets`, and `CompiledDocument` class identities across `"f10-engine"` and `"f10-engine/node"`.
+`init(source?)` (`Promise<void>`) is the only async runtime API; `initSync()`, `initNode()`, probes, formatters, `compile()`, and all `"f10-engine/node"` disk helpers are synchronous. Package `"."` exports a lazy-init Node wrapper under `"node"` and a browser-safe bundle (zero `node:*` imports) under `"browser"`/`"default"`, sharing identical `FontSet`, `ImageAssets`, `CompiledDocument`, and `RasterSession` class identities across `"f10-engine"` and `"f10-engine/node"`.
 
 ### WASM Initialization
 
@@ -161,7 +161,7 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 
 ### Compile, Probes & Formatters
 
-- Probes & formatters (`"f10-engine"` only, not re-exported by `"f10-engine/node"`): `hasBundledFonts()`, `hasPptxSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, and `formatSignedDelta(value, format?)`.
+- Probes & formatters (`"f10-engine"` only, not re-exported by `"f10-engine/node"`): `hasBundledFonts()`, `hasPptxSupport()`, `hasRasterSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, and `formatSignedDelta(value, format?)`.
 - Root `compile(input, options?: { fonts?, images? })`: Defaults `fonts` to an auto-disposed `FontSet.withBundledLatin()`, hydrates `assetBytes`, and rejects `assetFile` (`INVALID_VALUE`) uniformly in browser and Node.
 - Node `compile(input, options?: { fonts?, images?, baseDir? })` (`"f10-engine/node"`): Hydrates both `assetBytes` and `assetFile` relative to `baseDir ?? process.cwd()` (`INVALID_IMAGE_ASSET` on read error or blank path).
 
@@ -172,17 +172,17 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 - `withFallbackFonts(base, fontSet, fallbacks: Record<string, string | readonly string[]>, options?: BaseDirOptions): ThemeSpec`: Takes file paths (not family names), stages multi-file validation before mutating `fontSet`, and returns a new `ThemeSpec` with discovered families appended.
 - `loadImageFile(images, key, filePath, options?: BaseDirOptions): void`: Reads an image file and inserts it into `images`.
 - `hydrateAssetManifest(manifest, options?: BaseDirOptions): ImageAssets`: Hydrates mixed `assetBytes`/`assetFile` manifests into a fresh `ImageAssets` handle (dispose via `using` or `.dispose()`).
-- `savePdf(compiled, outputPath, options?: BaseDirOptions): void`, `saveDebugPdf(compiled, outputPath, options?: DebugPdfOptions & BaseDirOptions): void`, `savePptx(compiled, outputPath, options?: PptxOptions & BaseDirOptions): void`: Validate liveness and non-blank `outputPath`, emit bytes before creating missing parent directories recursively, and wrap write failures as `PDF_EMIT_FAILED` or `PPTX_EMIT_FAILED` with `cause`.
+- `savePdf(compiled, outputPath, options?: BaseDirOptions): void`, `saveDebugPdf(compiled, outputPath, options?: DebugPdfOptions & BaseDirOptions): void`, `savePptx(compiled, outputPath, options?: PptxOptions & BaseDirOptions): void`, `savePng(compiled, page, outputPath, options?: SavePngOptions): void`: Validate liveness and non-blank `outputPath`, emit bytes before creating missing parent directories recursively, and wrap write failures as `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, or `RASTER_EMIT_FAILED` with `cause`. `savePng` (`SavePngOptions = RasterOptions & BaseDirOptions`) always disposes its temporary `RasterSession` even on failure.
 
 ### Options, Path & Handle Validation
 
 - Strict options objects: `compile` (root and Node), `savePdf`, and all 5 disk loaders enforce plain objects with only allowed own keys, non-blank string `baseDir`, and boolean `bundledLatin` (`INVALID_VALUE`).
-- Pass-through emitter options: `saveDebugPdf` and `savePptx` validate `options` as a plain object and `baseDir` as a non-blank string (`INVALID_VALUE`), strip `baseDir`, and forward remaining own enumerable keys to WASM (`emitDebugPdf` / `emitPptx`), where unknown keys fail with `INVALID_JSON`.
+- Pass-through emitter options: `saveDebugPdf`, `savePptx`, and `savePng` validate `options` as a plain object and `baseDir` as a non-blank string (`INVALID_VALUE`), strip `baseDir`, and forward remaining own enumerable keys to WASM (`emitDebugPdf` / `emitPptx` / `rasterSession`), where unknown keys fail with `INVALID_JSON`.
 - Blank-path error-code split (non-string paths always throw `INVALID_VALUE`):
-  - `INVALID_VALUE`: `assetFile("   ")`, `baseDir: "   "`, `savePdf`, `saveDebugPdf`, `savePptx`.
+  - `INVALID_VALUE`: `assetFile("   ")`, `baseDir: "   "`, `savePdf`, `saveDebugPdf`, `savePptx`, `savePng`.
   - `INVALID_IMAGE_ASSET`: `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw `{ type: "file", path: "   " }`.
   - `INVALID_FONT`: `loadFontFile`, `loadFonts`, `withFallbackFonts`.
-- Handle disposal: `FontSet`, `ImageAssets`, and `CompiledDocument` implement `Disposable` (`dispose()` and `[Symbol.dispose]()` are idempotent; `.disposed` never throws). Calling methods on or passing disposed handles throws `F10Error("HANDLE_DISPOSED")` (no `astPath`); forged non-instance objects throw `TypeError`.
+- Handle disposal: `FontSet`, `ImageAssets`, `CompiledDocument`, and `RasterSession` implement `Disposable` (`dispose()` and `[Symbol.dispose]()` are idempotent; `.disposed` never throws). Calling methods on or passing disposed handles throws `F10Error("HANDLE_DISPOSED")` (no `astPath`); forged non-instance objects throw `TypeError`.
 
 ## 5. Boundary Guards & Pre-Serialization (`"f10-engine"`)
 
