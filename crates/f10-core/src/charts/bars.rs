@@ -14,8 +14,9 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartAxisBounds, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
+    TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64, rect_center,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
@@ -635,13 +636,15 @@ pub(crate) fn resolve_bar_label(
 }
 
 /// Geometry and styling for a single crisp-cornered vertical bar span `[lo, hi]`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct VerticalBarRect {
     pub(crate) x: Pt,
     pub(crate) width: Pt,
     pub(crate) lo: f64,
     pub(crate) hi: f64,
     pub(crate) color: Rgba,
+    pub(crate) target: ChartTarget,
+    pub(crate) anchor: ChartGeometryAnchor,
 }
 
 /// Resolved vertical plot-box domain and `f64` pixel bounds used for bar clamping and omission.
@@ -708,12 +711,15 @@ impl VerticalPlotBounds {
             return Ok(None);
         }
 
-        ctx.clipped_primitives.push(ChartPrimitive::Rect {
-            rect: Rect::new(bar.x, y, bar.width, height)?,
-            radius: Pt::ZERO,
-            fill: Some(bar.color),
-            stroke: None,
-        });
+        ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(bar.target, ChartPart::Shape, Some(bar.anchor)),
+            ChartPrimitive::Rect {
+                rect: Rect::new(bar.x, y, bar.width, height)?,
+                radius: Pt::ZERO,
+                fill: Some(bar.color),
+                stroke: None,
+            },
+        ));
         let x_f64 = f64::from(bar.x.get());
         let w_f64 = f64::from(bar.width.get());
         let vis_aabb = Aabb::from_ltrb(x_f64, vis_top, x_f64 + w_f64, vis_bot);
@@ -732,6 +738,7 @@ pub(crate) struct VerticalBarLabel {
     pub(crate) y_field: &'static str,
     pub(crate) text: String,
     pub(crate) metrics: TextBoxMetrics,
+    pub(crate) target: ChartTarget,
 }
 
 /// Computes quantized baseline position, baseline kind, and tight AABB for a centered vertical bar
@@ -779,9 +786,11 @@ pub(crate) fn emit_vertical_bar_label(
         rect,
         text_prim_idx,
         label.text.clone(),
+        label.target.clone(),
     ));
-    ctx.unclipped_primitives
-        .push(ChartPrimitive::Text(ChartText {
+    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(label.target, ChartPart::Label, None),
+        ChartPrimitive::Text(ChartText {
             content: label.text,
             position,
             anchor: ChartTextAnchor::Middle,
@@ -791,7 +800,8 @@ pub(crate) fn emit_vertical_bar_label(
             italic: false,
             tnum: true,
             color: label.color,
-        }));
+        }),
+    ));
     Ok(())
 }
 
@@ -909,14 +919,23 @@ where
     })
 }
 
+/// Anchor policy for a horizontal bar or range rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HorizontalBarAnchor {
+    BaselineX(Pt),
+    RectCenter,
+}
+
 /// Geometry and styling for a single crisp-cornered horizontal bar span `[lo, hi]`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct HorizontalBarRect {
     pub(crate) y: Pt,
     pub(crate) height: Pt,
     pub(crate) lo: f64,
     pub(crate) hi: f64,
     pub(crate) color: Rgba,
+    pub(crate) target: ChartTarget,
+    pub(crate) anchor: HorizontalBarAnchor,
 }
 
 /// Resolved horizontal plot-box domain and `f64` pixel bounds used for bar clamping and omission.
@@ -986,12 +1005,22 @@ impl HorizontalPlotBounds {
             return Ok(None);
         }
 
-        ctx.clipped_primitives.push(ChartPrimitive::Rect {
-            rect: Rect::new(x, bar.y, width, bar.height)?,
-            radius: Pt::ZERO,
-            fill: Some(bar.color),
-            stroke: None,
-        });
+        let rect = Rect::new(x, bar.y, width, bar.height)?;
+        let anchor = match bar.anchor {
+            HorizontalBarAnchor::BaselineX(x_zero) => ChartGeometryAnchor::BaselineX(x_zero),
+            HorizontalBarAnchor::RectCenter => {
+                ChartGeometryAnchor::Center(rect_center("bar.center", rect)?)
+            }
+        };
+        ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(bar.target, ChartPart::Shape, Some(anchor)),
+            ChartPrimitive::Rect {
+                rect,
+                radius: Pt::ZERO,
+                fill: Some(bar.color),
+                stroke: None,
+            },
+        ));
         let y_f64 = f64::from(bar.y.get());
         let h_f64 = f64::from(bar.height.get());
         let vis_aabb = Aabb::from_ltrb(vis_left, y_f64, vis_right, y_f64 + h_f64);
@@ -1009,6 +1038,7 @@ pub(crate) struct HorizontalBarLabel {
     pub(crate) x_field: &'static str,
     pub(crate) text: String,
     pub(crate) metrics: TextBoxMetrics,
+    pub(crate) target: ChartTarget,
 }
 
 /// Emits an unclipped `'tnum' 1` direct horizontal bar label anchored left or right of
@@ -1045,9 +1075,11 @@ pub(crate) fn emit_horizontal_bar_label(
         rect,
         text_prim_idx,
         label.text.clone(),
+        label.target.clone(),
     ));
-    ctx.unclipped_primitives
-        .push(ChartPrimitive::Text(ChartText {
+    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(label.target, ChartPart::Label, None),
+        ChartPrimitive::Text(ChartText {
             content: label.text,
             position,
             anchor,
@@ -1057,7 +1089,8 @@ pub(crate) fn emit_horizontal_bar_label(
             italic: false,
             tnum: true,
             color: ctx.theme.label_color,
-        }));
+        }),
+    ));
     Ok(())
 }
 
@@ -1250,6 +1283,7 @@ pub(crate) struct InsideSegmentLabel<'a> {
     pub(crate) text: String,
     pub(crate) metrics: TextBoxMetrics,
     pub(crate) occluders: &'a [Aabb],
+    pub(crate) target: ChartTarget,
 }
 
 /// Emits a Medium (`500`) `'tnum' 1` inside-segment label centered in `label.vis_aabb` with WCAG
@@ -1313,9 +1347,11 @@ pub(crate) fn try_emit_inside_segment_label(
         rect,
         text_prim_idx,
         label.text.clone(),
+        label.target.clone(),
     ));
-    ctx.unclipped_primitives
-        .push(ChartPrimitive::Text(ChartText {
+    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(label.target, ChartPart::Label, None),
+        ChartPrimitive::Text(ChartText {
             content: label.text,
             position,
             anchor: ChartTextAnchor::Middle,
@@ -1325,7 +1361,8 @@ pub(crate) fn try_emit_inside_segment_label(
             italic: false,
             tnum: true,
             color,
-        }));
+        }),
+    ));
     Ok(true)
 }
 
@@ -1529,6 +1566,10 @@ mod tests {
                         text: "42%".to_owned(),
                         metrics,
                         occluders: &[],
+                        target: ChartTarget::StackedSegment {
+                            category_index: 0,
+                            series_index: 0,
+                        },
                     },
                     &mut label_boxes,
                     &mut label_hosts,
@@ -1552,7 +1593,10 @@ mod tests {
                                 own_rects: BarObstacleSpan { start: 3, end: 4 }
                             }
                         ));
-                        let Some(ChartPrimitive::Text(txt)) = ctx.unclipped_primitives.last()
+                        let Some(txt) = ctx
+                            .unclipped_primitives
+                            .last()
+                            .and_then(ChartPrimitive::as_text)
                         else {
                             panic!("expected emitted Text primitive");
                         };
@@ -1574,6 +1618,10 @@ mod tests {
                         text: "60%".to_owned(),
                         metrics,
                         occluders: &occ,
+                        target: ChartTarget::StackedSegment {
+                            category_index: 0,
+                            series_index: 1,
+                        },
                     },
                     &mut label_boxes,
                     &mut label_hosts,
@@ -1589,12 +1637,20 @@ mod tests {
                         text: "60%".to_owned(),
                         metrics,
                         occluders: &[],
+                        target: ChartTarget::StackedSegment {
+                            category_index: 0,
+                            series_index: 1,
+                        },
                     },
                     &mut label_boxes,
                     &mut label_hosts,
                 )?;
                 assert!(unblocked);
-                let Some(ChartPrimitive::Text(light_txt)) = ctx.unclipped_primitives.last() else {
+                let Some(light_txt) = ctx
+                    .unclipped_primitives
+                    .last()
+                    .and_then(ChartPrimitive::as_text)
+                else {
                     panic!("expected emitted Text primitive");
                 };
                 assert_eq!(light_txt.color, theme.label_color);

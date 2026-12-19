@@ -2876,7 +2876,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout).toBe(skillOverview);
     expect(overview.stdout).toContain("6 containers");
     expect(overview.stdout).toContain("`diagram`");
-    expect(overview.stdout).toContain("42 `ErrorCode`s = 38 core + 4 runtime");
+    expect(overview.stdout).toContain("43 `ErrorCode`s = 39 core + 4 runtime");
+    expect(overview.stdout).toContain("compiled.targets()");
     expect(overview.stdout).toContain("8 `DiagnosticCode`s");
     expect(overview.stdout).toContain("CONNECTOR_COLLISION");
 
@@ -2934,6 +2935,7 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(layoutGuide).toContain("BusOptions");
     expect(layoutGuide).toContain("corridorRoute");
     expect(layoutGuide).toContain("busBranch");
+    expect(layoutGuide).toContain("DUPLICATE_NODE_ID");
     expect(layoutGuide).toContain("DUPLICATE_ANCHOR");
     expect(layoutGuide).toContain("UNKNOWN_ANCHOR");
     expect(layoutGuide).toContain("INVALID_DIAGRAM");
@@ -2941,7 +2943,9 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     const diagnosticsGuide = topicOutputs.get("diagnostics") ?? "";
     expect(diagnosticsGuide).toContain("8 Codes");
     expect(diagnosticsGuide).toContain("CONNECTOR_COLLISION");
-    expect(diagnosticsGuide).toContain("42 `ERROR_CODES`");
+    expect(diagnosticsGuide).toContain("43 `ERROR_CODES`");
+    expect(diagnosticsGuide).toContain("DUPLICATE_NODE_ID");
+    expect(diagnosticsGuide).toContain("targets(): DocumentTargets");
     expect(diagnosticsGuide).toContain("straightConnector1");
     expect(diagnosticsGuide).toContain("<a:custGeom>");
 

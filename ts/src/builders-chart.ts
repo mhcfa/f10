@@ -142,7 +142,9 @@ import {
   assertAllowedKeys,
   assertArrayInput,
   assertObjectWithKeys,
+  assertOptionalId,
   assertOptionalObjectWithKeys,
+  getOwnProperty,
   keysOf,
   normalizeFiniteF64,
   normalizeFiniteNumber,
@@ -153,11 +155,11 @@ import {
 export type ChartBoxOptions = BoxWrapperOptions;
 export type ExhibitBoxOptions = BoxWrapperOptions;
 
-export type ChartLeafOptions = { readonly label?: string } & {
+export type ChartLeafOptions = { readonly id?: string; readonly label?: string } & {
   readonly [K in keyof ChartBoxOptions]?: never;
 };
 
-export type ChartOptions = { readonly label?: string } & ChartBoxOptions;
+export type ChartOptions = { readonly id?: string; readonly label?: string } & ChartBoxOptions;
 
 export interface ReferenceLineOptions {
   readonly label?: string;
@@ -544,6 +546,7 @@ export interface GroupedTreemapOptions {
 }
 
 export interface ExhibitStackBaseOptions {
+  readonly id?: string;
   readonly title?: Maybe<NodeSpec>;
   readonly subtitle?: Maybe<NodeSpec>;
   readonly body: NodeSpec;
@@ -561,6 +564,7 @@ export type ExhibitStackOptions = ExhibitStackBaseOptions & {
 export type ExhibitOptions = ExhibitStackBaseOptions & ExhibitBoxOptions;
 
 const CHART_OPTIONS_KEYS = keysOf<ChartOptions>({
+  id: true,
   label: true,
   width: true,
   height: true,
@@ -578,6 +582,7 @@ const CHART_OPTIONS_KEYS = keysOf<ChartOptions>({
   anchor: true,
 });
 const EXHIBIT_OPTIONS_KEYS = keysOf<ExhibitOptions>({
+  id: true,
   title: true,
   subtitle: true,
   body: true,
@@ -1512,9 +1517,12 @@ export function chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | 
   if (options === undefined || !hasBoxWrapperOption(options)) {
     const leaf: {
       type: "chart";
+      id?: string;
       spec: ChartSpec;
       label?: string;
     } = { type: "chart", spec: normalizedSpec };
+    const id = options !== undefined ? assertOptionalId(getOwnProperty(options, "id")) : undefined;
+    if (id !== undefined) leaf.id = id;
     if (options?.label !== undefined) leaf.label = options.label;
     return leaf;
   }
@@ -1564,12 +1572,17 @@ export function exhibit(options: ExhibitOptions): StackSpec | BoxSpec {
 
   const wrapped = hasBoxWrapperOption(options);
   const stackOpts: {
+    id?: string;
     gap?: number;
     align: "stretch";
     label?: string;
   } = { align: "stretch" };
   if (gap !== undefined) stackOpts.gap = gap;
-  if (!wrapped && options.label !== undefined) stackOpts.label = options.label;
+  if (!wrapped) {
+    const id = assertOptionalId(getOwnProperty(options, "id"));
+    if (id !== undefined) stackOpts.id = id;
+    if (options.label !== undefined) stackOpts.label = options.label;
+  }
 
   const innerStack = stack(stackOpts, children);
   return wrapped

@@ -15,6 +15,7 @@ use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartPrimitive, ChartText, ChartTextAnchor,
     ChartTextBaseline, LabeledRect, TextBoxMetrics, chart_text_aabb, point_from_f64,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::Rgba;
@@ -288,6 +289,7 @@ pub(super) enum InlineLabelColor {
 }
 
 pub(super) struct InlineLabelRequest<'a> {
+    pub(super) mark_index: usize,
     pub(super) text: &'a str,
     pub(super) color: InlineLabelColor,
     pub(super) tnum: bool,
@@ -371,12 +373,16 @@ where
         _,
     )) = best_slot
     {
+        let target = ChartTarget::Mark {
+            mark_index: req.mark_index,
+        };
         let recorded_rect = if needs_backdrop {
             let pill_rect = effective.to_rect(req.backdrop_field)?;
             emit_label_backdrop(
                 canvas.unclipped_primitives,
                 pill_rect,
                 canvas.theme.callout_fill,
+                target.clone(),
             )?;
             pill_rect
         } else {
@@ -398,9 +404,9 @@ where
             text: req.text.to_owned(),
         });
         hard_obstacles.push(Aabb::from_rect(recorded_rect));
-        canvas
-            .unclipped_primitives
-            .push(ChartPrimitive::Text(ChartText {
+        canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(target, ChartPart::Label, None),
+            ChartPrimitive::Text(ChartText {
                 content: req.text.to_owned(),
                 position: chosen_pos,
                 anchor: chosen_anchor,
@@ -410,7 +416,8 @@ where
                 italic: false,
                 tnum: req.tnum,
                 color: resolved_color,
-            }));
+            }),
+        ));
     }
     Ok(())
 }

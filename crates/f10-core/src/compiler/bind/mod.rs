@@ -27,8 +27,8 @@ use crate::id::{FontFaceId, NodeId};
 use crate::images::ImageBytes;
 use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
-    Align, AnchorId, ArrowHead, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba,
-    StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
+    Align, AnchorId, ArrowHead, AssetKey, ColorId, Direction, ElementId, FontRoleId, ImageFit,
+    PageId, Rgba, StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Binds static page tokens, scoped theme surfaces, hermetic font stacks, image assets, and flat inline runs.
@@ -207,6 +207,7 @@ pub(crate) struct BoundPage {
     pub bookmark: Option<String>,
     pub active_theme: ThemeId,
     pub root: Option<NodeId>,
+    pub node_by_element_id: IndexMap<ElementId, NodeId>,
 }
 
 /// Bound linear gradient color stop with concrete `Rgba`.
@@ -255,6 +256,7 @@ pub(crate) enum BoundBoxStroke {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundIndexedNode {
     pub id: NodeId,
+    pub element_id: Option<ElementId>,
     pub parent: Option<NodeId>,
     pub page_index: usize,
     pub ast_path: String,

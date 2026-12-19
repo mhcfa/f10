@@ -37,6 +37,7 @@ use crate::charts::scene::{
     ChartTextBaseline, LabeledRect, MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64,
     pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::StrokeStyle;
@@ -963,6 +964,7 @@ struct SideGeometry {
 }
 
 struct ResolvedArrow<'a> {
+    mark_index: usize,
     mark: &'a GrowthArrowMark,
     start_cat: f64,
     start_val: f64,
@@ -1576,6 +1578,7 @@ fn push_axis_piece(
 
 fn emit_broken_bracket_arm(
     primitives: &mut Vec<ChartPrimitive>,
+    mark_index: usize,
     spans: &[AxisAlignedSpan],
     stroke: ChartStroke,
     hard_obstacles: &[Aabb],
@@ -1627,11 +1630,14 @@ fn emit_broken_bracket_arm(
     }
 
     if !commands.is_empty() {
-        primitives.push(ChartPrimitive::Path {
-            commands,
-            fill: None,
-            stroke: Some(stroke),
-        });
+        primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(ChartTarget::Mark { mark_index }, ChartPart::Stroke, None),
+            ChartPrimitive::Path {
+                commands,
+                fill: None,
+                stroke: Some(stroke),
+            },
+        ));
     }
     Ok(())
 }
@@ -1684,6 +1690,9 @@ fn emit_growth_arrow(
     let sc = arrow.start_cat;
     let ec = arrow.end_cat;
 
+    let mark_index = arrow.mark_index;
+    let target = ChartTarget::Mark { mark_index };
+
     // 1. Mitered stepped bracket `Path`(s), gap-broken against finalized hard obstacles (minus
     //    self) and point-like marker AABBs (never bar rects).
     match (style.orientation, chosen.kind) {
@@ -1696,6 +1705,7 @@ fn emit_growth_arrow(
         ) => {
             emit_broken_bracket_arm(
                 out,
+                mark_index,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Vertical,
@@ -1717,6 +1727,7 @@ fn emit_growth_arrow(
             )?;
             emit_broken_bracket_arm(
                 out,
+                mark_index,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Horizontal,
@@ -1740,6 +1751,7 @@ fn emit_growth_arrow(
         (ChartOrientation::Vertical, CandidateKind::Continuous) => {
             emit_broken_bracket_arm(
                 out,
+                mark_index,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Vertical,
@@ -1772,6 +1784,7 @@ fn emit_growth_arrow(
         ) => {
             emit_broken_bracket_arm(
                 out,
+                mark_index,
                 &[
                     AxisAlignedSpan {
                         orientation: AxisSpanOrientation::Horizontal,
@@ -1802,44 +1815,53 @@ fn emit_growth_arrow(
 
     // 2. Filled unstroked triangular arrowhead `Polygon`.
     let [v0, v1, v2] = chosen.arrow_vertices;
-    out.push(ChartPrimitive::Polygon {
-        points: vec![
-            point_from_f64("growth_arrow.arrow_tip", v0.0, v0.1)?,
-            point_from_f64("growth_arrow.arrow_base_a", v1.0, v1.1)?,
-            point_from_f64("growth_arrow.arrow_base_b", v2.0, v2.1)?,
-        ],
-        fill: Some(accent),
-        stroke: None,
-    });
+    out.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target.clone(), ChartPart::Arrowhead, None),
+        ChartPrimitive::Polygon {
+            points: vec![
+                point_from_f64("growth_arrow.arrow_tip", v0.0, v0.1)?,
+                point_from_f64("growth_arrow.arrow_base_a", v1.0, v1.1)?,
+                point_from_f64("growth_arrow.arrow_base_b", v2.0, v2.1)?,
+            ],
+            fill: Some(accent),
+            stroke: None,
+        },
+    ));
 
     // 3. Opaque bordered pill `Rect`.
-    out.push(ChartPrimitive::Rect {
-        rect: placed.pill_rect,
-        radius: pt_non_neg_from_f64("growth_arrow.pill_radius", PILL_RADIUS_PT)?,
-        fill: Some(style.theme.callout_fill),
-        stroke: Some(ChartStroke {
-            color: accent,
-            width: pt_non_neg_from_f64("growth_arrow.pill_stroke", PILL_STROKE_PT)?,
-            style: StrokeStyle::Solid,
-        }),
-    });
+    out.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target.clone(), ChartPart::Backdrop, None),
+        ChartPrimitive::Rect {
+            rect: placed.pill_rect,
+            radius: pt_non_neg_from_f64("growth_arrow.pill_radius", PILL_RADIUS_PT)?,
+            fill: Some(style.theme.callout_fill),
+            stroke: Some(ChartStroke {
+                color: accent,
+                width: pt_non_neg_from_f64("growth_arrow.pill_stroke", PILL_STROKE_PT)?,
+                style: StrokeStyle::Solid,
+            }),
+        },
+    ));
 
     // 4. Contrast-gated tabular pill `Text`.
     let text_color =
         resolve_legible_label_color(accent, style.theme.callout_fill, style.theme.label_color);
     let text_x = chosen.pill_aabb.left + 0.5 * arrow.pill.pill_w;
     let text_y = chosen.pill_aabb.top + metrics.pad_y + arrow.pill.asc - 0.5 * arrow.pill.cap_h;
-    out.push(ChartPrimitive::Text(ChartText {
-        content: arrow.mark.label.clone(),
-        position: point_from_f64("growth_arrow.text", text_x, text_y)?,
-        anchor: ChartTextAnchor::Middle,
-        baseline: ChartTextBaseline::CapCenter,
-        size: style.value_size,
-        weight: PILL_TEXT_WEIGHT,
-        italic: false,
-        tnum: true,
-        color: text_color,
-    }));
+    out.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target, ChartPart::Label, None),
+        ChartPrimitive::Text(ChartText {
+            content: arrow.mark.label.clone(),
+            position: point_from_f64("growth_arrow.text", text_x, text_y)?,
+            anchor: ChartTextAnchor::Middle,
+            baseline: ChartTextBaseline::CapCenter,
+            size: style.value_size,
+            weight: PILL_TEXT_WEIGHT,
+            italic: false,
+            tnum: true,
+            color: text_color,
+        }),
+    ));
 
     Ok(())
 }
@@ -1928,7 +1950,7 @@ fn resolve_growth_arrow_anchor(
 /// emission in Step 9 after `render_callouts` finalizes primary-label relocations.
 pub(super) fn render_growth_arrows<'a>(
     ctx: &mut CartesianPlotContext<'_>,
-    growth_arrows: &[&'a GrowthArrowMark],
+    growth_arrows: &[(usize, &'a GrowthArrowMark)],
     env: &MarkRenderEnv<'_>,
     primary_labels: &[PrimaryLabelEntry],
     active_obstacles: &mut Option<SeriesObstacles>,
@@ -1950,7 +1972,7 @@ pub(super) fn render_growth_arrows<'a>(
     let mut high_intervals = Vec::new();
     let mut low_intervals = Vec::new();
 
-    for &ga in growth_arrows {
+    for &(mark_index, ga) in growth_arrows {
         let Some((sx, sy)) = resolve_growth_arrow_anchor(
             ctx,
             env.overlay_ctx.cluster_layout,
@@ -2011,6 +2033,7 @@ pub(super) fn render_growth_arrows<'a>(
             BracketSide::Low => low_intervals.push(interval),
         }
         resolved.push(ResolvedArrow {
+            mark_index,
             mark: ga,
             start_cat,
             start_val,

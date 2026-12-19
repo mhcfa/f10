@@ -9,7 +9,9 @@ use crate::charts::multi_scenario_lines::{PavLabelInput, solve_pav_1d};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartError, ChartPrimitive, PathCommand, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    rect_center,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Pt, Rect};
 use crate::spec::{Rgba, SankeyLinkColorMode};
@@ -329,10 +331,11 @@ pub(super) fn solve_sankey_geometry(env: &SankeyGeometryEnv<'_>) -> SankeyGeomet
     }
 }
 
-/// Builds a crisp-cornered (`radius: 0pt`, `stroke: None`) node bar `Rect` primitive, its `Aabb`,
-/// and its quantized `Pt` height.
+/// Builds a tagged crisp-cornered (`radius: 0pt`, `stroke: None`) node bar `Rect` primitive, its
+/// `Aabb`, and its quantized `Pt` height.
 pub(super) fn build_node_rect_primitive(
     node: PlacedNode,
+    node_id: &str,
 ) -> Result<(ChartPrimitive, Aabb, Pt), ChartError> {
     let rect = Rect::new(
         pt_from_f64("sankey.node.x", node.x)?,
@@ -342,12 +345,22 @@ pub(super) fn build_node_rect_primitive(
     )?;
     let aabb = Aabb::from_rect(rect);
     let height = rect.height();
-    let prim = ChartPrimitive::Rect {
-        rect,
-        radius: Pt::ZERO,
-        fill: Some(node.color),
-        stroke: None,
-    };
+    let center = rect_center("sankey.node.center", rect)?;
+    let prim = ChartPrimitive::tagged_one(
+        ChartTag::target(
+            ChartTarget::SankeyNode {
+                node_id: node_id.to_owned(),
+            },
+            ChartPart::Shape,
+            Some(ChartGeometryAnchor::Center(center)),
+        ),
+        ChartPrimitive::Rect {
+            rect,
+            radius: Pt::ZERO,
+            fill: Some(node.color),
+            stroke: None,
+        },
+    );
     Ok((prim, aabb, height))
 }
 

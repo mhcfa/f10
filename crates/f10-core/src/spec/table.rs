@@ -191,6 +191,8 @@ pub struct TableRowSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TableSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub table_style: String,
     pub columns: Vec<TableColumnSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

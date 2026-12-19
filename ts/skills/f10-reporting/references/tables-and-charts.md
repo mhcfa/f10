@@ -8,6 +8,7 @@ Presentation `table` contracts, all 17 chart presets, categorical and XY overlay
 
 ```ts
 table({
+  id?: string,
   tableStyle: string, // references ThemeSpec.tableStyles
   columns: readonly Maybe<TableColumnInput>[],
   headers?: readonly Maybe<TableHeaderRowInput>[],
@@ -62,7 +63,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 
 ### `chart(spec: ChartSpec, options?: ChartOptions): ChartNodeSpec | BoxSpec`
 
-- Leaf vs wrapper: `{ label? }` returns `ChartNodeSpec`. Any `BoxWrapperOptions` wraps the chart in a `BoxSpec` (placing `label` on the wrapper); unlike `image()`, `clip` is explicit and not auto-enabled on `radius > 0`.
+- Leaf vs wrapper: `{ id?, label? }` returns `ChartNodeSpec`. Any `BoxWrapperOptions` wraps the chart in a `BoxSpec` (placing `id` and `label` on the wrapper); unlike `image()`, `clip` is explicit and not auto-enabled on `radius > 0`. Wrap manually (`box({ height }, chart(spec, { id }))`) when you need `id` on the inner chart for `targets()` sub-target discovery.
 - Raw `ChartSpec` limits: Canonical `chart({...})` and raw JSON require `{ min, max }` objects for `yLim`, `xLim`, and `lineOverlay.axis.yLim`; `[min, max]` tuples work only in preset builders and `lineOverlay()`.
 - Boundedness: Charts require bounded width and height (`UNBOUNDED_SIZE` otherwise; `references/primitives-and-layout.md`). Inside a vertically unbounded `stack`, supply `{ height }` or `{ aspect }` with a bounded width rather than `flex`.
 
@@ -408,6 +409,7 @@ exhibit({
   gap?: number,
   headerGap?: number,      // groups title & subtitle in an inner stack when both exist
   bodySize?: SlotSizeSpec, // default: { type: "flex", weight: 1 }
+  id?: string,
   label?: string,
   ...BoxWrapperOptions,    // optional framing; wrapper align defaults to "stretch", explicit clip
 }): StackSpec | BoxSpec;
@@ -416,5 +418,5 @@ exhibit({
 - Lowering: Produces a plain `StackSpec` or `BoxSpec` (no canonical `{ type: "exhibit" }` node).
 - `bodySize`: Defaults to `{ type: "flex", weight: 1 }` to bound `chart` bodies inside height-bounded slots (expects a `SlotSizeSpec` object, not `flex(1, node)`). Pass `{ type: "auto" }` for intrinsic-height bodies (`table`) inside a vertically unbounded `stack` to avoid `UNBOUNDED_SIZE`.
 - Framing:
-  - Setting any `BoxWrapperOptions` key wraps the `align: "stretch"` inner `stack` in a `box` (placing `label` on the wrapper and defaulting wrapper `align` to `"stretch"`).
+  - Setting any `BoxWrapperOptions` key wraps the `align: "stretch"` inner `stack` in a `box` (placing `id` and `label` on the wrapper and defaulting wrapper `align` to `"stretch"`).
   - Wrapper `valign` is omitted by default (`flex` bodies inside height-bounded framed `exhibit`s still receive remaining height); setting `valign` aligns or stretches the inner `stack` whenever wrapper height is resolved, not an `{ type: "auto" }` body's height.

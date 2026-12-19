@@ -57,11 +57,13 @@ fn secondary_overlay(
     }
 }
 
-fn clipped_children(primitives: &[ChartPrimitive]) -> &[ChartPrimitive] {
+fn clipped_children(primitives: &[ChartPrimitive]) -> Vec<&ChartPrimitive> {
     primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            ChartPrimitive::ClipRect { children, .. } => {
+                Some(ChartPrimitive::iter_leaves(children).collect())
+            }
             _ => None,
         })
         .expect("expected ClipRect in ChartScene primitives")
@@ -138,8 +140,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
     assert!(out_sec.diagnostics.is_empty(), "{:?}", out_sec.diagnostics);
     let legend_texts: Vec<&str> = out_sec
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.position.y < out_sec.scene.plot_box.y()
@@ -154,8 +155,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
     assert!(
         out_sec
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Margin (%)"))
     );
 
@@ -191,14 +191,12 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
     assert!(
         out_prim
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Base $130M"))
     );
     let top_texts: Vec<&str> = out_prim
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.position.y < out_prim.scene.plot_box.y()
@@ -539,15 +537,13 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
     assert!(
         out_tb
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "$190M" && t.tnum))
     );
     // Left Y ticks stay around [0..300], never scaled to 5000.
     let left_tick_texts: Vec<&str> = out_tb
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.anchor == ChartTextAnchor::End
@@ -677,8 +673,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
     assert!(out_vb.diagnostics.is_empty(), "{:?}", out_vb.diagnostics);
     let vb_legend_texts: Vec<&str> = out_vb
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.position.y < out_vb.scene.plot_box.y()
@@ -698,7 +693,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
     let mut vb_no_legend = vb;
     vb_no_legend.legend_loc = Some(ChartLegendLoc::None);
     let out_vb_none = render_variance_bridge(&vb_no_legend, vp, &theme, &shaper).unwrap();
-    assert!(!out_vb_none.scene.primitives.iter().any(|p| matches!(
+    assert!(!out_vb_none.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if matches!(t.content.as_str(), "Plan A" | "Isolated" | "Volume")
     )));
@@ -774,22 +769,19 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     assert!(
         !out_sec
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "80%"))
     );
     assert!(
         out_sec
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "20%"))
     );
     assert!(
         out_sec
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "40%"))
     );
 
@@ -822,8 +814,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     assert!(
         !out_prim
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "150"))
     );
 
@@ -1163,18 +1154,16 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     assert!(
         out_ni
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "0.25" && t.tnum))
     );
     assert!(
         !out_ni
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.weight == 500 && t.content == "$0M"))
     );
-    assert!(out_ni.scene.primitives.iter().any(
+    assert!(out_ni.scene.iter_leaves().any(
         |p| matches!(p, ChartPrimitive::Text(t) if t.weight == 500 && t.content == "0.5" && t.tnum)
     ));
 
@@ -1226,24 +1215,24 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         marks: vec![ChartMark::LineOverlay(occluded)],
     };
     let out_occ = render_timeline_bars(&tb_occluded, vp, &surface_theme, &shaper).unwrap();
-    let has_backdrop = out_occ.scene.primitives.iter().any(|p| {
-        matches!(
-            p,
-            ChartPrimitive::Rect {
-                fill: Some(c),
-                radius,
-                ..
-            } if *c == surface_theme.callout_fill && radius.is_positive()
-        )
-    });
+    let has_backdrop =
+        crate::charts::tests::iter_unclipped_leaves(&out_occ.scene.primitives).any(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect {
+                    fill: Some(c),
+                    radius,
+                    ..
+                } if *c == surface_theme.callout_fill && radius.is_positive()
+            )
+        });
     assert!(
         has_backdrop,
         "expected calloutFill backdrop pill when label overlaps bar rect"
     );
     let occ_lbl = out_occ
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "50" && t.weight == 500 && t.tnum => Some(t),
             _ => None,
@@ -1277,20 +1266,21 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         marks: vec![ChartMark::LineOverlay(clear_ov)],
     };
     let out_clear = render_timeline_bars(&tb_clear, vp, &surface_theme, &shaper).unwrap();
-    assert!(!out_clear.scene.primitives.iter().any(|p| {
-        matches!(
-            p,
-            ChartPrimitive::Rect {
-                fill: Some(c),
-                radius,
-                ..
-            } if *c == surface_theme.callout_fill && radius.is_positive()
-        )
-    }));
+    assert!(
+        !crate::charts::tests::iter_unclipped_leaves(&out_clear.scene.primitives).any(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect {
+                    fill: Some(c),
+                    radius,
+                    ..
+                } if *c == surface_theme.callout_fill && radius.is_positive()
+            )
+        })
+    );
     let clear_lbl = out_clear
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "85" && t.weight == 500 && t.tnum => Some(t),
             _ => None,
@@ -1322,7 +1312,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         }));
     let out_break = render_timeline_bars(&tb_break, vp, &surface_theme, &shaper).unwrap();
     let ref_segs: Vec<_> = clipped_children(&out_break.scene.primitives)
-        .iter()
+        .into_iter()
         .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == ref_color))
         .collect();
     assert_eq!(
@@ -1355,8 +1345,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     let out_unmarked = render_timeline_bars(&tb_unmarked, vp, &theme, &shaper).unwrap();
     let unmarked_y = out_unmarked
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "85" && t.weight == 500 => {
                 Some(t.position.y.get())
@@ -1372,8 +1361,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     let out_marked = render_timeline_bars(&tb_unmarked, vp, &theme, &shaper).unwrap();
     let marked_y = out_marked
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "85" && t.weight == 500 => {
                 Some(t.position.y.get())
@@ -1411,8 +1399,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     let out_top = render_timeline_bars(&tb_top, vp, &theme, &shaper).unwrap();
     let top_lbl = out_top
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "100" && t.weight == 500 && t.tnum => Some(t),
             _ => None,
@@ -1498,8 +1485,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     );
     let lo_label_boxes: Vec<Aabb> = out_coloc
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "60" && t.weight == 500 && t.tnum => Some(
                 Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, t)),
@@ -1511,8 +1497,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     for downstream_text in ["Ref", "Band", "PM", "+0%", "Note"] {
         let lbl = out_coloc
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == downstream_text => Some(t),
                 _ => None,
@@ -1529,8 +1514,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     // Colocated pointMarker at (Q2, 60) must vacate its default N slot (occupied by lineOverlay's "60").
     let pm_lbl = out_coloc
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "PM" => Some(t),
             _ => None,
@@ -1596,8 +1580,7 @@ fn c07_scenario_8_active_obstacles_merges_line_overlay_segments_and_marker_rects
     .unwrap();
     let base_lbl = base_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Probe" => Some(t),
             _ => None,
@@ -1636,8 +1619,7 @@ fn c07_scenario_8_active_obstacles_merges_line_overlay_segments_and_marker_rects
     assert!(seg_out.diagnostics.is_empty(), "{:?}", seg_out.diagnostics);
     let seg_lbl = seg_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "HitSeg" => Some(t),
             _ => None,
@@ -1681,8 +1663,7 @@ fn c07_scenario_8_active_obstacles_merges_line_overlay_segments_and_marker_rects
     );
     let rect_lbl = rect_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "HitMkr" => Some(t),
             _ => None,
@@ -1816,7 +1797,8 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let unclipped = &out.scene.primitives[clip_idx + 1..];
+    let unclipped: Vec<_> =
+        ChartPrimitive::iter_leaves(&out.scene.primitives[clip_idx + 1..]).collect();
     let first_text_idx = unclipped
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(_)))
@@ -1900,7 +1882,8 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let adj_unclipped = &adj_out.scene.primitives[adj_clip_idx + 1..];
+    let adj_unclipped: Vec<_> =
+        ChartPrimitive::iter_leaves(&adj_out.scene.primitives[adj_clip_idx + 1..]).collect();
     let adj_first_text = adj_unclipped
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(_)))
@@ -1959,8 +1942,9 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let ga_unclipped = &ga_out.scene.primitives[ga_clip_idx + 1..];
-    let ChartPrimitive::Rect { rect: pill_50, .. } = ga_unclipped[0] else {
+    let ga_unclipped: Vec<_> =
+        ChartPrimitive::iter_leaves(&ga_out.scene.primitives[ga_clip_idx + 1..]).collect();
+    let ChartPrimitive::Rect { rect: pill_50, .. } = *ga_unclipped[0] else {
         panic!("expected primary label backdrop at unclipped[0]");
     };
     let pill_50_aabb = Aabb::from_rect(pill_50);
@@ -2059,13 +2043,13 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let base_rects: Vec<_> = msl_base.scene.primitives[base_clip + 1..]
-        .iter()
-        .filter_map(|p| match p {
-            ChartPrimitive::Rect { rect, .. } => Some(*rect),
-            _ => None,
-        })
-        .collect();
+    let base_rects: Vec<_> =
+        ChartPrimitive::iter_leaves(&msl_base.scene.primitives[base_clip + 1..])
+            .filter_map(|p| match p {
+                ChartPrimitive::Rect { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
     assert_eq!(
         base_rects.len(),
         1,
@@ -2096,19 +2080,18 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let with_rects: Vec<_> = msl_with.scene.primitives[with_clip + 1..]
-        .iter()
-        .filter_map(|p| match p {
-            ChartPrimitive::Rect { rect, .. } => Some(*rect),
-            _ => None,
-        })
-        .collect();
+    let with_rects: Vec<_> =
+        ChartPrimitive::iter_leaves(&msl_with.scene.primitives[with_clip + 1..])
+            .filter_map(|p| match p {
+                ChartPrimitive::Rect { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
     assert_eq!(
         with_rects, base_rects,
         "already-backed early-ending label must not get a duplicate or double-expanded backdrop"
     );
-    let early_text = msl_with.scene.primitives[with_clip + 1..]
-        .iter()
+    let early_text = ChartPrimitive::iter_leaves(&msl_with.scene.primitives[with_clip + 1..])
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Early" => Some(t),
             _ => None,
@@ -2138,8 +2121,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
     assert!(
-        !clear_out.scene.primitives[clear_clip + 1..]
-            .iter()
+        !ChartPrimitive::iter_leaves(&clear_out.scene.primitives[clear_clip + 1..])
             .any(|p| matches!(p, ChartPrimitive::Rect { .. }))
     );
 }
@@ -2179,8 +2161,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
     );
     let lbl_50 = out_resolvable
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "50" => Some(t),
             _ => None,
@@ -2222,8 +2203,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
             .iter()
             .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
             .unwrap();
-        out.scene.primitives[ci + 1..]
-            .iter()
+        ChartPrimitive::iter_leaves(&out.scene.primitives[ci + 1..])
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == content => Some(t.clone()),
                 _ => None,
@@ -2297,8 +2277,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let has_backdrop = out_one.scene.primitives[clip_idx + 1..]
-        .iter()
+    let has_backdrop = ChartPrimitive::iter_leaves(&out_one.scene.primitives[clip_idx + 1..])
         .any(|p| matches!(p, ChartPrimitive::Rect { .. }));
     assert!(
         !has_backdrop,
@@ -2363,20 +2342,21 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
             .iter()
             .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
             .unwrap();
-        out.scene.primitives[ci + 1..]
-            .iter()
+        ChartPrimitive::iter_leaves(&out.scene.primitives[ci + 1..])
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == s => Some(t.clone()),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing unclipped text {s:?}"))
     };
-    fn clipped_of(out: &crate::charts::ChartOutput) -> &[ChartPrimitive] {
+    fn clipped_of(out: &crate::charts::ChartOutput) -> Vec<&ChartPrimitive> {
         out.scene
             .primitives
             .iter()
             .find_map(|p| match p {
-                ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+                ChartPrimitive::ClipRect { children, .. } => {
+                    Some(ChartPrimitive::iter_leaves(children).collect())
+                }
                 _ => None,
             })
             .expect("expected ClipRect")
@@ -2676,8 +2656,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
     assert!(
-        !out_two_m.scene.primitives[clip_idx + 1..]
-            .iter()
+        !ChartPrimitive::iter_leaves(&out_two_m.scene.primitives[clip_idx + 1..])
             .any(|p| matches!(p, ChartPrimitive::Rect { .. })),
         "isolated marker shift must not emit backdrop pill"
     );
@@ -2709,8 +2688,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
     assert!(
-        out_two_seg.scene.primitives[clip_idx_seg + 1..]
-            .iter()
+        ChartPrimitive::iter_leaves(&out_two_seg.scene.primitives[clip_idx_seg + 1..])
             .any(|p| matches!(p, ChartPrimitive::Rect { fill: Some(f), stroke: None, .. } if *f == theme.callout_fill)),
         "relocated label crossing polyline segment must receive calloutFill backdrop pill"
     );
@@ -2972,8 +2950,18 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             }),
         ];
         let mut boxes = [
-            crate::charts::marks::PrimaryLabelEntry::new(rect0, base_idx, "LBL0".to_owned()),
-            crate::charts::marks::PrimaryLabelEntry::new(rect1, base_idx + 1, "LBL1".to_owned()),
+            crate::charts::marks::PrimaryLabelEntry::new(
+                rect0,
+                base_idx,
+                "LBL0".to_owned(),
+                crate::charts::tag::ChartTarget::Bar { category_index: 0 },
+            ),
+            crate::charts::marks::PrimaryLabelEntry::new(
+                rect1,
+                base_idx + 1,
+                "LBL1".to_owned(),
+                crate::charts::tag::ChartTarget::Bar { category_index: 1 },
+            ),
         ];
         finalize_overlay_marks_and_collisions(
             ctx,
@@ -3086,6 +3074,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
             rect0,
             lbl0_idx,
             "LBL0".to_owned(),
+            crate::charts::tag::ChartTarget::Bar { category_index: 0 },
         )];
         finalize_overlay_marks_and_collisions(
             ctx,
@@ -3113,8 +3102,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     );
     let decoy = out_sym
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "DECOY" => Some(t),
             _ => None,
@@ -3174,9 +3162,15 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                     lbl0_idx,
                     crate::charts::marks::LabelBackdrop::PreEmitted,
                     "LBL0".to_owned(),
+                    crate::charts::tag::ChartTarget::Bar { category_index: 1 },
                 )
             } else {
-                crate::charts::marks::PrimaryLabelEntry::new(rect0, lbl0_idx, "LBL0".to_owned())
+                crate::charts::marks::PrimaryLabelEntry::new(
+                    rect0,
+                    lbl0_idx,
+                    "LBL0".to_owned(),
+                    crate::charts::tag::ChartTarget::Bar { category_index: 1 },
+                )
             };
             let mut boxes = [entry];
             finalize_overlay_marks_and_collisions(
@@ -3194,29 +3188,26 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     };
 
     let out_unbacked = run_pass1_backdrop_case(false);
-    let unbacked_pills = out_unbacked
-        .scene
-        .primitives
-        .iter()
-        .filter(|p| {
-            matches!(
-                p,
-                ChartPrimitive::Rect {
-                    fill: Some(fill),
-                    stroke: None,
-                    ..
-                } if *fill == theme.callout_fill
-            )
-        })
-        .count();
+    let unbacked_pills =
+        crate::charts::tests::iter_unclipped_leaves(&out_unbacked.scene.primitives)
+            .filter(|p| {
+                matches!(
+                    p,
+                    ChartPrimitive::Rect {
+                        fill: Some(fill),
+                        stroke: None,
+                        ..
+                    } if *fill == theme.callout_fill
+                )
+            })
+            .count();
     assert_eq!(
         unbacked_pills, 1,
         "Pass 1 must emit calloutFill backdrop pill when LabelBackdrop is None despite preceding same-rect filled Rect"
     );
     let unbacked_lbl = out_unbacked
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "LBL0" => Some(t),
             _ => None,
@@ -3228,10 +3219,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     );
 
     let out_backed = run_pass1_backdrop_case(true);
-    let backed_pills = out_backed
-        .scene
-        .primitives
-        .iter()
+    let backed_pills = crate::charts::tests::iter_unclipped_leaves(&out_backed.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -3249,8 +3237,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
     );
     let backed_lbl = out_backed
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "LBL0" => Some(t),
             _ => None,
@@ -3306,8 +3293,7 @@ fn line_overlay_relocation_rejects_candidate_b_overlapping_adjacent_taller_bars(
             .iter()
             .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
             .unwrap();
-        out.scene.primitives[ci + 1..]
-            .iter()
+        ChartPrimitive::iter_leaves(&out.scene.primitives[ci + 1..])
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == txt => Some(t.clone()),
                 _ => None,
@@ -3432,8 +3418,7 @@ fn line_overlay_value_label_prefers_clearance_margin_over_near_kiss_bar_label() 
 
     let find_text = |content: &str| {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == content => Some(t),
                 _ => None,

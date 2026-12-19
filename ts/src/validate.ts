@@ -288,6 +288,18 @@ export function assertOptionalBaseDir(value: unknown): string | undefined {
   return value;
 }
 
+export function assertOptionalId(value: unknown, astPath = "id"): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected string`, {
+      astPath,
+    });
+  }
+  return value;
+}
+
 export function parseBaseDirOptions(options: unknown, context: string): string | undefined {
   const validated = assertPlainOptions(options, context, BASE_DIR_OPTION_KEYS);
   return validated !== undefined

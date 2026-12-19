@@ -35,6 +35,7 @@ export class CompiledDocument implements Disposable {
   emitPdf(): Uint8Array;
   emitPptx(optionsJson?: string | null): Uint8Array;
   summary(): string;
+  targets(): string;
   toMarkdown(view: string, optionsJson?: string | null): string;
 }
 

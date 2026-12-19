@@ -151,8 +151,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
     );
 
     let text_contents = |prims: &[ChartPrimitive]| -> Vec<String> {
-        prims
-            .iter()
+        ChartPrimitive::iter_leaves(prims)
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t) => Some(t.content.clone()),
                 _ => None,
@@ -351,8 +350,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
     );
     let legend_box = msl_auto
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Consensus" => Some(Aabb::from_rect(
                 measure_chart_text_aabb(&shaper, &theme.font_families, t),
@@ -362,8 +360,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
         .unwrap();
     let bull_end_box = msl_auto
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content.starts_with("Bull ") => Some(Aabb::from_rect(
                 measure_chart_text_aabb(&shaper, &theme.font_families, t),
@@ -606,10 +603,12 @@ fn polish_scenario_8_default_mark_colors_and_band_swatch_edge_cases() {
         p,
         ChartPrimitive::Circle { fill: Some(c), .. } if *c == theme.reference_line_color
     )));
-    assert!(out.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Rect { stroke: Some(s), .. } if s.color == theme.series[0]
-    )));
+    assert!(
+        crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Rect { stroke: Some(s), .. } if s.color == theme.series[0]
+        ))
+    );
 
     // LegendSwatch::Band edge cases: opacity == 0.0 -> a == 0 with base stroke;
     // transparent base color (#RRGGBB00) with opacity > 0 -> stays a == 0.

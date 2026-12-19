@@ -228,6 +228,8 @@ const fn default_opacity() -> f32 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoxSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
@@ -265,6 +267,8 @@ pub struct BoxSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StackSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(default)]
     pub gap: f32,
     #[serde(default)]
@@ -280,6 +284,8 @@ pub struct StackSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RowSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(default)]
     pub gap: f32,
     #[serde(default)]
@@ -295,6 +301,8 @@ pub struct RowSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GridSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub columns: Vec<GridColumnTrackSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<Vec<GridRowTrackSpec>>,
@@ -315,6 +323,8 @@ pub struct GridSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LayerSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub children: Vec<LayerItemSpec>,
@@ -448,6 +458,8 @@ pub enum ConnectorSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DiagramSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub child: Box<NodeSpec>,
     pub connectors: Vec<ConnectorSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -458,6 +470,8 @@ pub struct DiagramSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub text_style: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -511,6 +525,8 @@ pub struct ListItemSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub text_style: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -542,6 +558,8 @@ pub enum ImageFit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub key: String,
     #[serde(default)]
     pub fit: ImageFit,
@@ -553,6 +571,8 @@ pub struct ImageSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuleSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub direction: Direction,
     pub weight: f32,
     pub color: String,

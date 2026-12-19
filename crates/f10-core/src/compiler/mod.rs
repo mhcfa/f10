@@ -9,7 +9,14 @@ pub(crate) mod ingest;
 pub(crate) mod inspect;
 pub(crate) mod layout;
 
-pub use compiled::{CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSummary};
+pub use compiled::{
+    ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, CompiledDocument,
+    DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
+    DiagramTargets, DocumentSummary, DocumentTargets, ListItemTargetInfo, ListTargets,
+    MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary, PageTargets, SankeyStageTargetInfo,
+    TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
+    TargetNodeDetail, TargetNodeKind,
+};
 pub use emit::PptxOptions;
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 

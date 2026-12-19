@@ -29,6 +29,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
     ChartTextBaseline, pt_non_neg_from_f64, quote_collision_text,
 };
+use crate::charts::tag::ChartTarget;
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::format_number;
 use crate::geometry::Point;
@@ -444,7 +445,7 @@ fn protect_primary_labels_over_overlays(
 /// surface-aware contrast-gated tinting).
 pub(super) fn render_line_overlays(
     ctx: &mut CartesianPlotContext<'_>,
-    line_overlays: &[&LineOverlayMark],
+    line_overlays: &[(usize, &LineOverlayMark)],
     env: &MarkRenderEnv<'_>,
     primary_labels: &mut PrimaryLabelTable<'_>,
     active_obstacles: &mut Option<SeriesObstacles>,
@@ -484,7 +485,7 @@ pub(super) fn render_line_overlays(
     let primary_value_fmt = ctx.value_fmt;
 
     let mut prepared = Vec::with_capacity(line_overlays.len());
-    for (overlay_idx, &lo) in line_overlays.iter().enumerate() {
+    for (overlay_idx, &(mark_index, lo)) in line_overlays.iter().enumerate() {
         let style = resolve_line_overlay_style(lo, overlay_idx, ctx.theme);
         let scale = resolve_line_overlay_scale(lo, primary_scale, secondary_scale)?;
         let (axis_limit_kind, value_fmt) = match &lo.axis {
@@ -493,18 +494,20 @@ pub(super) fn render_line_overlays(
                 value_fmt, y_lim, ..
             } => (AxisLimitKind::from_explicit(*y_lim), value_fmt.as_ref()),
         };
-        prepared.push((lo, style, scale, axis_limit_kind, value_fmt));
+        prepared.push((mark_index, lo, style, scale, axis_limit_kind, value_fmt));
     }
 
     let mut overlay_obstacles = SeriesObstacles::default();
 
     // 3a. All clipped polylines in declaration order.
-    for &(lo, style, scale, axis_limit_kind, _) in &prepared {
+    for &(mark_index, lo, style, scale, axis_limit_kind, _) in &prepared {
+        let target = ChartTarget::Mark { mark_index };
         let view = SparseLineSeriesView {
             values: &lo.values,
             color: style.color,
             line_style: style.line_style,
             marker: style.marker,
+            target: &target,
         };
         match emit_sparse_polyline(
             ctx,
@@ -525,12 +528,14 @@ pub(super) fn render_line_overlays(
     }
 
     // 3b. All clipped haloed markers in declaration order.
-    for &(lo, style, scale, _, _) in &prepared {
+    for &(mark_index, lo, style, scale, _, _) in &prepared {
+        let target = ChartTarget::Mark { mark_index };
         let view = SparseLineSeriesView {
             values: &lo.values,
             color: style.color,
             line_style: style.line_style,
             marker: style.marker,
+            target: &target,
         };
         emit_sparse_markers(
             ctx,
@@ -565,7 +570,7 @@ pub(super) fn render_line_overlays(
 
     // 3c. Optional unclipped `showValues` labels in declaration & category order.
     let obstacles = active_obstacles.as_ref().unwrap_or(env.series_obstacles);
-    for &(lo, style, scale, _, value_fmt) in &prepared {
+    for &(mark_index, lo, style, scale, _, value_fmt) in &prepared {
         if !lo.show_values {
             continue;
         }
@@ -586,6 +591,7 @@ pub(super) fn render_line_overlays(
                 &mut PlotCanvas::from_cartesian(ctx),
                 env.as_canvas_env(),
                 InlineLabelRequest {
+                    mark_index,
                     text: &formatted,
                     color: InlineLabelColor::SurfaceContrastGated(style.color),
                     tnum: true,

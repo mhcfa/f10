@@ -1238,13 +1238,13 @@ describe("Scenario 3: Shorthand misuse & structural rejections", () => {
     };
     const err = expectInvalidValueAt(() => spacer(widerOpts), "padding");
     expect(err.message).toContain('unknown property "padding" in spacer');
-    expect(err.message).toContain("(expected one of: width, height, label)");
+    expect(err.message).toContain("(expected one of: id, width, height, label)");
 
     const fillErr = expectInvalidValueAt(
       () => Reflect.apply(spacer, undefined, [{ width: 10, fill: "surface" }]),
       "fill",
     );
-    expect(fillErr.message).toContain("(expected one of: width, height, label)");
+    expect(fillErr.message).toContain("(expected one of: id, width, height, label)");
   });
 
   it("rejects duplicate child/root/items arguments and empty spacer({})", () => {
@@ -2353,6 +2353,125 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
     const nodeRoot = await import("../src/node/root.js");
     expect(nodeRoot.bus).toBe(bus);
     expect(nodeRoot.busBranch).toBe(busBranch);
+  });
+
+  it("Scenario 9 (builders): supports optional id across all node builders, spacer, and image wrap/unwrap with strict string validation", () => {
+    const namedBox = box({ id: "b1", padding: 4 });
+    expect(namedBox).toEqual({ type: "box", id: "b1", padding: edges(4) });
+    assertNoUndefinedOwnProperties(namedBox);
+
+    const namedSpacer = spacer({ height: 12, id: "sp1" });
+    expect(namedSpacer).toEqual({ type: "box", id: "sp1", height: 12 });
+    expectTypeOf(namedSpacer).toEqualTypeOf<BoxSpec>();
+
+    const namedStack = stack({ id: "st1", gap: 4 }, []);
+    expect(namedStack).toEqual({ type: "stack", id: "st1", gap: 4, children: [] });
+
+    const namedRow = row({ id: "r1" }, []);
+    expect(namedRow).toEqual({ type: "row", id: "r1", children: [] });
+
+    const namedGrid = grid({ id: "g1", cols: 2 }, []);
+    expect(namedGrid.id).toBe("g1");
+
+    const namedLayer = layer({ id: "ly1" }, []);
+    expect(namedLayer).toEqual({ type: "layer", id: "ly1", children: [] });
+
+    const namedText = text("body", "hello", { id: "t1" });
+    expect(namedText).toEqual({
+      type: "text",
+      id: "t1",
+      textStyle: "body",
+      runs: [{ type: "text", text: "hello" }],
+    });
+
+    const namedList = list({
+      id: "ls1",
+      textStyle: "body",
+      marker: discMarker(3),
+      indent: 12,
+      subIndent: 10,
+      items: ["one"],
+    });
+    expect(namedList.id).toBe("ls1");
+
+    const namedTable = table({
+      id: "tb1",
+      tableStyle: "clean",
+      columns: [tableColumn(fr(1))],
+      rows: [["val"]],
+    });
+    expect(namedTable.id).toBe("tb1");
+
+    const namedRule = rule("horizontal", { id: "rl1", weight: 1, color: "ink" });
+    expect(namedRule.id).toBe("rl1");
+
+    const namedDiagram = diagram({ id: "dg1", connectors: [] }, box());
+    expect(namedDiagram.id).toBe("dg1");
+
+    // image(key, { id }) stays an ImageSpec (hasBoxWrapperOption ignores id);
+    // adding a box wrapper option moves id onto the outer BoxSpec and omits it from inner ImageSpec.
+    const unwrappedImage = image("hero", { id: "img-leaf", fit: "contain" });
+    expectTypeOf(unwrappedImage).toEqualTypeOf<ImageSpec>();
+    expect(unwrappedImage).toEqual({
+      type: "image",
+      id: "img-leaf",
+      key: "hero",
+      fit: "contain",
+    });
+
+    const wrappedImage = image("hero", { id: "img-wrap", width: 80, fit: "cover" });
+    expect(wrappedImage).toEqual({
+      type: "box",
+      id: "img-wrap",
+      width: 80,
+      child: { type: "image", key: "hero", fit: "cover" },
+    });
+    if (wrappedImage.type === "box" && wrappedImage.child !== undefined) {
+      expect(Object.hasOwn(wrappedImage.child, "id")).toBe(false);
+    }
+
+    // Omitting id does not emit an `id` own property.
+    expect(Object.hasOwn(box(), "id")).toBe(false);
+    expect(Object.hasOwn(text("body", "plain"), "id")).toBe(false);
+    expect(Object.hasOwn(image("hero"), "id")).toBe(false);
+
+    // Non-string id throws F10Error("INVALID_VALUE", { astPath: "id" }) across all builders.
+    const badIds: readonly unknown[] = [123, null, true, {}, []];
+    for (const badId of badIds) {
+      expectInvalidValueAt(invoke(page, { id: badId }), "id");
+      expectInvalidValueAt(invoke(box, { id: badId }), "id");
+      expectInvalidValueAt(invoke(spacer, { height: 8, id: badId }), "id");
+      expectInvalidValueAt(invoke(stack, { id: badId }, []), "id");
+      expectInvalidValueAt(invoke(row, { id: badId }, []), "id");
+      expectInvalidValueAt(invoke(grid, { id: badId, cols: 2 }, []), "id");
+      expectInvalidValueAt(invoke(layer, { id: badId }, []), "id");
+      expectInvalidValueAt(invoke(text, "body", "x", { id: badId }), "id");
+      expectInvalidValueAt(
+        invoke(list, {
+          id: badId,
+          textStyle: "body",
+          marker: discMarker(3),
+          indent: 10,
+          subIndent: 8,
+        }),
+        "id",
+      );
+      expectInvalidValueAt(
+        invoke(table, { id: badId, tableStyle: "clean", columns: [tableColumn(fr(1))] }),
+        "id",
+      );
+      expectInvalidValueAt(invoke(image, "hero", { id: badId }), "id");
+      expectInvalidValueAt(invoke(image, "hero", { id: badId, width: 60 }), "id");
+      expectInvalidValueAt(
+        invoke(rule, "horizontal", { id: badId, weight: 1, color: "ink" }),
+        "id",
+      );
+      expectInvalidValueAt(invoke(diagram, { id: badId, connectors: [] }, box()), "id");
+    }
+
+    // Unknown property alongside valid id still throws INVALID_VALUE.
+    expectInvalidValueAt(invoke(box, { id: "ok", bogus: 1 }), "bogus");
+    expectInvalidValueAt(invoke(spacer, { height: 8, id: "ok", bogus: 1 }), "bogus");
   });
 });
 

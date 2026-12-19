@@ -274,7 +274,7 @@ pub fn compile(
     Ok(CompiledDocument { inner })
 }
 
-/// Opaque compiled document handle exposing the 6-method audit, PDF, and PPTX emission facade.
+/// Opaque compiled document handle exposing the 7-method audit, target inventory, PDF, and PPTX emission facade.
 #[wasm_bindgen]
 pub struct CompiledDocument {
     inner: f10_core::CompiledDocument,
@@ -292,6 +292,12 @@ impl CompiledDocument {
     pub fn summary(&self) -> Result<String, JsValue> {
         let summary = self.inner.summary();
         serialize_json(&summary, "document summary").map_err(WasmErrorPayload::into_js_error)
+    }
+
+    /// Returns JSON-serialized `DocumentTargets` in deterministic AST pre-order.
+    pub fn targets(&self) -> Result<String, JsValue> {
+        let targets = self.inner.targets();
+        serialize_json(&targets, "document targets").map_err(WasmErrorPayload::into_js_error)
     }
 
     /// Renders deterministic Markdown inspection output (`view`: `"layout"`).
@@ -434,6 +440,7 @@ mod tests {
                 "id": "p1",
                 "root": {
                     "type": "text",
+                    "id": "hello",
                     "textStyle": "body",
                     "runs": [{ "type": "text", "text": "Hello WASM" }]
                 }
@@ -464,6 +471,15 @@ mod tests {
             panic!("core summary should serialize");
         };
         assert_eq!(wasm_summary, core_summary);
+
+        let Ok(wasm_targets) = wasm_doc.targets() else {
+            panic!("wasm targets() should succeed");
+        };
+        let Ok(core_targets) = serde_json::to_string(&core_doc.targets()) else {
+            panic!("core targets should serialize");
+        };
+        assert_eq!(wasm_targets, core_targets);
+        assert!(wasm_targets.contains(r#""id":"hello""#));
 
         let Ok(wasm_md) = wasm_doc.to_markdown("layout", None) else {
             panic!("wasm to_markdown() should succeed");

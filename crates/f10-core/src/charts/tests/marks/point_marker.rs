@@ -215,8 +215,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     let m2_aabb = Aabb::from_ltrb(m2_x - 3.875, m2_y - 3.875, m2_x + 3.875, m2_y + 3.875);
     let m1_txt = obs_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "M1" => Some(t),
             _ => None,
@@ -245,8 +244,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     };
     let co_only_out = render_timeline_bars(&co_only, regular_vp, &theme, &shaper).unwrap();
     let find_card = |prims: &[ChartPrimitive]| -> Rect {
-        prims
-            .iter()
+        crate::charts::tests::iter_unclipped_leaves(prims)
             .find_map(|p| match p {
                 ChartPrimitive::Rect {
                     rect,
@@ -306,16 +304,20 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         ..v_obs.clone()
     };
     let pm_ov_out = render_timeline_bars(&pm_overlap_bar, regular_vp, &theme, &shaper).unwrap();
-    assert!(pm_ov_out.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Rect { fill, stroke: None, radius, .. }
-            if *fill == Some(theme.callout_fill) && radius.is_positive()
-    )));
-    assert!(!out.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Rect { fill, stroke: None, radius, .. }
-            if *fill == Some(theme.callout_fill) && radius.is_positive()
-    )));
+    assert!(
+        crate::charts::tests::iter_unclipped_leaves(&pm_ov_out.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Rect { fill, stroke: None, radius, .. }
+                if *fill == Some(theme.callout_fill) && radius.is_positive()
+        ))
+    );
+    assert!(
+        !crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Rect { fill, stroke: None, radius, .. }
+                if *fill == Some(theme.callout_fill) && radius.is_positive()
+        ))
+    );
 
     // 4. All 6 shapes lower cleanly without error.
     let all_shapes = [
@@ -428,8 +430,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
 
     let val18 = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$18" => Some(t),
             _ => None,
@@ -514,8 +515,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
     );
     let val60 = h_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "60" => Some(t),
             _ => None,

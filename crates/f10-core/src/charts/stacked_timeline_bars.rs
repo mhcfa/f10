@@ -12,7 +12,7 @@ use crate::charts::bars::{
     prepare_bar_series, resolve_bar_label, stacked_collision_prefix, try_emit_inside_segment_label,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
     render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
@@ -26,6 +26,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartSegmentLabelStats, ChartStroke,
     ChartViewport, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
@@ -219,12 +220,17 @@ pub fn render_stacked_timeline_bars(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let bounds = VerticalPlotBounds::from_context(ctx);
             let has_explicit_ylim = spec.y_lim.is_some();
             if has_explicit_ylim && (0.0 < bounds.d_min || 0.0 > bounds.d_max) {
                 ctx.clip_state = ChartClipState::Clipped;
             }
+            let y_zero_anchor = ChartGeometryAnchor::BaselineY(
+                ctx.value_scale
+                    .map(0.0_f64.clamp(bounds.d_min, bounds.d_max))?,
+            );
 
             let bar_w = ctx.category_scale.band_width();
             let bar_w_f64 = f64::from(bar_w.get());
@@ -328,6 +334,10 @@ pub fn render_stacked_timeline_bars(
                         ctx.clip_state = ChartClipState::Clipped;
                     }
                     let seg_obs_idx = series_obstacles.rects.len();
+                    let seg_target = ChartTarget::StackedSegment {
+                        category_index: c_idx,
+                        series_index: s_idx,
+                    };
                     let Some(drawn_rect) = bounds.emit_bar_rect(
                         ctx,
                         VerticalBarRect {
@@ -336,6 +346,8 @@ pub fn render_stacked_timeline_bars(
                             lo: seg_lo,
                             hi: seg_hi,
                             color: s.color,
+                            target: seg_target.clone(),
+                            anchor: y_zero_anchor,
                         },
                         &mut series_obstacles,
                     )?
@@ -361,6 +373,7 @@ pub fn render_stacked_timeline_bars(
                                     text,
                                     metrics,
                                     occluders: &segment_occluders,
+                                    target: seg_target,
                                 },
                                 &mut label_boxes,
                                 &mut label_hosts,
@@ -410,9 +423,10 @@ pub fn render_stacked_timeline_bars(
                 }
                 separator_values.sort_by(f64::total_cmp);
                 separator_values.dedup();
+                let mut sep_primitives = Vec::with_capacity(separator_values.len());
                 for sep_val in separator_values {
                     let sep_y = ctx.value_scale.map(sep_val)?;
-                    ctx.clipped_primitives.push(ChartPrimitive::Line {
+                    sep_primitives.push(ChartPrimitive::Line {
                         start: Point { x: bar_x, y: sep_y },
                         end: Point {
                             x: bar_right,
@@ -421,6 +435,17 @@ pub fn render_stacked_timeline_bars(
                         stroke: separator_stroke,
                     });
                 }
+                ChartPrimitive::push_tagged(
+                    &mut ctx.clipped_primitives,
+                    ChartTag::target(
+                        ChartTarget::StackCategory {
+                            category_index: c_idx,
+                        },
+                        ChartPart::Stroke,
+                        Some(y_zero_anchor),
+                    ),
+                    sep_primitives,
+                );
 
                 if spec.show_totals {
                     let (text, metrics) = resolve_bar_label(
@@ -461,6 +486,9 @@ pub fn render_stacked_timeline_bars(
                             y_field: "total_label.y",
                             text,
                             metrics,
+                            target: ChartTarget::StackCategory {
+                                category_index: c_idx,
+                            },
                         },
                         &mut label_boxes,
                     )?;

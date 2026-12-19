@@ -1,0 +1,1009 @@
+//! Core unit tests for `CompiledDocument::targets()` covering Scenarios 1, 5, 6, and 7.
+
+use std::num::NonZeroU32;
+
+use serde_json::{Value, json};
+
+use super::{default_latin_fonts, standard_themes};
+use crate::charts::ChartTarget;
+use crate::compiler::compile;
+use crate::compiler::compiled::{
+    ChartMarkKind, DiagramConnectorTargetInfo, TargetNodeDetail, TargetNodeKind,
+};
+use crate::diagnostic::DiagnosticCode;
+use crate::images::ImageAssets;
+use crate::spec::TableRowKind;
+use crate::test_support::image_fixtures::make_png_rgb;
+
+fn themes_with_chart() -> Value {
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981", "#f59e0b"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "#e2e8f0",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    themes
+}
+
+fn item(node: Value) -> Value {
+    json!({ "node": node })
+}
+
+fn text_node(text: &str) -> Value {
+    json!({
+        "type": "text",
+        "textStyle": "body",
+        "runs": [{ "type": "text", "text": text }]
+    })
+}
+
+fn named_text_node(id: &str, text: &str) -> Value {
+    json!({
+        "type": "text",
+        "id": id,
+        "textStyle": "body",
+        "runs": [{ "type": "text", "text": text }]
+    })
+}
+
+fn compile_doc(doc_json: &Value, images: &ImageAssets) -> crate::CompiledDocument {
+    let fonts = default_latin_fonts();
+    compile(&doc_json.to_string(), &fonts, images).expect("document must compile")
+}
+
+#[test]
+fn scenario_1_targets_covers_all_12_node_kinds_connector_labels_and_cross_page_id_reuse() {
+    let mut images = ImageAssets::new();
+    images.insert("logo", make_png_rgb(16, 16));
+
+    let top_row = json!({
+        "type": "row",
+        "id": "top-row",
+        "gap": 8.0,
+        "children": [
+            item(json!({
+                "type": "box",
+                "id": "hero-box",
+                "label": "Hero Box",
+                "width": 120.0,
+                "height": 30.0,
+                "child": named_text_node("hero-text", "Title")
+            })),
+            item(json!({
+                "type": "box",
+                "width": 16.0,
+                "height": 16.0,
+                "child": {
+                    "type": "image",
+                    "id": "hero-img",
+                    "key": "logo",
+                    "fit": "contain"
+                }
+            }))
+        ]
+    });
+    let layout_grid = json!({
+        "type": "grid",
+        "id": "layout-grid",
+        "columns": [{ "type": "fr", "weight": 1.0 }],
+        "rows": [{ "type": "pt", "value": 36.0 }],
+        "children": [
+            {
+                "col": 0,
+                "row": 0,
+                "node": {
+                    "type": "layer",
+                    "id": "badge-layer",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "list",
+                                "id": "bullet-list",
+                                "textStyle": "body",
+                                "marker": { "type": "disc", "size": 3.0 },
+                                "indent": 12.0,
+                                "subIndent": 12.0,
+                                "items": [{ "runs": [{ "type": "text", "text": "Item A" }] }]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let fin_table = json!({
+        "type": "table",
+        "id": "fin-table",
+        "tableStyle": "financial",
+        "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+        "headers": [{ "cells": [{ "runs": [{ "type": "text", "text": "Metric" }] }] }],
+        "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "Rev" }] }] }]
+    });
+    let rev_chart = json!({
+        "type": "box",
+        "height": 180.0,
+        "child": {
+            "type": "chart",
+            "id": "rev-chart",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["FY24", "FY25"],
+                "values": [100.0, 120.0]
+            }
+        }
+    });
+    let flow_diag = json!({
+        "type": "diagram",
+        "id": "flow-diag",
+        "child": {
+            "type": "row",
+            "gap": 40.0,
+            "children": [
+                item(json!({
+                    "type": "box",
+                    "anchor": "a",
+                    "width": 60.0,
+                    "height": 24.0,
+                    "child": text_node("A")
+                })),
+                item(json!({
+                    "type": "box",
+                    "anchor": "b",
+                    "width": 60.0,
+                    "height": 24.0,
+                    "child": text_node("B")
+                }))
+            ]
+        },
+        "connectors": [
+            {
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [
+                    {
+                        "node": named_text_node("conn-lbl", "flow")
+                    }
+                ]
+            }
+        ]
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 792.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "stack",
+                    "id": "root-stack",
+                    "label": "Main Stack",
+                    "gap": 6.0,
+                    "children": [
+                        item(top_row),
+                        item(json!({
+                            "type": "rule",
+                            "id": "divider",
+                            "direction": "horizontal",
+                            "weight": 1.0,
+                            "color": "border"
+                        })),
+                        item(layout_grid),
+                        item(fin_table),
+                        item(rev_chart),
+                        item(flow_diag)
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "root": {
+                    "type": "text",
+                    "id": "hero-text",
+                    "label": "Page 2 Reused ID",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Second page" }]
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(!doc.has_errors(), "{:?}", doc.diagnostics());
+
+    let targets = doc.targets();
+    assert_eq!(targets.pages.len(), doc.summary().page_count);
+    assert_eq!(targets.pages[0].page, NonZeroU32::new(1).unwrap());
+    assert_eq!(targets.pages[0].page_id.as_deref(), Some("p1"));
+    assert_eq!(targets.pages[1].page, NonZeroU32::new(2).unwrap());
+    assert_eq!(targets.pages[1].page_id.as_deref(), Some("p2"));
+
+    // Page 1 must list all 12 node kinds + connector-label node in exact AST pre-order.
+    let p1_ids_and_kinds: Vec<(&str, TargetNodeKind)> = targets.pages[0]
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.kind))
+        .collect();
+    assert_eq!(
+        p1_ids_and_kinds,
+        vec![
+            ("root-stack", TargetNodeKind::Stack),
+            ("top-row", TargetNodeKind::Row),
+            ("hero-box", TargetNodeKind::Box),
+            ("hero-text", TargetNodeKind::Text),
+            ("hero-img", TargetNodeKind::Image),
+            ("divider", TargetNodeKind::Rule),
+            ("layout-grid", TargetNodeKind::Grid),
+            ("badge-layer", TargetNodeKind::Layer),
+            ("bullet-list", TargetNodeKind::List),
+            ("fin-table", TargetNodeKind::Table),
+            ("rev-chart", TargetNodeKind::Chart),
+            ("flow-diag", TargetNodeKind::Diagram),
+            ("conn-lbl", TargetNodeKind::Text),
+        ]
+    );
+    assert_eq!(targets.pages[0].nodes[0].ast_path, "pages[0].root");
+    assert_eq!(
+        targets.pages[0].nodes[0].label.as_deref(),
+        Some("Main Stack")
+    );
+    assert!(targets.pages[0].nodes[2].rect.width().get() > 0.0);
+    assert_eq!(
+        targets.pages[0].nodes[12].ast_path,
+        "pages[0].root.children[5].node.connectors[0].labels[0].node"
+    );
+
+    // Page 2 cleanly reuses `hero-text`.
+    assert_eq!(targets.pages[1].nodes.len(), 1);
+    assert_eq!(targets.pages[1].nodes[0].id, "hero-text");
+    assert_eq!(targets.pages[1].nodes[0].kind, TargetNodeKind::Text);
+    assert_eq!(targets.pages[1].nodes[0].ast_path, "pages[1].root");
+    assert_eq!(
+        targets.pages[1].nodes[0].label.as_deref(),
+        Some("Page 2 Reused ID")
+    );
+    assert!(targets.pages[1].nodes[0].detail.is_none());
+}
+
+#[test]
+fn scenario_5_targets_symmetric_container_aggregation_and_declaration_order_stability() {
+    let images = ImageAssets::new();
+    let gb_chart = json!({
+        "type": "box",
+        "height": 150.0,
+        "child": {
+            "type": "chart",
+            "id": "gb-zero-series",
+            "spec": {
+                "type": "groupedBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Active", "values": [30.0, 50.0] },
+                    { "name": "ZeroSeries", "values": [0.0, 0.0] }
+                ],
+                "showValues": true,
+                "marks": [
+                    { "type": "band", "span": { "type": "value", "start": 10.0, "end": 20.0 }, "label": "Zone" },
+                    { "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 30.0, "endValue": 50.0, "label": "+67%" },
+                    { "type": "referenceLine", "value": 40.0, "label": "Goal" },
+                    { "type": "callout", "categoryIndex": 1, "value": 50.0, "text": "Peak" }
+                ]
+            }
+        }
+    });
+    let stb_chart = json!({
+        "type": "box",
+        "height": 150.0,
+        "child": {
+            "type": "chart",
+            "id": "stb-zero-cat",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["FY24", "ZeroCat"],
+                "series": [
+                    { "name": "Core", "values": [40.0, 0.0] },
+                    { "name": "Cloud", "values": [30.0, 0.0] }
+                ],
+                "showTotals": true,
+                "segmentLabels": "fit"
+            }
+        }
+    });
+    let gtm_chart = json!({
+        "type": "box",
+        "height": 150.0,
+        "child": {
+            "type": "chart",
+            "id": "gtm-sorted",
+            "spec": {
+                "type": "groupedTreemap",
+                "sort": "descending",
+                "tileLabels": "name",
+                "groupLabels": "name",
+                "groups": [
+                    { "label": "Small", "items": [{ "label": "S0", "value": 10.0 }] },
+                    { "label": "Big", "items": [{ "label": "B0", "value": 20.0 }, { "label": "B1", "value": 80.0 }] }
+                ]
+            }
+        }
+    });
+    let sankey_chart = json!({
+        "type": "box",
+        "height": 150.0,
+        "child": {
+            "type": "chart",
+            "id": "sankey-flow",
+            "spec": {
+                "type": "sankey",
+                "stages": [
+                    { "label": "In", "nodes": [{ "id": "n0", "label": "Rev" }] },
+                    { "label": "Out", "nodes": [{ "id": "n1", "label": "Profit" }] }
+                ],
+                "links": [{ "source": "n0", "target": "n1", "value": 100.0 }]
+            }
+        }
+    });
+    let bubble_chart = json!({
+        "type": "box",
+        "height": 150.0,
+        "child": {
+            "type": "chart",
+            "id": "bubble-mixed",
+            "spec": {
+                "type": "bubble",
+                "series": [
+                    {
+                        "name": "Labeled",
+                        "points": [
+                            { "x": 20.0, "y": 30.0, "size": 10.0 },
+                            { "x": 80.0, "y": 70.0, "size": 100.0, "label": "Big" }
+                        ]
+                    },
+                    {
+                        "name": "Unlabeled",
+                        "points": [{ "x": 50.0, "y": 50.0, "size": 40.0 }]
+                    }
+                ]
+            }
+        }
+    });
+    let donut_chart = json!({
+        "type": "box",
+        "height": 120.0,
+        "child": {
+            "type": "chart",
+            "id": "donut-center",
+            "spec": {
+                "type": "donut",
+                "slices": [
+                    { "label": "A", "value": 60.0 },
+                    { "label": "B", "value": 40.0 }
+                ],
+                "centerValue": "$100M",
+                "centerLabel": "Total"
+            }
+        }
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 950.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [
+            {
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "gap": 8.0,
+                    "children": [
+                        item(gb_chart),
+                        item(stb_chart),
+                        item(gtm_chart),
+                        item(sankey_chart),
+                        item(bubble_chart),
+                        item(donut_chart)
+                    ]
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    let targets = doc.targets();
+    let find_chart = |id: &str| match &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .unwrap()
+        .detail
+    {
+        Some(TargetNodeDetail::Chart(ct)) => ct,
+        other => panic!("expected ChartTargets for `{id}`, got {other:?}"),
+    };
+
+    // 1. groupedBars: ZeroSeries container aggregates has_shape=false, has_label=true;
+    //    interleaved marks preserve exact authored order & kind.
+    let gb = find_chart("gb-zero-series");
+    assert_eq!(gb.preset, "groupedBars");
+    assert_eq!(gb.categories, vec!["Q1", "Q2"]);
+    assert_eq!(gb.series, vec!["Active", "ZeroSeries"]);
+    assert_eq!(gb.sankey_stages, None);
+    assert_eq!(
+        gb.marks
+            .iter()
+            .map(|m| (m.mark_index, m.kind, m.label.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, ChartMarkKind::Band, Some("Zone")),
+            (1, ChartMarkKind::GrowthArrow, Some("+67%")),
+            (2, ChartMarkKind::ReferenceLine, Some("Goal")),
+            (3, ChartMarkKind::Callout, Some("Peak")),
+        ]
+    );
+    let s0 = gb
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::Series { series_index: 0 })
+        .unwrap();
+    assert!(s0.has_shape && s0.has_label);
+    let s1 = gb
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::Series { series_index: 1 })
+        .unwrap();
+    assert!(!s1.has_shape && s1.has_label);
+    let tail_marks: Vec<&ChartTarget> = gb.targets[gb.targets.len() - 4..]
+        .iter()
+        .map(|e| &e.target)
+        .collect();
+    assert_eq!(
+        tail_marks,
+        vec![
+            &ChartTarget::Mark { mark_index: 0 },
+            &ChartTarget::Mark { mark_index: 1 },
+            &ChartTarget::Mark { mark_index: 2 },
+            &ChartTarget::Mark { mark_index: 3 },
+        ]
+    );
+
+    // 2. stackedTimelineBars: ZeroCat StackCategory has has_shape=false, has_label=true (total "0").
+    let stb = find_chart("stb-zero-cat");
+    let cat0 = stb
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::StackCategory { category_index: 0 })
+        .unwrap();
+    assert!(cat0.has_shape && cat0.has_label);
+    let cat1 = stb
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::StackCategory { category_index: 1 })
+        .unwrap();
+    assert!(!cat1.has_shape && cat1.has_label);
+
+    // 3. groupedTreemap: declaration-order targets preserved despite sort="descending".
+    let gtm = find_chart("gtm-sorted");
+    assert_eq!(gtm.series, vec!["Small", "Big"]);
+    let gtm_targets: Vec<&ChartTarget> = gtm.targets.iter().map(|e| &e.target).collect();
+    assert_eq!(
+        gtm_targets,
+        vec![
+            &ChartTarget::TreemapGroup { group_index: 0 },
+            &ChartTarget::TreemapGroup { group_index: 1 },
+            &ChartTarget::Tile {
+                group_index: Some(0),
+                item_index: 0
+            },
+            &ChartTarget::Tile {
+                group_index: Some(1),
+                item_index: 0
+            },
+            &ChartTarget::Tile {
+                group_index: Some(1),
+                item_index: 1
+            },
+        ]
+    );
+    assert!(gtm.targets[0].has_shape && gtm.targets[0].has_label);
+    assert!(gtm.targets[1].has_shape && gtm.targets[1].has_label);
+
+    // 4. sankey: sankey_stages populated and SankeyStage aggregates member nodes.
+    let sk = find_chart("sankey-flow");
+    let stages = sk.sankey_stages.as_ref().expect("expected sankey_stages");
+    assert_eq!(stages.len(), 2);
+    assert_eq!(stages[0].node_ids, vec!["n0"]);
+    assert_eq!(stages[1].node_ids, vec!["n1"]);
+    let st0 = sk
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::SankeyStage { stage_index: 0 })
+        .unwrap();
+    assert!(st0.has_shape && st0.has_label);
+
+    // 5. bubble: Series(0) aggregates has_label=true from XyPoint(0, 1); Series(1) has_label=false.
+    let bub = find_chart("bubble-mixed");
+    let bub_s0 = bub
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::Series { series_index: 0 })
+        .unwrap();
+    assert!(bub_s0.has_shape && bub_s0.has_label);
+    let bub_s1 = bub
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::Series { series_index: 1 })
+        .unwrap();
+    assert!(bub_s1.has_shape && !bub_s1.has_label);
+    let pt01 = bub
+        .targets
+        .iter()
+        .find(|e| {
+            e.target
+                == ChartTarget::XyPoint {
+                    series_index: 0,
+                    point_index: 1,
+                }
+        })
+        .unwrap();
+    assert_eq!(pt01.label.as_deref(), Some("Big"));
+    assert!(pt01.has_shape && pt01.has_label);
+
+    // 6. donut with centerValue & centerLabel exposes DonutCenter with center_label priority.
+    let donut = find_chart("donut-center");
+    let center = donut
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::DonutCenter)
+        .expect("expected DonutCenter entry");
+    assert_eq!(center.label.as_deref(), Some("Total"));
+    assert!(!center.has_shape && center.has_label);
+}
+
+#[test]
+fn scenario_6_targets_reports_zero_height_label_only_bar_and_error_recovered_charts() {
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 792.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [
+            {
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "children": [
+                        item(json!({
+                            "type": "box",
+                            "height": 200.0,
+                            "child": {
+                                "type": "chart",
+                                "id": "zero-bar-chart",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "categories": ["FY24", "FY25", "FY26"],
+                                    "values": [100.0, 0.0, 140.0],
+                                    "showValues": true
+                                }
+                            }
+                        })),
+                        item(json!({
+                            "type": "box",
+                            "width": 40.0,
+                            "height": 30.0,
+                            "child": {
+                                "type": "chart",
+                                "id": "too-small-chart",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "categories": ["A", "B"],
+                                    "values": [10.0, 20.0],
+                                    "showValues": true
+                                }
+                            }
+                        })),
+                        item(json!({
+                            "type": "chart",
+                            "id": "unbounded-chart",
+                            "spec": {
+                                "type": "horizontalBars",
+                                "categories": ["X", "Y"],
+                                "values": [5.0, 15.0],
+                                "showValues": true
+                            }
+                        }))
+                    ]
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(doc.has_errors());
+    assert!(
+        doc.diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    assert!(
+        doc.diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::UnboundedSize)
+    );
+
+    // targets() succeeds unconditionally despite Pass 3 errors.
+    let targets = doc.targets();
+    let find_chart = |id: &str| match &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .unwrap()
+        .detail
+    {
+        Some(TargetNodeDetail::Chart(ct)) => ct,
+        other => panic!("expected ChartTargets for `{id}`, got {other:?}"),
+    };
+
+    let zb = find_chart("zero-bar-chart");
+    assert_eq!(zb.targets.len(), 3);
+    assert!(zb.targets[0].has_shape && zb.targets[0].has_label);
+    assert!(
+        !zb.targets[1].has_shape && zb.targets[1].has_label,
+        "0-value bar with showValues: true must report has_shape=false, has_label=true"
+    );
+    assert!(zb.targets[2].has_shape && zb.targets[2].has_label);
+
+    for failed_id in ["too-small-chart", "unbounded-chart"] {
+        let failed = find_chart(failed_id);
+        assert_eq!(failed.targets.len(), 2);
+        for entry in &failed.targets {
+            assert!(
+                !entry.has_shape && !entry.has_label,
+                "failed chart `{failed_id}` target {:?} must report has_shape=false, has_label=false",
+                entry.target
+            );
+        }
+    }
+}
+
+#[test]
+fn scenario_7_targets_composite_table_list_and_diagram_inventories_and_json_contract() {
+    let images = ImageAssets::new();
+    let pl_table = json!({
+        "type": "table",
+        "id": "pl-table",
+        "tableStyle": "financial",
+        "columns": [
+            { "width": { "type": "fr", "weight": 2.0 } },
+            { "width": { "type": "fr", "weight": 1.0 } },
+            { "width": { "type": "fr", "weight": 1.0 } }
+        ],
+        "headers": [
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "  Metric  " }] },
+                    { "colSpan": 2, "runs": [{ "type": "text", "text": "FY25\u{2013}26" }] }
+                ]
+            },
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "" }] },
+                    { "runs": [{ "type": "text", "text": "FY25" }] },
+                    { "runs": [{ "type": "text", "text": "FY26" }] }
+                ]
+            }
+        ],
+        "rows": [
+            {
+                "kind": "section",
+                "cells": [
+                    { "colSpan": 3, "runs": [{ "type": "text", "text": "Operating\nLines" }] }
+                ]
+            },
+            {
+                "kind": "data",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Revenue\n($M)" }] },
+                    { "runs": [{ "type": "text", "text": "100" }] },
+                    { "runs": [{ "type": "text", "text": "120" }] }
+                ]
+            },
+            {
+                "kind": "subtotal",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Gross\nProfit" }] },
+                    { "runs": [{ "type": "text", "text": "60" }] },
+                    { "runs": [{ "type": "text", "text": "75" }] }
+                ]
+            },
+            {
+                "kind": "total",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Net Income" }] },
+                    { "runs": [{ "type": "text", "text": "20" }] },
+                    { "runs": [{ "type": "text", "text": "28" }] }
+                ]
+            }
+        ]
+    });
+    let key_points = json!({
+        "type": "list",
+        "id": "key-points",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 3.0 },
+        "indent": 12.0,
+        "subIndent": 12.0,
+        "items": [
+            {
+                "runs": [{ "type": "text", "text": "First\nline" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Sub\npoint" }] }
+                ]
+            },
+            {
+                "runs": [{ "type": "text", "text": "  Second point  " }]
+            }
+        ]
+    });
+    let org_diagram = json!({
+        "type": "diagram",
+        "id": "org-diagram",
+        "child": {
+            "type": "stack",
+            "gap": 30.0,
+            "children": [
+                item(json!({
+                    "type": "box",
+                    "anchor": "src",
+                    "width": 80.0,
+                    "height": 24.0,
+                    "child": text_node("Src")
+                })),
+                item(json!({
+                    "type": "row",
+                    "gap": 24.0,
+                    "children": [
+                        item(json!({
+                            "type": "box",
+                            "anchor": "dst1",
+                            "width": 80.0,
+                            "height": 24.0,
+                            "child": text_node("Dst1")
+                        })),
+                        item(json!({
+                            "type": "box",
+                            "anchor": "dst2",
+                            "width": 80.0,
+                            "height": 24.0,
+                            "child": text_node("Dst2")
+                        }))
+                    ]
+                }))
+            ]
+        },
+        "connectors": [
+            {
+                "type": "edge",
+                "from": { "anchor": "src", "side": "bottom" },
+                "to": { "anchor": "dst1", "side": "top" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [
+                    {
+                        "node": named_text_node("edge-lbl", "Direct")
+                    }
+                ]
+            },
+            {
+                "type": "bus",
+                "from": { "anchor": "src", "side": "bottom" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [
+                    {
+                        "node": text_node("Trunk")
+                    }
+                ],
+                "branches": [
+                    {
+                        "to": { "anchor": "dst1", "side": "top" },
+                        "labels": [
+                            {
+                                "node": named_text_node("branch-0-lbl", "B0")
+                            }
+                        ]
+                    },
+                    {
+                        "to": { "anchor": "dst2", "side": "top" }
+                    }
+                ]
+            }
+        ]
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 792.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [
+            {
+                "type": "page",
+                "root": {
+                    "type": "stack",
+                    "gap": 12.0,
+                    "children": [
+                        item(pl_table),
+                        item(key_points),
+                        item(org_diagram)
+                    ]
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(!doc.has_errors(), "{:?}", doc.diagnostics());
+    let targets = doc.targets();
+
+    // 1. TableTargets
+    let Some(TargetNodeDetail::Table(tbl)) = &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "pl-table")
+        .unwrap()
+        .detail
+    else {
+        panic!("expected TableTargets");
+    };
+    assert_eq!(tbl.header_rows.len(), 2);
+    assert_eq!(
+        tbl.header_rows[0].first_cell_text.as_deref(),
+        Some("Metric")
+    );
+    assert_eq!(tbl.header_rows[1].first_cell_text, None);
+    assert_eq!(
+        tbl.columns
+            .iter()
+            .map(|c| c.header_text.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("Metric"), Some("FY25"), Some("FY26")]
+    );
+    assert_eq!(
+        tbl.body_rows
+            .iter()
+            .map(|r| (r.index, r.kind, r.first_cell_text.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, TableRowKind::Section, Some("Operating Lines")),
+            (1, TableRowKind::Data, Some("Revenue ($M)")),
+            (2, TableRowKind::Subtotal, Some("Gross Profit")),
+            (3, TableRowKind::Total, Some("Net Income")),
+        ]
+    );
+
+    // 2. ListTargets (DFS pre-order with depth & normalized text)
+    let Some(TargetNodeDetail::List(lst)) = &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "key-points")
+        .unwrap()
+        .detail
+    else {
+        panic!("expected ListTargets");
+    };
+    assert_eq!(
+        lst.items
+            .iter()
+            .map(|i| (i.index, i.depth, i.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, 0, "First line"),
+            (1, 1, "Sub point"),
+            (2, 0, "Second point"),
+        ]
+    );
+
+    // 3. DiagramTargets (edge + bus + label elementIds)
+    let Some(TargetNodeDetail::Diagram(diag)) = &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "org-diagram")
+        .unwrap()
+        .detail
+    else {
+        panic!("expected DiagramTargets");
+    };
+    assert_eq!(diag.connectors.len(), 2);
+    match &diag.connectors[0] {
+        DiagramConnectorTargetInfo::Edge {
+            index,
+            from_anchor,
+            to_anchor,
+            labels,
+        } => {
+            assert_eq!(*index, 0);
+            assert_eq!(from_anchor, "src");
+            assert_eq!(to_anchor, "dst1");
+            assert_eq!(labels.len(), 1);
+            assert_eq!(labels[0].index, 0);
+            assert_eq!(labels[0].element_id.as_deref(), Some("edge-lbl"));
+        }
+        other => panic!("expected Edge, got {other:?}"),
+    }
+    match &diag.connectors[1] {
+        DiagramConnectorTargetInfo::Bus {
+            index,
+            from_anchor,
+            labels,
+            branches,
+        } => {
+            assert_eq!(*index, 1);
+            assert_eq!(from_anchor, "src");
+            assert_eq!(labels.len(), 1);
+            assert_eq!(labels[0].element_id, None);
+            assert_eq!(branches.len(), 2);
+            assert_eq!(branches[0].to_anchor, "dst1");
+            assert_eq!(
+                branches[0].labels[0].element_id.as_deref(),
+                Some("branch-0-lbl")
+            );
+            assert_eq!(branches[1].to_anchor, "dst2");
+            assert!(branches[1].labels.is_empty());
+        }
+        other => panic!("expected Bus, got {other:?}"),
+    }
+
+    // Named connector-label roots also appear in PageTargets.nodes in AST pre-order.
+    let node_ids: Vec<&str> = targets.pages[0]
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    assert_eq!(
+        node_ids,
+        vec![
+            "pl-table",
+            "key-points",
+            "org-diagram",
+            "edge-lbl",
+            "branch-0-lbl",
+        ]
+    );
+
+    // JSON wire shape spot-check: camelCase fields, tagged details, absent optional keys omitted.
+    let json_val = serde_json::to_value(&targets).unwrap();
+    let p0 = &json_val["pages"][0];
+    assert!(p0.get("pageId").is_none());
+    let diag_json = &p0["nodes"][2]["detail"];
+    assert_eq!(diag_json["type"], "diagram");
+    assert_eq!(diag_json["connectors"][0]["kind"], "edge");
+    assert_eq!(
+        diag_json["connectors"][0]["labels"][0]["elementId"],
+        "edge-lbl"
+    );
+    assert!(
+        diag_json["connectors"][1]["labels"][0]
+            .get("elementId")
+            .is_none()
+    );
+}

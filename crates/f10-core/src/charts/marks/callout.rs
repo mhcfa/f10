@@ -30,6 +30,7 @@ use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
     MAX_MARKER_OPTICAL_SCALE, point_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
@@ -637,6 +638,7 @@ struct PlacedCallout {
 }
 
 struct EmitCalloutSpec<'a> {
+    mark_index: usize,
     placement: CalloutPlacement,
     text: &'a str,
     accent: Rgba,
@@ -658,52 +660,68 @@ fn emit_callout_placement(
         x: placement.origin_x_pt,
         y: placement.origin_y_pt,
     };
+    let target = ChartTarget::Mark {
+        mark_index: spec.mark_index,
+    };
 
     // Unclipped primitives in `leader -> [dot] -> card -> text` z-order so leaders are
     // never severed when a card lands outside `plot_box`.
-    canvas.unclipped_primitives.push(ChartPrimitive::Line {
-        start: origin,
-        end: point_from_f64("callout.leader_end", bx, by)?,
-        stroke: ChartStroke {
-            color: spec.accent,
-            width: pt_non_neg_from_f64("callout.leader_width", CALLOUT_LEADER_STROKE_PT)?,
-            style: StrokeStyle::Solid,
+    canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target.clone(), ChartPart::Leader, None),
+        ChartPrimitive::Line {
+            start: origin,
+            end: point_from_f64("callout.leader_end", bx, by)?,
+            stroke: ChartStroke {
+                color: spec.accent,
+                width: pt_non_neg_from_f64("callout.leader_width", CALLOUT_LEADER_STROKE_PT)?,
+                style: StrokeStyle::Solid,
+            },
         },
-    });
+    ));
     match placement.dot_mode {
         CalloutDotMode::WithDot => {
-            canvas.unclipped_primitives.push(ChartPrimitive::Circle {
-                center: origin,
-                radius: pt_non_neg_from_f64("callout.dot_radius", spec.metrics.dot_radius)?,
-                fill: Some(spec.accent),
-                stroke: Some(ChartStroke {
-                    color: canvas.theme.marker_halo_color,
-                    width: pt_non_neg_from_f64("callout.halo_width", CALLOUT_HALO_STROKE_PT)?,
-                    style: StrokeStyle::Solid,
-                }),
-            });
+            canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(
+                    target.clone(),
+                    ChartPart::Marker,
+                    Some(ChartGeometryAnchor::Center(origin)),
+                ),
+                ChartPrimitive::Circle {
+                    center: origin,
+                    radius: pt_non_neg_from_f64("callout.dot_radius", spec.metrics.dot_radius)?,
+                    fill: Some(spec.accent),
+                    stroke: Some(ChartStroke {
+                        color: canvas.theme.marker_halo_color,
+                        width: pt_non_neg_from_f64("callout.halo_width", CALLOUT_HALO_STROKE_PT)?,
+                        style: StrokeStyle::Solid,
+                    }),
+                },
+            ));
         }
         CalloutDotMode::Dotless => {}
     }
 
     let card_rect = placement.card_aabb.to_rect("callout.card")?;
-    canvas.unclipped_primitives.push(ChartPrimitive::Rect {
-        rect: card_rect,
-        radius: pt_non_neg_from_f64("callout.card_radius", CALLOUT_CARD_RADIUS_PT)?,
-        fill: Some(canvas.theme.callout_fill),
-        stroke: Some(ChartStroke {
-            color: spec.accent,
-            width: pt_non_neg_from_f64("callout.card_stroke", CALLOUT_CARD_STROKE_PT)?,
-            style: StrokeStyle::Solid,
-        }),
-    });
+    canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target.clone(), ChartPart::Backdrop, None),
+        ChartPrimitive::Rect {
+            rect: card_rect,
+            radius: pt_non_neg_from_f64("callout.card_radius", CALLOUT_CARD_RADIUS_PT)?,
+            fill: Some(canvas.theme.callout_fill),
+            stroke: Some(ChartStroke {
+                color: spec.accent,
+                width: pt_non_neg_from_f64("callout.card_stroke", CALLOUT_CARD_STROKE_PT)?,
+                style: StrokeStyle::Solid,
+            }),
+        },
+    ));
 
     let typo = canvas.resolved_viewport.typography;
     let text_x = placement.card_aabb.left + 0.5 * spec.card_w;
     let text_y = placement.card_aabb.top + spec.metrics.pad_y + spec.asc - 0.5 * spec.cap_h;
-    canvas
-        .unclipped_primitives
-        .push(ChartPrimitive::Text(ChartText {
+    canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target, ChartPart::Label, None),
+        ChartPrimitive::Text(ChartText {
             content: spec.text.to_owned(),
             position: point_from_f64("callout.text", text_x, text_y)?,
             anchor: ChartTextAnchor::Middle,
@@ -713,7 +731,8 @@ fn emit_callout_placement(
             italic: false,
             tnum: false,
             color: canvas.theme.label_color,
-        }));
+        }),
+    ));
 
     // Record placed callout card & emitted leader origin as obstacles for subsequent callouts.
     let card_hard_obs_idx = hard_obstacles.len();
@@ -825,6 +844,7 @@ enum ChosenBarCalloutStage {
 }
 
 pub(super) struct ResolvedCallout<'a> {
+    pub(super) mark_index: usize,
     pub(super) anchor_x_pt: Pt,
     pub(super) anchor_y_pt: Pt,
     pub(super) text: &'a str,
@@ -1139,6 +1159,7 @@ fn render_callouts_core(
         let placed = emit_callout_placement(
             canvas,
             EmitCalloutSpec {
+                mark_index: co.mark_index,
                 placement: chosen_placement,
                 text: co.text,
                 accent: co.accent,
@@ -1187,7 +1208,7 @@ pub(super) struct CategoricalCalloutContext<'a, 'b> {
 /// 3-stage bar-label crown relocation, dotless lifted-stem fallback, and post-hoc collision audit.
 pub(super) fn render_callouts(
     ctx: &mut CartesianPlotContext<'_>,
-    callouts: &[&CalloutMark],
+    callouts: &[(usize, &CalloutMark)],
     env: &MarkRenderEnv<'_>,
     cat_ctx: CategoricalCalloutContext<'_, '_>,
     series_obstacles: &SeriesObstacles,
@@ -1195,13 +1216,14 @@ pub(super) fn render_callouts(
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<(), ChartError> {
     let mut resolved = Vec::with_capacity(callouts.len());
-    for &co in callouts {
+    for &(mark_index, co) in callouts {
         let Some((anchor_x_pt, anchor_y_pt)) =
             resolve_mark_anchor(ctx, "callout", co.category_index, co.value, outcome)?
         else {
             continue;
         };
         resolved.push(ResolvedCallout {
+            mark_index,
             anchor_x_pt,
             anchor_y_pt,
             text: &co.text,

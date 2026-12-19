@@ -33,7 +33,7 @@ pub(crate) use chart::{
 };
 pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
 pub(crate) use id::{
-    AnchorId, AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId,
+    AnchorId, AssetKey, ColorId, ElementId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId,
 };
 pub(crate) use node::{
     Align, ArrowDimensions, ArrowHead, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec,
@@ -45,9 +45,9 @@ pub(crate) use node::{
 };
 #[cfg(test)]
 pub(crate) use node::{LayerItemSpec, OffsetSpec};
+pub use table::TableRowKind;
 pub(crate) use table::{
-    CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableRowKind, TableSpec,
-    TableStyleSpec,
+    CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableSpec, TableStyleSpec,
 };
 #[cfg(test)]
 pub(crate) use table::{TableColumnSpec, TableHeaderRowSpec, TableRowSpec};

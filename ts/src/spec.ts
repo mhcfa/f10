@@ -146,6 +146,7 @@ export type InlineSpec =
 
 export interface BoxSpec {
   readonly type: "box";
+  readonly id?: string;
   readonly width?: number;
   readonly height?: number;
   readonly maxWidth?: number;
@@ -166,6 +167,7 @@ export interface BoxSpec {
 
 export interface StackSpec {
   readonly type: "stack";
+  readonly id?: string;
   readonly gap?: number;
   readonly align?: Align;
   readonly justify?: Justify;
@@ -175,6 +177,7 @@ export interface StackSpec {
 
 export interface RowSpec {
   readonly type: "row";
+  readonly id?: string;
   readonly gap?: number;
   readonly valign?: Align;
   readonly justify?: Justify;
@@ -184,6 +187,7 @@ export interface RowSpec {
 
 export interface GridSpec {
   readonly type: "grid";
+  readonly id?: string;
   readonly columns: readonly GridColumnTrackSpec[];
   readonly rows?: readonly GridRowTrackSpec[];
   readonly colGap?: number;
@@ -196,12 +200,14 @@ export interface GridSpec {
 
 export interface LayerSpec {
   readonly type: "layer";
+  readonly id?: string;
   readonly label?: string;
   readonly children: readonly LayerItemSpec[];
 }
 
 export interface TextSpec {
   readonly type: "text";
+  readonly id?: string;
   readonly textStyle: string;
   readonly color?: string;
   readonly align?: TextAlign;
@@ -222,6 +228,7 @@ export interface ListItemSpec {
 
 export interface ListSpec {
   readonly type: "list";
+  readonly id?: string;
   readonly textStyle: string;
   readonly color?: string;
   readonly marker: ListMarkerSpec;
@@ -284,6 +291,7 @@ export interface TableRowSpec {
 
 export interface TableSpec {
   readonly type: "table";
+  readonly id?: string;
   readonly tableStyle: string;
   readonly columns: readonly TableColumnSpec[];
   readonly headers?: readonly TableHeaderRowSpec[];
@@ -293,6 +301,7 @@ export interface TableSpec {
 
 export interface ImageSpec {
   readonly type: "image";
+  readonly id?: string;
   readonly key: string;
   readonly fit?: ImageFit;
   readonly label?: string;
@@ -884,12 +893,14 @@ export type ChartSpec =
 
 export interface ChartNodeSpec {
   readonly type: "chart";
+  readonly id?: string;
   readonly spec: ChartSpec;
   readonly label?: string;
 }
 
 export interface RuleSpec {
   readonly type: "rule";
+  readonly id?: string;
   readonly direction: Direction;
   readonly weight: number;
   readonly color: string;
@@ -959,6 +970,7 @@ export type ConnectorSpec = EdgeConnectorSpec | BusConnectorSpec;
 
 export interface DiagramSpec {
   readonly type: "diagram";
+  readonly id?: string;
   readonly child: NodeSpec;
   readonly connectors: readonly ConnectorSpec[];
   readonly label?: string;

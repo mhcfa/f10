@@ -73,6 +73,7 @@ import {
   assertArrayInput,
   assertObjectInput,
   assertObjectWithKeys,
+  assertOptionalId,
   assertOptionalObjectWithKeys,
   defineDataProperty,
   formatMapKey,
@@ -205,6 +206,7 @@ export interface PageOptions {
 }
 
 export interface BoxOptions {
+  readonly id?: string;
   readonly width?: number;
   readonly height?: number;
   readonly maxWidth?: number;
@@ -224,6 +226,7 @@ export interface BoxOptions {
 }
 
 export interface StackOptions {
+  readonly id?: string;
   readonly gap?: number;
   readonly align?: Align;
   readonly justify?: Justify;
@@ -231,6 +234,7 @@ export interface StackOptions {
 }
 
 export interface RowOptions {
+  readonly id?: string;
   readonly gap?: number;
   readonly valign?: Align;
   readonly justify?: Justify;
@@ -238,6 +242,7 @@ export interface RowOptions {
 }
 
 export interface GridOptions {
+  readonly id?: string;
   readonly cols?: number;
   readonly columns?: readonly GridColumnTrackSpec[];
   readonly rows?: readonly GridRowTrackSpec[];
@@ -257,6 +262,7 @@ export interface GridItemOptions {
 }
 
 export interface LayerOptions {
+  readonly id?: string;
   readonly label?: string;
 }
 
@@ -267,12 +273,14 @@ export interface LayerItemOptions {
 }
 
 export interface TextOptions {
+  readonly id?: string;
   readonly color?: string;
   readonly align?: TextAlign;
   readonly label?: string;
 }
 
 export interface ListOptions {
+  readonly id?: string;
   readonly textStyle: string;
   readonly color?: string;
   readonly marker: ListMarkerSpec;
@@ -286,6 +294,7 @@ export interface ListOptions {
 }
 
 export interface TableOptions {
+  readonly id?: string;
   readonly tableStyle: string;
   readonly columns: readonly Maybe<TableColumnInput>[];
   readonly headers?: readonly Maybe<TableHeaderRowInput>[];
@@ -313,6 +322,7 @@ export interface BoxWrapperOptions {
 export type ImageBoxOptions = BoxWrapperOptions;
 
 interface ImageLeafBaseOptions {
+  readonly id?: string;
   readonly fit?: ImageFit;
   readonly label?: string;
 }
@@ -324,6 +334,7 @@ export type ImageLeafOptions = ImageLeafBaseOptions & {
 export type ImageOptions = ImageLeafBaseOptions & ImageBoxOptions;
 
 export interface RuleOptions {
+  readonly id?: string;
   readonly weight: number;
   readonly color: string;
   readonly style?: StrokeStyle;
@@ -333,6 +344,7 @@ export interface RuleOptions {
 }
 
 export interface SpacerOptions {
+  readonly id?: string;
   readonly width?: number;
   readonly height?: number;
   readonly label?: string;
@@ -391,6 +403,7 @@ export interface BusOptions {
 }
 
 export interface DiagramOptions {
+  readonly id?: string;
   readonly child?: NodeSpec;
   readonly connectors: readonly Maybe<ConnectorSpec>[];
   readonly label?: string;
@@ -420,6 +433,7 @@ const PAGE_OPTIONS_KEYS = keysOf<PageOptions>({
   root: true,
 });
 const BOX_OPTIONS_KEYS = keysOf<BoxOptions>({
+  id: true,
   width: true,
   height: true,
   maxWidth: true,
@@ -438,18 +452,21 @@ const BOX_OPTIONS_KEYS = keysOf<BoxOptions>({
   child: true,
 });
 const SPACER_OPTIONS_KEYS = keysOf<SpacerOptions>({
+  id: true,
   width: true,
   height: true,
   label: true,
 });
 const FLEX_ITEM_KEYS = keysOf<FlexItemSpec>({ size: true, node: true });
 const STACK_OPTIONS_KEYS = keysOf<StackOptions>({
+  id: true,
   gap: true,
   align: true,
   justify: true,
   label: true,
 });
 const ROW_OPTIONS_KEYS = keysOf<RowOptions>({
+  id: true,
   gap: true,
   valign: true,
   justify: true,
@@ -469,6 +486,7 @@ const GRID_ITEM_SPEC_KEYS = keysOf<GridItemSpec>({
   node: true,
 });
 const GRID_OPTIONS_KEYS = keysOf<GridOptions>({
+  id: true,
   cols: true,
   columns: true,
   rows: true,
@@ -490,8 +508,9 @@ const LAYER_ITEM_INPUT_KEYS = keysOf<LayerItemInput>({
   inset: true,
   node: true,
 });
-const LAYER_OPTIONS_KEYS = keysOf<LayerOptions>({ label: true });
+const LAYER_OPTIONS_KEYS = keysOf<LayerOptions>({ id: true, label: true });
 const TEXT_OPTIONS_KEYS = keysOf<TextOptions>({
+  id: true,
   color: true,
   align: true,
   label: true,
@@ -501,6 +520,7 @@ const LIST_ITEM_OBJECT_KEYS = keysOf<ListItemObjectInput>({
   children: true,
 });
 const LIST_OPTIONS_KEYS = keysOf<ListOptions>({
+  id: true,
   textStyle: true,
   color: true,
   marker: true,
@@ -559,6 +579,7 @@ const TABLE_ROW_OBJECT_KEYS = keysOf<TableRowObjectInput>({
   cells: true,
 });
 const TABLE_OPTIONS_KEYS = keysOf<TableOptions>({
+  id: true,
   tableStyle: true,
   columns: true,
   headers: true,
@@ -566,6 +587,7 @@ const TABLE_OPTIONS_KEYS = keysOf<TableOptions>({
   label: true,
 });
 const IMAGE_OPTIONS_KEYS = keysOf<ImageOptions>({
+  id: true,
   fit: true,
   label: true,
   width: true,
@@ -584,6 +606,7 @@ const IMAGE_OPTIONS_KEYS = keysOf<ImageOptions>({
   anchor: true,
 });
 const RULE_OPTIONS_KEYS = keysOf<RuleOptions>({
+  id: true,
   weight: true,
   color: true,
   style: true,
@@ -653,6 +676,7 @@ const BUS_OPTIONS_KEYS = keysOf<BusOptions>({
   labels: true,
 });
 const DIAGRAM_OPTIONS_KEYS = keysOf<DiagramOptions>({
+  id: true,
   child: true,
   connectors: true,
   label: true,
@@ -931,7 +955,8 @@ export function page(options?: PageOptions, root?: Maybe<NodeSpec>): PageSpec {
     root?: NodeSpec;
   } = { type: "page" };
 
-  if (options?.id !== undefined) out.id = options.id;
+  const id = options !== undefined ? assertOptionalId(getOwnProperty(options, "id")) : undefined;
+  if (id !== undefined) out.id = id;
   if (options?.size !== undefined) {
     assertObjectWithKeys(options.size, PAGE_SIZE_KEYS, "page size", "size");
     out.size = {
@@ -969,6 +994,7 @@ export function box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec {
 
   const out: {
     type: "box";
+    id?: string;
     width?: number;
     height?: number;
     maxWidth?: number;
@@ -987,6 +1013,8 @@ export function box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec {
     child?: NodeSpec;
   } = { type: "box" };
 
+  const id = options !== undefined ? assertOptionalId(getOwnProperty(options, "id")) : undefined;
+  if (id !== undefined) out.id = id;
   if (options?.width !== undefined) {
     out.width = normalizeFiniteNumber(options.width, "width");
   }
@@ -1037,7 +1065,9 @@ export function spacer(options: SpacerOptions): BoxSpec {
   if (options.width === undefined && options.height === undefined) {
     throw new F10Error("INVALID_VALUE", "spacer requires at least one of `width` or `height`");
   }
-  const projected: { width?: number; height?: number; label?: string } = {};
+  const projected: { id?: string; width?: number; height?: number; label?: string } = {};
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) projected.id = id;
   if (options.width !== undefined) projected.width = options.width;
   if (options.height !== undefined) projected.height = options.height;
   if (options.label !== undefined) projected.label = options.label;
@@ -1121,6 +1151,7 @@ export function stack(
   const options = optionsOrChildren;
   const out: {
     type: "stack";
+    id?: string;
     gap?: number;
     align?: Align;
     justify?: Justify;
@@ -1130,6 +1161,8 @@ export function stack(
     type: "stack",
     children: compactMaybe(maybeChildren ?? []).map(normalizeFlexChild),
   };
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) out.id = id;
   if (options.gap !== undefined) out.gap = normalizeFiniteNumber(options.gap, "gap");
   if (options.align !== undefined) out.align = options.align;
   if (options.justify !== undefined) out.justify = options.justify;
@@ -1162,6 +1195,7 @@ export function row(
   const options = optionsOrChildren;
   const out: {
     type: "row";
+    id?: string;
     gap?: number;
     valign?: Align;
     justify?: Justify;
@@ -1171,6 +1205,8 @@ export function row(
     type: "row",
     children: compactMaybe(maybeChildren ?? []).map(normalizeFlexChild),
   };
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) out.id = id;
   if (options.gap !== undefined) out.gap = normalizeFiniteNumber(options.gap, "gap");
   if (options.valign !== undefined) out.valign = options.valign;
   if (options.justify !== undefined) out.justify = options.justify;
@@ -1272,6 +1308,7 @@ export function grid(options: GridOptions, children?: readonly Maybe<GridChildIn
 
   const out: {
     type: "grid";
+    id?: string;
     columns: readonly GridColumnTrackSpec[];
     rows?: readonly GridRowTrackSpec[];
     colGap?: number;
@@ -1286,6 +1323,8 @@ export function grid(options: GridOptions, children?: readonly Maybe<GridChildIn
     children: compactMaybe(children ?? []).map(normalizeGridChild),
   };
 
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) out.id = id;
   if (options.rows !== undefined) {
     assertArrayInput(options.rows, "rows");
     out.rows = mapDense(options.rows, (track, idx) => {
@@ -1371,12 +1410,15 @@ export function layer(
   }
   const out: {
     type: "layer";
+    id?: string;
     label?: string;
     children: readonly LayerItemSpec[];
   } = {
     type: "layer",
     children: compactMaybe(maybeChildren ?? []).map(normalizeLayerChild),
   };
+  const id = assertOptionalId(getOwnProperty(optionsOrChildren, "id"));
+  if (id !== undefined) out.id = id;
   if (optionsOrChildren.label !== undefined) out.label = optionsOrChildren.label;
   return out;
 }
@@ -1389,6 +1431,7 @@ export function text(textStyle: string, runs: InlinesInput, options?: TextOption
   assertOptionalObjectWithKeys(options, TEXT_OPTIONS_KEYS, "text", "");
   const out: {
     type: "text";
+    id?: string;
     textStyle: string;
     color?: string;
     align?: TextAlign;
@@ -1399,6 +1442,8 @@ export function text(textStyle: string, runs: InlinesInput, options?: TextOption
     textStyle,
     runs: normalizeInlinesInput(runs, "runs"),
   };
+  const id = options !== undefined ? assertOptionalId(getOwnProperty(options, "id")) : undefined;
+  if (id !== undefined) out.id = id;
   if (options?.color !== undefined) out.color = options.color;
   if (options?.align !== undefined) out.align = options.align;
   if (options?.label !== undefined) out.label = options.label;
@@ -1470,6 +1515,7 @@ export function list(options: ListOptions, items?: readonly Maybe<ListItemInput>
 
   const out: {
     type: "list";
+    id?: string;
     textStyle: string;
     color?: string;
     marker: ListMarkerSpec;
@@ -1488,6 +1534,8 @@ export function list(options: ListOptions, items?: readonly Maybe<ListItemInput>
     subIndent: normalizeFiniteNumber(options.subIndent, "subIndent"),
     items: normalizedItems,
   };
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) out.id = id;
   if (options.color !== undefined) out.color = options.color;
   if (options.markerColor !== undefined) out.markerColor = options.markerColor;
   if (options.markerTextStyle !== undefined) out.markerTextStyle = options.markerTextStyle;
@@ -1688,6 +1736,7 @@ export function table(options: TableOptions): TableSpec {
 
   const out: {
     type: "table";
+    id?: string;
     tableStyle: string;
     columns: readonly TableColumnSpec[];
     headers?: readonly TableHeaderRowSpec[];
@@ -1698,6 +1747,8 @@ export function table(options: TableOptions): TableSpec {
     tableStyle: options.tableStyle,
     columns,
   };
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) out.id = id;
   if (headers.length > 0) out.headers = headers;
   if (rows.length > 0) out.rows = rows;
   if (options.label !== undefined) out.label = options.label;
@@ -1726,7 +1777,7 @@ export function hasBoxWrapperOption(options: BoxWrapperOptions): boolean {
 }
 
 export function wrapInBox(
-  options: BoxWrapperOptions & { readonly label?: string },
+  options: BoxWrapperOptions & { readonly id?: string; readonly label?: string },
   child: NodeSpec,
   clipPolicy: WrapperClipPolicy,
 ): BoxSpec {
@@ -1742,6 +1793,7 @@ export function wrapInBox(
         : undefined;
 
   const wrapperOptions: {
+    id?: string;
     width?: number;
     height?: number;
     maxWidth?: number;
@@ -1759,6 +1811,8 @@ export function wrapInBox(
     anchor?: string;
   } = {};
 
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) wrapperOptions.id = id;
   if (options.width !== undefined) wrapperOptions.width = options.width;
   if (options.height !== undefined) wrapperOptions.height = options.height;
   if (options.maxWidth !== undefined) wrapperOptions.maxWidth = options.maxWidth;
@@ -1785,10 +1839,13 @@ export function image(key: string, options?: ImageOptions): ImageSpec | BoxSpec 
   if (options === undefined || !hasBoxWrapperOption(options)) {
     const leaf: {
       type: "image";
+      id?: string;
       key: string;
       fit?: ImageFit;
       label?: string;
     } = { type: "image", key };
+    const id = options !== undefined ? assertOptionalId(getOwnProperty(options, "id")) : undefined;
+    if (id !== undefined) leaf.id = id;
     if (options?.fit !== undefined) leaf.fit = options.fit;
     if (options?.label !== undefined) leaf.label = options.label;
     return leaf;
@@ -1808,6 +1865,7 @@ export function rule(direction: Direction, options: RuleOptions): RuleSpec {
   assertObjectWithKeys(options, RULE_OPTIONS_KEYS, "rule", "");
   const out: {
     type: "rule";
+    id?: string;
     direction: Direction;
     weight: number;
     color: string;
@@ -1821,6 +1879,8 @@ export function rule(direction: Direction, options: RuleOptions): RuleSpec {
     weight: normalizeFiniteNumber(options.weight, "weight"),
     color: options.color,
   };
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) out.id = id;
   if (options.style !== undefined) out.style = options.style;
   if (options.startArrow !== undefined) out.startArrow = options.startArrow;
   if (options.endArrow !== undefined) out.endArrow = options.endArrow;
@@ -2264,6 +2324,7 @@ export function diagram(options: DiagramOptions, child?: NodeSpec): DiagramSpec 
 
   const out: {
     type: "diagram";
+    id?: string;
     child: NodeSpec;
     connectors: readonly ConnectorSpec[];
     label?: string;
@@ -2273,6 +2334,8 @@ export function diagram(options: DiagramOptions, child?: NodeSpec): DiagramSpec 
     connectors,
   };
 
+  const id = assertOptionalId(getOwnProperty(options, "id"));
+  if (id !== undefined) out.id = id;
   const rawLabel = getOwnProperty(options, "label");
   if (rawLabel !== undefined) {
     if (typeof rawLabel !== "string") {

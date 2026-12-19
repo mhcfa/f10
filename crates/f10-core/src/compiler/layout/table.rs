@@ -2665,6 +2665,7 @@ mod tests {
             bookmark: None,
             active_theme: theme_id.clone(),
             root: None,
+            node_by_element_id: IndexMap::new(),
         }];
         let pctx = PageNumberContext {
             page_number: "1",

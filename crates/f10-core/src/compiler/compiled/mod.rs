@@ -1,6 +1,7 @@
 //! Opaque compiled document handle exposing Pass 3 diagnostics, audit summaries, layout maps, and gated PDF emission.
 
 mod markdown;
+mod targets;
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,15 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+pub use targets::{
+    ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, DiagramBusBranchTargetInfo,
+    DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets,
+    ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo,
+    TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
+    TargetNodeDetail, TargetNodeKind,
+};
+
+use crate::charts::ChartTarget;
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{self, PptxOptions};
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
@@ -32,6 +42,27 @@ const _: fn() = || {
     assert_send_sync::<PptxOptions>();
     assert_send_sync::<PageSummary>();
     assert_send_sync::<DocumentSummary>();
+    assert_send_sync::<ChartTarget>();
+    assert_send_sync::<DocumentTargets>();
+    assert_send_sync::<PageTargets>();
+    assert_send_sync::<TargetNodeKind>();
+    assert_send_sync::<NodeTargetInfo>();
+    assert_send_sync::<TargetNodeDetail>();
+    assert_send_sync::<ChartMarkKind>();
+    assert_send_sync::<ChartMarkTargetInfo>();
+    assert_send_sync::<SankeyStageTargetInfo>();
+    assert_send_sync::<ChartTargetEntry>();
+    assert_send_sync::<ChartTargets>();
+    assert_send_sync::<TableRowTargetInfo>();
+    assert_send_sync::<TableBodyRowTargetInfo>();
+    assert_send_sync::<TableColumnTargetInfo>();
+    assert_send_sync::<TableTargets>();
+    assert_send_sync::<ListItemTargetInfo>();
+    assert_send_sync::<ListTargets>();
+    assert_send_sync::<DiagramConnectorLabelTargetInfo>();
+    assert_send_sync::<DiagramBusBranchTargetInfo>();
+    assert_send_sync::<DiagramConnectorTargetInfo>();
+    assert_send_sync::<DiagramTargets>();
 };
 
 /// Markdown inspection view supported by `CompiledDocument::to_markdown`.
@@ -203,6 +234,11 @@ impl CompiledDocument {
             diagnostics_by_code: code_counts.into_iter().collect(),
             pages,
         }
+    }
+
+    /// Returns the unconditional per-page semantic target inventory of all named (`id`-bearing) nodes.
+    pub fn targets(&self) -> DocumentTargets {
+        targets::extract_document_targets(self)
     }
 
     /// Renders a deterministic Markdown audit report for the requested view and page filter.

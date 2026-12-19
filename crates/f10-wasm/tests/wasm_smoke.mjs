@@ -710,7 +710,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
   });
 
   test("Scenario 3: end-to-end live bit-for-bit parity with native f10-core (clean rich document)", () => {
-    // Verify CompiledDocument exports strictly the 6 facade methods plus wasm-bindgen lifecycle hooks.
+    // Verify CompiledDocument exports strictly the 7 facade methods plus wasm-bindgen lifecycle hooks.
     const protoMethods = Object.getOwnPropertyNames(
       defaultMod.CompiledDocument.prototype,
     ).sort();
@@ -723,6 +723,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "emitPptx",
       "free",
       "summary",
+      "targets",
       "toMarkdown",
     ]);
     assert.strictEqual(
@@ -1290,6 +1291,122 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       );
     } finally {
       mixedDoc.free();
+      images.free();
+      fonts.free();
+    }
+  });
+
+  test("Scenario 9: targets() compact JSON inventory, DUPLICATE_NODE_ID payload, and disposed handle guard", () => {
+    const fonts = defaultMod.FontSet.withBundledLatin();
+    const images = new defaultMod.ImageAssets();
+    try {
+      const spec = buildMinimalThemeSpec({
+        type: "diagram",
+        id: "arch",
+        child: {
+          type: "row",
+          id: "boxes",
+          gap: 24,
+          children: [
+            {
+              node: {
+                type: "box",
+                id: "left-box",
+                anchor: "left",
+                width: 60,
+                height: 30,
+              },
+            },
+            {
+              node: {
+                type: "box",
+                id: "right-box",
+                anchor: "right",
+                width: 60,
+                height: 30,
+              },
+            },
+          ],
+        },
+        connectors: [
+          {
+            type: "edge",
+            from: { anchor: "left", side: "right" },
+            to: { anchor: "right", side: "left" },
+            stroke: { weight: 1, color: "ink" },
+            labels: [
+              {
+                node: {
+                  type: "text",
+                  id: "edge-lbl",
+                  textStyle: "body",
+                  runs: [{ type: "text", text: "flow" }],
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      const doc = defaultMod.compile(spec, fonts, images);
+      try {
+        const raw = doc.targets();
+        assert.strictEqual(raw.includes("\n"), false, "targets() must return compact JSON");
+        const parsed = JSON.parse(raw);
+        assert.strictEqual(parsed.pages.length, 1);
+        assert.strictEqual(parsed.pages[0].page, 1);
+        assert.strictEqual(parsed.pages[0].pageId, "p1");
+        assert.deepStrictEqual(
+          parsed.pages[0].nodes.map((node) => node.id),
+          ["arch", "boxes", "left-box", "right-box", "edge-lbl"],
+        );
+        const diagramNode = parsed.pages[0].nodes[0];
+        assert.strictEqual(diagramNode.kind, "diagram");
+        assert.strictEqual(diagramNode.detail.type, "diagram");
+        assert.deepStrictEqual(diagramNode.detail.connectors, [
+          {
+            kind: "edge",
+            index: 0,
+            fromAnchor: "left",
+            toAnchor: "right",
+            labels: [{ index: 0, elementId: "edge-lbl" }],
+          },
+        ]);
+      } finally {
+        doc.free();
+      }
+
+      // Disposed handle throws Error on targets().
+      assert.throws(() => doc.targets(), Error);
+
+      // Duplicate node ID on same page -> DUPLICATE_NODE_ID with exact 0-based astPath.
+      const dupSpec = buildMinimalThemeSpec({
+        type: "stack",
+        children: [
+          {
+            node: {
+              type: "text",
+              id: "dup",
+              textStyle: "body",
+              runs: [{ type: "text", text: "A" }],
+            },
+          },
+          {
+            node: {
+              type: "text",
+              id: "dup",
+              textStyle: "body",
+              runs: [{ type: "text", text: "B" }],
+            },
+          },
+        ],
+      });
+      assertF10Error(
+        () => defaultMod.compile(dupSpec, fonts, images),
+        "DUPLICATE_NODE_ID",
+        "pages[0].root.children[1].node.id",
+      );
+    } finally {
       images.free();
       fonts.free();
     }

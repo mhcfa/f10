@@ -176,10 +176,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     );
 
     // Find legend card box and callout card boxes and prove strict non-overlap.
-    let legend_card = out_ok
-        .scene
-        .primitives
-        .iter()
+    let legend_card = crate::charts::tests::iter_unclipped_leaves(&out_ok.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -191,25 +188,23 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         })
         .expect("expected corner legend card");
 
-    let callout_cards: Vec<Rect> = out_ok
-        .scene
-        .primitives
-        .iter()
-        .filter_map(|p| match p {
-            ChartPrimitive::Rect {
-                rect,
-                radius,
-                fill: Some(f),
-                stroke: Some(s),
-            } if *f == theme.callout_fill
-                && (*radius == pt(2.0))
-                && (s.width.get() - 0.75).abs() < 1e-3 =>
-            {
-                Some(*rect)
-            }
-            _ => None,
-        })
-        .collect();
+    let callout_cards: Vec<Rect> =
+        crate::charts::tests::iter_unclipped_leaves(&out_ok.scene.primitives)
+            .filter_map(|p| match p {
+                ChartPrimitive::Rect {
+                    rect,
+                    radius,
+                    fill: Some(f),
+                    stroke: Some(s),
+                } if *f == theme.callout_fill
+                    && (*radius == pt(2.0))
+                    && (s.width.get() - 0.75).abs() < 1e-3 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
     assert_eq!(
         callout_cards.len(),
         2,
@@ -230,10 +225,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
 
     // Target dots (`2.5pt` regular + halo) and `0.75pt` leader lines emit unclipped so leaders
     // remain unsevered when cards land outside `plot_box`.
-    let target_dots = out_ok
-        .scene
-        .primitives
-        .iter()
+    let target_dots = crate::charts::tests::iter_unclipped_leaves(&out_ok.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -248,10 +240,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         })
         .count();
     assert_eq!(target_dots, 2, "expected 2 unclipped callout target dots");
-    let leaders = out_ok
-        .scene
-        .primitives
-        .iter()
+    let leaders = crate::charts::tests::iter_unclipped_leaves(&out_ok.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -294,19 +283,17 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     let out_ray = render_multi_scenario_lines(&ray_test_input, vp, &theme, &shaper).unwrap();
     assert!(out_ray.diagnostics.is_empty());
     let ray_clipped = clipped_children_for_plot(&out_ray.scene.primitives, out_ray.scene.plot_box);
-    let (leader_start, leader_end) = out_ray
-        .scene
-        .primitives
-        .iter()
-        .find_map(|p| match p {
-            ChartPrimitive::Line { start, end, stroke }
-                if stroke.color == accent_red && (stroke.width.get() - 0.75).abs() < 1e-3 =>
-            {
-                Some((*start, *end))
-            }
-            _ => None,
-        })
-        .expect("expected callout leader line");
+    let (leader_start, leader_end) =
+        crate::charts::tests::iter_unclipped_leaves(&out_ray.scene.primitives)
+            .find_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == accent_red && (stroke.width.get() - 0.75).abs() < 1e-3 =>
+                {
+                    Some((*start, *end))
+                }
+                _ => None,
+            })
+            .expect("expected callout leader line");
     let barrier_y = ray_clipped
         .iter()
         .find_map(|p| match p {
@@ -531,10 +518,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         "expected 0 diagnostics, got {:?}",
         out.diagnostics
     );
-    let (start, end) = out
-        .scene
-        .primitives
-        .iter()
+    let (start, end) = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
                 Some((*start, *end))
@@ -544,8 +528,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         .expect("expected callout leader line");
     let val_lbl = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$426M" => Some(t),
             _ => None,
@@ -623,10 +606,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         "expected 0 diagnostics on bar-top graze, got {:?}",
         out_graze.diagnostics
     );
-    let (g_start, g_end) = out_graze
-        .scene
-        .primitives
-        .iter()
+    let (g_start, g_end) = crate::charts::tests::iter_unclipped_leaves(&out_graze.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
                 Some((*start, *end))
@@ -697,10 +677,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
         ],
     };
     let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
-    let (start, end) = out
-        .scene
-        .primitives
-        .iter()
+    let (start, end) = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
                 Some((*start, *end))
@@ -710,8 +687,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
         .expect("expected callout leader line");
     let ref_lbl = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "WIDE REFERENCE THRESHOLD ACROSS PLOT CENTER" =>
@@ -819,10 +795,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     let expected_ax = f64::from(plot.x().get()) + 0.45 * f64::from(plot.width().get());
     let expected_ay = f64::from(band.center(1).unwrap().get());
 
-    let dot = out
-        .scene
-        .primitives
-        .iter()
+    let dot = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Circle { center, fill, .. } if *fill == Some(accent) => Some(*center),
             _ => None,
@@ -831,10 +804,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     assert!((f64::from(dot.x.get()) - expected_ax).abs() < 0.05);
     assert!((f64::from(dot.y.get()) - expected_ay).abs() < 0.05);
 
-    let leader_start = out
-        .scene
-        .primitives
-        .iter()
+    let leader_start = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, stroke, .. } if stroke.color == accent => Some(*start),
             _ => None,
@@ -845,8 +815,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     // Out-of-range callout is omitted.
     assert!(
         !out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "ClippedOut"))
     );
 
@@ -964,9 +933,9 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
             .any(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == accent)),
         "callout leader line must be emitted in unclipped primitives, not ClipRect"
     );
-    let card_idx = out
-        .scene
-        .primitives
+    let leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives).collect();
+    let card_idx = leaves
         .iter()
         .position(
             |p| matches!(p, ChartPrimitive::Rect { stroke: Some(s), .. } if s.color == accent),
@@ -974,7 +943,7 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
         .expect("expected unclipped callout card");
     let ChartPrimitive::Rect {
         rect: card_rect, ..
-    } = out.scene.primitives[card_idx]
+    } = *leaves[card_idx]
     else {
         unreachable!();
     };
@@ -991,10 +960,10 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
     );
     assert!(
         card_idx >= 2
-            && card_idx + 1 < out.scene.primitives.len()
-            && matches!(&out.scene.primitives[card_idx - 2], ChartPrimitive::Line { end, stroke, .. } if stroke.color == accent && f64::from(end.y.get()) < plot_aabb.top)
-            && matches!(&out.scene.primitives[card_idx - 1], ChartPrimitive::Circle { fill: Some(c), .. } if *c == accent)
-            && matches!(&out.scene.primitives[card_idx + 1], ChartPrimitive::Text(t) if t.content == "Peak note"),
+            && card_idx + 1 < leaves.len()
+            && matches!(leaves[card_idx - 2], ChartPrimitive::Line { end, stroke, .. } if stroke.color == accent && f64::from(end.y.get()) < plot_aabb.top)
+            && matches!(leaves[card_idx - 1], ChartPrimitive::Circle { fill: Some(c), .. } if *c == accent)
+            && matches!(leaves[card_idx + 1], ChartPrimitive::Text(t) if t.content == "Peak note"),
         "expected unclipped leader Line exiting plot_top, anchor Circle, card Rect, and callout Text in order"
     );
 }
@@ -1039,17 +1008,15 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
     // Baseline without referenceLine: callout picks preferred Tier-0 `N` directly above anchor.
     let out_base =
         render_multi_scenario_lines(&make_input(vec![co.clone()]), vp, &theme, &shaper).unwrap();
-    let (base_start, base_end) = out_base
-        .scene
-        .primitives
-        .iter()
-        .find_map(|p| match p {
-            ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
-                Some((*start, *end))
-            }
-            _ => None,
-        })
-        .expect("expected baseline callout leader");
+    let (base_start, base_end) =
+        crate::charts::tests::iter_unclipped_leaves(&out_base.scene.primitives)
+            .find_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
+                    Some((*start, *end))
+                }
+                _ => None,
+            })
+            .expect("expected baseline callout leader");
     assert!(
         (base_end.x.get() - base_start.x.get()).abs() < 1e-2
             && base_end.y.get() < base_start.y.get() - 10.0,
@@ -1085,17 +1052,15 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
             _ => None,
         })
         .expect("expected unlabeled referenceLine segment");
-    let (blk_start, blk_end) = out_blocked
-        .scene
-        .primitives
-        .iter()
-        .find_map(|p| match p {
-            ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
-                Some((*start, *end))
-            }
-            _ => None,
-        })
-        .expect("expected relocated callout leader");
+    let (blk_start, blk_end) =
+        crate::charts::tests::iter_unclipped_leaves(&out_blocked.scene.primitives)
+            .find_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
+                    Some((*start, *end))
+                }
+                _ => None,
+            })
+            .expect("expected relocated callout leader");
     assert!(
         ref_y < blk_start.y.get() && ref_y > base_end.y.get() - 10.0,
         "sanity: unlabeled ref_y={ref_y} must intersect baseline N zone ({}..{})",
@@ -1106,10 +1071,7 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
         blk_end.y.get() > ref_y,
         "callout must relocate below/beside unlabeled referenceLine at y={ref_y} (got {blk_start:?} -> {blk_end:?})"
     );
-    let card_rect = out_blocked
-        .scene
-        .primitives
-        .iter()
+    let card_rect = crate::charts::tests::iter_unclipped_leaves(&out_blocked.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -1188,10 +1150,7 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
         &shaper,
     )
     .unwrap();
-    let (start, end) = out
-        .scene
-        .primitives
-        .iter()
+    let (start, end) = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == accent => {
                 Some((*start, *end))
@@ -1243,8 +1202,7 @@ fn find_callout_leader(
     primitives: &[ChartPrimitive],
     accent: crate::spec::Rgba,
 ) -> (crate::geometry::Point, crate::geometry::Point) {
-    primitives
-        .iter()
+    crate::charts::tests::iter_unclipped_leaves(primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
                 if stroke.color == accent && (stroke.width.get() - 0.75).abs() < 1e-3 =>
@@ -1260,7 +1218,7 @@ fn find_callout_dot(
     primitives: &[ChartPrimitive],
     accent: crate::spec::Rgba,
 ) -> Option<crate::geometry::Point> {
-    primitives.iter().find_map(|p| match p {
+    crate::charts::tests::iter_unclipped_leaves(primitives).find_map(|p| match p {
         ChartPrimitive::Circle {
             center,
             fill: Some(c),
@@ -1271,8 +1229,7 @@ fn find_callout_dot(
 }
 
 fn find_callout_card(primitives: &[ChartPrimitive], accent: crate::spec::Rgba) -> Aabb {
-    let rect = primitives
-        .iter()
+    let rect = crate::charts::tests::iter_unclipped_leaves(primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -1293,8 +1250,7 @@ fn find_text_prim<'a>(
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .map_or(0, |idx| idx + 1);
-    primitives[start_idx..]
-        .iter()
+    ChartPrimitive::iter_leaves(&primitives[start_idx..])
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == content => Some(t),
             _ => None,
@@ -2596,10 +2552,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
     );
 
     // Zero orphaned `calloutFill` backdrop pills overlapping the vacated outside label position.
-    let orphaned_pills = out_comb
-        .scene
-        .primitives
-        .iter()
+    let orphaned_pills = crate::charts::tests::iter_unclipped_leaves(&out_comb.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -2989,7 +2942,9 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
     let mut last_growth_idx = 0_usize;
     let mut first_callout_idx = usize::MAX;
     let mut saw_vertical_stem_x = false;
-    for (idx, prim) in out.scene.primitives.iter().enumerate() {
+    for (idx, prim) in
+        crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives).enumerate()
+    {
         match prim {
             ChartPrimitive::Path {
                 commands,
@@ -3342,8 +3297,7 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
     );
     let crown_lbl = out_unbacked
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "1" && t.baseline == ChartTextBaseline::Hanging =>
@@ -3387,7 +3341,7 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
         "expected Stage 2 dotless lifted stem once expanded crown backdrop hits adjacent bars"
     );
     assert!(
-        !out_seg.scene.primitives.iter().any(|p| matches!(
+        !out_seg.scene.iter_leaves().any(|p| matches!(
             p,
             ChartPrimitive::Text(t) if t.content == "1" && t.baseline == ChartTextBaseline::Hanging
         )),

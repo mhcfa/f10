@@ -38,6 +38,17 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 - `noFill(): { readonly type: "none" }`: Valid only for `CellFillSpec` on `table` cells, never for `FillSpec`.
 - Track constructors: `pt(value)` (`>= 0`), `fr(weight)` (`> 0`), and `autoTrack()` (valid for `GridRowTrackSpec` and `TableColumnWidthSpec`, not `GridColumnTrackSpec`).
 
+### Node Identity (`NodeSpec.id`)
+
+- Attach optional `id?: string` on any of the 12 canonical node specs, `spacer()`, or `exhibit()` to expose addressable targets in `CompiledDocument.targets()`.
+- Follow `Page.id` identifier syntax: require a non-empty string with no `#`, whitespace, or control characters (`INVALID_IDENTIFIER` / `CONTROL_CHARACTER`). `NodeSpec.id`, `Page.id`, and `box.anchor` occupy separate namespaces.
+- Keep `id` unique within each page: reusing an `id` on another page is valid, while duplicating an `id` on the same page (including inside `diagram` connector-label subtrees) fails Pass 1 with `DUPLICATE_NODE_ID` at `<astPath>.id`.
+- Distinguish `id` from `label` and `box.anchor`: `label` is non-unique diagnostic text and `box.anchor` scopes to its enclosing `diagram`. Setting `id` on an unpainted single-child `box` keeps it visible under `wrappers: "collapsed"` in `toMarkdown("layout")` and `emitDebugPdf()`.
+- When calling `chart()`, `image()`, or `exhibit()`:
+  - Pass `{ id }` without `BoxWrapperOptions` to attach `id` directly to the returned leaf or stack.
+  - Combine `{ id }` with `BoxWrapperOptions` to place `id` on the outer `BoxSpec`; wrap manually (`box({ height }, chart(spec, { id }))`) to keep `id` on the inner chart for `targets()` sub-target discovery.
+- Pass strings only: TS node builders validate `typeof id === "string"` upfront and throw `F10Error("INVALID_VALUE")` at `astPath: "id"` for non-string values.
+
 ## 2. Document & Page Shell
 
 ```ts
@@ -81,7 +92,7 @@ Every layout call passes horizontal and vertical constraints of `Tight(pt)` (`mi
 
 ### `box(options?: BoxOptions, child?: Maybe<NodeSpec>): BoxSpec`
 
-- Sizing & layout options: `width`, `height`, `maxWidth`, `aspect` (`width / height`, `> 0`), `align`, `valign`, `padding`, `label`, `anchor`, and `child` (cannot set `child !== undefined` in both `options` and the second arg).
+- Sizing & layout options: `id`, `width`, `height`, `maxWidth`, `aspect` (`width / height`, `> 0`), `align`, `valign`, `padding`, `label`, `anchor`, and `child` (cannot set `child !== undefined` in both `options` and the second arg).
 - `anchor`: Uses `Page.id` identifier syntax (`INVALID_IDENTIFIER` if blank or containing `#`, whitespace, or control chars). Must be unique per enclosing `diagram` (`DUPLICATE_ANCHOR`), is forbidden inside connector label subtrees (`INVALID_DIAGRAM`), and keeps unpainted single-child `box`es visible under `wrappers: "collapsed"`.
 - Surface & scoping options: `fill`, `stroke`, `radius` (`>= 0`, clamped at paint time to `min(w, h) * 0.5`), `clip`, `opacity` (`0..=1`), and `theme` (activates before `box.fill`, `box.stroke`, and `box.child`).
 - Border-box sizing: `width`/`height` include `padding` and `stroke`. When `padding + stroke` exceeds explicit, `aspect`-derived, or parent bounds (including `maxWidth`), `box` emits `OVERFLOW` and clamps inner space to `0pt`.
@@ -97,7 +108,7 @@ Every layout call passes horizontal and vertical constraints of `Tight(pt)` (`mi
   - Passing `{ stroke: {} }` to `image()`, `chart()`, or `exhibit()` still triggers box wrapping (`options.stroke !== undefined`) with `stroke` omitted.
 - Paint order & dashes: Paints `opacity -> fill -> optional rounded clip -> child -> pop clip -> stroke -> pop opacity`. Shared dash patterns (`box`, `rule`, `table`, `chart`, `diagram`) use `"dashed" = [4w, 2w]` and `"dotted" = [w, 2w]` with butt caps (overflowing `f32` fails with `PDF_EMIT_FAILED`).
 - Visual-leaf and spacer shorthands:
-  - `spacer({ width?, height?, label? })`, `vSpacer(height, label?)`, and `hSpacer(width, label?)` build childless `box`es (`0` allowed; omitting both `width` and `height` throws `INVALID_VALUE`).
+  - `spacer({ id?, width?, height?, label? })`, `vSpacer(height, label?)`, and `hSpacer(width, label?)` build childless `box`es (`0` allowed; omitting both `width` and `height` throws `INVALID_VALUE`).
   - Childless `box`es with `fill` or `stroke` act as visual leaves counted as occupied in layout slack (`references/diagnostics-and-cli.md`).
 
 ### `stack` & `row`
@@ -109,7 +120,7 @@ row(children: readonly Maybe<FlexChildInput>[]): RowSpec;
 row(options: RowOptions, children?: readonly Maybe<FlexChildInput>[]): RowSpec;
 ```
 
-- Options: `StackOptions` takes `{ gap?, align?, justify?, label? }` (`align` = horizontal cross-axis); `RowOptions` takes `{ gap?, valign?, justify?, label? }` (`valign` = vertical cross-axis).
+- Options: `StackOptions` takes `{ id?, gap?, align?, justify?, label? }` (`align` = horizontal cross-axis); `RowOptions` takes `{ id?, gap?, valign?, justify?, label? }` (`valign` = vertical cross-axis).
 - `justify`: `"start" | "center" | "end" | "space-between"`. Non-`"start"` on an unbounded main axis emits `UNBOUNDED_SIZE`. Under a `Loose` main axis, `stack`/`row` fill the bound when any `flex` child or non-`"start"` `justify` exists; with `>= 2` children, `space-between` adds space on top of `gap`.
 - Child slots (`FlexChildInput = NodeSpec | FlexItemSpec`): Bare nodes wrap via `autoSlot(node)`. Use `flex(weight, node)` (`weight > 0`) for remaining space (`0pt` if `auto + gap` fills the bound) or `spring(weight = 1, label?)` for a flex empty `box`.
 - `gap` & `auto` sizing: `gap` inserts between every consecutive child slot, including `hRule`, `vSpacer`, and `spring()`. `auto` children measure unbounded on the main axis (emitting horizontal `OVERFLOW` in `row` if wider than available space).
@@ -120,7 +131,7 @@ row(options: RowOptions, children?: readonly Maybe<FlexChildInput>[]): RowSpec;
 
 ### `grid(options: GridOptions, children?: readonly Maybe<GridChildInput>[]): GridSpec`
 
-- `GridOptions`: `{ cols?, columns?, rows?, gap?, colGap?, rowGap?, align?, valign?, label? }`.
+- `GridOptions`: `{ id?, cols?, columns?, rows?, gap?, colGap?, rowGap?, align?, valign?, label? }`.
 - Columns: Pass `cols` (`1..=10_000` integer -> equal `fr(1)` tracks; invalid throws `INVALID_VALUE`) XOR `columns` (`pt | fr` array; no `auto` columns; `[]` fails Pass 1 with `INVALID_GRID`). Both or neither throws `INVALID_GRID`.
 - Canonical JSON fields: `cols` and `gap` are TS shorthands only; canonical JSON uses `columns`, `colGap`, and `rowGap` (no per-item `align`/`valign`). `colGap`/`rowGap` override `gap` individually.
 - Rows: Optional `rows: GridRowTrackSpec[]` (`pt | fr | auto`; `rows: []` fails Pass 1 with `INVALID_GRID`). Omitting `rows` solves implicit `auto` rows sparsely (`rowIdx * rowGap` still applies above pinned rows).
@@ -141,7 +152,7 @@ layer(options: LayerOptions, children?: readonly Maybe<LayerChildInput>[]): Laye
 layerItem({ align?, valign?, inset? }, node): LayerItemSpec;
 ```
 
-- Options & slots: `LayerOptions` accepts `{ label? }`. Slots accept a bare node, `layerItem(...)`, or `{ node, align?, valign?, inset? }` with `EdgesInput`.
+- Options & slots: `LayerOptions` accepts `{ id?, label? }`. Slots accept a bare node, `layerItem(...)`, or `{ node, align?, valign?, inset? }` with `EdgesInput`.
 - Geometry & insets: Requires bounded constraints on both axes (`UNBOUNDED_SIZE` otherwise), fills `(maxWidth, maxHeight)` under `Tight` or `Loose`, and paints back-to-front inside each child's `inset` slot. Inset sums exceeding bounds emit `OVERFLOW` on `layer` with `(children[i].inset)`, clamping the child slot to `0pt` at `(inset.left, inset.top)`.
 
 ### `diagram` & Connectors (`edge`, `bus`)
@@ -160,7 +171,7 @@ connectorLabel(options: ConnectorLabelOptions, node: NodeSpec): ConnectorLabelSp
 ```
 
 - Option shapes & shorthands:
-  - `DiagramOptions`: `{ child?, connectors: readonly Maybe<ConnectorSpec>[], label? }`. Rejects specifying `child` in both `options` and the second argument (`INVALID_VALUE`).
+  - `DiagramOptions`: `{ id?, child?, connectors: readonly Maybe<ConnectorSpec>[], label? }`. Rejects specifying `child` in both `options` and the second argument (`INVALID_VALUE`).
   - `EdgeOptions`: `{ from: PortSpec, to: PortSpec, route?: "straight" | "elbow" | EdgeRouteSpec, stroke: { weight, color, style? }, startArrow?, endArrow?, labels? }`. Unlike `hRule`/`vRule`, `stroke` is a required nested object (`weight > 0`, `color`, optional `style`).
   - `BusOptions`: `{ from: PortSpec, branches: readonly Maybe<BusBranchInput>[], bend?: ElbowBendSpec, stroke: { weight, color, style? }, startArrow?, endArrow?, labels? }`. `BusBranchInput` accepts `busBranch(to, labels?)`, `{ to, labels? }`, or a bare `PortSpec` when unlabeled.
   - `ConnectorLabelOptions` & `ConnectorLabelInput`: `connectorLabel({ at?, segment?, offset?: { x?, y? } }, node)` requires both arguments; `labels` fields also accept a bare `NodeSpec` (using default `at: 0.5`, zero offset) or `{ node, at?, segment?, offset? }`, as a single item or `Maybe`-compacted array.
@@ -221,7 +232,7 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 ### `text(textStyle: string, runs: InlinesInput, options?: TextOptions): TextSpec`
 
-- `options`: `{ color?, align?: TextAlign, label? }`. `InlineInput = string | InlineSpec`; `InlinesInput = InlineInput | readonly Maybe<InlineInput>[]`.
+- `options`: `{ id?, color?, align?: TextAlign, label? }`. `InlineInput = string | InlineSpec`; `InlinesInput = InlineInput | readonly Maybe<InlineInput>[]`.
 - Alignment & wrapping: Under `Unbounded` width, `align` aligns within shaped width; under `Loose`, within `min(shapedWidth, maxWidth)`. Give `text` a `Tight` width (`stretch` or `box({ width })`) to center or end-align across a wider slot. `start`/`end` flip for RTL paragraphs, whitespace is preserved, and unbreakable words emit horizontal `OVERFLOW`.
 - Leading & superscripts: Paragraph `leading` comes from `textStyle` in `pt` and stays uniform across lines. `sup` renders at `0.65x` size with `-0.35 * size` baseline shift relative to the run's base `size` (including `span({ size })`) without expanding line boxes.
 
@@ -244,7 +255,7 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 ### `list(options: ListOptions, items?: readonly Maybe<ListItemInput>[]): ListSpec`
 
-- `options`: `{ textStyle, color?, marker, markerColor?, markerTextStyle?, indent, subIndent, itemGap?, label?, items? }`. Cannot set `items !== undefined` in both `options` and the second arg.
+- `options`: `{ id?, textStyle, color?, marker, markerColor?, markerTextStyle?, indent, subIndent, itemGap?, label?, items? }`. Cannot set `items !== undefined` in both `options` and the second arg.
 - Markers: `discMarker(size)` (`size > 0`), `squareMarker(size)` (`size > 0`), `dashMarker(width, thickness)` (both `> 0`), and `numberMarker({ start?, suffix? }?)` (defaults `start: 1`, `suffix: "."`; `start >= 1`, `suffix` may be `""`, no control chars; restarts per sibling group).
 - Marker color precedence (vector and `number`): `markerColor > markerTextStyle.color > color > textStyle.color`. Pass 1 validates `markerTextStyle` eagerly even for vector markers.
 - Items: `ListItemInput` accepts `InlinesInput`, `{ runs: InlinesInput, children? }`, or `listItem(runs, children?)`.
@@ -255,7 +266,7 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 ### `image(key: string, options?: ImageOptions): ImageSpec | BoxSpec`
 
-- Overload: Returns `ImageSpec` for `{ fit?, label? }`, or wraps in a `BoxSpec` (placing `label` on the wrapper) when any `BoxWrapperOptions` (`width`, `height`, `maxWidth`, `aspect`, `padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`, `align`, `valign`, `theme`, `anchor`, shared with `chart`/`exhibit`) are set.
+- Overload: Returns `ImageSpec` for `{ id?, fit?, label? }`, or wraps in a `BoxSpec` (placing `id` and `label` on the wrapper) when any `BoxWrapperOptions` (`width`, `height`, `maxWidth`, `aspect`, `padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`, `align`, `valign`, `theme`, `anchor`, shared with `chart`/`exhibit`) are set.
 - `key` & `fit`: `key` must be non-blank and control-char-free matching `ImageAssets` / `BuiltDocument.assets`. `fit` accepts `"contain"` (default), `"cover"`, or `"fill"`.
 - Sizing: `Tight x Tight` fills the slot so `fit` activates (`"cover"` crops without `OVERFLOW`); `Loose x Loose` aspect-fits (scaling up or down); mixed `Tight` + `Loose` clamps without `OVERFLOW`; a single bounded axis derives the other; both unbounded emits `UNBOUNDED_SIZE`.
 - Wrapper defaults: Unlike `chart()` and `exhibit()`, `image()` auto-sets `clip: true` when `radius > 0` and `clip` is omitted. Wrapper `align`/`valign` do not default to `"stretch"`; pair `{ width, height }` with `align: "stretch", valign: "stretch"` so `fit: "cover"`/`"fill"` always receive `Tight x Tight` bounds.
@@ -265,7 +276,7 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 ```ts
 rule(
   direction: "horizontal" | "vertical",
-  { weight, color, style?, startArrow?, endArrow?, label? },
+  { id?, weight, color, style?, startArrow?, endArrow?, label? },
 ): RuleSpec;
 hRule(options: RuleOptions): RuleSpec;
 vRule(options: RuleOptions): RuleSpec;
@@ -304,6 +315,6 @@ All numbers must be finite (`-0` normalizes to `+0`):
   - `INVALID_CHART`: `valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`.
   - `INVALID_COLOR`: `theme.colors[*]` hex values.
   - `INVALID_LINK_URL`: `link.href`.
-  - `INVALID_IDENTIFIER`: `page.id`, `page.pageNumber`, `node.label`, `box.anchor`, `port.anchor`, `image.key`, font family names (`theme.fonts[*][*]`), theme/token/style IDs and refs, and `pageRef.targetId` (`page.id`, `box.anchor`, `port.anchor`, and `pageRef.targetId` also forbid `#` and whitespace).
+  - `INVALID_IDENTIFIER`: `page.id`, `page.pageNumber`, `node.id`, `node.label`, `box.anchor`, `port.anchor`, `image.key`, font family names (`theme.fonts[*][*]`), theme/token/style IDs and refs, and `pageRef.targetId` (`page.id`, `node.id`, `box.anchor`, `port.anchor`, and `pageRef.targetId` also forbid `#` and whitespace).
   - Allowed: `metadata.*` (normalized to absent or dropped after control-char checks), `list` `marker.suffix`, and inline text runs.
 - Node arena limit: Maximum `2^32` nodes per document (`NODE_CAPACITY_EXCEEDED`).

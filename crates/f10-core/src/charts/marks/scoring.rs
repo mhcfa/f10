@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use crate::charts::marks::geom::{Aabb, SeriesObstacles, segment_interior_overlap_length};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{ChartError, ChartPrimitive, pt_non_neg_from_f64};
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::geometry::Rect;
 use crate::spec::Rgba;
 
@@ -150,18 +151,23 @@ pub(crate) fn score_label_slot(
     (effective, needs_backdrop, score)
 }
 
-/// Emits a tight opaque rounded backdrop pill directly behind an occluded in-plot text label.
+/// Emits a tight opaque rounded backdrop pill directly behind an occluded in-plot text label,
+/// tagged with the owning label's `ChartTarget` and `ChartPart::Backdrop`.
 pub(crate) fn emit_label_backdrop(
     primitives: &mut Vec<ChartPrimitive>,
     rect: Rect,
     fill: Rgba,
+    target: ChartTarget,
 ) -> Result<(), ChartError> {
-    primitives.push(ChartPrimitive::Rect {
-        rect,
-        radius: pt_non_neg_from_f64("label_backdrop.radius", LABEL_BACKDROP_RADIUS_PT)?,
-        fill: Some(fill),
-        stroke: None,
-    });
+    primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target, ChartPart::Backdrop, None),
+        ChartPrimitive::Rect {
+            rect,
+            radius: pt_non_neg_from_f64("label_backdrop.radius", LABEL_BACKDROP_RADIUS_PT)?,
+            fill: Some(fill),
+            stroke: None,
+        },
+    ));
     Ok(())
 }
 

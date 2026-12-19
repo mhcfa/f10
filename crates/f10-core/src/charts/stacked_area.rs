@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use crate::charts::bars::{BarSeriesInput, PreparedBarSeries, prepare_bar_series};
 use crate::charts::cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
+    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
     validate_forecast_start,
 };
 use crate::charts::marks::{
@@ -31,6 +31,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStackedAreaStats, ChartStroke,
     ChartViewport, TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{FormatError, ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
@@ -555,6 +556,7 @@ pub fn render_stacked_area(
         theme,
         fonts,
         &prepared_end_labels.missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let (d_min, d_max) = ctx.value_scale.domain();
             let limit_kind = AxisLimitKind::from_explicit(spec.y_lim);
@@ -735,6 +737,8 @@ fn emit_series_band_fills(
     mut area_obstacles: Option<&mut Vec<AreaTrapezoid>>,
 ) -> Result<bool, ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
+    let y_zero = ctx.value_scale.map(0.0_f64.clamp(d_min, d_max))?;
+    let mut band_primitives: Vec<ChartPrimitive> = Vec::new();
     let mut top_chain: Vec<Point> = Vec::new();
     let mut bot_chain: Vec<Point> = Vec::new();
     let mut emitted_any = false;
@@ -744,7 +748,7 @@ fn emit_series_band_fills(
         let v1 = values.get(c_idx + 1).copied().unwrap_or(0.0);
         if v0 == 0.0 && v1 == 0.0 {
             emitted_any |= flush_band_polygon(
-                &mut ctx.clipped_primitives,
+                &mut band_primitives,
                 &mut top_chain,
                 &mut bot_chain,
                 fill_color,
@@ -771,7 +775,7 @@ fn emit_series_band_fills(
             (d_min, d_max),
         ) else {
             emitted_any |= flush_band_polygon(
-                &mut ctx.clipped_primitives,
+                &mut band_primitives,
                 &mut top_chain,
                 &mut bot_chain,
                 fill_color,
@@ -785,7 +789,7 @@ fn emit_series_band_fills(
 
         if clipped.t_start > 0.0 {
             emitted_any |= flush_band_polygon(
-                &mut ctx.clipped_primitives,
+                &mut band_primitives,
                 &mut top_chain,
                 &mut bot_chain,
                 fill_color,
@@ -809,7 +813,7 @@ fn emit_series_band_fills(
 
         if clipped.t_end < 1.0 {
             emitted_any |= flush_band_polygon(
-                &mut ctx.clipped_primitives,
+                &mut band_primitives,
                 &mut top_chain,
                 &mut bot_chain,
                 fill_color,
@@ -818,10 +822,21 @@ fn emit_series_band_fills(
     }
 
     emitted_any |= flush_band_polygon(
-        &mut ctx.clipped_primitives,
+        &mut band_primitives,
         &mut top_chain,
         &mut bot_chain,
         fill_color,
+    );
+    ChartPrimitive::push_tagged(
+        &mut ctx.clipped_primitives,
+        ChartTag::target(
+            ChartTarget::Series {
+                series_index: series_idx,
+            },
+            ChartPart::Shape,
+            Some(ChartGeometryAnchor::BaselineY(y_zero)),
+        ),
+        band_primitives,
     );
     Ok(emitted_any)
 }
@@ -836,13 +851,14 @@ fn emit_series_top_stroke(
     obstacle_segments: &mut Vec<Segment2D>,
 ) -> Result<(), ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
+    let mut stroke_primitives: Vec<ChartPrimitive> = Vec::new();
     let mut chain: Vec<Point> = Vec::new();
 
     for c_idx in 0..xs.len().saturating_sub(1) {
         let v0 = values.get(c_idx).copied().unwrap_or(0.0);
         let v1 = values.get(c_idx + 1).copied().unwrap_or(0.0);
         if v0 == 0.0 && v1 == 0.0 {
-            flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
             continue;
         }
         let (Some(&x0), Some(&x1)) = (xs.get(c_idx), xs.get(c_idx + 1)) else {
@@ -875,18 +891,29 @@ fn emit_series_top_stroke(
                     chain.push(p1);
                 }
             } else {
-                flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+                flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                 chain.push(p0);
                 if p1 != p0 {
                     chain.push(p1);
                 }
             }
         } else {
-            flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
         }
     }
 
-    flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+    flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+    ChartPrimitive::push_tagged(
+        &mut ctx.clipped_primitives,
+        ChartTag::target(
+            ChartTarget::Series {
+                series_index: series_idx,
+            },
+            ChartPart::Stroke,
+            None,
+        ),
+        stroke_primitives,
+    );
     Ok(())
 }
 

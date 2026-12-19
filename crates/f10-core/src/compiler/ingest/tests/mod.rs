@@ -1480,6 +1480,7 @@ fn scenario_6_numeric_bounds_box_sizing_and_box_stroke_invariants() {
         let mut s = base_spec.clone();
         let PageEntrySpec::Page(page) = &mut s.pages[0];
         page.root = Some(NodeSpec::Box(BoxSpec {
+            id: None,
             width: None,
             height: None,
             max_width: None,
@@ -1504,6 +1505,7 @@ fn scenario_6_numeric_bounds_box_sizing_and_box_stroke_invariants() {
         let mut s = base_spec.clone();
         let PageEntrySpec::Page(page) = &mut s.pages[0];
         page.root = Some(NodeSpec::Box(BoxSpec {
+            id: None,
             width: None,
             height: None,
             max_width: None,
@@ -1533,6 +1535,7 @@ fn scenario_6_numeric_bounds_box_sizing_and_box_stroke_invariants() {
         let mut s = base_spec.clone();
         let PageEntrySpec::Page(page) = &mut s.pages[0];
         page.root = Some(NodeSpec::Box(BoxSpec {
+            id: None,
             width: None,
             height: None,
             max_width: None,
@@ -2555,6 +2558,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
     let non_finite_cases: Vec<(GridSpec, &str)> = vec![
         (
             GridSpec {
+                id: None,
                 columns: vec![GridColumnTrackSpec::Pt { value: f32::NAN }],
                 rows: None,
                 col_gap: 0.0,
@@ -2568,6 +2572,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
         ),
         (
             GridSpec {
+                id: None,
                 columns: vec![GridColumnTrackSpec::Fr {
                     weight: f32::INFINITY,
                 }],
@@ -2583,6 +2588,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
         ),
         (
             GridSpec {
+                id: None,
                 columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
                 rows: Some(vec![GridRowTrackSpec::Pt {
                     value: f32::NEG_INFINITY,
@@ -2598,6 +2604,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
         ),
         (
             GridSpec {
+                id: None,
                 columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
                 rows: Some(vec![GridRowTrackSpec::Fr { weight: f32::NAN }]),
                 col_gap: 0.0,
@@ -2611,6 +2618,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
         ),
         (
             GridSpec {
+                id: None,
                 columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
                 rows: None,
                 col_gap: f32::INFINITY,
@@ -2624,6 +2632,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
         ),
         (
             GridSpec {
+                id: None,
                 columns: vec![GridColumnTrackSpec::Pt { value: 10.0 }],
                 rows: None,
                 col_gap: 0.0,
@@ -2651,6 +2660,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
     {
         let PageEntrySpec::Page(page) = &mut oob_past_auto.pages[0];
         page.root = Some(NodeSpec::Grid(GridSpec {
+            id: None,
             columns: vec![GridColumnTrackSpec::Fr { weight: 1.0 }],
             rows: Some(vec![GridRowTrackSpec::Auto {}]),
             col_gap: 0.0,
@@ -2664,6 +2674,7 @@ fn s07_grid_pass1_rejects_structural_and_numeric_violations_with_exact_paths() {
                 col_span: 1,
                 row_span: 2,
                 node: NodeSpec::Box(BoxSpec {
+                    id: None,
                     width: None,
                     height: None,
                     max_width: None,
@@ -3009,6 +3020,7 @@ fn s08_layer_pass1_lowers_preorder_paths_theme_inheritance_and_rejects_bad_inset
     let mut parsed_spec: DocumentSpec = serde_json::from_value(base_doc()).unwrap();
     let PageEntrySpec::Page(page0) = &mut parsed_spec.pages[0];
     page0.root = Some(NodeSpec::Layer(LayerSpec {
+        id: None,
         label: None,
         children: vec![LayerItemSpec {
             align: Align::Start,
@@ -3020,6 +3032,7 @@ fn s08_layer_pass1_lowers_preorder_paths_theme_inheritance_and_rejects_bad_inset
                 left: 0.0,
             }),
             node: NodeSpec::Box(BoxSpec {
+                id: None,
                 width: None,
                 height: None,
                 max_width: None,
@@ -3608,6 +3621,7 @@ fn s09_list_pass1_validation_single_node_id_and_nested_inlines() {
 
     // Non-finite f32 (NaN / Infinity) on marker and list geometry via validate_document.
     let make_base_list = || ListSpec {
+        id: None,
         text_style: "body".to_owned(),
         color: None,
         marker: ListMarkerSpec::Disc { size: 4.0 },
@@ -5145,6 +5159,311 @@ fn bus_scenario_2_and_3_pass1_validation_distinct_at_and_node_id_order() {
     let br0_id = bus.branches[0].labels[0].node;
     let br1_id = bus.branches[1].labels[0].node;
     assert!(trunk_id < br0_id && br0_id < br1_id);
+}
+
+#[test]
+fn element_id_validates_syntax_per_page_uniqueness_and_preorder_indexing() {
+    let mut doc = base_doc();
+    doc["themes"]["light"]["tableStyles"]["basic"] = json!({
+        "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+        "textStyle": "body"
+    });
+    doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "ink",
+        "gridColor": "#e5e7eb",
+        "labelColor": "ink",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#ffffff",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    // All 12 node kinds with distinct `id` on page 0 (including inside a connector label),
+    // and reusing the same `id` on page 1 (distinct namespace from `Page.id` and `box.anchor`).
+    doc["pages"] = json!([
+        {
+            "type": "page",
+            "id": "shared-name",
+            "root": {
+                "type": "stack",
+                "id": "shared-name",
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "id": "n-box",
+                            "anchor": "shared-name",
+                            "child": {
+                                "type": "row",
+                                "id": "n-row",
+                                "children": [
+                                    {
+                                        "node": {
+                                            "type": "text",
+                                            "id": "n-text",
+                                            "textStyle": "body",
+                                            "runs": [{ "type": "text", "text": "Hi" }]
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "type": "rule",
+                                            "id": "n-rule",
+                                            "direction": "horizontal",
+                                            "weight": 1.0,
+                                            "color": "ink"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "grid",
+                            "id": "n-grid",
+                            "columns": [{ "type": "fr", "weight": 1.0 }],
+                            "children": [
+                                {
+                                    "node": {
+                                        "type": "layer",
+                                        "id": "n-layer",
+                                        "children": [
+                                            {
+                                                "node": {
+                                                    "type": "image",
+                                                    "id": "n-image",
+                                                    "key": "logo"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "list",
+                            "id": "n-list",
+                            "textStyle": "body",
+                            "marker": { "type": "disc", "size": 3.0 },
+                            "indent": 10.0,
+                            "subIndent": 12.0,
+                            "items": [{ "runs": [{ "type": "text", "text": "One" }] }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "table",
+                            "id": "n-table",
+                            "tableStyle": "basic",
+                            "columns": [{ "width": { "type": "auto" } }],
+                            "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "A" }] }] }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "id": "n-chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1"],
+                                "values": [10.0]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "diagram",
+                            "id": "n-diagram",
+                            "child": {
+                                "type": "row",
+                                "children": [
+                                    { "node": { "type": "box", "id": "n-anchor-a", "anchor": "a", "width": 20.0, "height": 20.0 } },
+                                    { "node": { "type": "box", "id": "n-anchor-b", "anchor": "b", "width": 20.0, "height": 20.0 } }
+                                ]
+                            },
+                            "connectors": [
+                                {
+                                    "type": "edge",
+                                    "from": { "anchor": "a", "side": "right" },
+                                    "to": { "anchor": "b", "side": "left" },
+                                    "stroke": { "weight": 1.0, "color": "ink" },
+                                    "labels": [
+                                        {
+                                            "node": {
+                                                "type": "text",
+                                                "id": "n-conn-label",
+                                                "textStyle": "body",
+                                                "runs": [{ "type": "text", "text": "edge" }]
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "root": {
+                "type": "text",
+                "id": "shared-name",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Page 2 reuses id" }]
+            }
+        }
+    ]);
+
+    let validated = ingest_value(&doc).unwrap();
+    let page0_ids: Vec<&str> = validated.pages[0]
+        .node_by_element_id
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    assert_eq!(
+        page0_ids,
+        vec![
+            "shared-name",
+            "n-box",
+            "n-row",
+            "n-text",
+            "n-rule",
+            "n-grid",
+            "n-layer",
+            "n-image",
+            "n-list",
+            "n-table",
+            "n-chart",
+            "n-diagram",
+            "n-anchor-a",
+            "n-anchor-b",
+            "n-conn-label",
+        ]
+    );
+    // NodeIds in `node_by_element_id` must be strictly increasing (AST pre-order).
+    let page0_node_ids: Vec<_> = validated.pages[0]
+        .node_by_element_id
+        .values()
+        .copied()
+        .collect();
+    assert!(page0_node_ids.windows(2).all(|w| w[0] < w[1]));
+
+    let page1_ids: Vec<&str> = validated.pages[1]
+        .node_by_element_id
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    assert_eq!(page1_ids, vec!["shared-name"]);
+
+    // Invalid syntax cases: empty, whitespace, '#', control character.
+    for (bad_id, expected_code, expected_substr) in [
+        (
+            "",
+            ErrorCode::InvalidIdentifier,
+            "node id must not be empty",
+        ),
+        (
+            "bad id",
+            ErrorCode::InvalidIdentifier,
+            "node id must not contain whitespace",
+        ),
+        (
+            "bad#id",
+            ErrorCode::InvalidIdentifier,
+            "node id must not contain '#'",
+        ),
+        ("bad\nid", ErrorCode::ControlCharacter, "U+000A"),
+        ("bad\tid", ErrorCode::ControlCharacter, "U+0009"),
+    ] {
+        let mut bad_doc = base_doc();
+        bad_doc["pages"] = json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "id": bad_id
+            }
+        }]);
+        let err = ingest_value(&bad_doc).unwrap_err();
+        assert_eq!(err.code(), expected_code, "bad_id={bad_id:?}");
+        assert_eq!(err.ast_path(), Some("pages[0].root.id"));
+        assert!(
+            err.to_string().contains(expected_substr),
+            "expected `{err}` to contain `{expected_substr}`"
+        );
+    }
+
+    // Duplicate `id` on same page fails fast with DUPLICATE_NODE_ID at the duplicate's `.id` path.
+    let mut dup_doc = base_doc();
+    dup_doc["pages"] = json!([{
+        "type": "page",
+        "root": {
+            "type": "stack",
+            "children": [
+                { "node": { "type": "box", "id": "dup" } },
+                { "node": { "type": "box", "id": "dup" } }
+            ]
+        }
+    }]);
+    let err = ingest_value(&dup_doc).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::DuplicateNodeId);
+    assert_eq!(err.ast_path(), Some("pages[0].root.children[1].node.id"));
+    assert!(err.to_string().contains("dup"));
+
+    // Duplicate `id` between diagram body and connector label also fails fast.
+    let mut dup_diag = base_doc();
+    dup_diag["pages"] = json!([{
+        "type": "page",
+        "root": {
+            "type": "diagram",
+            "child": {
+                "type": "row",
+                "children": [
+                    { "node": { "type": "box", "id": "clash", "anchor": "a", "width": 20.0, "height": 20.0 } },
+                    { "node": { "type": "box", "anchor": "b", "width": 20.0, "height": 20.0 } }
+                ]
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{
+                    "node": {
+                        "type": "text",
+                        "id": "clash",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "edge" }]
+                    }
+                }]
+            }]
+        }
+    }]);
+    let err = ingest_value(&dup_diag).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::DuplicateNodeId);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.connectors[0].labels[0].node.id")
+    );
 }
 
 mod charts;

@@ -3,8 +3,10 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import type {
+  ChartTarget,
   DebugPdfOptions,
   DocumentSummary,
+  DocumentTargets,
   FontAxisInfo,
   FontFaceInfo,
   MarkdownOptions,
@@ -55,9 +57,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 38 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(38);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(38);
+  it("enumerates all 39 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(39);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(39);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -97,6 +99,7 @@ describe("errors contract", () => {
       "DUPLICATE_ANCHOR",
       "UNKNOWN_ANCHOR",
       "INVALID_DIAGRAM",
+      "DUPLICATE_NODE_ID",
     ]);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
@@ -106,8 +109,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(42);
-    expect(new Set(ERROR_CODES).size).toBe(42);
+    expect(ERROR_CODES).toHaveLength(43);
+    expect(new Set(ERROR_CODES).size).toBe(43);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -152,6 +155,17 @@ describe("errors contract", () => {
       expect(rehydratedPptx?.code).toBe(pptxCode);
       expect(rehydratedPptx !== undefined && Object.hasOwn(rehydratedPptx, "astPath")).toBe(false);
     }
+
+    const rehydratedDupId = rehydrateF10Error({
+      name: "F10Error",
+      code: "DUPLICATE_NODE_ID",
+      message: 'duplicate node id "hero" on page 1',
+      astPath: "pages[0].root.children[1].node.id",
+    });
+    expect(rehydratedDupId).toBeInstanceOf(F10Error);
+    expect(rehydratedDupId?.code).toBe("DUPLICATE_NODE_ID");
+    expect(rehydratedDupId?.astPath).toBe("pages[0].root.children[1].node.id");
+    expect(rehydratedDupId !== undefined && Object.hasOwn(rehydratedDupId, "astPath")).toBe(true);
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {
@@ -340,6 +354,34 @@ describe("diagnostics & audit wire contracts", () => {
       diagnosticsByCode: {},
       pages: [pageSummary],
     };
+    const chartTarget: ChartTarget = { kind: "bar", categoryIndex: 0 };
+    const docTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "rev",
+              kind: "chart",
+              astPath: "pages[0].root",
+              rect: { x: 0, y: 0, width: 400, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1"],
+                series: [],
+                marks: [],
+                targets: [{ target: chartTarget, label: "Q1", hasShape: true, hasLabel: true }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(docTargets.pages[0]?.nodes[0]?.id).toBe("rev");
 
     expect(face.family).toBe("Instrument Sans");
     expect(face.axes).toBeUndefined();

@@ -11,7 +11,7 @@ use crate::charts::bars::{
 };
 use crate::charts::cartesian::{
     AXIS_LINE_WIDTH_PT, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
+    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -26,6 +26,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
     TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
 use crate::geometry::{Point, Pt};
@@ -388,6 +389,7 @@ pub fn render_variance_bridge(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let bounds = VerticalPlotBounds::from_context(ctx);
             let has_explicit_ylim = spec.y_lim.is_some();
@@ -427,6 +429,9 @@ pub fn render_variance_bridge(
                         BridgeStepKind::Delta if step.value > 0.0 => positive_color,
                         BridgeStepKind::Delta => negative_color,
                     };
+                    let y_step_start = ctx
+                        .value_scale
+                        .map(step.start.clamp(bounds.d_min, bounds.d_max))?;
                     bounds
                         .emit_bar_rect(
                             ctx,
@@ -436,6 +441,8 @@ pub fn render_variance_bridge(
                                 lo: step.lo,
                                 hi: step.hi,
                                 color,
+                                target: ChartTarget::BridgeStep { step_index: idx },
+                                anchor: ChartGeometryAnchor::BaselineY(y_step_start),
                             },
                             &mut series_obstacles,
                         )?
@@ -470,17 +477,26 @@ pub fn render_variance_bridge(
                     continue;
                 }
                 let conn_y = ctx.value_scale.map(step.end)?;
-                ctx.clipped_primitives.push(ChartPrimitive::Line {
-                    start: Point {
-                        x: start_x,
-                        y: conn_y,
+                ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                    ChartTag::target(
+                        ChartTarget::BridgeStep {
+                            step_index: idx + 1,
+                        },
+                        ChartPart::Connector,
+                        None,
+                    ),
+                    ChartPrimitive::Line {
+                        start: Point {
+                            x: start_x,
+                            y: conn_y,
+                        },
+                        end: Point {
+                            x: end_x,
+                            y: conn_y,
+                        },
+                        stroke: connector_stroke,
                     },
-                    end: Point {
-                        x: end_x,
-                        y: conn_y,
-                    },
-                    stroke: connector_stroke,
-                });
+                ));
                 let y_f64 = f64::from(conn_y.get());
                 series_obstacles.segments.push(Segment2D {
                     x1: f64::from(start_x.get()),
@@ -661,7 +677,7 @@ pub fn render_variance_bridge(
                     }
                 }
 
-                for entry in prepared_labels {
+                for (idx, entry) in prepared_labels.into_iter().enumerate() {
                     label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                         bar_rect: BarHostRect::from_option(entry.bar_rect),
                         own_rects: entry.own_rects,
@@ -684,6 +700,7 @@ pub fn render_variance_bridge(
                             y_field: "value_label.y",
                             text: entry.text,
                             metrics: entry.metrics,
+                            target: ChartTarget::BridgeStep { step_index: idx },
                         },
                         &mut label_boxes,
                     )?;

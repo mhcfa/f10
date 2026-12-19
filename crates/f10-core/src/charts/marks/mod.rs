@@ -1259,8 +1259,17 @@ mod fixed_obstacle_and_pill_tests {
                 metrics,
             )?;
             let text_idx = ctx.unclipped_primitives.len();
-            ctx.unclipped_primitives
-                .push(ChartPrimitive::Text(ChartText {
+            let seg_target = crate::charts::tag::ChartTarget::StackedSegment {
+                category_index: 1,
+                series_index: 0,
+            };
+            ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+                crate::charts::tag::ChartTag::target(
+                    seg_target.clone(),
+                    crate::charts::tag::ChartPart::Label,
+                    None,
+                ),
+                ChartPrimitive::Text(ChartText {
                     content: "50%".to_owned(),
                     position: pos,
                     anchor: ChartTextAnchor::Middle,
@@ -1270,7 +1279,8 @@ mod fixed_obstacle_and_pill_tests {
                     italic: false,
                     tnum: true,
                     color: theme.marker_halo_color,
-                }));
+                }),
+            ));
 
             let marks = vec![ChartMark::LineOverlay(LineOverlayMark {
                 values: vec![Some(50.0), Some(50.0), Some(50.0)], // horizontal polyline crossing Q2 at y=50
@@ -1285,6 +1295,7 @@ mod fixed_obstacle_and_pill_tests {
                 label_rect,
                 text_idx,
                 "50%".to_owned(),
+                seg_target,
             )];
             let label_hosts = vec![PrimaryBarLabelHost::FixedInside {
                 own_rects: BarObstacleSpan::new(0, 1),
@@ -1310,9 +1321,7 @@ mod fixed_obstacle_and_pill_tests {
 
             // Prepend backdrop rect must sit strictly inside `[seg.left, seg.right]`, and white
             // text over white `callout_fill` must contrast re-gate to `theme.label_color`.
-            let backdrop = ctx
-                .unclipped_primitives
-                .iter()
+            let backdrop = ChartPrimitive::iter_leaves(&ctx.unclipped_primitives)
                 .find_map(|p| match p {
                     ChartPrimitive::Rect {
                         rect,
@@ -1331,9 +1340,7 @@ mod fixed_obstacle_and_pill_tests {
                 seg.left,
                 seg.right
             );
-            let txt = ctx
-                .unclipped_primitives
-                .iter()
+            let txt = ChartPrimitive::iter_leaves(&ctx.unclipped_primitives)
                 .find_map(|p| match p {
                     ChartPrimitive::Text(t) if t.content == "50%" => Some(t),
                     _ => None,

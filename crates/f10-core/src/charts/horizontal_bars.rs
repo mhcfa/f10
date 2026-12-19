@@ -3,14 +3,16 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    HorizontalBarLabel, HorizontalBarRect, HorizontalLabelPads, HorizontalPlotBounds,
-    PremeasureHorizontalLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
-    compute_bar_label_headroom, emit_horizontal_bar_label, horizontal_label_placement,
-    premeasure_horizontal_bar_labels, prepare_single_series_values, resolve_bar_label,
+    HorizontalBarAnchor, HorizontalBarLabel, HorizontalBarRect, HorizontalLabelPads,
+    HorizontalPlotBounds, PremeasureHorizontalLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
+    ValueLabelHeadroom, compute_bar_label_headroom, emit_horizontal_bar_label,
+    horizontal_label_placement, premeasure_horizontal_bar_labels, prepare_single_series_values,
+    resolve_bar_label,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
-    ValueDomainMode, render_cartesian_frame_with_premeasured, validate_optional_category_index,
+    ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
+    validate_optional_category_index,
 };
 use crate::charts::marks::{
     AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -21,6 +23,7 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
+use crate::charts::tag::ChartTarget;
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Pt;
@@ -298,6 +301,7 @@ pub fn render_horizontal_bars(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let bounds = HorizontalPlotBounds::from_context(ctx);
             let has_explicit_xlim = spec.x_lim.is_some();
@@ -305,6 +309,7 @@ pub fn render_horizontal_bars(
                 ctx.clip_state = ChartClipState::Clipped;
             }
             let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
+            let x_zero_anchor = HorizontalBarAnchor::BaselineX(ctx.value_scale.map(baseline_val)?);
             let bar_h = ctx.category_scale.band_width();
 
             let family_refs: Vec<&str> =
@@ -350,6 +355,9 @@ pub fn render_horizontal_bars(
                 let color = resolved_colors.for_bar(val, is_highlighted);
 
                 let obs_start = series_obstacles.rects.len();
+                let target = ChartTarget::Bar {
+                    category_index: idx,
+                };
                 let drawn_bar = if val != 0.0 {
                     bounds.emit_bar_rect(
                         ctx,
@@ -359,6 +367,8 @@ pub fn render_horizontal_bars(
                             lo: val.min(0.0),
                             hi: val.max(0.0),
                             color,
+                            target: target.clone(),
+                            anchor: x_zero_anchor,
                         },
                         &mut series_obstacles,
                     )?
@@ -402,6 +412,7 @@ pub fn render_horizontal_bars(
                             x_field: "value_label.x",
                             text,
                             metrics,
+                            target,
                         },
                         &mut label_boxes,
                     )?;

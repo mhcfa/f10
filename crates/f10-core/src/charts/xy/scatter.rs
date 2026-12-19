@@ -15,9 +15,10 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::validate_series_name;
 use crate::charts::scene::{
-    ChartError, ChartMarkerShape, ChartOutput, ChartStroke, ChartViewport,
+    ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
     marker_optical_half_extent, marker_primitive, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt};
@@ -244,22 +245,33 @@ pub fn render_scatter(
             let mut pending_labels: Vec<(f64, f64, f64, &PreparedPointLabel)> =
                 Vec::with_capacity(labeled_count);
 
-            for series in &prepared_series {
+            for (series_index, series) in prepared_series.iter().enumerate() {
                 let obstacle_r = marker_optical_half_extent(series.shape, radius_f64)
                     + 0.5 * POINT_MARKER_HALO_STROKE_PT;
-                for pt in &series.points {
+                for (point_index, pt) in series.points.iter().enumerate() {
                     if !check_point_in_bounds(pt.x, pt.y, ctx, limits) {
                         continue;
                     }
                     let cx_pt = ctx.x_scale.map(pt.x)?;
                     let cy_pt = ctx.y_scale.map(pt.y)?;
-                    ctx.clipped_primitives.push(marker_primitive(
-                        series.shape,
-                        Point { x: cx_pt, y: cy_pt },
-                        radius_pt,
-                        series.color,
-                        Some(halo_stroke),
-                    )?);
+                    let center = Point { x: cx_pt, y: cy_pt };
+                    ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                        ChartTag::target(
+                            ChartTarget::XyPoint {
+                                series_index,
+                                point_index,
+                            },
+                            ChartPart::Marker,
+                            Some(ChartGeometryAnchor::Center(center)),
+                        ),
+                        marker_primitive(
+                            series.shape,
+                            center,
+                            radius_pt,
+                            series.color,
+                            Some(halo_stroke),
+                        )?,
+                    ));
                     let cx = f64::from(cx_pt.get());
                     let cy = f64::from(cy_pt.get());
                     if let Some(aabb) = clamp_marker_aabb(cx, cy, obstacle_r, plot_aabb) {

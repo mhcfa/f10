@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
 
+use crate::charts::tag::{ChartGeometryAnchor, ChartTag};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
@@ -166,13 +167,40 @@ pub enum ChartPrimitive {
         children: Vec<ChartPrimitive>,
     },
     Text(ChartText),
+    Tagged {
+        tag: ChartTag,
+        children: Vec<ChartPrimitive>,
+    },
 }
 
 impl ChartPrimitive {
-    /// Returns a mutable reference to the inner `ChartText` when this primitive is `Text`.
+    /// Wraps a single leaf primitive in `ChartPrimitive::Tagged`.
+    pub(crate) fn tagged_one(tag: ChartTag, primitive: Self) -> Self {
+        Self::Tagged {
+            tag,
+            children: vec![primitive],
+        }
+    }
+
+    /// Appends a `ChartPrimitive::Tagged` group to `out` iff `children` is non-empty.
+    pub(crate) fn push_tagged(out: &mut Vec<Self>, tag: ChartTag, children: Vec<Self>) {
+        if !children.is_empty() {
+            out.push(Self::Tagged { tag, children });
+        }
+    }
+
+    /// Returns a mutable reference to the inner `ChartText` when this primitive is `Text`
+    /// or a single-child `Tagged` wrapper around `Text`.
     pub(crate) fn as_text_mut(&mut self) -> Option<&mut ChartText> {
         match self {
             Self::Text(text) => Some(text),
+            Self::Tagged { children, .. } => {
+                if let [child] = children.as_mut_slice() {
+                    child.as_text_mut()
+                } else {
+                    None
+                }
+            }
             Self::Rect { .. }
             | Self::Line { .. }
             | Self::Path { .. }
@@ -180,6 +208,68 @@ impl ChartPrimitive {
             | Self::Circle { .. }
             | Self::ClipRect { .. } => None,
         }
+    }
+
+    /// Returns an immutable reference to the inner `ChartText` when this primitive is `Text`
+    /// or a single-child `Tagged` wrapper around `Text`.
+    #[cfg(test)]
+    pub(crate) fn as_text(&self) -> Option<&ChartText> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Tagged { children, .. } => {
+                if let [child] = children.as_slice() {
+                    child.as_text()
+                } else {
+                    None
+                }
+            }
+            Self::Rect { .. }
+            | Self::Line { .. }
+            | Self::Path { .. }
+            | Self::Polygon { .. }
+            | Self::Circle { .. }
+            | Self::ClipRect { .. } => None,
+        }
+    }
+
+    /// Iterates every leaf primitive in `primitives` in paint order, descending through `ClipRect` and `Tagged`.
+    #[cfg(test)]
+    pub(crate) fn iter_leaves(primitives: &[Self]) -> impl Iterator<Item = &Self> {
+        ChartLeafIter {
+            stack: vec![primitives.iter()],
+        }
+    }
+}
+
+#[cfg(test)]
+struct ChartLeafIter<'a> {
+    stack: Vec<std::slice::Iter<'a, ChartPrimitive>>,
+}
+
+#[cfg(test)]
+impl<'a> Iterator for ChartLeafIter<'a> {
+    type Item = &'a ChartPrimitive;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(top) = self.stack.last_mut() {
+            if let Some(prim) = top.next() {
+                match prim {
+                    ChartPrimitive::ClipRect { children, .. }
+                    | ChartPrimitive::Tagged { children, .. } => {
+                        self.stack.push(children.iter());
+                    }
+                    ChartPrimitive::Rect { .. }
+                    | ChartPrimitive::Line { .. }
+                    | ChartPrimitive::Path { .. }
+                    | ChartPrimitive::Polygon { .. }
+                    | ChartPrimitive::Circle { .. }
+                    | ChartPrimitive::Text(_) => return Some(prim),
+                }
+            } else {
+                self.stack.pop();
+            }
+        }
+        None
     }
 }
 
@@ -1052,6 +1142,7 @@ pub struct ChartScene {
     pub plot_box: Rect,
     pub font_families: Vec<String>,
     pub primitives: Vec<ChartPrimitive>,
+    pub zero_baseline: Option<ChartGeometryAnchor>,
     pub compact_mode: ChartCompactMode,
     pub clip_state: ChartClipState,
     pub domains: Option<ChartResolvedDomains>,
@@ -1063,6 +1154,32 @@ pub struct ChartScene {
     pub polar: Option<ChartPolarStats>,
     pub sankey: Option<ChartSankeyStats>,
     pub treemap: Option<ChartTreemapStats>,
+}
+
+impl ChartScene {
+    /// Iterates every leaf primitive in the scene in paint order, descending through `ClipRect` and `Tagged`.
+    #[cfg(test)]
+    pub(crate) fn iter_leaves(&self) -> impl Iterator<Item = &ChartPrimitive> {
+        ChartPrimitive::iter_leaves(&self.primitives)
+    }
+
+    /// Iterates every leaf primitive inside all `ClipRect` containers in paint order.
+    #[cfg(test)]
+    pub(crate) fn iter_clipped_leaves(&self) -> impl Iterator<Item = &ChartPrimitive> {
+        self.primitives
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_)
+                | ChartPrimitive::Tagged { .. } => None,
+            })
+            .flat_map(ChartPrimitive::iter_leaves)
+    }
 }
 
 /// Normalizes `\r\n`/`\r`/`\n`/`\t` to `' '`, escapes `\` and `"`, and truncates after
@@ -1185,6 +1302,13 @@ pub fn resolve_baseline_y(y: Pt, cap_height: Pt, baseline: ChartTextBaseline) ->
     };
     let resolved = f64::from(y.get()) + offset;
     pt_from_f64_saturated(resolved)
+}
+
+/// Computes the exact center `Point` of a quantized `Rect` for `ChartGeometryAnchor::Center`.
+pub(crate) fn rect_center(field: &'static str, rect: Rect) -> Result<Point, ChartError> {
+    let cx = f64::from(rect.x().get()) + 0.5 * f64::from(rect.width().get());
+    let cy = f64::from(rect.y().get()) + 0.5 * f64::from(rect.height().get());
+    point_from_f64(field, cx, cy)
 }
 
 /// Lightweight text box metrics used for chart label AABB geometry.

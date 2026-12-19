@@ -1,5 +1,6 @@
 use super::{
-    bundled_latin_fonts, clipped_children_for_plot, measure_chart_text_aabb, pt, rgb, sample_theme,
+    bundled_latin_fonts, clipped_children_for_plot, iter_unclipped_leaves, measure_chart_text_aabb,
+    pt, rgb, sample_theme,
 };
 use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::{
@@ -129,8 +130,7 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
     let plot_top = out_direct.scene.plot_box.y().get();
     let legend_labels: Vec<&str> = out_direct
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.position.y.get() < plot_top
@@ -142,10 +142,7 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
         })
         .collect();
     assert_eq!(legend_labels, vec!["Core", "Cloud", "Services"]);
-    let legend_box_swatches: Vec<Rgba> = out_direct
-        .scene
-        .primitives
-        .iter()
+    let legend_box_swatches: Vec<Rgba> = iter_unclipped_leaves(&out_direct.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -165,8 +162,7 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
     // SemiBold (600) 'tnum' net-total labels above each pos_sums[i] with 3.5pt regular gap.
     let totals: Vec<&_> = out_direct
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 600 => Some(t),
             _ => None,
@@ -268,7 +264,7 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
         let sx = band.start(col).unwrap().get();
         let mut rects = Vec::new();
         let mut sep_ys = Vec::new();
-        for p in children {
+        for &p in &children {
             match p {
                 ChartPrimitive::Rect { rect, .. } if (rect.x().get() - sx).abs() < 0.05 => {
                     rects.push(*rect);
@@ -324,8 +320,7 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
 
     let totals: Vec<&_> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 600 => Some(t),
             _ => None,
@@ -392,10 +387,7 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
     // Background forecastZoneFill rect covers categories 2..4 (right half of plotBox).
-    let zone_rect = out
-        .scene
-        .primitives
-        .iter()
+    let zone_rect = iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect { rect, fill, .. } if *fill == Some(theme.forecast_zone_fill) => {
                 Some(*rect)
@@ -435,8 +427,7 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
     // No auto Actual/Forecast legend entries.
     let all_texts: Vec<&str> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t.content.as_str()),
             _ => None,
@@ -484,8 +475,7 @@ fn stacked_timeline_bars_scenario_4_auto_domain_headroom_and_show_totals_false()
 
     let total_count = |out: &crate::charts::ChartOutput| {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.weight == 600))
             .count()
     };
@@ -497,8 +487,7 @@ fn stacked_timeline_bars_scenario_4_auto_domain_headroom_and_show_totals_false()
     let tick_values = |out: &crate::charts::ChartOutput| -> Vec<i32> {
         let plot_left = out.scene.plot_box.x().get();
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t) if t.weight == 400 && t.position.x.get() < plot_left => {
                     t.content.parse::<i32>().ok()
@@ -826,8 +815,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
     let max_tick_of = |out: &crate::charts::ChartOutput| -> i32 {
         let plot_left = out.scene.plot_box.x().get();
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t) if t.weight == 400 && t.position.x.get() < plot_left => {
                     t.content.parse::<i32>().ok()
@@ -844,10 +832,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
     );
 
     // Callout leader (unclipped) must not intersect the `"60"` total label AABB.
-    let (leader_start, leader_end) = out_marks
-        .scene
-        .primitives
-        .iter()
+    let (leader_start, leader_end) = iter_unclipped_leaves(&out_marks.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == callout_color => {
                 Some((*start, *end))
@@ -857,8 +842,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         .expect("expected callout leader line");
     let total_60 = out_marks
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 600 && t.content == "60" => Some(t),
             _ => None,
@@ -944,8 +928,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
     );
     let ref_lbl = out_ref_obs
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Midpoint Barrier" => Some(t),
             _ => None,
@@ -1495,8 +1478,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     let plot_plain = out_plain.scene.plot_box;
     let plain_seg_texts: Vec<_> = out_plain
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.anchor == ChartTextAnchor::Middle
@@ -1636,8 +1618,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     .unwrap();
     let core_labels_by_cat: Vec<usize> = out_ov
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "50"
@@ -1668,8 +1649,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     let q2_cx = band_ov.center(1).unwrap().get();
     let q2_core_txt = out_ov
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "50"
@@ -1682,10 +1662,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         })
         .expect("expected Q2 '50' label");
     assert_eq!(q2_core_txt.color, theme.label_color);
-    let q2_backdrop = out_ov
-        .scene
-        .primitives
-        .iter()
+    let q2_backdrop = iter_unclipped_leaves(&out_ov.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -1785,10 +1762,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         (1.5..2.5).contains(&dense_margin_x),
         "expected dense margin_x in [1.5, 2.5), got {dense_margin_x} (bar_w={dense_bar_w}, text_w={text_50_w})"
     );
-    let dense_backdrops: Vec<Rect> = out_dense
-        .scene
-        .primitives
-        .iter()
+    let dense_backdrops: Vec<Rect> = iter_unclipped_leaves(&out_dense.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -1846,8 +1820,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     assert!(out_tight_plain.diagnostics.is_empty());
     let top_labels_plain: Vec<_> = out_tight_plain
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "8.5" && t.weight == 500 => Some(t),
             _ => None,
@@ -1896,8 +1869,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     );
     let top_labels_after = out_tight_callout
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "8.5" && t.weight == 500))
         .count();
     assert_eq!(
@@ -1969,8 +1941,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     let q2_cx_mht = band_mht.center(1).unwrap().get();
     let q2_total_txt = out_mht
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "60"
@@ -1992,7 +1963,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         "marker-hit total above labeled outermost segment must shift outward above bar top ({q2_top_y}), not crown inside; got aabb={q2_total_aabb:?}"
     );
     // And confirm Q2's inside "40" label remained present!
-    assert!(out_mht.scene.primitives.iter().any(|p| matches!(
+    assert!(out_mht.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t)
             if t.content == "40" && t.weight == 500 && (t.position.x.get() - q2_cx_mht).abs() < 1.0
@@ -2081,8 +2052,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     );
     let top_labels_no_overlay: Vec<_> = out_no_overlay
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "10.5" && t.weight == 500 => Some(t),
             _ => None,
@@ -2136,8 +2106,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     );
     let top_labels_with_overlay = out_with_overlay
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "10.5" && t.weight == 500))
         .count();
     assert_eq!(
@@ -2187,8 +2156,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     let q2_cx = band_pm.center(1).unwrap().get();
     let q2_core_txt = out_pm_probe
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "50"
@@ -2226,7 +2194,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     }));
     let out_pm_only = render_stacked_timeline_bars(&pm_only, vp_wide, &theme, &shaper).unwrap();
     assert!(out_pm_only.diagnostics.is_empty());
-    let q2_50_without_overlay = out_pm_only.scene.primitives.iter().any(|p| {
+    let q2_50_without_overlay = out_pm_only.scene.iter_leaves().any(|p| {
         matches!(
             p,
             ChartPrimitive::Text(t)
@@ -2258,7 +2226,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
         "{:?}",
         out_pm_ov.diagnostics
     );
-    let q2_50_with_overlay = out_pm_ov.scene.primitives.iter().any(|p| {
+    let q2_50_with_overlay = out_pm_ov.scene.iter_leaves().any(|p| {
         matches!(
             p,
             ChartPrimitive::Text(t)

@@ -15,8 +15,9 @@ use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
     ChartPrimitive, ChartScene, ChartStroke, ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel,
     ChartTreemapStats, ChartViewport, CollisionDetailList, MAX_TREEMAP_OMITTED_PREVIEW,
-    pt_non_neg_from_f64, quote_collision_text,
+    pt_non_neg_from_f64, quote_collision_text, rect_center,
 };
+use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -370,17 +371,32 @@ pub fn render_treemap(
         });
         let decl_idx = sq_tile.index;
         let tile_color = item_colors[decl_idx];
-        tile_rect_primitives.push(ChartPrimitive::Rect {
-            rect: tile_rect,
-            radius: Pt::ZERO,
-            fill: Some(tile_color),
-            stroke: None,
-        });
+        let tile_target = ChartTarget::Tile {
+            group_index: None,
+            item_index: decl_idx,
+        };
+        tile_rect_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                tile_target.clone(),
+                ChartPart::Shape,
+                Some(ChartGeometryAnchor::Center(rect_center(
+                    "treemap.tile.center",
+                    tile_rect,
+                )?)),
+            ),
+            ChartPrimitive::Rect {
+                rect: tile_rect,
+                radius: Pt::ZERO,
+                fill: Some(tile_color),
+                stroke: None,
+            },
+        ));
         if let Some(prepared) = measured_tile_labels[decl_idx].as_ref() {
             let outcome = try_emit_tile_label(
                 tile_rect,
                 tile_color,
                 prepared,
+                tile_target,
                 &tile_label_env,
                 &mut tile_text_primitives,
             )?;
@@ -433,7 +449,11 @@ pub fn render_treemap(
     );
     primitives.extend(tile_rect_primitives);
     primitives.extend(tile_text_primitives);
-    primitives.extend(legend_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Legend),
+        legend_primitives,
+    );
 
     Ok(ChartOutput {
         scene: ChartScene {
@@ -441,6 +461,7 @@ pub fn render_treemap(
             plot_box,
             font_families: theme.font_families.clone(),
             primitives,
+            zero_baseline: None,
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -684,6 +705,7 @@ pub fn render_grouped_treemap(
         groups_drawn += 1;
 
         let g_idx = sq_group.index;
+        let group_target = ChartTarget::TreemapGroup { group_index: g_idx };
         let gx = f64::from(group_rect.x().get());
         let gy = f64::from(group_rect.y().get());
         let gw = f64::from(group_rect.width().get());
@@ -700,20 +722,40 @@ pub fn render_grouped_treemap(
                 bottom: gy + gh - half_border,
             };
             if let Some(card_rect) = quantize_rect_inward(card_inset)? {
-                rect_primitives.push(ChartPrimitive::Rect {
-                    rect: card_rect,
-                    radius: Pt::ZERO,
-                    fill: Some(theme.forecast_zone_fill),
-                    stroke: Some(border_stroke),
-                });
+                rect_primitives.push(ChartPrimitive::tagged_one(
+                    ChartTag::target(
+                        group_target.clone(),
+                        ChartPart::Shape,
+                        Some(ChartGeometryAnchor::Center(rect_center(
+                            "treemap.group.center",
+                            card_rect,
+                        )?)),
+                    ),
+                    ChartPrimitive::Rect {
+                        rect: card_rect,
+                        radius: Pt::ZERO,
+                        fill: Some(theme.forecast_zone_fill),
+                        stroke: Some(border_stroke),
+                    },
+                ));
             }
         } else {
-            rect_primitives.push(ChartPrimitive::Rect {
-                rect: group_rect,
-                radius: Pt::ZERO,
-                fill: Some(theme.forecast_zone_fill),
-                stroke: None,
-            });
+            rect_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(
+                    group_target.clone(),
+                    ChartPart::Shape,
+                    Some(ChartGeometryAnchor::Center(rect_center(
+                        "treemap.group.center",
+                        group_rect,
+                    )?)),
+                ),
+                ChartPrimitive::Rect {
+                    rect: group_rect,
+                    radius: Pt::ZERO,
+                    fill: Some(theme.forecast_zone_fill),
+                    stroke: None,
+                },
+            ));
         }
 
         let header_outcome = match measured_headers.headers[g_idx].as_ref() {
@@ -779,17 +821,32 @@ pub fn render_grouped_treemap(
             });
             let i_idx = sq_item.index;
             let tile_color = group.items[i_idx].color.unwrap_or(group_color);
-            rect_primitives.push(ChartPrimitive::Rect {
-                rect: tile_rect,
-                radius: Pt::ZERO,
-                fill: Some(tile_color),
-                stroke: None,
-            });
+            let tile_target = ChartTarget::Tile {
+                group_index: Some(g_idx),
+                item_index: i_idx,
+            };
+            rect_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(
+                    tile_target.clone(),
+                    ChartPart::Shape,
+                    Some(ChartGeometryAnchor::Center(rect_center(
+                        "treemap.tile.center",
+                        tile_rect,
+                    )?)),
+                ),
+                ChartPrimitive::Rect {
+                    rect: tile_rect,
+                    radius: Pt::ZERO,
+                    fill: Some(tile_color),
+                    stroke: None,
+                },
+            ));
             if let Some(prepared) = measured_tile_labels_by_group[g_idx][i_idx].as_ref() {
                 let outcome = try_emit_tile_label(
                     tile_rect,
                     tile_color,
                     prepared,
+                    tile_target,
                     &tile_label_env,
                     &mut tile_text_primitives,
                 )?;
@@ -865,7 +922,11 @@ pub fn render_grouped_treemap(
     primitives.extend(rect_primitives);
     primitives.extend(header_text_primitives);
     primitives.extend(tile_text_primitives);
-    primitives.extend(legend_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Legend),
+        legend_primitives,
+    );
 
     Ok(ChartOutput {
         scene: ChartScene {
@@ -873,6 +934,7 @@ pub fn render_grouped_treemap(
             plot_box,
             font_families: theme.font_families.clone(),
             primitives,
+            zero_baseline: None,
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -1074,6 +1136,7 @@ fn too_small_output(
             plot_box,
             font_families: theme.font_families.clone(),
             primitives: Vec::new(),
+            zero_baseline: None,
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,

@@ -14,11 +14,11 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
 ## Mental Model
 
 - Fixed-page spreads: Author explicit, spatially isolated `PageSpec` entries at full-bleed `0pt` with a top-left origin and no `margin` field. Content never auto-paginates; PDF allows mixed page sizes, while PPTX requires uniform dimensions in `72..=4032pt` (`1..=56in`).
-- Closed grammar: Compose documents from the document/page shell, 6 containers (`box`, `stack`, `row`, `grid`, `layer`, `diagram`), and 6 leaves (`text`, `list`, `table`, `image`, `chart`, `rule`).
+- Closed grammar: Compose documents from the document/page shell, 6 containers (`box`, `stack`, `row`, `grid`, `layer`, `diagram`), and 6 leaves (`text`, `list`, `table`, `image`, `chart`, `rule`). Any node accepts an optional page-unique `id` distinct from diagnostic `label` and `diagram`-local `box.anchor`.
 - Single ownership: Put dimensions, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), diagram `anchor` IDs, and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never the container inside its parent.
 - Hermetic assets: Pass binary fonts (`FontSet`) and images (`ImageAssets` or `BuiltDocument.assets`) as `Uint8Array` buffers or Node-hydrated `assetFile` paths, never base64 inside `DocumentSpec` JSON. WASM performs zero OS font discovery or filesystem I/O.
 - Two-stage error lifecycle:
-  - Fail-fast `F10Error` (42 `ErrorCode`s = 38 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
+  - Fail-fast `F10Error` (43 `ErrorCode`s = 39 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
   - Pass 3 (layout, glyphs, charts, diagrams) collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()` and `emitPptx()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders an X-ray PDF.
 
 ## Workflow
@@ -28,7 +28,7 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
    - In browsers or non-Node runtimes, import from `"f10-engine"` and call `await init()` or `initSync(wasmBytes)` until `isInitialized() === true` before invoking any runtime class, probe, formatter, or `compile()`.
 2. Author the document: Build a `DocumentSpec` (or `builtDocument({ spec, assets })` when bundling images) with `"f10-engine"` builders so shorthands lower cleanly and upfront finiteness checks pass.
 3. Compile synchronously: Call `compile(input, options?)` (`init()` is the only async runtime API) and resolve any Pass 1–2 or input `F10Error` until a `CompiledDocument` handle returns.
-4. Audit before emitting: Check `compiled.diagnostics()`, `compiled.summary()`, and `compiled.toMarkdown("layout")` (plus `emitDebugPdf()` when debugging geometry) until `compiled.hasErrors() === false` and layout slack, clipping, and wrapping match intent.
+4. Audit before emitting: Inspect `compiled.diagnostics()`, `compiled.summary()`, and `compiled.toMarkdown("layout")` until `compiled.hasErrors() === false` and layout slack, clipping, and wrapping match intent. Call `compiled.targets()` to inspect named-node inventories or `emitDebugPdf()` when debugging geometry.
 5. Emit and dispose: Call `emitPdf()`, `emitDebugPdf(options?)`, or `emitPptx(options?)` (or Node `savePdf()`/`saveDebugPdf()`/`savePptx()`, creating parent directories only after emission succeeds). Release WASM memory on `CompiledDocument`, `FontSet`, and `ImageAssets` via `using` or `.dispose()`.
 
 ## CLI Quick Reference
@@ -50,13 +50,13 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 - Reserve gutters inside `diagram.child`: `diagram` passes layout through without adding corridor space and checks connector/label `OVERFLOW` against its own bounds, so put corridor `padding`, `gap`, `colGap`, or `vSpacer` inside `diagram.child` rather than on an outer wrapper `box`.
 - Prefer `diagram` over text-bearing SVG schematics: Use `diagram` for rectangular flowcharts and architecture maps so text shapes natively and exports editably to PPTX; reserve SVG `image` for freeform vector artwork.
 - Rely on WYSIWYG Unicode and strict JSON: Core preserves casing and non-breaking spaces (`\u00A0`, `\u2060`) verbatim, enforces `deny_unknown_fields`, and rejects control characters everywhere except `\n` inside inline text runs.
-- Track 1-based vs 0-based indices: Page APIs (`Diagnostic.page`, `PageSummary.page`, `PageSelector`, `--page`) are 1-based. `astPath`, `Diagnostic.nodeId`, `grid` `col`/`row`, `connectorLabel.segment`, `TABLE_FILL_CONFLICT` coordinates, and all chart indices (`forecastStart`, `highlightIndex`, mark category/series indices) are 0-based.
+- Track 1-based vs 0-based indices: Page APIs (`Diagnostic.page`, `PageSummary.page`, `PageTargets.page`, `PageSelector`, `--page`) are 1-based. `astPath`, `Diagnostic.nodeId`, `grid` `col`/`row`, `connectorLabel.segment`, `TABLE_FILL_CONFLICT` coordinates, and all chart indices (`forecastStart`, `highlightIndex`, mark category/series indices) are 0-based.
 
 ## Reference Index
 
 Load only the references needed for the current task:
 
-- `references/primitives-and-layout.md`: Document/page shell, shorthands, 6 containers (`diagram` and connectors), `text`/`list`/`image`/`rule` leaves, `BoxConstraints` boundedness law, and Pass 1 numeric/string rules.
+- `references/primitives-and-layout.md`: Document/page shell, node `id`, shorthands, 6 containers (`diagram` and connectors), `text`/`list`/`image`/`rule` leaves, `BoxConstraints` boundedness law, and Pass 1 numeric/string rules.
 - `references/tables-and-charts.md`: `table` styling and column solver, all 17 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled font coverage, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder/serialization guards.
-- `references/diagnostics-and-cli.md`: `CompiledDocument` inspection and emit API, Markdown layout cues, `DiagnosticCode` and `ErrorCode` catalogs, CLI flags, and editable PPTX authoring.
+- `references/diagnostics-and-cli.md`: `CompiledDocument` inspection (`targets()`) and emit API, Markdown layout cues, `DiagnosticCode` and `ErrorCode` catalogs, CLI flags, and editable PPTX authoring.

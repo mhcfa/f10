@@ -1,6 +1,6 @@
 use super::{
-    RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, measure_chart_text_aabb, pt,
-    rgb, sample_theme,
+    RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, iter_unclipped_leaves,
+    measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::marks::{
     BandMark, BandSpan, CalloutMark, CategoryLineMark, ChartMark, GrowthArrowMark, LineOverlayAxis,
@@ -259,7 +259,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
     // All-zero series emits 0 fill polygons and 0 top-edge paths, yet appears in endLabels.
     assert!(polys_by_color.iter().all(|(c, _)| *c != exp_zero_fill));
     assert!(paths_by_color.iter().all(|(c, _, _)| *c != c_zero));
-    assert!(out.scene.primitives.iter().any(|p| matches!(
+    assert!(out.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "Zero $0M"
     )));
@@ -458,7 +458,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
             y2: None,
         })
     );
-    assert!(out_norm.scene.primitives.iter().any(|p| matches!(
+    assert!(out_norm.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "100%"
     )));
@@ -855,14 +855,12 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
     assert!(
         !out_tie
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Base"))
     );
 
     let find_text_y = |primitives: &[ChartPrimitive], content: &str| -> f32 {
-        primitives
-            .iter()
+        ChartPrimitive::iter_leaves(primitives)
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == content => Some(t.position.y.get()),
                 _ => None,
@@ -885,8 +883,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         .map(|label| {
             let txt = out_tie
                 .scene
-                .primitives
-                .iter()
+                .iter_leaves()
                 .find_map(|p| match p {
                     ChartPrimitive::Text(t) if t.content == label => Some(t),
                     _ => None,
@@ -908,10 +905,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         let gap = pair[1].y().get() - (pair[0].y().get() + pair[0].height().get());
         assert!(gap >= 1.95, "expected PAV gap >= 2.0pt, got {gap}pt");
     }
-    let connectors = out_tie
-        .scene
-        .primitives
-        .iter()
+    let connectors = iter_unclipped_leaves(&out_tie.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -989,12 +983,12 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         }));
     let out_mark_leg = render_stacked_area(&marks_only_legend, vp, &theme, &shaper).unwrap();
     assert!(out_mark_leg.diagnostics.is_empty());
-    assert!(out_mark_leg.scene.primitives.iter().any(|p| matches!(
+    assert!(out_mark_leg.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "Target Path" && t.position.y.get() < out_mark_leg.scene.plot_box.y().get()
     )));
     assert!(
-        !out_mark_leg.scene.primitives.iter().any(|p| matches!(
+        !out_mark_leg.scene.iter_leaves().any(|p| matches!(
             p,
             ChartPrimitive::Text(t) if t.content == "Base" && t.position.y.get() < out_mark_leg.scene.plot_box.y().get()
         )),
@@ -1013,10 +1007,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         "endLabels: None must reclaim right_pad"
     );
     let expected_boosted_base = scale_rgba_alpha(rgb(37, 99, 235), MIN_VISIBLE_BAND_SWATCH_OPACITY);
-    let band_swatches: Vec<_> = out_leg
-        .scene
-        .primitives
-        .iter()
+    let band_swatches: Vec<_> = iter_unclipped_leaves(&out_leg.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -1030,13 +1021,15 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         3,
         "expected 3 LegendSwatch::Band stroked rects in default Top legend"
     );
-    assert!(out_leg.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Rect { rect, fill: Some(f), stroke: Some(st), .. }
-        if rect.y().get() < out_leg.scene.plot_box.y().get()
-            && *f == expected_boosted_base
-            && st.color == rgb(37, 99, 235)
-    )));
+    assert!(
+        iter_unclipped_leaves(&out_leg.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Rect { rect, fill: Some(f), stroke: Some(st), .. }
+            if rect.y().get() < out_leg.scene.plot_box.y().get()
+                && *f == expected_boosted_base
+                && st.color == rgb(37, 99, 235)
+        ))
+    );
 
     // 5. Cramped short viewport with 9 series emits `CHART_LABEL_COLLISION` (`Severity::Error`).
     let mut crowded_series = Vec::new();
@@ -1273,7 +1266,7 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
         "pointMarker diamond at index 1 must align on BandScale::center(1)={c1_x}"
     );
     assert!(
-        out_marks.scene.primitives.iter().any(|p| matches!(
+        iter_unclipped_leaves(&out_marks.scene.primitives).any(|p| matches!(
             p,
             ChartPrimitive::Circle { center, .. }
             if (center.x.get() - c3_x).abs() < 0.05
@@ -1285,8 +1278,7 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
     let stack_top_108_y = plot.y().get() + plot.height().get() * (1.0 - 108.0 / 150.0);
     let growth_pill_txt = out_marks
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "+96%" => Some(t),
             _ => None,
@@ -1420,8 +1412,7 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
     // Callout text "Peak margin" must sit in the open whitespace strictly above the filled stack!
     let callout_txt = out_filled
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Peak margin" => Some(t),
             _ => None,
@@ -1439,14 +1430,14 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
     // Inline referenceLine & pointMarker labels overlapping filled band receive `calloutFill`
     // backdrops when `fillOpacity = 0.78`, and receive NO backdrops when `fillOpacity = 0.0`!
     let has_backdrop_behind_text = |primitives: &[ChartPrimitive], label: &str| -> bool {
-        let Some(txt) = primitives.iter().find_map(|p| match p {
+        let Some(txt) = ChartPrimitive::iter_leaves(primitives).find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == label => Some(t),
             _ => None,
         }) else {
             panic!("missing inline label `{label}`");
         };
         let aabb = measure_chart_text_aabb(&shaper, &theme.font_families, txt);
-        primitives.iter().any(|p| {
+        iter_unclipped_leaves(primitives).any(|p| {
             matches!(
                 p,
                 ChartPrimitive::Rect { rect, fill: Some(f), stroke: None, .. }
@@ -1672,15 +1663,14 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
     let vp = ChartViewport::new(pt(520.0), pt(300.0)).unwrap();
 
     let has_backdrop_behind_text = |primitives: &[ChartPrimitive], label: &str| -> bool {
-        let txt = primitives
-            .iter()
+        let txt = ChartPrimitive::iter_leaves(primitives)
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == label => Some(t),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing inline label `{label}`"));
         let aabb = measure_chart_text_aabb(&shaper, &theme.font_families, txt);
-        primitives.iter().any(|p| {
+        iter_unclipped_leaves(primitives).any(|p| {
             matches!(
                 p,
                 ChartPrimitive::Rect { rect, fill: Some(f), stroke: None, .. }
@@ -2203,8 +2193,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
 
     let texts: Vec<&str> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t.content.as_str()),
             _ => None,
@@ -2281,8 +2270,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
     assert!(out_explicit_fmt.diagnostics.is_empty());
     let fmt_texts: Vec<&str> = out_explicit_fmt
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t.content.as_str()),
             _ => None,
@@ -2356,8 +2344,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
     );
     let huge_texts: Vec<&str> = out_huge
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t.content.as_str()),
             _ => None,
@@ -2409,8 +2396,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
     );
     let ov_texts: Vec<&str> = out_ov
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t.content.as_str()),
             _ => None,
@@ -2451,8 +2437,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
     assert!(out_zero.diagnostics.is_empty());
     let zero_texts: Vec<&str> = out_zero
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t.content.as_str()),
             _ => None,
@@ -2625,8 +2610,7 @@ fn scenario_4_and_5_dense_18_month_stacked_area_tick_collision_and_category_tick
     );
     let rendered_months: Vec<&str> = out_stepped
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content.contains('\'') => Some(t.content.as_str()),
             _ => None,

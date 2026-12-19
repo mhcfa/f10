@@ -11,6 +11,7 @@ use crate::charts::scene::{
     ChartTextBaseline, ChartViewport, CollisionDetailList, PathCommand, TextBoxMetrics,
     chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::{ValueFormatSpec, format_number};
@@ -789,17 +790,26 @@ pub(super) fn emit_polar_labels(
             text: lbl.text.clone(),
             aabb: Aabb::from_rect(raw_rect),
         });
-        text_primitives.push(ChartPrimitive::Text(ChartText {
-            content: lbl.text.clone(),
-            position: pos,
-            anchor: ChartTextAnchor::Middle,
-            baseline: ChartTextBaseline::CapCenter,
-            size: value_size,
-            weight: SLICE_LABEL_WEIGHT,
-            italic: false,
-            tnum: true,
-            color: text_color,
-        }));
+        text_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                ChartTarget::Slice {
+                    slice_index: slice.idx,
+                },
+                ChartPart::Label,
+                None,
+            ),
+            ChartPrimitive::Text(ChartText {
+                content: lbl.text.clone(),
+                position: pos,
+                anchor: ChartTextAnchor::Middle,
+                baseline: ChartTextBaseline::CapCenter,
+                size: value_size,
+                weight: SLICE_LABEL_WEIGHT,
+                italic: false,
+                tnum: true,
+                color: text_color,
+            }),
+        ));
     }
 
     emit_hemisphere_callouts(
@@ -935,12 +945,18 @@ fn emit_hemisphere_callouts(
                 }
             }
         }
+        let slice_target = ChartTarget::Slice {
+            slice_index: slice.idx,
+        };
         if commands.len() >= 2 {
-            leader_primitives.push(ChartPrimitive::Path {
-                commands,
-                fill: None,
-                stroke: Some(leader_stroke),
-            });
+            leader_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(slice_target.clone(), ChartPart::Leader, None),
+                ChartPrimitive::Path {
+                    commands,
+                    fill: None,
+                    stroke: Some(leader_stroke),
+                },
+            ));
             outside_leaders.push(PolarOutsideLeader {
                 slice_idx: slice.idx,
                 text: lbl.text.clone(),
@@ -958,17 +974,20 @@ fn emit_hemisphere_callouts(
             text: lbl.text.clone(),
             aabb: Aabb::from_rect(raw_rect),
         });
-        text_primitives.push(ChartPrimitive::Text(ChartText {
-            content: lbl.text.clone(),
-            position: pos,
-            anchor,
-            baseline: ChartTextBaseline::CapCenter,
-            size: value_size,
-            weight: SLICE_LABEL_WEIGHT,
-            italic: false,
-            tnum: true,
-            color: env.theme.label_color,
-        }));
+        text_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(slice_target, ChartPart::Label, None),
+            ChartPrimitive::Text(ChartText {
+                content: lbl.text.clone(),
+                position: pos,
+                anchor,
+                baseline: ChartTextBaseline::CapCenter,
+                size: value_size,
+                weight: SLICE_LABEL_WEIGHT,
+                italic: false,
+                tnum: true,
+                color: env.theme.label_color,
+            }),
+        ));
     }
 
     Ok(())
@@ -1049,6 +1068,7 @@ fn emit_donut_center_readout(
     let center = env.center_text;
     let safe_r = (r_inner - density.center_pad).max(0.0);
 
+    let circle_center = point_from_f64("donut.center", cx, cy)?;
     let mut emit_line = |text: &str,
                          y: f64,
                          size: Pt,
@@ -1072,17 +1092,24 @@ fn emit_donut_center_readout(
             text: text.to_owned(),
             aabb,
         });
-        text_primitives.push(ChartPrimitive::Text(ChartText {
-            content: text.to_owned(),
-            position: pos,
-            anchor: ChartTextAnchor::Middle,
-            baseline: ChartTextBaseline::CapCenter,
-            size,
-            weight,
-            italic: false,
-            tnum,
-            color,
-        }));
+        text_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                ChartTarget::DonutCenter,
+                ChartPart::Label,
+                Some(ChartGeometryAnchor::Center(circle_center)),
+            ),
+            ChartPrimitive::Text(ChartText {
+                content: text.to_owned(),
+                position: pos,
+                anchor: ChartTextAnchor::Middle,
+                baseline: ChartTextBaseline::CapCenter,
+                size,
+                weight,
+                italic: false,
+                tnum,
+                color,
+            }),
+        ));
         Ok(())
     };
 

@@ -15,6 +15,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
     LabeledRect, TextBoxMetrics, chart_text_aabb,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Point, Rect};
 use crate::spec::Rgba;
@@ -31,6 +32,7 @@ pub(super) const XY_COLLISION_PREFIX: &str = "chart labels overlap";
 
 #[derive(Debug, Clone)]
 pub(super) struct PreparedPointLabel {
+    pub(super) target: ChartTarget,
     pub(super) text: String,
     pub(super) metrics: TextBoxMetrics,
 }
@@ -205,6 +207,10 @@ pub(super) fn premeasure_point_label(
     let measured = fonts.measure_text(text, style);
     missing_glyphs.extend(measured.missing_glyphs.iter().copied());
     Ok(Some(PreparedPointLabel {
+        target: ChartTarget::XyPoint {
+            series_index: series_idx,
+            point_index: point_idx,
+        },
         text: text.to_owned(),
         metrics: TextBoxMetrics::from_measured(&measured),
     }))
@@ -300,6 +306,7 @@ pub(super) fn place_perimeter_point_label(
                 &mut ctx.unclipped_primitives,
                 pill_rect,
                 ctx.theme.callout_fill,
+                label.target.clone(),
             )?;
             pill_rect
         } else {
@@ -310,8 +317,9 @@ pub(super) fn place_perimeter_point_label(
             text: label.text.clone(),
         });
         hard_obstacles.push(Aabb::from_rect(recorded_rect));
-        ctx.unclipped_primitives
-            .push(ChartPrimitive::Text(ChartText {
+        ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(label.target.clone(), ChartPart::Label, None),
+            ChartPrimitive::Text(ChartText {
                 content: label.text.clone(),
                 position: pos,
                 anchor: text_anchor,
@@ -321,7 +329,8 @@ pub(super) fn place_perimeter_point_label(
                 italic: false,
                 tnum: false,
                 color: ctx.theme.label_color,
-            }));
+            }),
+        ));
     }
     Ok(())
 }

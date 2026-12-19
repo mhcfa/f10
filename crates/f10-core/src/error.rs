@@ -100,6 +100,7 @@ pub enum ErrorCode {
     DuplicateAnchor,
     UnknownAnchor,
     InvalidDiagram,
+    DuplicateNodeId,
 }
 
 impl ErrorCode {
@@ -144,6 +145,7 @@ impl ErrorCode {
             Self::DuplicateAnchor => "DUPLICATE_ANCHOR",
             Self::UnknownAnchor => "UNKNOWN_ANCHOR",
             Self::InvalidDiagram => "INVALID_DIAGRAM",
+            Self::DuplicateNodeId => "DUPLICATE_NODE_ID",
         }
     }
 }
@@ -271,6 +273,8 @@ pub enum F10Error {
     UnknownAnchor { ast_path: String, anchor: String },
     #[error("invalid diagram at `{ast_path}`: {reason}")]
     InvalidDiagram { ast_path: String, reason: String },
+    #[error("duplicate node id `{node_id}` at `{ast_path}`")]
+    DuplicateNodeId { ast_path: String, node_id: String },
 }
 
 impl F10Error {
@@ -315,6 +319,7 @@ impl F10Error {
             Self::DuplicateAnchor { .. } => ErrorCode::DuplicateAnchor,
             Self::UnknownAnchor { .. } => ErrorCode::UnknownAnchor,
             Self::InvalidDiagram { .. } => ErrorCode::InvalidDiagram,
+            Self::DuplicateNodeId { .. } => ErrorCode::DuplicateNodeId,
         }
     }
 
@@ -358,7 +363,8 @@ impl F10Error {
             | Self::InvalidChart { ast_path, .. }
             | Self::DuplicateAnchor { ast_path, .. }
             | Self::UnknownAnchor { ast_path, .. }
-            | Self::InvalidDiagram { ast_path, .. } => Some(ast_path.as_str()),
+            | Self::InvalidDiagram { ast_path, .. }
+            | Self::DuplicateNodeId { ast_path, .. } => Some(ast_path.as_str()),
         }
     }
 }
@@ -779,6 +785,16 @@ mod tests {
                 Some("pages[0].root.connectors[0].route"),
                 "invalid diagram at `pages[0].root.connectors[0].route`: corridor route requires matching sides",
             ),
+            (
+                F10Error::DuplicateNodeId {
+                    ast_path: "pages[0].root.children[1].node.id".to_owned(),
+                    node_id: "hero-title".to_owned(),
+                },
+                ErrorCode::DuplicateNodeId,
+                "\"DUPLICATE_NODE_ID\"",
+                Some("pages[0].root.children[1].node.id"),
+                "duplicate node id `hero-title` at `pages[0].root.children[1].node.id`",
+            ),
         ];
 
         for (error, expected_code, expected_json, expected_path, expected_substr) in cases {
@@ -863,9 +879,10 @@ mod tests {
             ErrorCode::DuplicateAnchor,
             ErrorCode::UnknownAnchor,
             ErrorCode::InvalidDiagram,
+            ErrorCode::DuplicateNodeId,
         ];
 
-        assert_eq!(all_codes.len(), 38);
+        assert_eq!(all_codes.len(), 39);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {

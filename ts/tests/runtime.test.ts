@@ -15,16 +15,20 @@ import {
   builtDocument,
   bus,
   busBranch,
+  chart,
   compile,
   connectorLabel,
   corridorRoute,
   diagram,
+  discMarker,
   document,
   edge,
   elbowRoute,
+  exhibit,
   formatNumber,
   formatSignedDelta,
   fr,
+  grid,
   hasBundledFonts,
   hasPptxSupport,
   hasSvgSupport,
@@ -34,24 +38,46 @@ import {
   initSync,
   isF10Error,
   isInitialized,
+  layer,
+  list,
+  listItem,
   offsetBend,
   page,
   port,
   ratioBend,
+  referenceLine,
   row,
   rule,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
+  spacer,
   stack,
   strong,
   table,
   tableCell,
   tableColumn,
   tableHeaderRow,
+  tableRow,
   text,
   theme,
+  timelineBars,
   vRule,
 } from "../src/index.js";
-import type { ArrowHead, DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
-import { decodeDiagnosticList, decodeFontFaceInfoList } from "../src/runtime.js";
+import type {
+  ArrowHead,
+  ChartThemeSpec,
+  DocumentSpec,
+  DocumentTargets,
+  ErrorCode,
+  WasmResponseLike,
+} from "../src/index.js";
+import {
+  decodeDiagnosticList,
+  decodeDocumentTargets,
+  decodeFontFaceInfoList,
+} from "../src/runtime.js";
 import {
   DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
   buildSyntheticStaticFont,
@@ -2468,5 +2494,702 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
     // Overlapping LabelLabel pair marks both label lines inline.
     expect(cueLbl0).toContain("| !CONNECTOR_COLLISION");
     expect(cueLbl1).toContain("| !CONNECTOR_COLLISION");
+  });
+
+  it("Scenario 13 (Increment 1 Scenario 9): exposes cached deep-frozen targets() matching f10-core 1:1, rehydrates DUPLICATE_NODE_ID, and rejects malformed target JSON", () => {
+    const chartTheme: ChartThemeSpec = {
+      fontRole: "sans",
+      series: ["#1D4ED8", "#0F766E", "#D97706"],
+      actualColor: "#1D4ED8",
+      forecastColor: "#93C5FD",
+      positiveColor: "#166534",
+      negativeColor: "#991B1B",
+      mutedBarColor: "#9CA3AF",
+      axisColor: "ink",
+      gridColor: "border",
+      labelColor: "ink",
+      mutedLabelColor: "muted",
+      forecastZoneFill: "surface",
+      legendCardFill: "canvas",
+      legendCardBorder: "border",
+      calloutFill: "canvas",
+      referenceLineColor: "#DC2626",
+      markerHaloColor: "canvas",
+      compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+      minPlotSize: { width: 80, height: 50 },
+      typography: {
+        regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+        compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+      },
+    };
+    const targetsTheme = theme({
+      colors: {
+        canvas: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        surface: "#F9FAFB",
+        border: "#CBD5E1",
+      },
+      fonts: {
+        sans: ["Instrument Sans"],
+        mono: ["JetBrains Mono"],
+      },
+      textStyles: {
+        body: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "ink" },
+        title: { fontRole: "sans", size: 12, weight: 700, leading: 16, color: "ink" },
+      },
+      tableStyles: {
+        clean: {
+          cellPadding: 3,
+          textStyle: "body",
+        },
+      },
+      chart: chartTheme,
+    });
+
+    const spec = document({
+      metadata: { title: "Target Inventory Parity" },
+      defaultPageSize: { width: 640, height: 520 },
+      themes: { light: targetsTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-main" },
+          box(
+            { id: "root-box", padding: 12 },
+            stack({ id: "main-stack", gap: 6 }, [
+              row({ id: "header-row", gap: 8 }, [
+                text("title", "Overview", { id: "headline", label: "Headline" }),
+                spacer({ width: 12, id: "head-gap" }),
+                rule("horizontal", { id: "head-rule", weight: 1, color: "border" }),
+              ]),
+              exhibit({
+                id: "ex-chart",
+                body: box(
+                  { height: 110 },
+                  chart(
+                    timelineBars({
+                      categories: ["Q1", "Q2"],
+                      values: [12, 0],
+                      showValues: true,
+                      marks: [referenceLine(8, { label: "Target" })],
+                    }),
+                    { id: "rev-bars", label: "Revenue Bars" },
+                  ),
+                ),
+              }),
+              box(
+                { height: 95 },
+                chart(
+                  sankey({
+                    stages: [
+                      sankeyStage([sankeyNode("rev", "Revenue")], { label: "Inflow" }),
+                      sankeyStage([sankeyNode("ebitda", "EBITDA")], { label: "Profit" }),
+                    ],
+                    links: [sankeyLink("rev", "ebitda", 100)],
+                  }),
+                  { id: "flow-sankey" },
+                ),
+              ),
+              grid({ id: "meta-grid", cols: 2, gap: 8 }, [
+                table({
+                  id: "kpi-table",
+                  tableStyle: "clean",
+                  columns: [tableColumn(fr(1)), tableColumn(fr(1)), tableColumn(fr(1))],
+                  headers: [
+                    tableHeaderRow([tableCell("Metric"), tableCell("FY25-26", { colSpan: 2 })]),
+                    tableHeaderRow([tableCell(""), tableCell("FY25"), tableCell("FY26")]),
+                  ],
+                  rows: [
+                    tableRow([tableCell("Core\nRev"), tableCell("10"), tableCell("12")], {
+                      kind: "data",
+                    }),
+                    tableRow([tableCell("Subtotal"), tableCell("10"), tableCell("12")], {
+                      kind: "subtotal",
+                    }),
+                    tableRow([tableCell("Total"), tableCell("10"), tableCell("12")], {
+                      kind: "total",
+                    }),
+                  ],
+                }),
+                stack({ gap: 4 }, [
+                  list(
+                    {
+                      id: "takeaways",
+                      textStyle: "body",
+                      marker: discMarker(3),
+                      indent: 10,
+                      subIndent: 8,
+                    },
+                    [listItem("Line 1\nLine 2", [listItem("Sub item")])],
+                  ),
+                  layer({ id: "badge-layer" }, [image("logo", { id: "logo-img", fit: "contain" })]),
+                ]),
+              ]),
+              diagram(
+                {
+                  id: "arch-diagram",
+                  connectors: [
+                    edge({
+                      from: port("src", "right"),
+                      to: port("dst-a", "left"),
+                      stroke: { weight: 1, color: "ink" },
+                      labels: [
+                        connectorLabel({ at: 0.5 }, text("body", "Sync", { id: "edge-lbl-0" })),
+                      ],
+                    }),
+                    bus({
+                      from: port("src", "bottom"),
+                      branches: [
+                        busBranch(port("dst-a", "top"), [
+                          connectorLabel({ at: 0.5 }, text("body", "B0", { id: "branch-lbl-0" })),
+                        ]),
+                        port("dst-b", "top"),
+                      ],
+                      stroke: { weight: 1, color: "ink" },
+                      labels: [connectorLabel({ at: 0.4 }, text("body", "Trunk"))],
+                    }),
+                  ],
+                },
+                stack({ gap: 16 }, [
+                  row({ gap: 36 }, [
+                    box({ id: "src-box", anchor: "src", width: 44, height: 18 }),
+                    box({ id: "dst-a-box", anchor: "dst-a", width: 44, height: 18 }),
+                  ]),
+                  box({ id: "dst-b-box", anchor: "dst-b", width: 44, height: 18 }),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+        page(
+          { id: "p-repeat" },
+          box(
+            { id: "root-box", padding: 12 },
+            text("body", "Reused IDs on page 2", { id: "headline" }),
+          ),
+        ),
+      ],
+    });
+
+    using images = new ImageAssets();
+    images.insert("logo", VALID_PNG_1X1);
+
+    const compiled = compile(spec, { images });
+    try {
+      const targets1: DocumentTargets = compiled.targets();
+      const targets2: DocumentTargets = compiled.targets();
+      // Referentially cached across repeated calls.
+      expect(targets1).toBe(targets2);
+      expect(Object.isFrozen(targets1)).toBe(true);
+      expect(Object.isFrozen(targets1.pages)).toBe(true);
+
+      expect(targets1.pages).toHaveLength(2);
+      const p1 = targets1.pages[0];
+      const p2 = targets1.pages[1];
+      expect(p1).toBeDefined();
+      expect(p2).toBeDefined();
+      if (p1 === undefined || p2 === undefined) {
+        return;
+      }
+
+      // Page 2 reuses page 1 IDs cleanly.
+      expect(p2.page).toBe(2);
+      expect(p2.pageId).toBe("p-repeat");
+      expect(p2.nodes.map((n) => n.id)).toEqual(["root-box", "headline"]);
+
+      // Recursive deep-freeze verification helper.
+      const assertDeepFrozen = (value: unknown): void => {
+        if (typeof value !== "object" || value === null) {
+          return;
+        }
+        expect(Object.isFrozen(value)).toBe(true);
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            assertDeepFrozen(item);
+          }
+        } else {
+          for (const entry of Object.values(value)) {
+            assertDeepFrozen(entry);
+          }
+        }
+      };
+      assertDeepFrozen(targets1);
+
+      expect(p1.page).toBe(1);
+      expect(p1.pageId).toBe("p-main");
+      expect(p1.size).toEqual({ width: 640, height: 520 });
+
+      const byId = new Map(p1.nodes.map((node) => [node.id, node]));
+      expect([...byId.keys()]).toEqual([
+        "root-box",
+        "main-stack",
+        "header-row",
+        "headline",
+        "head-gap",
+        "head-rule",
+        "ex-chart",
+        "rev-bars",
+        "flow-sankey",
+        "meta-grid",
+        "kpi-table",
+        "takeaways",
+        "badge-layer",
+        "logo-img",
+        "arch-diagram",
+        "src-box",
+        "dst-a-box",
+        "dst-b-box",
+        "edge-lbl-0",
+        "branch-lbl-0",
+      ]);
+
+      // Chart targets: timelineBars with 0-value bar (hasShape: false, hasLabel: true) + mark.
+      const barsNode = byId.get("rev-bars");
+      expect(barsNode?.kind).toBe("chart");
+      expect(barsNode?.label).toBe("Revenue Bars");
+      expect(barsNode?.detail?.type).toBe("chart");
+      if (barsNode?.detail?.type === "chart") {
+        expect(barsNode.detail.preset).toBe("timelineBars");
+        expect(barsNode.detail.categories).toEqual(["Q1", "Q2"]);
+        expect(barsNode.detail.series).toEqual([]);
+        expect(barsNode.detail.marks).toEqual([
+          { markIndex: 0, kind: "referenceLine", label: "Target" },
+        ]);
+        expect(Object.hasOwn(barsNode.detail, "sankeyStages")).toBe(false);
+        expect(barsNode.detail.targets).toEqual([
+          {
+            target: { kind: "bar", categoryIndex: 0 },
+            label: "Q1",
+            hasShape: true,
+            hasLabel: true,
+          },
+          {
+            target: { kind: "bar", categoryIndex: 1 },
+            label: "Q2",
+            hasShape: false,
+            hasLabel: true,
+          },
+          {
+            target: { kind: "mark", markIndex: 0 },
+            label: "Target",
+            hasShape: true,
+            hasLabel: true,
+          },
+        ]);
+      }
+
+      // Sankey targets expose sankeyStages and stage/node/link targets.
+      const sankeyNodeEntry = byId.get("flow-sankey");
+      expect(sankeyNodeEntry?.detail?.type).toBe("chart");
+      if (sankeyNodeEntry?.detail?.type === "chart") {
+        expect(sankeyNodeEntry.detail.preset).toBe("sankey");
+        expect(sankeyNodeEntry.detail.sankeyStages).toEqual([
+          { stageIndex: 0, label: "Inflow", nodeIds: ["rev"] },
+          { stageIndex: 1, label: "Profit", nodeIds: ["ebitda"] },
+        ]);
+      }
+
+      // Table targets: normalized firstCellText + bottom-up single-span headerText.
+      const tableNode = byId.get("kpi-table");
+      expect(tableNode?.detail).toEqual({
+        type: "table",
+        headerRows: [{ index: 0, firstCellText: "Metric" }, { index: 1 }],
+        bodyRows: [
+          { index: 0, kind: "data", firstCellText: "Core Rev" },
+          { index: 1, kind: "subtotal", firstCellText: "Subtotal" },
+          { index: 2, kind: "total", firstCellText: "Total" },
+        ],
+        columns: [
+          { index: 0, headerText: "Metric" },
+          { index: 1, headerText: "FY25" },
+          { index: 2, headerText: "FY26" },
+        ],
+      });
+
+      // List targets: DFS pre-order depth + normalized text.
+      const listNode = byId.get("takeaways");
+      expect(listNode?.detail).toEqual({
+        type: "list",
+        items: [
+          { index: 0, depth: 0, text: "Line 1 Line 2" },
+          { index: 1, depth: 1, text: "Sub item" },
+        ],
+      });
+
+      // Diagram targets: edge + bus with optional elementId on connector labels.
+      const diagNode = byId.get("arch-diagram");
+      expect(diagNode?.detail).toEqual({
+        type: "diagram",
+        connectors: [
+          {
+            kind: "edge",
+            index: 0,
+            fromAnchor: "src",
+            toAnchor: "dst-a",
+            labels: [{ index: 0, elementId: "edge-lbl-0" }],
+          },
+          {
+            kind: "bus",
+            index: 1,
+            fromAnchor: "src",
+            labels: [{ index: 0 }],
+            branches: [
+              {
+                index: 0,
+                toAnchor: "dst-a",
+                labels: [{ index: 0, elementId: "branch-lbl-0" }],
+              },
+              {
+                index: 1,
+                toAnchor: "dst-b",
+                labels: [],
+              },
+            ],
+          },
+        ],
+      });
+    } finally {
+      compiled.dispose();
+    }
+
+    // Disposed handle throws HANDLE_DISPOSED on targets().
+    expectF10Error(() => compiled.targets(), "HANDLE_DISPOSED");
+
+    // Same-page duplicate node ID rehydrates as F10Error("DUPLICATE_NODE_ID") with exact astPath.
+    const dupSiblingSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page({}, stack([text("body", "A", { id: "dup" }), text("body", "B", { id: "dup" })])),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupSiblingSpec),
+      "DUPLICATE_NODE_ID",
+      "pages[0].root.children[1].node.id",
+      { expectCause: true },
+    );
+
+    // Duplicate ID between diagram body and connector label also fails with exact astPath.
+    const dupDiagramLabelSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                  labels: [connectorLabel({}, text("body", "X", { id: "shared" }))],
+                }),
+              ],
+            },
+            row([
+              box({ id: "shared", anchor: "a", width: 40, height: 20 }),
+              box({ anchor: "b", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupDiagramLabelSpec),
+      "DUPLICATE_NODE_ID",
+      "pages[0].root.connectors[0].labels[0].node.id",
+      { expectCause: true },
+    );
+
+    // Malformed target JSON rejection across decodeDocumentTargets.
+    const basePage = {
+      page: 1,
+      size: { width: 100, height: 100 },
+      nodes: [],
+    };
+    const baseRect = { x: 0, y: 0, width: 10, height: 10 };
+    const malformedPayloads: readonly string[] = [
+      "{bad",
+      "[]",
+      "{}",
+      JSON.stringify({ pages: [{ ...basePage, page: 0 }] }),
+      JSON.stringify({ pages: [{ ...basePage, pageId: 123 }] }),
+      JSON.stringify({ pages: [{ ...basePage, size: { width: -1, height: 10 } }] }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "", kind: "box", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "n", kind: "widget", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "n",
+                kind: "box",
+                astPath: "pages[0].root",
+                rect: { x: 0, y: 0, width: -1, height: 5 },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected detail on non-composite node
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "n",
+                kind: "text",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "list", items: [] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing detail on composite node
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "c", kind: "chart", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      // Invalid ChartPreset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "radar",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing sankeyStages on sankey preset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "sankey",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected sankeyStages on non-sankey preset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  sankeyStages: [],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unknown ChartTarget.kind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    { target: { kind: "wedge", index: 0 }, hasShape: true, hasLabel: false },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Bad ChartMarkKind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: [],
+                  series: [],
+                  marks: [{ markIndex: 0, kind: "sparkline" }],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Bad TableRowKind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "t",
+                kind: "table",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "table",
+                  headerRows: [],
+                  bodyRows: [{ index: 0, kind: "footer" }],
+                  columns: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Negative list depth
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "l",
+                kind: "list",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "list", items: [{ index: 0, depth: -1, text: "bad" }] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unknown diagram connector kind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "d",
+                kind: "diagram",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "diagram",
+                  connectors: [{ kind: "arc", index: 0, fromAnchor: "a", labels: [] }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Non-string connector label elementId
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "d",
+                kind: "diagram",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "diagram",
+                  connectors: [
+                    {
+                      kind: "edge",
+                      index: 0,
+                      fromAnchor: "a",
+                      toAnchor: "b",
+                      labels: [{ index: 0, elementId: 99 }],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    ];
+    for (const payload of malformedPayloads) {
+      expectF10Error(() => decodeDocumentTargets(payload), "INVALID_JSON");
+    }
   });
 });

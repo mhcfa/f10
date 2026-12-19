@@ -51,22 +51,26 @@ pub(super) fn render_overlay_marks(
     let mut point_markers = Vec::new();
     let mut growth_arrows = Vec::new();
     let mut callouts = Vec::new();
-    for mark in marks {
+    for (mark_index, mark) in marks.iter().enumerate() {
         match mark {
-            ChartMark::ReferenceLine(rl) => line_marks.push(AxisLineMark::Reference(rl)),
-            ChartMark::CategoryLine(cl) => line_marks.push(AxisLineMark::Category(cl)),
-            ChartMark::Band(band) => bands.push(band),
-            ChartMark::PointMarker(pm) => point_markers.push(pm),
-            ChartMark::GrowthArrow(ga) => growth_arrows.push(ga),
-            ChartMark::Callout(co) => callouts.push(co),
-            ChartMark::LineOverlay(lo) => line_overlays.push(lo),
+            ChartMark::ReferenceLine(rl) => {
+                line_marks.push((mark_index, AxisLineMark::Reference(rl)));
+            }
+            ChartMark::CategoryLine(cl) => {
+                line_marks.push((mark_index, AxisLineMark::Category(cl)));
+            }
+            ChartMark::Band(band) => bands.push((mark_index, band)),
+            ChartMark::PointMarker(pm) => point_markers.push((mark_index, pm)),
+            ChartMark::GrowthArrow(ga) => growth_arrows.push((mark_index, ga)),
+            ChartMark::Callout(co) => callouts.push((mark_index, co)),
+            ChartMark::LineOverlay(lo) => line_overlays.push((mark_index, lo)),
         }
     }
 
     let line_overlay_label_cap: usize = line_overlays
         .iter()
-        .filter(|lo| lo.show_values)
-        .map(|lo| lo.values.iter().filter(|v| v.is_some()).count())
+        .filter(|(_, lo)| lo.show_values)
+        .map(|(_, lo)| lo.values.iter().filter(|v| v.is_some()).count())
         .sum();
 
     // Shared hard obstacles across lineOverlay value labels, referenceLine/categoryLine, band,

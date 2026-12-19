@@ -11,7 +11,8 @@ use crate::charts::bars::{
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
-    ValueDomainMode, render_cartesian_frame_with_premeasured, validate_forecast_start,
+    ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
+    validate_forecast_start,
 };
 use crate::charts::marks::{
     AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -21,6 +22,7 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
+use crate::charts::tag::{ChartGeometryAnchor, ChartTarget};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Pt;
@@ -166,6 +168,7 @@ pub fn render_timeline_bars(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let bounds = VerticalPlotBounds::from_context(ctx);
             let has_explicit_ylim = spec.y_lim.is_some();
@@ -173,6 +176,7 @@ pub fn render_timeline_bars(
                 ctx.clip_state = ChartClipState::Clipped;
             }
             let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
+            let y_zero_anchor = ChartGeometryAnchor::BaselineY(ctx.value_scale.map(baseline_val)?);
             let bar_w = ctx.category_scale.band_width();
 
             let family_refs: Vec<&str> =
@@ -224,6 +228,9 @@ pub fn render_timeline_bars(
                 };
 
                 let obs_start = series_obstacles.rects.len();
+                let target = ChartTarget::Bar {
+                    category_index: idx,
+                };
                 let drawn_bar = if val != 0.0 {
                     bounds.emit_bar_rect(
                         ctx,
@@ -233,6 +240,8 @@ pub fn render_timeline_bars(
                             lo: val.min(0.0),
                             hi: val.max(0.0),
                             color: bar_color,
+                            target: target.clone(),
+                            anchor: y_zero_anchor,
                         },
                         &mut series_obstacles,
                     )?
@@ -276,6 +285,7 @@ pub fn render_timeline_bars(
                             y_field: "value_label.y",
                             text,
                             metrics,
+                            target,
                         },
                         &mut label_boxes,
                     )?;

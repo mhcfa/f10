@@ -153,6 +153,7 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
     let plot_left = out.scene.plot_box.x().get();
     let band_x_edges: Vec<&ChartPrimitive> = clipped[..first_circle_idx]
         .iter()
+        .copied()
         .filter(|p| {
             matches!(
                 p,
@@ -181,8 +182,7 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let tail_texts: Vec<&str> = out.scene.primitives[clip_idx + 1..]
-        .iter()
+    let tail_texts: Vec<&str> = ChartPrimitive::iter_leaves(&out.scene.primitives[clip_idx + 1..])
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t.content.as_str()),
             _ => None,
@@ -274,8 +274,7 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
     assert!(
         !cy_out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Gone"))
     );
 
@@ -412,8 +411,7 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
     let out_probe = render_scatter(&scatter_labeled, vp, &theme, &shaper).unwrap();
     let acme_lbl = out_probe
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "ACME" => Some(t),
             _ => None,
@@ -497,8 +495,7 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
     .expect("expected large bubble circle");
     let base_a = out_bubble_base
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "A" => Some(t),
             _ => None,
@@ -527,8 +524,7 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
     );
     let moved_a = out_bubble_co
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "A" => Some(t),
             _ => None,
@@ -562,17 +558,15 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
         )
         .unwrap(),
     );
-    let (l_start, l_end) = out_bubble_co
-        .scene
-        .primitives
-        .iter()
-        .find_map(|p| match p {
-            ChartPrimitive::Line { start, end, stroke } if stroke.color == co_color => {
-                Some((*start, *end))
-            }
-            _ => None,
-        })
-        .expect("expected bubble xyCallout leader");
+    let (l_start, l_end) =
+        crate::charts::tests::iter_unclipped_leaves(&out_bubble_co.scene.primitives)
+            .find_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke } if stroke.color == co_color => {
+                    Some((*start, *end))
+                }
+                _ => None,
+            })
+            .expect("expected bubble xyCallout leader");
     assert!(!segment_intersects_aabb(
         Segment2D {
             x1: f64::from(l_start.x.get()),

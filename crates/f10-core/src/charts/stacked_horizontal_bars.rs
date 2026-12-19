@@ -3,8 +3,8 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    BarSeriesInput, HorizontalBarLabel, HorizontalBarRect, HorizontalLabelPads,
-    HorizontalLabelPlacement, HorizontalPlotBounds, InsideSegmentLabel,
+    BarSeriesInput, HorizontalBarAnchor, HorizontalBarLabel, HorizontalBarRect,
+    HorizontalLabelPads, HorizontalLabelPlacement, HorizontalPlotBounds, InsideSegmentLabel,
     PremeasureHorizontalLabelEntry, PremeasuredSegmentLabels, STACKED_SEPARATOR_WIDTH_PT,
     StackSign, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, accumulate_stacked_bars,
     box_legend_entries, compute_bar_label_headroom, emit_horizontal_bar_label,
@@ -12,7 +12,7 @@ use crate::charts::bars::{
     resolve_bar_label, stacked_collision_prefix, try_emit_inside_segment_label,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
@@ -27,6 +27,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartSegmentLabelStats, ChartStroke,
     ChartViewport, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
@@ -205,12 +206,18 @@ pub fn render_stacked_horizontal_bars(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let bounds = HorizontalPlotBounds::from_context(ctx);
             let has_explicit_xlim = spec.x_lim.is_some();
             if has_explicit_xlim && (0.0 < bounds.d_min || 0.0 > bounds.d_max) {
                 ctx.clip_state = ChartClipState::Clipped;
             }
+            let x_zero = ctx
+                .value_scale
+                .map(0.0_f64.clamp(bounds.d_min, bounds.d_max))?;
+            let x_zero_bar_anchor = HorizontalBarAnchor::BaselineX(x_zero);
+            let x_zero_geom_anchor = ChartGeometryAnchor::BaselineX(x_zero);
 
             let bar_h = ctx.category_scale.band_width();
             let bar_h_f64 = f64::from(bar_h.get());
@@ -314,6 +321,10 @@ pub fn render_stacked_horizontal_bars(
                         ctx.clip_state = ChartClipState::Clipped;
                     }
                     let seg_obs_idx = series_obstacles.rects.len();
+                    let seg_target = ChartTarget::StackedSegment {
+                        category_index: c_idx,
+                        series_index: s_idx,
+                    };
                     let Some(drawn_rect) = bounds.emit_bar_rect(
                         ctx,
                         HorizontalBarRect {
@@ -322,6 +333,8 @@ pub fn render_stacked_horizontal_bars(
                             lo: seg_lo,
                             hi: seg_hi,
                             color: s.color,
+                            target: seg_target.clone(),
+                            anchor: x_zero_bar_anchor,
                         },
                         &mut series_obstacles,
                     )?
@@ -347,6 +360,7 @@ pub fn render_stacked_horizontal_bars(
                                     text,
                                     metrics,
                                     occluders: &segment_occluders,
+                                    target: seg_target,
                                 },
                                 &mut label_boxes,
                                 &mut label_hosts,
@@ -396,9 +410,10 @@ pub fn render_stacked_horizontal_bars(
                 }
                 separator_values.sort_by(f64::total_cmp);
                 separator_values.dedup();
+                let mut sep_primitives = Vec::with_capacity(separator_values.len());
                 for sep_val in separator_values {
                     let sep_x = ctx.value_scale.map(sep_val)?;
-                    ctx.clipped_primitives.push(ChartPrimitive::Line {
+                    sep_primitives.push(ChartPrimitive::Line {
                         start: Point { x: sep_x, y: bar_y },
                         end: Point {
                             x: sep_x,
@@ -407,6 +422,17 @@ pub fn render_stacked_horizontal_bars(
                         stroke: separator_stroke,
                     });
                 }
+                ChartPrimitive::push_tagged(
+                    &mut ctx.clipped_primitives,
+                    ChartTag::target(
+                        ChartTarget::StackCategory {
+                            category_index: c_idx,
+                        },
+                        ChartPart::Stroke,
+                        Some(x_zero_geom_anchor),
+                    ),
+                    sep_primitives,
+                );
 
                 if spec.show_totals {
                     let (text, metrics) = resolve_bar_label(
@@ -447,6 +473,9 @@ pub fn render_stacked_horizontal_bars(
                             x_field: "total_label.x",
                             text,
                             metrics,
+                            target: ChartTarget::StackCategory {
+                                category_index: c_idx,
+                            },
                         },
                         &mut label_boxes,
                     )?;

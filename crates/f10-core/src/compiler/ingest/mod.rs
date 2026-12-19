@@ -18,9 +18,9 @@ use crate::error::F10Error;
 use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
-    Align, AnchorId, ArrowHead, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, FontRoleId,
-    ImageFit, Justify, PageId, PortSide, Rgba, StrokeStyle, TableStyleId, TextAlign, TextStyleId,
-    ThemeId,
+    Align, AnchorId, ArrowHead, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, ElementId,
+    FontRoleId, ImageFit, Justify, PageId, PortSide, Rgba, StrokeStyle, TableStyleId, TextAlign,
+    TextStyleId, ThemeId,
 };
 
 /// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
@@ -131,6 +131,7 @@ pub(crate) struct ValidatedPage {
     pub bookmark: Option<String>,
     pub active_theme: ThemeId,
     pub root: Option<NodeId>,
+    pub node_by_element_id: IndexMap<ElementId, NodeId>,
 }
 
 /// Validated fill surface (`Solid` or normalized `LinearGradient`).
@@ -162,6 +163,7 @@ pub(crate) struct ValidatedGradientStop {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct IndexedNode {
     pub id: NodeId,
+    pub element_id: Option<ElementId>,
     pub page_index: usize,
     pub ast_path: String,
     pub label: Option<String>,

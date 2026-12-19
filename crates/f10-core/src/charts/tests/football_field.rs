@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use super::{
     RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, extract_clipped_bar_rects,
-    measure_chart_text_aabb, pt, rgb, sample_theme,
+    iter_unclipped_leaves, measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::marks::Aabb;
 use crate::charts::theme::choose_contrasting_color;
@@ -107,8 +107,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
     // Tight AutoFit domain: includes $100 and $160 ticks, omits $0 and $180 (no 12% headroom).
     let tick_texts: Vec<&str> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::Middle && t.tnum => {
                 Some(t.content.as_str())
@@ -216,8 +215,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
     // high==d_max stays inside viewport right edge.
     let endpoint_labels: Vec<_> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.tnum && t.baseline == ChartTextBaseline::CapCenter && t.weight == 500 =>
@@ -237,8 +235,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
     );
     let cat0 = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "DCF (Perpetuity)" => Some(t),
             _ => None,
@@ -266,8 +263,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
     assert!(
         !out_no_vals
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.tnum && t.weight == 500))
     );
     assert!(out_no_vals.scene.plot_box.x() < out.scene.plot_box.x());
@@ -308,7 +304,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
     let out_anchored = render_football_field(&anchored, vp, &theme, &shaper).unwrap();
     assert!(out_anchored.diagnostics.is_empty());
     assert!(
-        out_anchored.scene.primitives.iter().any(|p| matches!(
+        out_anchored.scene.iter_leaves().any(|p| matches!(
             p,
             ChartPrimitive::Text(t) if t.content == "$0" && t.anchor == ChartTextAnchor::Middle
         )),
@@ -326,10 +322,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
         "{:?}",
         out_cross.diagnostics
     );
-    let axis_lines = out_cross
-        .scene
-        .primitives
-        .iter()
+    let axis_lines = iter_unclipped_leaves(&out_cross.scene.primitives)
         .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.axis_color))
         .count();
     assert_eq!(
@@ -377,7 +370,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
 
     // Omitted rangeLabel / midpointLabel emits NO legend (zero unclipped swatch Rect/Polygon primitives).
     assert!(
-        !out.scene.primitives.iter().any(|p| matches!(
+        !iter_unclipped_leaves(&out.scene.primitives).any(|p| matches!(
             p,
             ChartPrimitive::Rect { .. } | ChartPrimitive::Polygon { .. }
         )),
@@ -458,8 +451,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     // Legend emits [rangeLabel, midpointLabel] at Top (y < plot_box.y) with Box + Diamond Marker.
     let legend_labels: Vec<_> = out_exp
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "Valuation Range" || t.content == "Midpoint" =>
@@ -477,10 +469,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
         vec!["Valuation Range", "Midpoint"]
     );
     assert!(legend_labels[0].position.y < out_exp.scene.plot_box.y());
-    let legend_diamond = out_exp
-        .scene
-        .primitives
-        .iter()
+    let legend_diamond = iter_unclipped_leaves(&out_exp.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Polygon {
                 points,
@@ -501,10 +490,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     auto_legend.midpoint_color = None;
     auto_legend.bar_color = Some(pale_blue);
     let out_auto_leg = render_football_field(&auto_legend, vp, &theme, &shaper).unwrap();
-    let auto_swatch_diamond = out_auto_leg
-        .scene
-        .primitives
-        .iter()
+    let auto_swatch_diamond = iter_unclipped_leaves(&out_auto_leg.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Polygon {
                 points,
@@ -530,15 +516,11 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     assert!(
         !out_no_mid
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "隐藏中点"))
     );
     assert!(
-        !out_no_mid
-            .scene
-            .primitives
-            .iter()
+        !iter_unclipped_leaves(&out_no_mid.scene.primitives)
             .any(|p| matches!(p, ChartPrimitive::Polygon { .. }))
     );
 
@@ -603,8 +585,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     .unwrap();
     let lbl_mid_left = out_bnd
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "$115" && t.position.y == b_band.center(2).unwrap() =>
@@ -623,8 +604,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     );
     let lbl_mid_right = out_bnd
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "$145" && t.position.y == b_band.center(3).unwrap() =>
@@ -642,8 +622,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     // Domain-edge boundary midpoints clamp anchor to plot_left / plot_right (no left_pad/right_pad overflow).
     let lbl_edge_left = out_bnd
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "$100" && t.position.y == b_band.center(0).unwrap() =>
@@ -659,8 +638,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     );
     let lbl_edge_right = out_bnd
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "$160" && t.position.y == b_band.center(1).unwrap() =>
@@ -744,8 +722,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
     // Spot Tick & Spot Diamond each emit exactly ONE value label anchored Start (Right).
     let tick_labels: Vec<_> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.tnum && t.position.y == band.center(0).unwrap() => Some(t),
             _ => None,
@@ -778,8 +755,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
 
     let diamond_labels: Vec<_> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.tnum && t.position.y == band.center(1).unwrap() => Some(t),
             _ => None,
@@ -826,8 +802,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
     let out_blocked = make_tick_obs(120.0);
     let find_ref_anchor = |out: &crate::charts::ChartOutput| {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == "Ref Tick Check" => Some(t.anchor),
                 _ => None,
@@ -859,8 +834,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
     );
     let flipped_lbl = out_flip
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$130" && t.weight == 500 => Some(t),
             _ => None,
@@ -939,8 +913,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
     );
     let sub_labels: Vec<_> = out_tiny
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$150" && t.weight == 500 => Some(t.anchor),
             _ => None,
@@ -1089,8 +1062,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
         let low_lbl = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == "$120" && t.weight == 500 => Some(t),
                 _ => None,
@@ -1098,8 +1070,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
             .unwrap();
         let high_lbl = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == "$180" && t.weight == 500 => Some(t),
                 _ => None,
@@ -1122,8 +1093,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
         LinearScale::new((100.0, 200.0), (base_plot.x(), base_plot.right().unwrap())).unwrap();
     let base_low_lbl = out_base
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$120" && t.weight == 500 => Some(t),
             _ => None,
@@ -1161,8 +1131,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     let out_inside = render_football_field(&band_inside, vp, &light, &shaper).unwrap();
     let low_inside = out_inside
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$120" && t.weight == 500 => Some(t),
             _ => None,
@@ -1186,8 +1155,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     let out_outside = render_football_field(&band_outside, vp, &light, &shaper).unwrap();
     let low_outside = out_outside
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$120" && t.weight == 500 => Some(t),
             _ => None,
@@ -1258,8 +1226,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
 
     let sib_low = out_sib
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$140" && t.weight == 500 => Some(t),
             _ => None,
@@ -1267,8 +1234,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
         .unwrap();
     let sib_high = out_sib
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$150" && t.weight == 500 => Some(t),
             _ => None,
@@ -1346,8 +1312,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     );
     let top_high = out_corner
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$170" && t.weight == 500 => Some(t),
             _ => None,
@@ -1374,8 +1339,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     );
     let tight_high = out_narrow
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$152" && t.weight == 500 => Some(t),
             _ => None,
@@ -1415,8 +1379,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     let out_db = render_football_field(&diamond_blocked, vp, &light, &shaper).unwrap();
     let db_low = out_db
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$120" && t.weight == 500 => Some(t),
             _ => None,
@@ -1445,8 +1408,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     let out_short = render_football_field(&short_spec, short_vp, &light, &shaper).unwrap();
     let short_low = out_short
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$120" && t.weight == 500 => Some(t),
             _ => None,
@@ -1472,8 +1434,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
     assert_eq!(out_oor.scene.clip_state, ChartClipState::Clipped);
     let oor_low = out_oor
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$100" && t.weight == 500 => Some(t),
             _ => None,
@@ -1630,8 +1591,7 @@ fn c04_scenario_8_xlim_clipping_too_small_missing_glyph_parity_and_errors() {
     // Wholly out-of-range bar labels clamp to plot_left / plot_right with no inside-flip.
     let lbl_40 = out_clip
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$40" => Some(t),
             _ => None,
@@ -1639,8 +1599,7 @@ fn c04_scenario_8_xlim_clipping_too_small_missing_glyph_parity_and_errors() {
         .unwrap();
     let lbl_80_below = out_clip
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$80" && t.anchor == ChartTextAnchor::Start => {
                 Some(t)

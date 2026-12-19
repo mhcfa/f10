@@ -6,6 +6,7 @@ use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
     LabeledRect, TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartChromeKind, ChartTag};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::geometry::{Point, Rect};
 use crate::spec::StrokeStyle;
@@ -221,24 +222,54 @@ pub(super) fn emit_gridlines_and_axes(
         style: StrokeStyle::Solid,
     };
 
+    let mut grid_primitives = Vec::new();
+    let mut spine_primitives = Vec::new();
     match orientation {
         ChartOrientation::Vertical => {
             emit_horizontal_value_gridlines(
-                primitives,
+                &mut grid_primitives,
                 plot_box,
                 domain,
                 value_scale,
                 grid_stroke,
             )?;
-            emit_bottom_spine(primitives, plot_box, axis_stroke)?;
-            emit_horizontal_zero_baseline(primitives, plot_box, domain, value_scale, axis_stroke)?;
+            emit_bottom_spine(&mut spine_primitives, plot_box, axis_stroke)?;
+            emit_horizontal_zero_baseline(
+                &mut spine_primitives,
+                plot_box,
+                domain,
+                value_scale,
+                axis_stroke,
+            )?;
         }
         ChartOrientation::Horizontal => {
-            emit_vertical_value_gridlines(primitives, plot_box, domain, value_scale, grid_stroke)?;
-            emit_left_spine(primitives, plot_box, axis_stroke)?;
-            emit_vertical_zero_baseline(primitives, plot_box, domain, value_scale, axis_stroke)?;
+            emit_vertical_value_gridlines(
+                &mut grid_primitives,
+                plot_box,
+                domain,
+                value_scale,
+                grid_stroke,
+            )?;
+            emit_left_spine(&mut spine_primitives, plot_box, axis_stroke)?;
+            emit_vertical_zero_baseline(
+                &mut spine_primitives,
+                plot_box,
+                domain,
+                value_scale,
+                axis_stroke,
+            )?;
         }
     }
+    ChartPrimitive::push_tagged(
+        primitives,
+        ChartTag::Chrome(ChartChromeKind::Grid),
+        grid_primitives,
+    );
+    ChartPrimitive::push_tagged(
+        primitives,
+        ChartTag::Chrome(ChartChromeKind::Axis),
+        spine_primitives,
+    );
 
     Ok(())
 }

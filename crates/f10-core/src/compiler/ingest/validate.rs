@@ -26,12 +26,12 @@ use crate::id::NodeId;
 use crate::spec::{
     AnchorId, AssetKey, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec, ColorId,
     ColorSpec, ConnectorLabelSpec, ConnectorSpec, DiagramSpec, DocumentMetadata, DocumentSpec,
-    EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, FillSpec, FlexItemSpec, FontRoleId,
-    GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-    GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
-    PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, Rgba, RowSpec, RuleSpec,
-    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TableStyleId, TextSpec, TextStyleId,
-    TextStyleSpec, ThemeId, ThemeSpec,
+    EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, ElementId, FillSpec, FlexItemSpec,
+    FontRoleId, GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec,
+    GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
+    ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, Rgba,
+    RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TableStyleId,
+    TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +113,7 @@ pub(super) fn validate_document(spec: &DocumentSpec) -> Result<ValidatedDocument
         themes: &themes,
         page_index_by_id: &page_index_by_id,
         anchor_scopes: Vec::new(),
+        page_element_ids: IndexMap::new(),
         next_node_index: Some(0),
         nodes: Vec::new(),
     };
@@ -143,6 +144,7 @@ struct IngestBuilder<'a> {
     themes: &'a IndexMap<ThemeId, ValidatedTheme>,
     page_index_by_id: &'a IndexMap<PageId, usize>,
     anchor_scopes: Vec<IndexMap<AnchorId, NodeId>>,
+    page_element_ids: IndexMap<ElementId, NodeId>,
     next_node_index: Option<usize>,
     nodes: Vec<IndexedNode>,
 }
@@ -214,6 +216,8 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
+        self.page_element_ids.clear();
+
         let root = match &page.root {
             Some(root_spec) => Some(self.validate_node(
                 root_spec,
@@ -225,6 +229,8 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
+        let node_by_element_id = std::mem::take(&mut self.page_element_ids);
+
         Ok(ValidatedPage {
             id,
             size,
@@ -233,6 +239,7 @@ impl<'a> IngestBuilder<'a> {
             bookmark,
             active_theme: active_theme.id.clone(),
             root,
+            node_by_element_id,
         })
     }
 
@@ -245,6 +252,22 @@ impl<'a> IngestBuilder<'a> {
         scope: NodeValidationScope,
     ) -> Result<NodeId, F10Error> {
         let id = self.allocate_node_id()?;
+
+        let element_id = match node_raw_id(node) {
+            Some(raw_id) => {
+                let id_path = format!("{ast_path}.id");
+                let validated_id = validate_element_id(raw_id, &id_path)?;
+                if self.page_element_ids.contains_key(validated_id.as_str()) {
+                    return Err(F10Error::DuplicateNodeId {
+                        ast_path: id_path,
+                        node_id: raw_id.to_owned(),
+                    });
+                }
+                self.page_element_ids.insert(validated_id.clone(), id);
+                Some(validated_id)
+            }
+            None => None,
+        };
 
         let (label, active_theme, kind) = match node {
             NodeSpec::Box(box_spec) => {
@@ -366,6 +389,7 @@ impl<'a> IngestBuilder<'a> {
 
         self.nodes.push(IndexedNode {
             id,
+            element_id,
             page_index,
             ast_path,
             label,
@@ -1261,11 +1285,11 @@ fn validate_inlines_inner(
                 let href_path = format!("{run_path}.href");
                 check_control_chars(href, NewlinePolicy::Forbid, &href_path)?;
                 let target = if let Some(raw_target) = href.strip_prefix('#') {
-                    check_page_id_syntax(raw_target).map_err(|reason| {
+                    check_strict_id_syntax(raw_target, "page id").map_err(|reason| {
                         F10Error::InvalidLinkUrl {
                             ast_path: href_path.clone(),
                             href: href.clone(),
-                            reason: reason.to_owned(),
+                            reason,
                         }
                     })?;
                     let Some(&target_page_index) = page_index_by_id.get(raw_target) else {
@@ -1442,6 +1466,7 @@ pub(super) fn test_allocate_at_u32_max() -> (Result<NodeId, F10Error>, Result<No
         themes: &themes,
         page_index_by_id: &page_index_by_id,
         anchor_scopes: Vec::new(),
+        page_element_ids: IndexMap::new(),
         next_node_index: Some(u32::MAX as usize),
         nodes: Vec::new(),
     };
@@ -1923,48 +1948,55 @@ fn validate_color_id(raw: &str, ast_path: &str) -> Result<ColorId, F10Error> {
     Ok(ColorId::new_unchecked(raw.to_owned()))
 }
 
-fn check_page_id_syntax(raw: &str) -> Result<(), &'static str> {
+fn node_raw_id(node: &NodeSpec) -> Option<&str> {
+    match node {
+        NodeSpec::Box(spec) => spec.id.as_deref(),
+        NodeSpec::Stack(spec) => spec.id.as_deref(),
+        NodeSpec::Row(spec) => spec.id.as_deref(),
+        NodeSpec::Grid(spec) => spec.id.as_deref(),
+        NodeSpec::Layer(spec) => spec.id.as_deref(),
+        NodeSpec::Diagram(spec) => spec.id.as_deref(),
+        NodeSpec::Text(spec) => spec.id.as_deref(),
+        NodeSpec::List(spec) => spec.id.as_deref(),
+        NodeSpec::Table(spec) => spec.id.as_deref(),
+        NodeSpec::Image(spec) => spec.id.as_deref(),
+        NodeSpec::Chart(spec) => spec.id.as_deref(),
+        NodeSpec::Rule(spec) => spec.id.as_deref(),
+    }
+}
+
+fn check_strict_id_syntax(raw: &str, kind_label: &str) -> Result<(), String> {
     if raw.is_empty() {
-        return Err("page id must not be empty");
+        return Err(format!("{kind_label} must not be empty"));
     }
     if raw.contains('#') {
-        return Err("page id must not contain '#'");
+        return Err(format!("{kind_label} must not contain '#'"));
     }
     if raw.chars().any(char::is_whitespace) {
-        return Err("page id must not contain whitespace");
+        return Err(format!("{kind_label} must not contain whitespace"));
     }
     Ok(())
+}
+
+fn validate_strict_id(raw: &str, kind_label: &str, ast_path: &str) -> Result<String, F10Error> {
+    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+    check_strict_id_syntax(raw, kind_label).map_err(|reason| F10Error::InvalidIdentifier {
+        ast_path: ast_path.to_owned(),
+        reason,
+    })?;
+    Ok(raw.to_owned())
 }
 
 fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
-    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
-    check_page_id_syntax(raw).map_err(|reason| F10Error::InvalidIdentifier {
-        ast_path: ast_path.to_owned(),
-        reason: reason.to_owned(),
-    })?;
-    Ok(PageId::new_unchecked(raw.to_owned()))
-}
-
-fn check_anchor_id_syntax(raw: &str) -> Result<(), &'static str> {
-    if raw.is_empty() {
-        return Err("anchor id must not be empty");
-    }
-    if raw.contains('#') {
-        return Err("anchor id must not contain '#'");
-    }
-    if raw.chars().any(char::is_whitespace) {
-        return Err("anchor id must not contain whitespace");
-    }
-    Ok(())
+    validate_strict_id(raw, "page id", ast_path).map(PageId::new_unchecked)
 }
 
 fn validate_anchor_id(raw: &str, ast_path: &str) -> Result<AnchorId, F10Error> {
-    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
-    check_anchor_id_syntax(raw).map_err(|reason| F10Error::InvalidIdentifier {
-        ast_path: ast_path.to_owned(),
-        reason: reason.to_owned(),
-    })?;
-    Ok(AnchorId::new_unchecked(raw.to_owned()))
+    validate_strict_id(raw, "anchor id", ast_path).map(AnchorId::new_unchecked)
+}
+
+fn validate_element_id(raw: &str, ast_path: &str) -> Result<ElementId, F10Error> {
+    validate_strict_id(raw, "node id", ast_path).map(ElementId::new_unchecked)
 }
 
 fn validate_port(

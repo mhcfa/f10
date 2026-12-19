@@ -341,6 +341,7 @@ pub(super) fn bind_document(
             bookmark: page.bookmark,
             active_theme: page.active_theme,
             root: page.root,
+            node_by_element_id: page.node_by_element_id,
         });
     }
 
@@ -353,6 +354,7 @@ pub(super) fn bind_document(
     for node in validated_nodes {
         let IndexedNode {
             id,
+            element_id,
             page_index,
             ast_path,
             label,
@@ -458,6 +460,7 @@ pub(super) fn bind_document(
 
         nodes.push(BoundIndexedNode {
             id,
+            element_id,
             parent: parents.get(id.as_usize()).copied().flatten(),
             page_index,
             ast_path,

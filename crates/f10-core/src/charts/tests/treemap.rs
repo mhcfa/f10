@@ -101,8 +101,7 @@ fn sample_grouped_treemap(groups: Vec<TreemapGroupInput>) -> GroupedTreemapInput
 fn collect_rects(
     primitives: &[ChartPrimitive],
 ) -> Vec<(Rect, Pt, Option<Rgba>, Option<ChartStroke>)> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -115,14 +114,14 @@ fn collect_rects(
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Circle { .. }
             | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. }
             | ChartPrimitive::Text(_) => None,
         })
         .collect()
 }
 
 fn collect_texts(primitives: &[ChartPrimitive]) -> Vec<&ChartText> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t),
             ChartPrimitive::Rect { .. }
@@ -130,7 +129,8 @@ fn collect_texts(primitives: &[ChartPrimitive]) -> Vec<&ChartText> {
             | ChartPrimitive::Path { .. }
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Circle { .. }
-            | ChartPrimitive::ClipRect { .. } => None,
+            | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. } => None,
         })
         .collect()
 }
@@ -189,15 +189,14 @@ fn scenario_1_nominal_treemap_squarified_packing_geometry_and_dispatch() {
     assert!(stats.min_tile_dim().is_some_and(Pt::is_positive));
 
     // Paint order: all 8 tile Rects strictly precede all Text primitives (no legend swatches).
-    let first_text_idx = out
-        .scene
-        .primitives
+    let leaves: Vec<_> = ChartPrimitive::iter_leaves(&out.scene.primitives).collect();
+    let first_text_idx = leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(_)))
         .expect("expected tile texts");
     assert_eq!(first_text_idx, 8, "all 8 tile rects must come before texts");
     assert!(
-        out.scene.primitives[first_text_idx..]
+        leaves[first_text_idx..]
             .iter()
             .all(|p| matches!(p, ChartPrimitive::Text(_))),
         "no rects or legend primitives should follow tile texts when legendLoc is omitted"
@@ -393,10 +392,7 @@ fn scenario_2_grouped_treemap_hierarchy_grand_total_shares_and_color_inheritance
 
     // Paint order: all 13 rects precede group headers (weight 600), which precede tile labels (weight 500/400).
     let texts = collect_texts(&out.scene.primitives);
-    let first_text_pos = out
-        .scene
-        .primitives
-        .iter()
+    let first_text_pos = ChartPrimitive::iter_leaves(&out.scene.primitives)
         .position(|p| matches!(p, ChartPrimitive::Text(_)))
         .unwrap();
     assert_eq!(first_text_pos, 13);

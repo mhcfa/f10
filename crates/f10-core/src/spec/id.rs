@@ -84,3 +84,8 @@ define_spec_id! {
     /// Validated box anchor identifier (`BoxSpec.anchor`; forbids `'#'` and whitespace).
     pub struct AnchorId;
 }
+
+define_spec_id! {
+    /// Validated page-unique node identifier (`NodeSpec.id`; forbids `'#'` and whitespace).
+    pub struct ElementId;
+}

@@ -547,10 +547,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
     let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
 
     // Locate emitted callout anchor dot and leader line.
-    let dot = out
-        .scene
-        .primitives
-        .iter()
+    let dot = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Circle { center, radius, .. } if (radius.get() - 2.5).abs() < 1e-3 => {
                 Some(*center)
@@ -558,10 +555,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
             _ => None,
         })
         .expect("expected callout anchor dot");
-    let (l_start, l_end) = out
-        .scene
-        .primitives
-        .iter()
+    let (l_start, l_end) = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
                 if *start == dot && (stroke.width.get() - 0.75).abs() < 1e-3 =>
@@ -580,7 +574,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
     // (`anchor_dot_hard_hits == 0`), AND at least one barrier label sits inside `(dot_r, trim_start]`.
     let mut hard_label_aabbs = Vec::new();
     let mut has_untrimmed_zone_barrier = false;
-    for prim in &out.scene.primitives {
+    for prim in out.scene.iter_leaves() {
         if let ChartPrimitive::Text(t) = prim {
             if t.content == "Pinned" {
                 continue;
@@ -1072,8 +1066,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     );
     let high_120 = ff_in_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$120" => Some(t),
             _ => None,

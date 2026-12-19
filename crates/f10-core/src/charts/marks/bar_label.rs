@@ -13,6 +13,7 @@ use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
     chart_text_aabb, pt_from_f64,
 };
+use crate::charts::tag::ChartTarget;
 use crate::charts::theme::{
     ChartTheme, ResolvedChartViewport, choose_contrasting_color, resolve_legible_label_color,
 };
@@ -200,22 +201,24 @@ pub(crate) enum LabelBackdrop {
 }
 
 /// Recorded primary chart label pairing its bounding `Rect` with explicit `unclipped_primitives`
-/// `text_prim_idx`, pre-emitted backdrop state, and owned rendered label text.
+/// `text_prim_idx`, pre-emitted backdrop state, owned rendered label text, and owning `ChartTarget`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrimaryLabelEntry {
     pub(crate) rect: Rect,
     pub(crate) text_prim_idx: Option<usize>,
     pub(crate) backdrop: LabelBackdrop,
     pub(crate) text: String,
+    pub(crate) target: ChartTarget,
 }
 
 impl PrimaryLabelEntry {
-    pub(crate) fn new(rect: Rect, text_prim_idx: usize, text: String) -> Self {
+    pub(crate) fn new(rect: Rect, text_prim_idx: usize, text: String, target: ChartTarget) -> Self {
         Self {
             rect,
             text_prim_idx: Some(text_prim_idx),
             backdrop: LabelBackdrop::None,
             text,
+            target,
         }
     }
 
@@ -224,12 +227,14 @@ impl PrimaryLabelEntry {
         text_prim_idx: usize,
         backdrop: LabelBackdrop,
         text: String,
+        target: ChartTarget,
     ) -> Self {
         Self {
             rect,
             text_prim_idx: Some(text_prim_idx),
             backdrop,
             text,
+            target,
         }
     }
 
@@ -240,6 +245,7 @@ impl PrimaryLabelEntry {
             text_prim_idx: None,
             backdrop: LabelBackdrop::None,
             text: String::new(),
+            target: ChartTarget::Bar { category_index: 0 },
         }
     }
 }
@@ -371,9 +377,9 @@ impl<'a> PrimaryLabelTable<'a> {
         out: &mut Vec<ChartPrimitive>,
         callout_fill: Rgba,
     ) -> Result<(), ChartError> {
-        for slot in &self.slots {
+        for (slot, entry) in self.slots.iter().zip(self.entries.iter()) {
             if let Some(pill_rect) = slot.backdrop_rect {
-                emit_label_backdrop(out, pill_rect, callout_fill)?;
+                emit_label_backdrop(out, pill_rect, callout_fill, entry.target.clone())?;
             }
         }
         Ok(())

@@ -15,6 +15,7 @@ use crate::charts::scene::{
     ChartEndLabelStats, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
     ChartTextBaseline, TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::resolve_legible_label_color;
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
@@ -203,6 +204,9 @@ pub(crate) fn emit_right_edge_end_labels(
     let mut displaced = 0_usize;
     let mut max_shift_f64 = 0.0_f64;
     for (item, relaxed_y) in right_edge_items.iter().zip(relaxed_ys) {
+        let target = ChartTarget::Series {
+            series_index: item.series_idx,
+        };
         let shift = (relaxed_y - item.target_y).abs();
         if shift > END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT {
             displaced += 1;
@@ -212,21 +216,24 @@ pub(crate) fn emit_right_edge_end_labels(
                 "end_label.connector_x0",
                 (last_cat_x_f64 + point_clearance).min(conn_x1_f64),
             )?;
-            ctx.unclipped_primitives.push(ChartPrimitive::Line {
-                start: Point {
-                    x: conn_x0,
-                    y: pt_from_f64("end_label.connector_y0", item.target_y)?,
+            ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(target.clone(), ChartPart::Leader, None),
+                ChartPrimitive::Line {
+                    start: Point {
+                        x: conn_x0,
+                        y: pt_from_f64("end_label.connector_y0", item.target_y)?,
+                    },
+                    end: Point {
+                        x: conn_x1,
+                        y: pt_from_f64("end_label.connector_y1", relaxed_y)?,
+                    },
+                    stroke: ChartStroke {
+                        color: item.color,
+                        width: conn_width,
+                        style: StrokeStyle::Solid,
+                    },
                 },
-                end: Point {
-                    x: conn_x1,
-                    y: pt_from_f64("end_label.connector_y1", relaxed_y)?,
-                },
-                stroke: ChartStroke {
-                    color: item.color,
-                    width: conn_width,
-                    style: StrokeStyle::Solid,
-                },
-            });
+            ));
         }
 
         let position = Point {
@@ -245,8 +252,9 @@ pub(crate) fn emit_right_edge_end_labels(
             ctx.theme.label_color,
         );
         let text_prim_idx = ctx.unclipped_primitives.len();
-        ctx.unclipped_primitives
-            .push(ChartPrimitive::Text(ChartText {
+        ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(target.clone(), ChartPart::Label, None),
+            ChartPrimitive::Text(ChartText {
                 content: item.text.to_owned(),
                 position,
                 anchor: ChartTextAnchor::Start,
@@ -256,11 +264,13 @@ pub(crate) fn emit_right_edge_end_labels(
                 italic: false,
                 tnum: params.end_label_tnum,
                 color: label_color,
-            }));
+            }),
+        ));
         primary_labels.push(PrimaryLabelEntry::new(
             rect,
             text_prim_idx,
             item.text.to_owned(),
+            target,
         ));
     }
 
@@ -341,12 +351,16 @@ fn emit_early_label_with_backdrop(
     early_hard_obstacles: &mut Vec<Aabb>,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
+    let target = ChartTarget::Series {
+        series_index: emit.series.series_idx,
+    };
     let (recorded_rect, backdrop) = if emit.needs_backdrop {
         let pill_rect = emit.effective.to_rect("early_label.backdrop")?;
         emit_label_backdrop(
             &mut ctx.unclipped_primitives,
             pill_rect,
             ctx.theme.callout_fill,
+            target.clone(),
         )?;
         (pill_rect, LabelBackdrop::PreEmitted)
     } else {
@@ -359,8 +373,9 @@ fn emit_early_label_with_backdrop(
         ctx.theme.label_color,
     );
     let text_prim_idx = ctx.unclipped_primitives.len();
-    ctx.unclipped_primitives
-        .push(ChartPrimitive::Text(ChartText {
+    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target.clone(), ChartPart::Label, None),
+        ChartPrimitive::Text(ChartText {
             content: emit.label.text.clone(),
             position: emit.position,
             anchor: emit.anchor,
@@ -370,12 +385,14 @@ fn emit_early_label_with_backdrop(
             italic: false,
             tnum: emit.end_label_tnum,
             color: label_color,
-        }));
+        }),
+    ));
     primary_labels.push(PrimaryLabelEntry::with_backdrop(
         recorded_rect,
         text_prim_idx,
         backdrop,
         emit.label.text.clone(),
+        target,
     ));
     Ok(())
 }

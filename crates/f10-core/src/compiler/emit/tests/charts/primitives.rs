@@ -51,6 +51,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         viewport: vp,
         plot_box: Rect::new(pt(20.0), pt(20.0), pt_nn(260.0), pt_nn(160.0)).unwrap(),
         font_families: vec!["Instrument Sans".to_owned()],
+        zero_baseline: None,
         compact_mode: ChartCompactMode::Regular,
         clip_state: ChartClipState::Unclipped,
         domains: None,
@@ -481,6 +482,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         viewport: vp,
         plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(100.0), pt_nn(100.0)).unwrap(),
         font_families: vec!["Instrument Sans".to_owned()],
+        zero_baseline: None,
         compact_mode: ChartCompactMode::Regular,
         clip_state: ChartClipState::Unclipped,
         domains: None,
@@ -541,6 +543,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
         viewport: vp,
         plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(280.0), pt_nn(180.0)).unwrap(),
         font_families: vec!["Instrument Sans".to_owned()],
+        zero_baseline: None,
         compact_mode: ChartCompactMode::Regular,
         clip_state: ChartClipState::Unclipped,
         domains: None,
@@ -798,6 +801,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
             viewport: vp,
             plot_box: Rect::new(pt(10.0), pt(10.0), pt_nn(100.0), pt_nn(100.0)).unwrap(),
             font_families: vec!["Instrument Sans".to_owned()],
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -880,4 +884,288 @@ fn s20_regression_extreme_out_of_range_values_under_explicit_ylim_emit_cleanly()
     assert_eq!(dbg_a, dbg_b);
     let parsed_dbg = ParsedPdf::parse(&dbg_a);
     assert_eq!(parsed_dbg.page_ids().len(), 1);
+}
+
+fn strip_chart_tags(
+    primitives: &[crate::charts::ChartPrimitive],
+) -> Vec<crate::charts::ChartPrimitive> {
+    use crate::charts::ChartPrimitive;
+    let mut out = Vec::with_capacity(primitives.len());
+    for prim in primitives {
+        match prim {
+            ChartPrimitive::Tagged { tag: _, children } => {
+                out.extend(strip_chart_tags(children));
+            }
+            ChartPrimitive::ClipRect { rect, children } => {
+                out.push(ChartPrimitive::ClipRect {
+                    rect: *rect,
+                    children: strip_chart_tags(children),
+                });
+            }
+            ChartPrimitive::Rect { .. }
+            | ChartPrimitive::Line { .. }
+            | ChartPrimitive::Path { .. }
+            | ChartPrimitive::Polygon { .. }
+            | ChartPrimitive::Circle { .. }
+            | ChartPrimitive::Text(_) => out.push(prim.clone()),
+        }
+    }
+    out
+}
+
+#[test]
+fn tagged_chart_primitives_are_byte_for_byte_invariant_for_pdf_debug_pdf_and_pptx() {
+    use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor};
+    use crate::charts::{ChartPart, ChartPrimitive, ChartTag, ChartTarget};
+    use crate::compiler::emit::emit_debug_pdf;
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Representative document spanning charts (with marks), table, list, diagram, and themes.
+    let mut themes = s20_chart_themes(false);
+    themes["light"]["tableStyles"]["basic"] = json!({
+        "cellPadding": { "top": 3.0, "right": 5.0, "bottom": 3.0, "left": 5.0 },
+        "textStyle": "body"
+    });
+    let chart_box = json!({
+        "type": "box",
+        "width": 600.0,
+        "height": 180.0,
+        "child": {
+            "type": "chart",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["FY22", "FY23", "FY24E"],
+                "values": [100.0, 125.0, 145.0],
+                "forecastStart": 2,
+                "showValues": true,
+                "marks": [
+                    {
+                        "type": "referenceLine",
+                        "value": 115.0,
+                        "label": "Target"
+                    },
+                    {
+                        "type": "callout",
+                        "categoryIndex": 2,
+                        "value": 145.0,
+                        "text": "+45%"
+                    }
+                ]
+            }
+        }
+    });
+    let table_node = json!({
+        "type": "table",
+        "tableStyle": "basic",
+        "columns": [
+            { "width": { "type": "pt", "value": 120.0 } },
+            { "width": { "type": "pt", "value": 80.0 }, "align": "end" }
+        ],
+        "headers": [{
+            "cells": [
+                { "runs": [{ "type": "text", "text": "Metric" }] },
+                { "runs": [{ "type": "text", "text": "FY24E" }] }
+            ]
+        }],
+        "rows": [{
+            "cells": [
+                { "runs": [{ "type": "text", "text": "Revenue" }] },
+                { "runs": [{ "type": "text", "text": "$145M" }] }
+            ]
+        }]
+    });
+    let list_node = json!({
+        "type": "list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 3.0 },
+        "indent": 10.0,
+        "subIndent": 12.0,
+        "items": [
+            { "runs": [{ "type": "text", "text": "Point A" }] },
+            { "runs": [{ "type": "text", "text": "Point B" }] }
+        ]
+    });
+    let diagram_box = json!({
+        "type": "box",
+        "width": 160.0,
+        "height": 60.0,
+        "theme": "dark",
+        "fill": { "type": "solid", "color": "ink" },
+        "child": {
+            "type": "diagram",
+            "child": {
+                "type": "row",
+                "gap": 24.0,
+                "children": [
+                    { "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 24.0, "fill": { "type": "solid", "color": "accent" } } },
+                    { "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 24.0, "fill": { "type": "solid", "color": "accent" } } }
+                ]
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "accent" },
+                "endArrow": "triangle"
+            }]
+        }
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 420.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "children": [
+                    { "node": chart_box },
+                    {
+                        "node": {
+                            "type": "row",
+                            "gap": 12.0,
+                            "children": [
+                                { "node": table_node },
+                                { "node": list_node },
+                                { "node": diagram_box }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let validated = ingest_json(&raw).unwrap();
+    let bound = bind_document(validated, &fonts, &images).unwrap();
+    let layout_out = layout_document(&bound, &fonts).unwrap();
+    assert!(
+        layout_out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        layout_out.diagnostics
+    );
+
+    // Build two layouts: one with all tags stripped, one with every primitive wrapped in Tagged.
+    let mut stripped_layout = layout_out.layout.clone();
+    let mut wrapped_layout = layout_out.layout.clone();
+    for node in stripped_layout.nodes_mut() {
+        if let LaidOutNodeKind::Chart(scene) = &mut node.kind {
+            scene.primitives = strip_chart_tags(&scene.primitives);
+        }
+    }
+    for node in wrapped_layout.nodes_mut() {
+        if let LaidOutNodeKind::Chart(scene) = &mut node.kind {
+            let plain = strip_chart_tags(&scene.primitives);
+            scene.primitives = plain
+                .into_iter()
+                .enumerate()
+                .map(|(i, prim)| match prim {
+                    ChartPrimitive::ClipRect { rect, children } => ChartPrimitive::ClipRect {
+                        rect,
+                        children: children
+                            .into_iter()
+                            .enumerate()
+                            .map(|(j, child)| {
+                                ChartPrimitive::tagged_one(
+                                    ChartTag::target(
+                                        ChartTarget::Bar { category_index: j },
+                                        ChartPart::Shape,
+                                        Some(ChartGeometryAnchor::BaselineY(
+                                            Pt::new("test", 100.0).unwrap(),
+                                        )),
+                                    ),
+                                    child,
+                                )
+                            })
+                            .collect(),
+                    },
+                    other => ChartPrimitive::tagged_one(
+                        if i % 2 == 0 {
+                            ChartTag::Chrome(ChartChromeKind::Axis)
+                        } else {
+                            ChartTag::target(
+                                ChartTarget::Mark { mark_index: 0 },
+                                ChartPart::Label,
+                                None,
+                            )
+                        },
+                        other,
+                    ),
+                })
+                .collect();
+        }
+    }
+
+    let pdf_actual_1 = emit_pdf(&bound, &layout_out.layout, &fonts).unwrap();
+    let pdf_actual_2 = emit_pdf(&bound, &layout_out.layout, &fonts).unwrap();
+    let pdf_stripped = emit_pdf(&bound, &stripped_layout, &fonts).unwrap();
+    let pdf_wrapped = emit_pdf(&bound, &wrapped_layout, &fonts).unwrap();
+    assert_eq!(
+        pdf_actual_1, pdf_actual_2,
+        "PDF emission must be deterministic"
+    );
+    assert_eq!(
+        pdf_actual_1, pdf_stripped,
+        "Tagged PDF must match stripped PDF byte-for-byte"
+    );
+    assert_eq!(
+        pdf_wrapped, pdf_stripped,
+        "Wrapped Tagged PDF must match stripped PDF byte-for-byte"
+    );
+
+    let dbg_actual = emit_debug_pdf(
+        &bound,
+        &layout_out.layout,
+        &layout_out.diagnostics,
+        &fonts,
+        &DebugPdfOptions::default(),
+    )
+    .unwrap();
+    let dbg_stripped = emit_debug_pdf(
+        &bound,
+        &stripped_layout,
+        &layout_out.diagnostics,
+        &fonts,
+        &DebugPdfOptions::default(),
+    )
+    .unwrap();
+    let dbg_wrapped = emit_debug_pdf(
+        &bound,
+        &wrapped_layout,
+        &layout_out.diagnostics,
+        &fonts,
+        &DebugPdfOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(dbg_actual, dbg_stripped);
+    assert_eq!(dbg_wrapped, dbg_stripped);
+
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        use crate::compiler::emit::pptx::{emit_pptx, validate_pptx_options};
+
+        let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
+        let pptx_actual_1 = emit_pptx(&bound, &layout_out.layout, &fonts, &font_map).unwrap();
+        let pptx_actual_2 = emit_pptx(&bound, &layout_out.layout, &fonts, &font_map).unwrap();
+        let pptx_stripped = emit_pptx(&bound, &stripped_layout, &fonts, &font_map).unwrap();
+        let pptx_wrapped = emit_pptx(&bound, &wrapped_layout, &fonts, &font_map).unwrap();
+        assert_eq!(
+            pptx_actual_1, pptx_actual_2,
+            "PPTX emission must be deterministic"
+        );
+        assert_eq!(
+            pptx_actual_1, pptx_stripped,
+            "Tagged PPTX must match stripped PPTX byte-for-byte"
+        );
+        assert_eq!(
+            pptx_wrapped, pptx_stripped,
+            "Wrapped Tagged PPTX must match stripped PPTX byte-for-byte"
+        );
+    }
 }

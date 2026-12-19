@@ -16,11 +16,19 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `PageSummary`: `{ page (1-based), pageId?, pageNumber: string, bookmark?, theme, size: { width, height }, nodeCount, errorCount, warningCount }`.
   - `diagnosticsByCode`: Includes only non-zero entries in `DiagnosticCode` enum order.
   - PPTX readiness: Verify `summary.errorCount === 0` and uniform `summary.pages[].size` within `72..=4032pt` (`DocumentSummary` keeps `canEmitPdf` unchanged).
+- `targets(): DocumentTargets`: Returns a cached, deep-frozen, deterministic AST-order target inventory across every page, succeeding even when Pass 3 emits hard errors:
+  - `PageTargets`: `{ page (1-based), pageId?, size: { width, height }, nodes: readonly NodeTargetInfo[] }` listing every named (`id`-bearing) node in AST pre-order.
+  - `NodeTargetInfo`: `{ id, kind, astPath, label?, rect: { x, y, width, height }, detail? }`.
+  - Composite `detail` (`TargetNodeDetail`) attaches to named `chart`, `table`, `list`, and `diagram` nodes:
+    - `chart`: `{ type: "chart", preset, categories, series, marks, sankeyStages?, targets }` pairing each authored-order `ChartTarget` (16-variant union) with optional `label` and emitted `hasShape`/`hasLabel` flags (`false`/`false` on skipped or error-recovered charts).
+    - `table`: `{ type: "table", headerRows, bodyRows, columns }` with normalized `firstCellText`, `TableRowKind`, and bottom-up single-span `headerText`.
+    - `list`: `{ type: "list", items }` in DFS pre-order with 0-based `index`, `depth`, and normalized `text`.
+    - `diagram`: `{ type: "diagram", connectors }` listing `edge` and `bus` connectors, anchor names, branch targets, and connector-label `elementId`s.
 - `toMarkdown(view: "layout" = "layout", options?: MarkdownOptions): string`:
   - `options`: `{ pages?: readonly PageSelector[], wrappers?: "collapsed" | "expanded" }`. Unknown keys or invalid `wrappers` throw `INVALID_JSON`; unsupported `view` throws `INVALID_VALUE`.
   - `PageSelector`: 1-based integer (`1..=4294967295`) or `Page.id` string, deduplicated in ascending page order. Out-of-range integers, `""`, or unknown IDs throw `INVALID_PAGE_SELECTOR`; malformed numbers (`0`, `-1`, `1.5`, `> 4294967295`, `NaN`/`Infinity`) throw `INVALID_JSON`.
   - Explicit `pages: []` returns only the 2-line document header with whole-document totals.
-  - `wrappers: "collapsed"` (default) transitively collapses **unpainted** (no `fill` or `stroke`), unlabeled, unanchored, diagnostic-free single-child wrapper `box`es while preserving slot tags and `maxWidth`-capped inner bounds across both `toMarkdown("layout")` and `emitDebugPdf()`. Painted (`fill` or `stroke`, including per-side hairlines), anchored (`box.anchor`), and childless `box`es stay visible with their outer/inner bounds and debug outlines (without double-reporting slack on their child). Pass `"expanded"` to show every wrapper.
+  - `wrappers: "collapsed"` (default) transitively collapses **unpainted** (no `fill` or `stroke`), unlabeled, unnamed (no `id`), unanchored, diagnostic-free single-child wrapper `box`es while preserving slot tags and `maxWidth`-capped inner bounds across both `toMarkdown("layout")` and `emitDebugPdf()`. Painted (`fill` or `stroke`, including per-side hairlines), named (`id`), anchored (`box.anchor`), and childless `box`es stay visible with their outer/inner bounds and debug outlines (without double-reporting slack on their child). Pass `"expanded"` to show every wrapper.
 - `emitPdf(): Uint8Array`: Emits deterministic PDF 1.7 bytes. Zero-arg and repeatable; throws `EMIT_BLOCKED` on any `"error"` diagnostic (advisory `"warning"` allowed) and `PDF_EMIT_FAILED` on coordinate/emitter failure.
 - `emitDebugPdf(options?: DebugPdfOptions): Uint8Array`: Emits a permissive pasteboard-framed X-ray PDF (`(pageW + 48pt) x (pageH + 60pt)`, `24pt` side/bottom bleed, `36pt` top band with `22pt` status bar) even when Pass 3 errors exist.
   - Accepts `{ pages?, wrappers? }`; unknown keys or malformed selectors throw `INVALID_JSON`, and empty `pages: []` throws `INVALID_PAGE_SELECTOR`.
@@ -39,7 +47,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   `- [<severity>][ Page <n>][ (\`<pageId>\`)] \`<CODE>\`[ \`<astPath>\`][ (\`<label>\`) | (in \`<ancestorLabel>\`)]: <message>`
 - Per-page tree (`## Page <n>`):
   - Page summary line prints `Canvas: <W>x<H>pt | Theme: <id> | Nodes: N | Errors: E[ | Warnings: W][ | Fill: <kind>]` (`| Warnings: W` appears only when `warningCount > 0`).
-  - Prints node kind, slot tags, `box` anchor cues (`| anchor=<id>`), `diagram` cues (`| connectors: N | anchors: A[ | collisions: C]`), run-length-encoded `grid` tracks (explicit and dense `0..k` implicit rows; sparse implicit rows print `r<idx>:<h>pt`), `table` column tracks, text line counts, wrapped-cell counts, image crop/letterbox cues, `rule` style and active arrow cues (`| arrows: start=triangle`, `| arrows: end=triangle`, or `| arrows: start=triangle, end=triangle`), and chart cues.
+  - Prints node kind, slot tags, optional node `id` (`| id=<id>`, immediately after `[<x>,<y> <w>x<h>pt]` and before `| theme=<id>`), `box` anchor cues (`| anchor=<id>`), `diagram` cues (`| connectors: N | anchors: A[ | collisions: C]`), run-length-encoded `grid` tracks (explicit and dense `0..k` implicit rows; sparse implicit rows print `r<idx>:<h>pt`), `table` column tracks, text line counts, wrapped-cell counts, image crop/letterbox cues, `rule` style and active arrow cues (`| arrows: start=triangle`, `| arrows: end=triangle`, or `| arrows: start=triangle, end=triangle`), and chart cues.
   - Appends trailing suffixes in fixed order: `| slack: ...` -> `| overflow: ...` -> `| !CODE` -> `| "<preview>"` (`text` leaves only, 48 chars + `...`).
 - Diagram connector telemetry (listed under each `diagram` node after its `child` subtree):
   - `[conn i] edge`: `<from> -> <to> | <straight|elbow|elbow(...)|corridor(...pt)>[ (projected)] | (<x1>,<y1>) -> (<x2>,<y2>) | <collapsed|1 seg|K segs via ...>[ | arrows: ...][ | !OVERFLOW][ | !CONNECTOR_COLLISION]` (joined with `, ` when both occur).
@@ -65,7 +73,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
 
 ### X-Ray Debug Overlays (`emitDebugPdf`)
 
-- Guides & slack: Cyan hatched fills mark partitioned slack regions; guide lines mark containers, padding, `grid` tracks (including sparse implicit rows), and dashed chart `plotBox`es. Default `wrappers: "collapsed"` keeps painted (`fill` or `stroke`) and anchored (`box.anchor`) single-child `box`es outlined while collapsing unpainted layout-only wrappers (`wrappers: "expanded"` also outlines unpainted wrappers and unlabeled leaves).
+- Guides & slack: Cyan hatched fills mark partitioned slack regions; guide lines mark containers, padding, `grid` tracks (including sparse implicit rows), and dashed chart `plotBox`es. Default `wrappers: "collapsed"` keeps painted (`fill` or `stroke`), named (`id`), and anchored (`box.anchor`) single-child `box`es outlined while collapsing unpainted layout-only wrappers (`wrappers: "expanded"` also outlines unpainted wrappers and unlabeled leaves).
 - Diagram overlays: Draws teal scope frames around `diagram` bounds, deduplicated teal port diamonds, teal `#<anchor>` pills on anchored `box`es, and amber highlights and pills for colliding segments, obstacles, labels, and overlap rects. Warning-only pages keep the dark-slate status header displaying `N warning(s): CONNECTOR_COLLISION`.
 - Diagnostic markers: Red hatches + solid red border (`OVERFLOW`), dashed amber outlines or `0pt`/off-bounds crosshairs (`UNBOUNDED_SIZE`), translucent crimson fills + solid border (`GRID_COLLISION`), dashed crimson outlines or crosshairs (`GRID_OUT_OF_BOUNDS`), amber outlines (`MISSING_GLYPH`, `CHART_LABEL_COLLISION`, `CONNECTOR_COLLISION`), and red outlines (`CHART_TOO_SMALL`).
 - Pill badges: Nudge up to 6 vertical steps per direction; diagnostic/label pills fall back to base position while slack pills omit when crowded (`ancestorLabel` does not duplicate badges inside labeled ancestors). Without a single registered font covering ASCII `0x20..=0x7E`, status text and all pills omit while vector overlays remain.
@@ -116,7 +124,7 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
   - Exclusions & obstacle bounds: Excludes only proper enclosing ancestors (e.g. painted swimlanes or wrapping `group` containers); non-ancestor endpoints still warn if a segment pierces their interior (`> 1e-3pt`) or a label overlaps them, segments also check sibling connectors' labels (`entry.connector_index != conn_idx`), `text` obstacles use exact visible-line ink bounds (so stretched `Tight` headings never block empty side channels), painted-card hits stop descending to avoid child spam, and culprits cap at 3 items with `, +K more`.
   - Fix: Widen gutters or spacers (`gap`, `colGap`, `vSpacer`, or `padding` inside `diagram.child`), adjust `port.side`/`port.at`, `bend`, or `corridorRoute` clearance, or offset/shorten connector labels.
 
-## 3. Fail-Fast Errors (`F10Error` & 42 `ERROR_CODES`)
+## 3. Fail-Fast Errors (`F10Error` & 43 `ERROR_CODES`)
 
 ```ts
 class F10Error extends Error {
@@ -127,11 +135,11 @@ class F10Error extends Error {
 }
 ```
 
-`ERROR_CODES` (42) concatenates `CORE_ERROR_CODES` (38, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
+`ERROR_CODES` (43) concatenates `CORE_ERROR_CODES` (39, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
 
 - Geometry & JSON: `INVALID_GEOMETRY`, `INVALID_JSON`, `INVALID_VALUE`, `CONTROL_CHARACTER`, `INVALID_IDENTIFIER`, `INVALID_COLOR`.
 - Fonts (`FontSet` / Pass 1–2): `EMPTY_FONT_DATA`, `INVALID_FONT`, `FONT_REGISTRY_CAPACITY_EXCEEDED`, `UNKNOWN_FONT_ROLE` (Pass 1–2 and TS theme helpers), `UNKNOWN_FONT_FAMILY`.
-- Document & refs: `EMPTY_DOCUMENT`, `DUPLICATE_PAGE_ID`, `UNKNOWN_THEME`, `UNKNOWN_COLOR_TOKEN`, `UNKNOWN_TEXT_STYLE`, `UNKNOWN_TABLE_STYLE`, `UNKNOWN_PAGE_REF`, `NODE_CAPACITY_EXCEEDED`.
+- Document & refs: `EMPTY_DOCUMENT`, `DUPLICATE_PAGE_ID`, `DUPLICATE_NODE_ID`, `UNKNOWN_THEME`, `UNKNOWN_COLOR_TOKEN`, `UNKNOWN_TEXT_STYLE`, `UNKNOWN_TABLE_STYLE`, `UNKNOWN_PAGE_REF`, `NODE_CAPACITY_EXCEEDED`.
 - Images: `UNKNOWN_IMAGE_ASSET`, `INVALID_IMAGE_ASSET`.
 - Node invariants: `INVALID_BOX_SIZING`, `INVALID_BOX_STROKE`, `INVALID_GRID`, `INVALID_TABLE`, `TABLE_FILL_CONFLICT`, `NESTED_INLINE`, `INVALID_LINK_URL`.
 - Diagrams (Pass 1): `DUPLICATE_ANCHOR`, `UNKNOWN_ANCHOR`, `INVALID_DIAGRAM`.

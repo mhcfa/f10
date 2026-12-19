@@ -1,8 +1,8 @@
 use std::num::NonZeroUsize;
 
 use super::{
-    RecordingMeasurer, bundled_latin_fonts, extract_clipped_bar_rects, measure_chart_text_aabb, pt,
-    rgb, sample_theme,
+    RecordingMeasurer, bundled_latin_fonts, extract_clipped_bar_rects, iter_unclipped_leaves,
+    measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::marks::Aabb;
 use crate::charts::{
@@ -76,8 +76,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     // Value labels render uniformly at weight 500, tnum = true, CapCenter baseline, Start anchor.
     let val_labels: Vec<_> = out_plain
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::Start && t.tnum => Some(t),
             _ => None,
@@ -107,8 +106,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     // Legend emits in [highlightLabel, barLabel] order, defaulting to Top (y < plot_box.y).
     let legend_texts: Vec<_> = out_hl
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Subject" || t.content == "Peer Median" => {
                 Some(t)
@@ -125,10 +123,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     );
     assert!(legend_texts[0].position.y < out_hl.scene.plot_box.y());
     // Legend swatches use [actual_color, muted_bar_color] with radius = 1pt (Box).
-    let swatch_fills: Vec<_> = out_hl
-        .scene
-        .primitives
-        .iter()
+    let swatch_fills: Vec<_> = iter_unclipped_leaves(&out_hl.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 fill,
@@ -147,8 +142,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     // Value label weight remains uniformly 500 even on highlighted bar.
     let hl_val_lbl = out_hl
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "60" && t.anchor == ChartTextAnchor::Start => {
                 Some(t)
@@ -185,14 +179,10 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     assert!(
         !out_no_hl
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "隐藏图例"))
     );
-    let no_hl_swatches: Vec<_> = out_no_hl
-        .scene
-        .primitives
-        .iter()
+    let no_hl_swatches: Vec<_> = iter_unclipped_leaves(&out_no_hl.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect { fill, radius, .. }
                 if (f64::from(radius.get()) - 1.0).abs() < 1e-3 =>
@@ -212,8 +202,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     let out_single = render_horizontal_bars(&single, vp, &theme, &shaper).unwrap();
     let single_legends: Vec<_> = out_single
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Solo Focus" || t.content == "Peers" => {
                 Some(t.content.as_str())
@@ -229,9 +218,7 @@ fn c03_scenario_4_horizontal_bars_geometry_highlight_colors_and_explicit_legends
     let out_hidden = render_horizontal_bars(&hidden_legend, vp, &theme, &shaper).unwrap();
     assert!(
         !out_hidden
-            .scene
-            .primitives
-            .iter()
+            .scene.iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Subject" || t.content == "Peer Median"))
     );
     assert_eq!(out_hidden.scene.plot_box.y(), out_plain.scene.plot_box.y());
@@ -253,13 +240,13 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
     let out_pos = render_horizontal_bars(&pos, vp, &theme, &recorder).unwrap();
     assert!(out_pos.diagnostics.is_empty(), "{:?}", out_pos.diagnostics);
 
-    let tick_100 = out_pos.scene.primitives.iter().any(|p| {
+    let tick_100 = out_pos.scene.iter_leaves().any(|p| {
         matches!(
             p,
             ChartPrimitive::Text(t) if t.content == "$100.0M USD" && t.anchor == ChartTextAnchor::Middle
         )
     });
-    let tick_120 = out_pos.scene.primitives.iter().any(|p| {
+    let tick_120 = out_pos.scene.iter_leaves().any(|p| {
         matches!(
             p,
             ChartPrimitive::Text(t) if t.content == "$120.0M USD" && t.anchor == ChartTextAnchor::Middle
@@ -344,8 +331,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
     assert!(out_div.diagnostics.is_empty(), "{:?}", out_div.diagnostics);
     let neg_lbl = out_div
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "-$40.0M" && t.anchor == ChartTextAnchor::End =>
@@ -357,8 +343,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
         .expect("expected -$40.0M left-side label");
     let cat_lbl = out_div
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Contraction" => Some(t),
             _ => None,
@@ -428,8 +413,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
     );
     let zero_labels: Vec<_> = out_zeros
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "0" && t.anchor == ChartTextAnchor::Start => {
                 Some(t)
@@ -448,9 +432,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
     );
     assert_eq!(
         out_sub
-            .scene
-            .primitives
-            .iter()
+            .scene.iter_leaves()
             .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::Start && t.tnum))
             .count(),
         2
@@ -461,9 +443,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
     let narrow_in = base_horizontal_bars(&["A", "B"], vec![100.0, 40.0]);
     let out_narrow = render_horizontal_bars(&narrow_in, narrow_vp, &theme, &shaper).unwrap();
     let tick_count = out_narrow
-        .scene
-        .primitives
-        .iter()
+        .scene.iter_leaves()
         .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::Middle && t.tnum))
         .count();
     assert!(
@@ -551,8 +531,7 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
     // Label "10" placed Left (End anchor) at plot_left - 3.5.
     let lbl_10 = out_shifted
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "10" => Some(t),
             _ => None,
@@ -570,8 +549,7 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
     assert_eq!(out_neg.scene.clip_state, ChartClipState::Clipped);
     let lbl_edge = out_neg
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "-20" && t.baseline == ChartTextBaseline::CapCenter =>
@@ -584,8 +562,7 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
     assert_eq!(lbl_edge.anchor, ChartTextAnchor::End);
     let lbl_right = out_neg
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "-10" => Some(t),
             _ => None,
@@ -802,8 +779,7 @@ fn polish_scenario_5_highlighted_bar_label_weight_600_measured_and_emitted() {
     for (txt, expected_w) in [("20", 500), ("85", 600), ("40", 500)] {
         let emitted = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == txt && t.tnum && t.weight >= 500 => Some(t),
                 _ => None,
@@ -837,17 +813,18 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     assert_eq!(def_bars[2].1, Some(theme.negative_color));
     assert_eq!(def_bars[3].1, Some(theme.negative_color));
     // No legend swatches emitted when all labels are omitted.
-    assert!(!out_def.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Rect { radius, stroke: None, .. }
-        if (f64::from(radius.get()) - 1.0).abs() < 1e-3
-    )));
+    assert!(
+        !iter_unclipped_leaves(&out_def.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Rect { radius, stroke: None, .. }
+            if (f64::from(radius.get()) - 1.0).abs() < 1e-3
+        ))
+    );
     // Value labels stay `theme.label_color`.
     for txt in ["+3.0%", "+2.5%", "0.0%", "-1.0%", "-4.7%"] {
         let lbl = out_def
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.content == txt && t.baseline == ChartTextBaseline::CapCenter =>
@@ -885,8 +862,7 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     assert_eq!(hl_same_bars[3].1, Some(custom_neg));
     let akl_lbl = out_hl_same
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "-4.7%" => Some(t),
             _ => None,
@@ -895,8 +871,7 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     assert_eq!(akl_lbl.weight, 600);
     let legend_order: Vec<&str> = out_hl_same
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.position.y < out_hl_same.scene.plot_box.y()
@@ -908,10 +883,7 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
         })
         .collect();
     assert_eq!(legend_order, vec!["Auckland", "YoY Gain", "YoY Decline"]);
-    let swatches: Vec<_> = out_hl_same
-        .scene
-        .primitives
-        .iter()
+    let swatches: Vec<_> = iter_unclipped_leaves(&out_hl_same.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 fill,
@@ -929,10 +901,7 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     let mut sign_hl_pos = sign_hl_same.clone();
     sign_hl_pos.highlight_index = Some(0);
     let out_hl_pos = render_horizontal_bars(&sign_hl_pos, vp, &theme, &shaper).unwrap();
-    let pos_swatches: Vec<_> = out_hl_pos
-        .scene
-        .primitives
-        .iter()
+    let pos_swatches: Vec<_> = iter_unclipped_leaves(&out_hl_pos.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 fill,
@@ -952,10 +921,7 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     let exp_bars =
         extract_clipped_bar_rects(&out_hl_exp.scene.primitives, out_hl_exp.scene.plot_box);
     assert_eq!(exp_bars[3].1, Some(custom_hl));
-    let exp_swatches: Vec<_> = out_hl_exp
-        .scene
-        .primitives
-        .iter()
+    let exp_swatches: Vec<_> = iter_unclipped_leaves(&out_hl_exp.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 fill,
@@ -978,15 +944,13 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     assert!(
         out_pos
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Pos"))
     );
     assert!(
         !out_pos
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Neg"))
     );
 
@@ -996,15 +960,13 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     assert!(
         !out_neg
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Pos"))
     );
     assert!(
         out_neg
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Neg"))
     );
 
@@ -1012,7 +974,7 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
     all_zero.values = vec![0.0, 0.0];
     let out_zero = render_horizontal_bars(&all_zero, vp, &theme, &shaper).unwrap();
     assert!(
-        !out_zero.scene.primitives.iter().any(
+        !out_zero.scene.iter_leaves().any(
             |p| matches!(p, ChartPrimitive::Text(t) if t.content == "Pos" || t.content == "Neg")
         )
     );

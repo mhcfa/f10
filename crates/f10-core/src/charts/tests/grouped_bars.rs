@@ -1,4 +1,6 @@
-use super::{bundled_latin_fonts, clipped_children_for_plot, pt, rgb, sample_theme};
+use super::{
+    bundled_latin_fonts, clipped_children_for_plot, iter_unclipped_leaves, pt, rgb, sample_theme,
+};
 use crate::charts::{
     BandScale, BarSeriesInput, CalloutMark, CartesianFrameSpec, ChartClipState, ChartError,
     ChartLegendLoc, ChartMark, ChartOrientation, ChartPrimitive, ChartRenderSpec, ChartTextAnchor,
@@ -136,10 +138,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
     }
 
     // Default legend is Top with LegendSwatch::Box entries in declaration order.
-    let legend_swatches: Vec<(f32, Rgba)> = out_direct
-        .scene
-        .primitives
-        .iter()
+    let legend_swatches: Vec<(f32, Rgba)> = iter_unclipped_leaves(&out_direct.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -163,8 +162,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
     }
     let legend_labels: Vec<&str> = out_direct
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.position.y.get() < out_direct.scene.plot_box.y().get()
@@ -183,7 +181,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
     let out_bottom = render_grouped_bars(&bottom_spec, vp, &theme, &shaper).unwrap();
     let plot_bottom =
         out_bottom.scene.plot_box.y().get() + out_bottom.scene.plot_box.height().get();
-    assert!(out_bottom.scene.primitives.iter().any(|p| matches!(
+    assert!(out_bottom.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "S1" && t.position.y.get() > plot_bottom
     )));
@@ -191,7 +189,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
     let mut corner_spec = spec.clone();
     corner_spec.legend_loc = Some(ChartLegendLoc::UpperRight);
     let out_corner = render_grouped_bars(&corner_spec, vp, &theme, &shaper).unwrap();
-    assert!(out_corner.scene.primitives.iter().any(|p| matches!(
+    assert!(iter_unclipped_leaves(&out_corner.scene.primitives).any(|p| matches!(
         p,
         ChartPrimitive::Rect { fill: Some(f), stroke: Some(_), .. } if *f == theme.legend_card_fill
     )));
@@ -199,7 +197,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
     let mut none_spec = spec.clone();
     none_spec.legend_loc = Some(ChartLegendLoc::None);
     let out_none = render_grouped_bars(&none_spec, vp, &theme, &shaper).unwrap();
-    assert!(!out_none.scene.primitives.iter().any(|p| matches!(
+    assert!(!out_none.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if matches!(t.content.as_str(), "S1" | "S2" | "S3" | "S4")
     )));
@@ -255,7 +253,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
             "K == 1 bar width must follow 0.74 * 0.88 * step"
         );
     }
-    assert!(out_k1.scene.primitives.iter().any(|p| matches!(
+    assert!(out_k1.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t)
             if t.content == "Only" && t.position.y.get() < out_k1.scene.plot_box.y().get()
@@ -326,8 +324,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
     // Value labels: "40" Above, "-25" Below (Hanging), two "0" Above y(0) (no "-0").
     let value_labels: Vec<&crate::charts::ChartText> = out_mixed
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 500 && t.tnum => Some(t),
             _ => None,
@@ -380,8 +377,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
     );
     let zero_lbls = out_zero
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter(|p| {
             matches!(
                 p,
@@ -520,8 +516,7 @@ fn grouped_bars_scenario_6_auto_domain_headroom_and_show_values_toggle() {
 
     let tick_extents = |scene: &crate::charts::ChartScene| -> (i64, i64) {
         let nums: Vec<i64> = scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.anchor == ChartTextAnchor::End
@@ -545,8 +540,7 @@ fn grouped_bars_scenario_6_auto_domain_headroom_and_show_values_toggle() {
     // Regular value-label styling and 3.5pt vertical gap.
     let shown_labels: Vec<&crate::charts::ChartText> = out_shown
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 500 && t.tnum => Some(t),
             _ => None,
@@ -582,8 +576,7 @@ fn grouped_bars_scenario_6_auto_domain_headroom_and_show_values_toggle() {
     // `show_values: false` emits zero value-label Text primitives.
     let hidden_value_labels = out_hidden
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter(|p| matches!(p, ChartPrimitive::Text(t) if t.weight == 500 && t.tnum))
         .count();
     assert_eq!(hidden_value_labels, 0);
@@ -593,8 +586,7 @@ fn grouped_bars_scenario_6_auto_domain_headroom_and_show_values_toggle() {
     let out_compact = render_grouped_bars(&make(true), compact_vp, &theme, &shaper).unwrap();
     let compact_labels: Vec<&crate::charts::ChartText> = out_compact
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 500 && t.tnum => Some(t),
             _ => None,
@@ -682,7 +674,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
     let plot_h = f64::from(out_ps.scene.plot_box.height().get());
     let plot_bot = plot_top + plot_h;
     let clip_pad = plot_h.min(1.0);
-    for child in ps_children {
+    for &child in &ps_children {
         let ChartPrimitive::Rect { rect, .. } = child else {
             panic!("expected Rect");
         };
@@ -702,8 +694,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
     // All 5 value labels are still emitted when show_values == true.
     let ps_labels: Vec<&crate::charts::ChartText> = out_ps
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 500 && t.tnum => Some(t),
             _ => None,
@@ -1083,8 +1074,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
     let out_md = render_grouped_bars(&mark_domain, vp, &theme, &shaper).unwrap();
     let max_tick = out_md
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.anchor == ChartTextAnchor::End
@@ -1200,15 +1190,14 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
     assert!(out_obs.diagnostics.is_empty(), "{:?}", out_obs.diagnostics);
     let ref_lbl = out_obs
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Midpoint Barrier" => Some(t),
             _ => None,
         })
         .expect("expected Midpoint Barrier label");
     assert_eq!(ref_lbl.anchor, ChartTextAnchor::Start);
-    assert!(out_obs.scene.primitives.iter().any(|p| matches!(
+    assert!(out_obs.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "Peak Callout"
     )));

@@ -939,6 +939,7 @@ mod tests {
                 bookmark: None,
                 active_theme: theme_id.clone(),
                 root: None,
+                node_by_element_id: IndexMap::new(),
             },
             BoundPage {
                 id: Some(PageId::new_unchecked("appendix".to_owned())),
@@ -952,6 +953,7 @@ mod tests {
                 bookmark: None,
                 active_theme: theme_id.clone(),
                 root: None,
+                node_by_element_id: IndexMap::new(),
             },
         ];
         let mut page_index_by_id = IndexMap::new();

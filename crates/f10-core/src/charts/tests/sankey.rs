@@ -72,8 +72,7 @@ fn viewport(w: f32, h: f32) -> ChartViewport {
 }
 
 fn text_primitives(primitives: &[ChartPrimitive]) -> Vec<&ChartText> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t),
             _ => None,
@@ -89,8 +88,7 @@ fn find_text<'a>(primitives: &'a [ChartPrimitive], content: &str) -> &'a ChartTe
 }
 
 fn node_bar_rects(primitives: &[ChartPrimitive]) -> Vec<(Rect, Rgba)> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -104,8 +102,7 @@ fn node_bar_rects(primitives: &[ChartPrimitive]) -> Vec<(Rect, Rgba)> {
 }
 
 fn backdrop_rects(primitives: &[ChartPrimitive]) -> Vec<(Rect, Rgba)> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -119,8 +116,7 @@ fn backdrop_rects(primitives: &[ChartPrimitive]) -> Vec<(Rect, Rgba)> {
 }
 
 fn ribbon_paths(primitives: &[ChartPrimitive]) -> Vec<(&[PathCommand], Rgba)> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Path {
                 commands,
@@ -242,7 +238,7 @@ fn scenario_1_pnl_flow_margins_alignment_backdrops_shares_tnum_and_z_order() {
 
     // Verify z-order category sequence is monotonically non-decreasing.
     let mut prev_bucket = 0_u8;
-    for prim in &out.scene.primitives {
+    for prim in out.scene.iter_leaves() {
         let bucket = match prim {
             ChartPrimitive::Path { .. } => 1,
             ChartPrimitive::Rect { radius, .. } if *radius == Pt::ZERO => 2,
@@ -251,6 +247,7 @@ fn scenario_1_pnl_flow_margins_alignment_backdrops_shares_tnum_and_z_order() {
             ChartPrimitive::Rect { .. } => 5,                // rounded backdrops
             ChartPrimitive::Text(_) => 6,                    // node labels
             ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. }
             | ChartPrimitive::Circle { .. }
             | ChartPrimitive::Polygon { .. } => {
                 panic!("unexpected primitive in sankey scene: {prim:?}")
@@ -381,15 +378,12 @@ fn scenario_2_skip_column_links_port_sorting_exact_thickness_and_z_order() {
     assert_eq!(ribbons.len(), 7);
 
     // Every ribbon is painted BEFORE every node bar (so skip-column ribbon passes behind stage-1 bars).
-    let last_ribbon_pos = out
-        .scene
-        .primitives
+    let leaves: Vec<_> = out.scene.iter_leaves().collect();
+    let last_ribbon_pos = leaves
         .iter()
         .rposition(|p| matches!(p, ChartPrimitive::Path { .. }))
         .unwrap();
-    let first_bar_pos = out
-        .scene
-        .primitives
+    let first_bar_pos = leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Rect { radius, .. } if *radius == Pt::ZERO))
         .unwrap();
@@ -707,8 +701,7 @@ fn scenario_5_thin_node_pav_connectors_and_collision_diagnostics() {
     );
     let connectors: Vec<_> = out_ok
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } => Some((*start, *end, *stroke)),
             _ => None,

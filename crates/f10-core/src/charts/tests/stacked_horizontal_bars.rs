@@ -1,6 +1,6 @@
 use super::{
     bundled_latin_fonts, clipped_children_for_plot, extract_clipped_bar_rects,
-    measure_chart_text_aabb, pt, rgb, sample_theme,
+    iter_unclipped_leaves, measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::{
@@ -134,8 +134,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
     // AllPos ("100"), Mixed ("50"), AllZero ("0") anchored Start (Right of pos_sum).
     let totals: Vec<_> = out_direct
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 600 && t.tnum => Some(t),
             _ => None,
@@ -164,8 +163,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
     let tick_texts = |scene: &crate::charts::ChartScene| -> Vec<String> {
         let p = scene.plot_box;
         scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|pr| match pr {
                 ChartPrimitive::Text(t)
                     if t.anchor == ChartTextAnchor::Middle
@@ -336,8 +334,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
 
         let seg_texts: Vec<_> = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.anchor == ChartTextAnchor::Middle
@@ -408,8 +405,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
     );
     let corner_seg_count = out_corner
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter(|p| {
             matches!(
                 p,
@@ -447,8 +443,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
     assert!(
         !out_pm
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "45%" && t.weight == 500)),
         "pointMarker at center of 45% segment must omit '45%'"
     );
@@ -634,8 +629,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
     let row0_bar_right = x_scale_ref.map(47.0).unwrap().get();
     let row0_total = out_ref
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "47" && t.weight == 600 => Some(t),
             _ => None,
@@ -684,8 +678,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
     // Confirm no referenceLine segment intersects Row2's inside "100" label AABB.
     let row2_inside_100 = out_ref
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "100" && t.weight == 500 => Some(t),
             _ => None,
@@ -792,8 +785,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
     let row0_right = x_scale_co.map(90.0).unwrap().get();
     let row0_tot = out_co
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "90" && t.weight == 600 => Some(t),
             _ => None,
@@ -806,8 +798,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
     let row1_cy = band_co.center(1).unwrap().get();
     let row1_seg_labels: Vec<_> = out_co
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.content == "40"
@@ -831,7 +822,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
     // `host_is_on_endpoint_side` gating and did NOT detach into a Stage 2 dotless lifted stem!
     let expected_dot_x = x_scale_co.map(off_center_val).unwrap().get();
     let expected_dot_y = band_co.center(2).unwrap().get();
-    let has_anchored_dot = out_co.scene.primitives.iter().any(|p| {
+    let has_anchored_dot = iter_unclipped_leaves(&out_co.scene.primitives).any(|p| {
         matches!(
             p,
             ChartPrimitive::Circle {
@@ -848,7 +839,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
         "off-center mid-bar callout must stay anchored with its dot at ({expected_dot_x}, {expected_dot_y})"
     );
     // And Row 2's inside "50" label remained present!
-    assert!(out_co.scene.primitives.iter().any(|p| matches!(
+    assert!(out_co.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t)
             if t.content == "50" && t.weight == 500 && (t.position.y.get() - expected_dot_y).abs() < 1.0
@@ -857,8 +848,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
     // Verify every emitted callout card rect is disjoint from every emitted inside-segment label.
     let inside_aabbs: Vec<Aabb> = out_co
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.anchor == ChartTextAnchor::Middle
@@ -875,10 +865,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
             _ => None,
         })
         .collect();
-    let callout_cards: Vec<Aabb> = out_co
-        .scene
-        .primitives
-        .iter()
+    let callout_cards: Vec<Aabb> = iter_unclipped_leaves(&out_co.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
