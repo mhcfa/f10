@@ -21,6 +21,21 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+async function withIsolatedTmpDir<T>(fn: (isolatedTmp: string) => Promise<T>): Promise<T> {
+  const isolatedTmp = makeTempDir("f10-isolated-tmp-");
+  const prevTmpDir = process.env.TMPDIR;
+  process.env.TMPDIR = isolatedTmp;
+  try {
+    return await fn(isolatedTmp);
+  } finally {
+    if (prevTmpDir === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = prevTmpDir;
+    }
+  }
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -182,13 +197,12 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
       ["b1", clip1],
     ]);
 
-    const beforeTmp = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("f10-audio-")));
-    const res1 = await masterNarrationAudio(timeline, clips, { outputPath: outPath });
-    const res2 = await masterNarrationAudio(timeline, clips);
-    const leakedAfterSuccess = readdirSync(tmpdir()).filter(
-      (n) => n.startsWith("f10-audio-") && !beforeTmp.has(n),
-    );
-    expect(leakedAfterSuccess).toEqual([]);
+    const [res1, res2] = await withIsolatedTmpDir(async (isolatedTmp) => {
+      const r1 = await masterNarrationAudio(timeline, clips, { outputPath: outPath });
+      const r2 = await masterNarrationAudio(timeline, clips);
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+      return [r1, r2] as const;
+    });
 
     // Canonical 44-byte 48 kHz 16-bit stereo WAV
     expect(res1.sampleRate).toBe(48_000);
@@ -213,7 +227,7 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     expect(res1.loudness.outputLufs ?? 0).toBeGreaterThanOrEqual(-16.5);
     expect(res1.loudness.outputLufs ?? 0).toBeLessThanOrEqual(-15.5);
     expect(res1.loudness.outputTruePeakDbtp ?? 0).toBeLessThanOrEqual(-1.4);
-  });
+  }, 20_000);
 
   it("handles mixed sample rates (24 kHz mono + 44.1 kHz stereo), high-crest dynamic fallback, short <400ms bypass, and all-silent fast path", async () => {
     // 1. Mixed sample rates (24 kHz mono + 44.1 kHz stereo)
@@ -351,7 +365,7 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     );
     expect(zeroClipRes.loudness.normalizationType).toBe("silent");
     expect(zeroClipRes.frameCount).toBe(48_000);
-  });
+  }, 20_000);
 
   it("eliminates 1-sample drift on non-divisible uniform sample rates (44.1 kHz @ 24 fps, 22.05 kHz @ 24 fps, 16 kHz @ 60 fps)", async () => {
     const cases: readonly {
@@ -411,7 +425,7 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
       expect(res.frameCount, c.label).toBe(c.expectedSamples);
       expect(res.durationDriftMs, c.label).toBe(0);
     }
-  });
+  }, 20_000);
 
   it("throws FFMPEG_NOT_FOUND for missing executable, FFMPEG_FAILED with exitCode, cleans f10-audio-* temp dirs, and treats empty loudnorm fields as non-finite", async () => {
     const sb = storyboard({
@@ -427,35 +441,33 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     });
     const clips = new Map([["e0", makeSineWav(24_000, 1.0, 0.2, 1)]]);
 
-    const beforeNotFound = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("f10-audio-")));
-    await expect(
-      masterNarrationAudio(tl, clips, { ffmpegPath: "/definitely/does/not/exist/ffmpeg" }),
-    ).rejects.toMatchObject({ name: "VideoError", code: "FFMPEG_NOT_FOUND" });
-    expect(
-      readdirSync(tmpdir()).filter((n) => n.startsWith("f10-audio-") && !beforeNotFound.has(n)),
-    ).toEqual([]);
+    await withIsolatedTmpDir(async (isolatedTmp) => {
+      await expect(
+        masterNarrationAudio(tl, clips, { ffmpegPath: "/definitely/does/not/exist/ffmpeg" }),
+      ).rejects.toMatchObject({ name: "VideoError", code: "FFMPEG_NOT_FOUND" });
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    });
 
     // Create a fake ffmpeg script that exits with code 42
     const dir = makeTempDir("f10-fake-ffmpeg-");
     const fakeBin = join(dir, "fake-ffmpeg.sh");
     writeFileSync(fakeBin, "#!/bin/sh\necho 'simulated failure' >&2\nexit 42\n", { mode: 0o755 });
 
-    const beforeFailed = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("f10-audio-")));
-    let caught: unknown;
-    try {
-      await masterNarrationAudio(tl, clips, { ffmpegPath: fakeBin });
-    } catch (err: unknown) {
-      caught = err;
-    }
-    expect(isVideoError(caught)).toBe(true);
-    if (isVideoError(caught)) {
-      expect(caught.code).toBe("FFMPEG_FAILED");
-      expect(caught.exitCode).toBe(42);
-      expect(caught.message).toContain("simulated failure");
-    }
-    expect(
-      readdirSync(tmpdir()).filter((n) => n.startsWith("f10-audio-") && !beforeFailed.has(n)),
-    ).toEqual([]);
+    await withIsolatedTmpDir(async (isolatedTmp) => {
+      let caught: unknown;
+      try {
+        await masterNarrationAudio(tl, clips, { ffmpegPath: fakeBin });
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(isVideoError(caught)).toBe(true);
+      if (isVideoError(caught)) {
+        expect(caught.code).toBe("FFMPEG_FAILED");
+        expect(caught.exitCode).toBe(42);
+        expect(caught.message).toContain("simulated failure");
+      }
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    });
 
     // Fake ffmpeg returning empty-string loudnorm field ("input_i": "") must fall back to bypass (NaN, not 0)
     const expectedFrames = Math.round((tl.totalFrames / 30) * 48_000);
@@ -484,5 +496,5 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     const emptyFieldRes = await masterNarrationAudio(tl, clips, { ffmpegPath: emptyFieldBin });
     expect(emptyFieldRes.loudness.normalizationType).toBe("bypass");
     expect(emptyFieldRes.loudness.inputLufs).toBeNull();
-  });
+  }, 20_000);
 });

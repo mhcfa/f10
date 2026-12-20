@@ -1,15 +1,16 @@
 ---
 name: f10-reporting
 description: >-
-  Author, compile, inspect, and render fixed-page PDF, editable PPTX, and RGBA8/PNG documents with
-  the f10 TypeScript SDK and Node CLI. Use when building, auditing, debugging, or exporting f10
-  DocumentSpec specs, layouts, tables, charts, diagrams, or themes in TypeScript, JavaScript, or
-  JSON. Do not use for non-f10 document generators or modifying f10 Rust compiler internals.
+  Author, compile, inspect, and render fixed-page PDF, editable PPTX, RGBA8/PNG, and narrated MP4
+  video deliverables with the f10 TypeScript SDK and Node CLI. Use when building, auditing,
+  debugging, or exporting f10 DocumentSpec specs, layouts, tables, charts, diagrams, themes, or
+  StoryboardSpec videos in TypeScript, JavaScript, or JSON. Do not use for non-f10 document
+  generators or modifying f10 Rust compiler internals.
 ---
 
 # f10 Document Compiler Guide
 
-Deterministic in-memory document compiler, WebAssembly layout engine, and TypeScript SDK. Compiles fixed-page canonical `DocumentSpec` JSON and binary font/image assets into exact PostScript-point (`1pt = 1/72in`) layouts, structured diagnostics, PDF 1.7 bytes, editable OOXML `.pptx` decks, and deterministic RGBA8/PNG frames.
+Deterministic in-memory document compiler, WebAssembly layout engine, and TypeScript SDK. Compiles fixed-page canonical `DocumentSpec` JSON and binary font/image assets into exact PostScript-point (`1pt = 1/72in`) layouts, structured diagnostics, PDF 1.7 bytes, editable OOXML `.pptx` decks, deterministic RGBA8/PNG frames, and audio-driven narrated `.mp4` videos with `.srt`/`.vtt` sidecars.
 
 ## Mental Model
 
@@ -18,18 +19,19 @@ Deterministic in-memory document compiler, WebAssembly layout engine, and TypeSc
 - Single ownership: Put dimensions, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), diagram `anchor` IDs, and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never the container inside its parent.
 - Hermetic assets: Pass binary fonts (`FontSet`) and images (`ImageAssets` or `BuiltDocument.assets`) as `Uint8Array` buffers or Node-hydrated `assetFile` paths, never base64 inside `DocumentSpec` JSON. WASM performs zero OS font discovery or filesystem I/O.
 - Two-stage error lifecycle:
-  - Fail-fast `F10Error` (47 `ErrorCode`s = 43 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures.
+  - Fail-fast `F10Error` (47 `ErrorCode`s = 43 core + 4 runtime, optional 0-based `astPath`) throws on runtime lifecycle guards, upfront TS/Node input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures. Node video audio, TTS, cache, FFmpeg, worker, and blocked-render failures throw `VideoError` (`12` `VIDEO_ERROR_CODES`, `references/video-and-storyboards.md`).
   - Pass 3 (layout, glyphs, charts, diagrams) collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()`, `emitPptx()`, and `rasterSession()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders an X-ray PDF.
 
 ## Workflow
 
 1. Select runtime entrypoint:
-   - In Node.js (`>=22.18.0`), import builders, helpers, `FontSet`, `ImageAssets`, `RasterSession`, probes, formatters, `compile`, and `F10Error` from `"f10-engine"` (lazy WASM auto-init on first runtime call; root `compile()` rejects `assetFile`). Import disk loaders, `assetFile`-hydrating `compile()`, `initNode()`, and `savePdf()`/`saveDebugPdf()`/`savePptx()`/`savePng()` from `"f10-engine/node"`.
-   - In browsers or non-Node runtimes, import from `"f10-engine"` and call `await init()` or `initSync(wasmBytes)` until `isInitialized() === true` before invoking any runtime class, probe, formatter, or `compile()`.
+   - In Node.js (`>=22.18.0`), import builders, helpers, `FontSet`, `ImageAssets`, `RasterSession`, probes, formatters, `compile`, and `F10Error` from `"f10-engine"` (lazy WASM auto-init on first runtime call; root `compile()` rejects `assetFile`). Import disk loaders, `assetFile`-hydrating `compile()`, `initNode()`, and `savePdf()`/`saveDebugPdf()`/`savePptx()`/`savePng()` from `"f10-engine/node"`. For narrated video storyboards, import DSL/target/timeline helpers plus `checkVideo()`, `renderVideo()`, and `VideoError` from `"f10-engine/video"` (`references/video-and-storyboards.md`).
+   - In browsers or non-Node runtimes, import from `"f10-engine"` (and pure browser-safe storyboard/timeline helpers from `"f10-engine/video"`) and call `await init()` or `initSync(wasmBytes)` until `isInitialized() === true` before invoking any runtime class, probe, formatter, or `compile()`.
 2. Author the document: Build a `DocumentSpec` (or `builtDocument({ spec, assets })` when bundling images) with `"f10-engine"` builders so shorthands lower cleanly and upfront finiteness checks pass.
 3. Compile synchronously: Call `compile(input, options?)` (`init()` is the only async runtime API) and resolve any Pass 1–2 or input `F10Error` until a `CompiledDocument` handle returns.
 4. Audit before emitting: Inspect `compiled.diagnostics()`, `compiled.summary()`, and `compiled.toMarkdown("layout")` until `compiled.hasErrors() === false` and layout slack, clipping, and wrapping match intent. Call `compiled.targets()` to inspect named-node inventories, `compiled.checkCaptions(request)` to audit caption cues hermetically against `FontSet`, or `emitDebugPdf()` when debugging geometry.
 5. Emit and dispose: Call `emitPdf()`, `emitDebugPdf(options?)`, `emitPptx(options?)`, or `compiled.rasterSession(options?)` (`renderFrame(page, state?)` / `renderPng(page, state?)` / `renderTransition()` / `renderTransitionPng()`), or Node `savePdf()`/`saveDebugPdf()`/`savePptx()`/`savePng()` (creating parent directories only after emission succeeds). Release WASM memory on `CompiledDocument`, `RasterSession`, `FontSet`, and `ImageAssets` via `using` or `.dispose()`.
+6. When authoring narrated video: Pair named slides (`PageSpec.id` + `NodeSpec.id`) with a `"f10-engine/video"` `StoryboardSpec`, audit offline or with TTS via `checkVideo()` / `f10 video check` until `hasErrors === false`, and render `.mp4` + `.srt`/`.vtt` via `renderVideo()` / `f10 video render` (`references/video-and-storyboards.md`).
 
 ## CLI Quick Reference
 
@@ -37,9 +39,11 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 
 - `f10 check <input> [-f layout|summary|json] [-p <sel>...] [--wrappers collapsed|expanded] [--font <path>...] [--font-dir <dir>...] [--no-bundled-fonts] [--base-dir <dir>]`
 - `f10 render <input> -o <path|-> [-f pdf|pptx] [--font-map <from=to>...] [--debug [-p <sel>...] [--wrappers collapsed|expanded]] [--font <path>...] [--font-dir <dir>...] [--no-bundled-fonts] [--base-dir <dir>]`
-- `f10 guide [--list] [--all] [topic]` (`layout`, `charts`, `themes`, `diagnostics`, `all`)
+- `f10 video check <slides> <storyboard> [-f text|json] [--preset <name>] [--width <px>] [--height <px>] [--fps <n>] [--cache-dir <dir>] [--offline | --estimate] [--concurrency <n>]` (FFmpeg-free; plus shared `--font`/`--font-dir`/`--no-bundled-fonts`/`--base-dir` flags)
+- `f10 video render <slides> <storyboard> -o <path> [--draft] [--workers <n>] [--max-in-flight <n>] [--srt <path>] [--vtt <path>] [--ffmpeg <path>] [-q] [-f text|json]` (plus shared `video check` and font/base-dir flags)
+- `f10 guide [--list] [--all] [topic]` (`layout`, `charts`, `themes`, `diagnostics`, `video`, `all`)
 - `f10 agent init [--dest <dir>] [-f|--force]` (scaffolds `.agents/skills/f10-reporting`)
-- Exit codes: `0` clean or warning-only check/render, help, guide, init, or `--debug` PDF; `1` Pass 3 hard error diagnostics (`check` or `EMIT_BLOCKED`); `2` fail-fast `F10Error`, usage, input, skill, or I/O error.
+- Exit codes: `0` clean or warning-only check/render/video, help, guide, init, or `--debug` PDF; `1` Pass 3 hard error diagnostics (`check`, `EMIT_BLOCKED`), or spatial/caption/temporal hard errors (`video check`, `VIDEO_RENDER_BLOCKED`); `2` fail-fast `F10Error`, operational `VideoError`, usage, input, skill, or I/O error.
 
 ## Core Contracts & Pitfalls
 
@@ -60,3 +64,4 @@ Load only the references needed for the current task:
 - `references/tables-and-charts.md`: `table` styling and column solver, all 17 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled font coverage, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder/serialization guards.
 - `references/diagnostics-and-cli.md`: `CompiledDocument` inspection (`targets()`, `checkCaptions()`), emit and `RasterSession` animation/transition/caption API, Markdown layout cues, `DiagnosticCode` and `ErrorCode` catalogs, CLI flags, and editable PPTX authoring.
+- `references/video-and-storyboards.md`: `"f10-engine/video"` storyboards, 25 typed target builders, 14 motion actions, TTS providers and caching, burned-in/sidecar captions, `checkVideo()`/`renderVideo()`, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, `VideoError`, and `f10 video` CLI.

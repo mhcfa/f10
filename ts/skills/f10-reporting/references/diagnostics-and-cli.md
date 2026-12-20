@@ -170,14 +170,14 @@ class F10Error extends Error {
 
 Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10` prints help (`exit 0`).
 
-- Global flags: `-h`/`--help [check|render|guide|agent]` (also `f10 <cmd> -h`, `f10 agent init -h`), `-V`/`--version` (top-level only, prints `f10 <version>`, rejects `-v`, positionals, or combining with help).
+- Global flags: `-h`/`--help [check|render|video|guide|agent]` (also `f10 <cmd> -h`, `f10 video check|render -h`, `f10 agent init -h`), `-V`/`--version` (top-level only, prints `f10 <version>`, rejects `-v`, positionals, or combining with help).
 - Option parsing: Long `--flag=value` works; short flags use POSIX attached values without stripping `=` (`-fjson`, `-oout.pdf`, `-p1` work; `-o=out.pdf` writes `=out.pdf`, `-p=1` looks up `"=1"`, `-f=json` fails). `--` ends options; duplicate single-value flags use last-one-wins. Stderr errors print `error[<CODE>] (<astPath>): <msg>`, `error[<CODE>]: <msg>`, or `error: <msg>`.
 
 ### Accepted `<input>` Forms
 
-- `-`: UTF-8 JSON on stdin (`DocumentSpec` or `BuiltDocument` plain object; `baseDir` defaults to `cwd`).
+- `-`: UTF-8 JSON on stdin (`DocumentSpec`, `BuiltDocument`, or `StoryboardSpec` plain object; `baseDir` defaults to `cwd`; `f10 video` accepts `-` on at most one of `<slides>` or `<storyboard>`).
 - `.json` (case-insensitive): JSON file (`baseDir` defaults to `dirname(input)`).
-- `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` (case-sensitive; `.cts`/`.jsx`/`.tsx` rejected): Native Node module whose `default` export is a plain `DocumentSpec`/`BuiltDocument` (class instances rejected) or zero-arg sync/async factory returning one (`baseDir` defaults to `dirname(input)`).
+- `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` (case-sensitive; `.cts`/`.jsx`/`.tsx` rejected): Native Node module whose `default` export is a plain `DocumentSpec`/`BuiltDocument` (or `StoryboardSpec` for `f10 video`; class instances rejected) or zero-arg sync/async factory returning one (`baseDir` defaults to `dirname(input)`).
 
 ### `f10 check <input> [options]`
 
@@ -196,9 +196,15 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
 - `--debug`, `-p, --page`, `--wrappers`: PDF-only (`--debug` rejected on PPTX; `-p`/`--wrappers` require `--debug`).
 - `--font`, `--font-dir`, `--no-bundled-fonts`, `--base-dir`: Same as `check`.
 
+### `f10 video check` & `f10 video render`
+
+- `f10 video check <slides> <storyboard> [options]`: Runs FFmpeg-free spatial, hermetic caption, TTS/audio (or `--estimate`), and CFR temporal audit.
+- `f10 video render <slides> <storyboard> -o <path> [options]`: Masters audio (`-16 LUFS` stereo), rasterizes frames via worker pool, muxes BT.709 H.264/AAC CFR `.mp4`, and writes optional atomic `.srt`/`.vtt` sidecars (requires `ffmpeg`; rejects `-` on `-o`/`--srt`/`--vtt`).
+- See `references/video-and-storyboards.md` for full `f10 video` flags, presets, caching, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, and `VideoError`.
+
 ### `f10 guide` & `f10 agent init`
 
-- `f10 guide [--list] [--all] [topic]`: Prints `SKILL.md` (no args), topic list (`--list`: `layout`, `charts`, `themes`, `diagnostics`, `all`), one reference (`<topic>`), or all 5 concatenated with `\n\n---\n\n` (`--all`/`all`). Conflicting flags, unknown topics, or missing resources exit `2`.
+- `f10 guide [--list] [--all] [topic]`: Prints `SKILL.md` (no args), topic list (`--list`: `layout`, `charts`, `themes`, `diagnostics`, `video`, `all`), one reference (`<topic>`), or all 6 concatenated with `\n\n---\n\n` (`--all`/`all`). Conflicting flags, unknown topics, or missing resources exit `2`.
 - `f10 agent init [--dest <dir>] [-f|--force]`:
   - Bare `f10 agent` prints help (`exit 0`). Copies packaged `f10-reporting` skill into `<dest>/.agents/skills/f10-reporting` (`dest` defaults to `cwd`) and prints `Initialized f10-reporting skill in <targetDir>`.
   - Missing or empty target directories succeed without `--force`; non-empty directories, files, or symlinks require `-f`/`--force`. Refuses overlaps with the `f10` package root or packaged skill directory with exit `2` even under `--force`.
@@ -209,11 +215,11 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
   - Leading `#` strips only the first `#` to force a `Page.id` lookup (required for all-digit IDs like `#1`; bare `#` fails with `INVALID_PAGE_SELECTOR`).
   - Bare ASCII digits parse as 1-based physical `u32` (`1..=4294967295`; `0` or overflow fails with `INVALID_PAGE_SELECTOR`). Any other string passes verbatim as a `Page.id` without trimming or comma splitting (repeat `-p` for multiple pages).
 
-| Exit | Meaning                                                                                          |
-| :--- | :----------------------------------------------------------------------------------------------- |
-| `0`  | Help/version, `guide`, `agent init`, clean or warning-only `check`/`render`, or `render --debug` |
-| `1`  | Pass 3 hard `error` diagnostics (`check` across whole doc even with `-p`, or strict `render`)    |
-| `2`  | Any fail-fast `F10Error`, CLI usage/conflict, input load, skill, disk I/O, or stdout error       |
+| Exit | Meaning                                                                                                                                   |
+| :--- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Help/version, `guide`, `agent init`, clean or warning-only `check`/`render`/`video check`/`video render`, or `--debug`                    |
+| `1`  | Pass 3 hard `error` diagnostics (`check` across whole doc even with `-p`, strict `render`), or video hard errors / `VIDEO_RENDER_BLOCKED` |
+| `2`  | Any fail-fast `F10Error`, operational `VideoError`, CLI usage/conflict, input load, skill, disk I/O, or stdout error                      |
 
 ## 5. Editable PPTX Export & Authoring Guidance
 

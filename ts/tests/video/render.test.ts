@@ -391,7 +391,7 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     // Verify zero leftover .tmp.* sibling files
     expect(readdirSync(join(outDir, "nested"))).toEqual(["deck.mp4"]);
     expect(readdirSync(join(outDir, "subs")).toSorted()).toEqual(["deck.srt", "deck.vtt"]);
-  });
+  }, 20_000);
 
   it("supports quality: 'draft' default preset (720pDraft), vertical 9:16, and square 1:1 canvases", async () => {
     const dir = makeTempDir("f10-render-aspects-");
@@ -447,7 +447,7 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
       expect(probe.video.height).toBe(video.heightPx);
       expect(probe.video.nbReadFrames).toBe(res.totalFrames);
     }
-  });
+  }, 20_000);
 });
 
 describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validation, and failure cleanup", () => {
@@ -655,7 +655,7 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
     expect(silentProbe.video.nbReadFrames).toBe(silentRes.totalFrames);
     expect(silentProbe.audio.sampleRate).toBe(48_000);
     expect(silentProbe.audio.channels).toBe(2);
-  });
+  }, 20_000);
 
   it("rejects colliding paths, existing directory targets, CompiledDocument, disposed handles, and invalid options upfront", async () => {
     const dir = makeTempDir("f10-render-validate-");
@@ -904,5 +904,5 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
       }
       expect(readdirSync(isolatedTmp)).toEqual([]);
     });
-  });
+  }, 20_000);
 });

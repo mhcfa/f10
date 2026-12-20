@@ -1,10 +1,10 @@
 # f10
 
-**Build, verify, and automate PDF and PPTX documents in code with AI.**
+**Build, verify, and automate PDF, PPTX, PNG, and narrated MP4 briefings in code with AI.**
 
 Similar concept as my other repo [f8](https://github.com/mhcfa/f8), which compiles code into live Excel.
 
-I built `f10` to make code the single source of truth for presentations, briefs, reports, tearsheets, and more. Giving both humans and AI agents a deterministic layout compiler instead of blind visual trial and error.
+I built `f10` to make code the single source of truth for presentations, briefs, reports, tearsheets, and narrated video briefings—giving both humans and AI agents a deterministic layout compiler instead of blind visual trial and error.
 
 ## How f10 works
 
@@ -12,7 +12,8 @@ I built `f10` to make code the single source of truth for presentations, briefs,
 - **Instant layout feedback without screenshots:** `f10` measures real fonts, tables, and charts in memory and returns an exact layout report showing what fits, how much room is left, and precisely what overflowed, so an AI agent can self-correct in milliseconds.
 - **Built-in quality gate and X-ray debug mode:** Clipped text, overlapping grids, missing characters, and cramped charts never slip into a finished document. When something breaks, `--debug` generates an X-ray PDF highlighting boundaries, spare space, overflows, and collisions so you or your AI agent can fix everything in one pass.
 - **Native, print-sharp charts that fit the page:** `f10` draws crisp vector charts directly into the exact space available on the page using your document's fonts and theme. It includes 17 built-in chart types (bars, stacked areas, waterfalls, trend lines, valuation ranges, scatter/bubble plots, pie/donut charts, treemaps, grouped treemaps, Sankey flow diagrams, and more) with annotations like callouts, reference lines, shaded bands, and growth arrows. If chart labels ever collide or run out of room, `f10` flags it automatically.
-- **Zero external tools, identical results everywhere:** No headless browser, LaTeX, or LibreOffice to install, and no surprises from missing system fonts. Powered by a self-contained Rust/WebAssembly engine, `f10` runs in Node.js or directly in the browser, ships with built-in fonts, supports custom fonts (including Chinese, Japanese, Korean, and Arabic) plus images and SVGs, and produces the exact same PDF or editable PPTX on every machine.
+- **One source across PDF, editable PPTX, PNG, and narrated MP4 video:** Compile the exact same TypeScript deck into print-grade PDF 1.7 files, editable PowerPoint decks, standalone PNG images (`savePng()` / `rasterSession()`), or audio-driven narrated MP4 briefings. Pair your slides with a declarative `f10-engine/video` storyboard (no hardcoded timestamps) to animate charts, tables, text, and diagrams against spoken beats, verify caption wrapping and pacing offline with `f10 video check`, synthesize and cache voice-over (Gemini TTS, ElevenLabs, OpenAI-compatible, or pre-recorded WAV), and render BT.709 H.264/AAC MP4s with `.srt`/`.vtt` sidecars.
+- **Zero external document tools, identical results everywhere:** PDF, editable PPTX, PNG rasterization, and `f10 video check` require zero external binaries—no headless browser, LaTeX, or LibreOffice to install, and no surprises from missing system fonts. Powered by a self-contained Rust/WebAssembly engine, `f10` runs in Node.js or directly in the browser, ships with built-in fonts, and supports custom fonts (including Chinese, Japanese, Korean, and Arabic) plus images and SVGs. Only MP4 audio mastering and muxing (`f10 video render` / `renderVideo()`) require a user-installed `ffmpeg` binary on `PATH` (or via `--ffmpeg` / `F10_FFMPEG_PATH`).
 
 ## Getting started
 
@@ -22,14 +23,22 @@ Install `f10-engine` in TypeScript / JavaScript (requires Node.js `>=22.18.0`):
 npm install f10-engine   # or: pnpm add f10-engine
 ```
 
-Using an AI coding agent? `f10` ships with a bundled authoring skill and zero-dependency CLI (`f10`) for auditing and rendering `.ts`, `.js`, or `.json` documents:
+`f10-engine` ships three ESM entrypoints: `"f10-engine"` (browser-safe document SDK and WASM runtime), `"f10-engine/node"` (disk font/image loaders, `savePdf()`, `saveDebugPdf()`, `savePptx()`, and `savePng()`), and `"f10-engine/video"` (pure storyboard/timeline SDK in browsers, plus TTS caching, `checkVideo()`, and `renderVideo()` in Node.js).
+
+Using an AI coding agent? `f10` ships with a bundled authoring skill and zero-dependency CLI (`f10`) for auditing and rendering `.ts`, `.js`, or `.json` documents and video storyboards:
 
 ```bash
 f10 agent init                     # scaffolds .agents/skills/f10-reporting/
-f10 guide --all                    # streams the full SDK, layout, chart, theme, PPTX, and CLI guide
+f10 guide --all                    # streams the full SDK, layout, chart, theme, PPTX, video, and CLI guide
+f10 guide video                    # streams the structured video & storyboard authoring reference
 f10 check report.ts                # audits layout geometry & diagnostics in memory
 f10 render report.ts -o out.pdf    # emits a strict PDF 1.7 file (add --debug for X-ray overlay)
 f10 render report.ts -o out.pptx   # emits an editable PPTX deck (add --font-map "From=To" as needed)
+f10 video check slides.ts storyboard.ts --estimate
+                                   # audits slides, captions, targets, and pacing offline (no ffmpeg)
+f10 video render slides.ts storyboard.ts --estimate --draft \
+  -o briefing.mp4 --srt briefing.srt --vtt briefing.vtt
+                                   # renders a fast 720p @ 15fps draft MP4 + sidecars (requires ffmpeg)
 ```
 
 **PPTX fonts:** `f10` bundles three SIL OFL Latin fonts (`Instrument Sans`, `Newsreader`, `JetBrains Mono` in `crates/f10-fonts/fonts/`) and does not embed fonts inside `.pptx` files:
@@ -123,6 +132,34 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
     </td>
   </tr>
 </table>
+
+### Narrated Video Briefing
+
+`examples/narrated-briefing/` demonstrates compiling one 4-scene `16:9` slide deck (`slides.ts`) into PDF, editable PPTX, and a narrated MP4 briefing with `.srt` and `.vtt` caption sidecars (`storyboard.ts`, using bundled Latin fonts only and zero external assets). It covers rule/connector drawing, speech-synced `typewriter`, staggered KPI `popIn` + `pulse`, `growBars` + `growthArrow` + bar `highlight`, `revealRows` + zero-flash `focusRow` cross-fades, pulsing `emphasisBox`, a `pronunciations` dictionary plus explicit `say` override, and uniform `outerBar` captions.
+
+```bash
+# Offline spatial, caption, and timeline audit (zero API keys, zero ffmpeg)
+./dist/node/bin.js check examples/narrated-briefing/slides.ts -f summary
+./dist/node/bin.js video check examples/narrated-briefing/slides.ts examples/narrated-briefing/storyboard.ts --estimate
+
+# Fast offline 720p @ 15fps draft MP4 + .srt/.vtt sidecars (requires ffmpeg)
+./dist/node/bin.js video render \
+  examples/narrated-briefing/slides.ts \
+  examples/narrated-briefing/storyboard.ts \
+  --estimate --draft \
+  -o examples/narrated-briefing/out/briefing-draft.mp4 \
+  --srt examples/narrated-briefing/out/briefing.srt \
+  --vtt examples/narrated-briefing/out/briefing.vtt
+
+# Live Gemini 3.8 TTS narration + 1080p @ 30fps production MP4 (caches audio in .f10-cache/tts/)
+export GEMINI_API_KEY="your-api-key"
+./dist/node/bin.js video render \
+  examples/narrated-briefing/slides.ts \
+  examples/narrated-briefing/storyboard.ts \
+  -o examples/narrated-briefing/out/briefing-1080p.mp4 \
+  --srt examples/narrated-briefing/out/briefing.srt \
+  --vtt examples/narrated-briefing/out/briefing.vtt
+```
 
 ## License
 

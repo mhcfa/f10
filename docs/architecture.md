@@ -1,6 +1,6 @@
 # f10 architecture
 
-Programmatic document compiler: author fixed-page spreads in TypeScript, verify layout deterministically in memory, and emit print-grade PDFs, editable PPTX decks, and deterministic RGBA8/PNG frames via a pure Rust core compiled to WASM.
+Programmatic document compiler: author fixed-page spreads in TypeScript, verify layout deterministically in memory, emit print-grade PDFs, editable PPTX decks, and deterministic RGBA8/PNG frames via a pure Rust core compiled to WASM, and compose audio-driven narrated MP4 briefings with `.srt`/`.vtt` sidecars via `"f10-engine/video"`.
 
 Scope: durable invariants, module boundaries, contracts, and entrypoints. Field-level schemas, validation micro-rules, `pt` constants, and internal helpers belong in source (`crates/f10-core/src/spec/`, `ts/src/spec.ts`) and authoring docs (`ts/skills/f10-reporting/`). Do not fold implementation details or step history here.
 
@@ -8,7 +8,7 @@ Scope: durable invariants, module boundaries, contracts, and entrypoints. Field-
 
 ## 1. Core invariants
 
-1. **Single layout brain:** Text shaping (`parley`), line breaking, container/table sizing, chart fitting, and PDF/PPTX/raster emission (`krilla`, pure-Rust OOXML, `tiny-skia` + `skrifa` + `resvg`) run inside one Rust core using real font bytes. Never approximate text metrics in host SDKs or shell out to external binaries.
+1. **Single layout brain:** Text shaping (`parley`), line breaking, container/table sizing, chart fitting, and PDF/PPTX/raster emission (`krilla`, pure-Rust OOXML, `tiny-skia` + `skrifa` + `resvg`) run inside one Rust core using real font bytes. Never approximate text metrics in host SDKs or shell out to external layout/document binaries.
 2. **Canonical IR & explicit binary boundary:** `DocumentSpec` is pure canonical JSON (zero shorthand sugar, zero base64). Font and image bytes cross into Rust strictly as raw byte buffers via a reusable `FontSet` (`Arc<[u8]>` blobs) and borrowed per-compile `ImageAssets`.
 3. **Pure in-memory, hermetic core:** Zero filesystem I/O, subprocesses, or host OS font discovery inside `f10-core` or `f10-wasm`. `parley` runs with `system_fonts: false`; `usvg` binds strictly to `FontSet` with filesystem image resolution disabled. Unmapped codepoints emit `MISSING_GLYPH` rather than OS fallbacks.
 4. **Two-stage error lifecycle:**
@@ -17,7 +17,7 @@ Scope: durable invariants, module boundaries, contracts, and entrypoints. Field-
 5. **Bit-for-bit determinism:** Identical `DocumentSpec` JSON + identical asset bytes produce identical coordinates, diagnostics, `.pdf`, `.pptx`, RGBA8 frame, and `.png` bytes across native and WASM SIMD128 (`IndexMap`/`IndexSet` ordering, AST-traversal asset deduplication ignoring unused inputs, no wall-clock PDF/ZIP/PNG timestamps).
 6. **Fixed-page spatial isolation:** Every deliverable is an ordered list of explicit, self-contained spreads with independent 1:1 `Page` -> `LaidOutPage` solving. Overflow emits `OVERFLOW` rather than silent clipping or surprise extra pages; `box.clip` is strictly a paint-time mask (only `image` `fit: "cover"` crops without overflowing).
 7. **Slot-first `1pt = 1pt` vector charts:** Layout solves container bounds first; `f10_core::charts` emits backend-neutral `ChartScene` primitives directly at the exact resolved `(widthPt, heightPt)` using core `FontMeasurer` and the active theme.
-8. **One-way build artifacts:** Emitted `.pdf`, `.pptx`, and `.png` files are compiled outputs, not two-way editable source.
+8. **One-way build artifacts:** Emitted `.pdf`, `.pptx`, `.png`, and `.mp4` files are compiled outputs, not two-way editable source.
 
 ---
 
@@ -112,7 +112,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
   - `f10 video check <slides> <storyboard>` — FFmpeg-free spatial, caption, TTS/audio, and CFR temporal audit (accepts `-` on at most one input); `-f`/`--format text|json`, `--preset <name>`, `--width <px>`, `--height <px>`, `--fps <n>`, `--cache-dir <dir>`, `--offline`, `--estimate`, `--concurrency <n>`, plus standard `--font`/`--font-dir`/`--no-bundled-fonts`/`--base-dir` flags.
   - `f10 video render <slides> <storyboard> -o <path>` — lazy dynamic `import("../video/render.js")` (keeping `bin.js` and `check.js` FFmpeg-free and worker-free) rendering portable BT.709 H.264/AAC CFR `.mp4` and optional atomic `.srt`/`.vtt` sidecars (accepts `-` on at most one input; rejects `-` on `-o`/`--srt`/`--vtt`); `-o`/`--output <path>`, `--draft`, `--workers <n>`, `--max-in-flight <n>`, `--srt <path>`, `--vtt <path>`, `--ffmpeg <path>` (fallback `F10_FFMPEG_PATH` / `"ffmpeg"`), `-q`/`--quiet`, `-f`/`--format text|json`, plus shared `video check` (`--preset`, `--width`, `--height`, `--fps`, `--cache-dir`, `--offline`, `--estimate`, `--concurrency`) and `--font`/`--font-dir`/`--no-bundled-fonts`/`--base-dir` flags.
   - `f10 render -o <path|->` — buffers strict PDF, `--debug` X-ray PDF, or editable PPTX fully in memory before creating missing parent directories and writing; `-f`/`--format <pdf|pptx>` (defaults to `pptx` when `-o` ends with `.pptx`, else `pdf`), repeatable `--font-map <from=to>` (PPTX only), and `--debug`/`-p`/`--wrappers` (PDF only).
-  - `f10 guide [--list] [--all] [topic]` — streams packaged `dist/skills/f10-reporting` docs (`layout`, `charts`, `themes`, `diagnostics`, `all`).
+  - `f10 guide [--list] [--all] [topic]` — streams packaged `dist/skills/f10-reporting` docs (`layout`, `charts`, `themes`, `diagnostics`, `video`, `all`).
   - `f10 agent init [--dest <dir>] [-f|--force]` — scaffolds `dist/skills/f10-reporting` into `<dest>/.agents/skills/f10-reporting` with `realpathSync.native` nearest-ancestor self-copy protection and clean replace under `--force`.
   - **Exit codes:** `0` clean or warnings-only (`check`, `video check`, `video render`, `render` PDF/PPTX/`--debug`, `guide`, `agent init`, help/version), `1` Pass 3 hard diagnostics on `check`, `EMIT_BLOCKED` on strict PDF/PPTX `render`, or spatial/caption/temporal hard errors on `video check` / `video render` (`VIDEO_RENDER_BLOCKED`), `2` fail-fast Pass 1–2, `VideoError` (TTS/WAV/cache/`--offline`/FFmpeg/worker), lifecycle, selector, PPTX option/mixed-size, usage, input, skill, or I/O error.
 
@@ -190,6 +190,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── client-onboarding-form/     # Static A4 KYC / corporate onboarding form
 │   ├── meridian-grid/              # Showcase spreads (16:9 deck, 4:5 brief, Letter tearsheet, X-ray)
 │   ├── meridian-grid-zh/           # Self-contained Simplified Chinese showcase with local CJK subsets
+│   ├── narrated-briefing/          # 4-scene 16:9 narrated briefing (PDF/PPTX + storyboard -> MP4/.srt/.vtt)
 │   ├── red-header-notice-zh/       # Simplified Chinese A4 red-header official notice with vector seal
 │   ├── restaurant-menus/           # Narrow tasting menu & Traditional Chinese dim sum tick sheet
 │   └── rpg-character-sheet/        # Dark-fantasy A4 character ledger with vector art & charts
@@ -218,7 +219,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 
 ### Explicit non-goals (v1)
 
-- External host CLI subprocesses (Typst, LaTeX, Pandoc, Quarto, LibreOffice, Chromium/Playwright).
+- External host document-layout/render subprocesses (Typst, LaTeX, Pandoc, Quarto, LibreOffice, Chromium/Playwright); core layout, PDF, PPTX, RGBA8/PNG rasterization, and `f10 video check` stay subprocess-free, confining user-installed `ffmpeg` strictly to Node audio mastering and MP4 muxing in `f10-engine/video`.
 - Host OS / system font discovery inside `f10-core` or `f10-wasm` (including `usvg`).
 - Full CSS layout semantics (floats, `flex-wrap`, CSS Grid intrinsic negotiation / spanning across `auto` rows, cyclic percentages, arbitrary z-index).
 - Runtime plugin registries, dynamic loaders, lifecycle hooks, or core AST node hooks.

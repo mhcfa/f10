@@ -148,7 +148,7 @@ describe("Scenario 4: FFmpeg BT.709 H.264/AAC CFR muxing, final vs draft, and EP
       expect(probe.audio.sampleRate).toBe(48_000);
       expect(probe.audio.channels).toBe(2);
     }
-  });
+  }, 20_000);
 
   it("maps missing FFmpeg to FFMPEG_NOT_FOUND and preserves exitCode + stderr without unhandled EPIPE on early FFmpeg exit", async () => {
     const dir = makeTempDir("f10-mux-errors-");

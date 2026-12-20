@@ -16,6 +16,7 @@ const EXPECTED_SKILL_FILES: readonly string[] = [
   "f10-reporting/references/primitives-and-layout.md",
   "f10-reporting/references/tables-and-charts.md",
   "f10-reporting/references/themes-assets-and-runtime.md",
+  "f10-reporting/references/video-and-storyboards.md",
 ];
 
 interface SkillTree {

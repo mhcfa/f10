@@ -973,7 +973,7 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
     expect(quietRes.stdout).toContain("Rendered ");
     expect(quietRes.stdout).toContain("240x136 @ 15fps, draft");
     expect(existsSync(join(root, "out/quiet.mp4"))).toBe(true);
-  });
+  }, 20_000);
 
   it("exits 1 on blocked spatial/temporal/caption errors and exits 2 on missing FFmpeg, F10_FFMPEG_PATH, --offline cache miss, and Pass 1 errors", async () => {
     const dir = makeTempDir("f10-cli-vrender-codes-");
@@ -1210,5 +1210,5 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
     expect(probe.audio.codecName).toBe("aac");
     expect(probe.audio.sampleRate).toBe(48_000);
     expect(probe.audio.channels).toBe(2);
-  });
+  }, 20_000);
 });

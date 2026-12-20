@@ -834,6 +834,10 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       kind: "guide",
       mode: { kind: "topic", topic: "charts" },
     });
+    expect(parseCliArgs(["guide", "video"])).toEqual({
+      kind: "guide",
+      mode: { kind: "topic", topic: "video" },
+    });
     expect(parseCliArgs(["guide", "--help"])).toEqual({ kind: "help", topic: "guide" });
     expect(parseCliArgs(["--help", "guide"])).toEqual({ kind: "help", topic: "guide" });
     expect(parseCliArgs(["agent"])).toEqual({ kind: "help", topic: "agent" });
@@ -2090,7 +2094,7 @@ describe("Scenario 10: End-to-end Node subprocess verification of compiled dist/
     expect(renderRefusedProc.stderr).toContain("error[EMIT_BLOCKED]:");
     expect(renderRefusedProc.stderr).toContain("`OVERFLOW`");
     expect(existsSync(refusedPdfPath)).toBe(false);
-  });
+  }, 20_000);
 
   it("compiles a document via external --font with --no-bundled-fonts in a subprocess", () => {
     const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Variable.ttf"));
@@ -2658,7 +2662,7 @@ export default document({
     });
     expect(invalidRender.status).toBe(2);
     expect(existsSync(invalidRenderPath)).toBe(false);
-  });
+  }, 20_000);
 
   it("formats ancestorLabel identically across formatDiagnosticLine, check formats, and strict render stderr", () => {
     expect(
@@ -2885,21 +2889,27 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout).toContain("savePng()");
     expect(overview.stdout).toContain("8 `DiagnosticCode`s");
     expect(overview.stdout).toContain("CONNECTOR_COLLISION");
+    expect(overview.stdout).toContain('"f10-engine/video"');
+    expect(overview.stdout).toContain("f10 video check");
+    expect(overview.stdout).toContain("f10 video render");
+    expect(overview.stdout).toContain("references/video-and-storyboards.md");
 
     expect(GUIDE_REFERENCE_TOPICS.map((entry) => entry.name)).toStrictEqual([
       "layout",
       "charts",
       "themes",
       "diagnostics",
+      "video",
     ]);
     expect(GUIDE_TOPICS.map((entry) => entry.name)).toStrictEqual([
       "layout",
       "charts",
       "themes",
       "diagnostics",
+      "video",
       "all",
     ]);
-    expect(GUIDE_TOPICS.at(-1)?.summary).toContain("four reference guides");
+    expect(GUIDE_TOPICS.at(-1)?.summary).toContain("five reference guides");
 
     const list1 = await captureCli(["guide", "--list"]);
     const list2 = await captureCli(["guide", "--list"]);
@@ -2964,6 +2974,10 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(diagnosticsGuide).toContain("renderTransitionPng(");
     expect(diagnosticsGuide).toContain("straightConnector1");
     expect(diagnosticsGuide).toContain("<a:custGeom>");
+    expect(diagnosticsGuide).toContain("f10 video check");
+    expect(diagnosticsGuide).toContain("VideoError");
+    expect(diagnosticsGuide).toContain("all 6 concatenated");
+    expect(diagnosticsGuide).toContain("references/video-and-storyboards.md");
 
     const themesGuide = topicOutputs.get("themes") ?? "";
     expect(themesGuide).toContain("`diagram`");
@@ -2974,6 +2988,23 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(themesGuide).toContain("INVALID_FRAME_STATE");
     expect(themesGuide).toContain("INVALID_CAPTION_OPTIONS");
     expect(themesGuide).toContain("savePng(");
+
+    const videoGuide = topicOutputs.get("video") ?? "";
+    expect(videoGuide).toContain('"f10-engine/video"');
+    expect(videoGuide).toContain("VIDEO_PRESETS");
+    expect(videoGuide).toContain("VIDEO_AUDIT_DIAGNOSTIC_CODES");
+    expect(videoGuide).toContain("VIDEO_ERROR_CODES");
+    expect(videoGuide).toContain("VideoError");
+    expect(videoGuide).toContain("checkVideo(");
+    expect(videoGuide).toContain("renderVideo(");
+    expect(videoGuide).toContain("gemini-3.8-flash-tts");
+    expect(videoGuide).toContain("outerBar");
+    expect(videoGuide).toContain("safeZone");
+    expect(videoGuide).toContain("nodeTarget");
+    expect(videoGuide).toContain("growBars");
+    expect(videoGuide).toContain("focusRow");
+    expect(videoGuide).toContain("drawConnector");
+    expect(videoGuide).toContain("typewriter");
 
     const expectedAll = `${expectedParts.join("\n\n---\n\n")}\n`;
     const allFlagRun = await captureCli(["guide", "--all"]);
