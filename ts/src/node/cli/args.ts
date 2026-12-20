@@ -4,15 +4,41 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { PageSelector, PptxOptions, WrapperDisplay } from "../../audit.js";
-import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
+import { F10Error, formatUnknownValue } from "../../errors.js";
 import { defineDataProperty, isPlainRecord } from "../../validate.js";
+import {
+  CliUsageError,
+  extractFontSources,
+  validateOptionalBaseDir,
+  wrapParseArgsError,
+} from "./common.js";
+import type { CliFontSource } from "./common.js";
 import { GUIDE_TOPICS, isGuideTopicName } from "./skills.js";
 import type { GuideMode, GuideTopicName, OverwritePolicy } from "./skills.js";
+import { VIDEO_CHECK_HELP, VIDEO_HELP, parseVideoArgs } from "./video.js";
+import type { VideoCheckCommand, VideoCheckFormat, VideoCommand } from "./video.js";
 
-export type { GuideMode, GuideTopicName, OverwritePolicy };
+export { CliUsageError };
+export type {
+  CliFontSource,
+  GuideMode,
+  GuideTopicName,
+  OverwritePolicy,
+  VideoCheckCommand,
+  VideoCheckFormat,
+  VideoCommand,
+};
 
 export type CheckFormat = "layout" | "summary" | "json";
-export type HelpTopic = "main" | "check" | "render" | "guide" | "agent" | "agent-init";
+export type HelpTopic =
+  | "main"
+  | "check"
+  | "render"
+  | "video"
+  | "video-check"
+  | "guide"
+  | "agent"
+  | "agent-init";
 
 export type CheckCommandOutput =
   | {
@@ -22,10 +48,6 @@ export type CheckCommandOutput =
     }
   | { readonly format: "summary" }
   | { readonly format: "json" };
-
-export type CliFontSource =
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "dir"; readonly path: string };
 
 export interface CheckCommand {
   readonly kind: "check";
@@ -76,27 +98,22 @@ export type ParsedCliCommand =
   | { readonly kind: "version" }
   | CheckCommand
   | RenderCommand
+  | VideoCommand
   | GuideCommand
   | AgentInitCommand;
 
 const ASCII_DIGITS_RE = /^[0-9]+$/;
 const MAX_U32 = 0xffff_ffffn;
 
-/**
- * Error thrown when CLI arguments, subcommands, or option combinations violate the CLI grammar.
- */
-export class CliUsageError extends Error {
-  override readonly name = "CliUsageError";
-}
-
 const MAIN_HELP = `Usage:
   f10 <command> [options]
-  f10 --help | -h [check | render | guide | agent]
+  f10 --help | -h [check | render | video | guide | agent]
   f10 --version | -V
 
 Commands:
   check <input>             Inspect layout diagnostics, Markdown map, or summary
   render <input> -o <path>  Compile production PDF, debug X-ray PDF, or editable PPTX
+  video <subcommand>        Inspect structured video timelines, captions, and narration
   guide [topic]             Print packaged f10 authoring guide and topic references
   agent <subcommand>        Manage agent skill files (e.g. "agent init")
 
@@ -194,6 +211,10 @@ export function formatHelp(topic: HelpTopic): string {
       return CHECK_HELP;
     case "render":
       return RENDER_HELP;
+    case "video":
+      return VIDEO_HELP;
+    case "video-check":
+      return VIDEO_CHECK_HELP;
     case "guide":
       return GUIDE_HELP;
     case "agent":
@@ -305,43 +326,6 @@ function requireSingleInput(positionals: readonly string[], command: "check" | "
     throw new CliUsageError("<input> path must not be empty");
   }
   return first;
-}
-
-function validateOptionalBaseDir(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (raw.trim().length === 0) {
-    throw new CliUsageError("--base-dir must not be empty");
-  }
-  return raw;
-}
-
-function wrapParseArgsError(err: unknown): never {
-  if (err instanceof CliUsageError || err instanceof F10Error) {
-    throw err;
-  }
-  throw new CliUsageError(describeError(err), { cause: err });
-}
-
-type ParseArgsToken =
-  | { readonly kind: "option"; readonly name: string; readonly value?: string }
-  | { readonly kind: "positional" }
-  | { readonly kind: "option-terminator" };
-
-function extractFontSources(tokens: readonly ParseArgsToken[]): CliFontSource[] {
-  const sources: CliFontSource[] = [];
-  for (const token of tokens) {
-    if (token.kind !== "option" || token.value === undefined) {
-      continue;
-    }
-    if (token.name === "font") {
-      sources.push({ kind: "file", path: token.value });
-    } else if (token.name === "font-dir") {
-      sources.push({ kind: "dir", path: token.value });
-    }
-  }
-  return sources;
 }
 
 function runCheckParseArgs(args: readonly string[]) {
@@ -735,11 +719,17 @@ function parseTopLevelArgs(argv: readonly string[]): ParsedCliCommand {
       throw new CliUsageError(`unexpected extra argument "${parsed.positionals[1]}"`);
     }
     const topic = parsed.positionals[0];
-    if (topic === "check" || topic === "render" || topic === "guide" || topic === "agent") {
+    if (
+      topic === "check" ||
+      topic === "render" ||
+      topic === "video" ||
+      topic === "guide" ||
+      topic === "agent"
+    ) {
       return { kind: "help", topic };
     }
     throw new CliUsageError(
-      `unknown command "${formatUnknownValue(topic)}" (expected "check", "render", "guide", or "agent")`,
+      `unknown command "${formatUnknownValue(topic)}" (expected "check", "render", "video", "guide", or "agent")`,
     );
   }
 
@@ -753,10 +743,12 @@ function parseTopLevelArgs(argv: readonly string[]): ParsedCliCommand {
   const unknownCmd = parsed.positionals[0];
   if (unknownCmd !== undefined) {
     throw new CliUsageError(
-      `unknown command "${unknownCmd}" (expected "check", "render", "guide", or "agent")`,
+      `unknown command "${unknownCmd}" (expected "check", "render", "video", "guide", or "agent")`,
     );
   }
-  throw new CliUsageError('missing command (expected "check", "render", "guide", or "agent")');
+  throw new CliUsageError(
+    'missing command (expected "check", "render", "video", "guide", or "agent")',
+  );
 }
 
 /**
@@ -773,6 +765,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliCommand {
   }
   if (head === "render") {
     return parseRenderArgs(argv.slice(1));
+  }
+  if (head === "video") {
+    return parseVideoArgs(argv.slice(1));
   }
   if (head === "guide") {
     return parseGuideArgs(argv.slice(1));

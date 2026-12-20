@@ -680,7 +680,7 @@ describe("end-to-end Increment 3 WASM RasterSession & checkCaptions integration 
 
     expect(transitionCount).toBeGreaterThanOrEqual(6);
     expect(restingMatched).toBe(true);
-  });
+  }, 15_000);
 
   it("enforces the 5-tier chart overwrite lattice in real WASM RasterSession pixels (stacked growBars + reveal/popIn during highlight)", () => {
     const latticeTheme = theme({

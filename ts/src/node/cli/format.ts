@@ -2,6 +2,7 @@ import type { DocumentSummary } from "../../audit.js";
 import type { Diagnostic } from "../../diagnostics.js";
 import { describeError, formatUnknownValue, rehydrateF10Error } from "../../errors.js";
 import type { F10Error } from "../../errors.js";
+import { rehydrateVideoError } from "../video/errors.js";
 
 export interface CheckJsonOutput {
   readonly summary: DocumentSummary;
@@ -158,7 +159,7 @@ export function formatRenderStatus(
 }
 
 /**
- * Formats an `F10Error` or generic CLI/I/O error for stderr.
+ * Formats an `F10Error`, `VideoError`, or generic CLI/I/O error for stderr.
  */
 export function formatError(err: unknown): string {
   const f10Err = rehydrateF10Error(err);
@@ -167,6 +168,10 @@ export function formatError(err: unknown): string {
       return `error[${f10Err.code}] (${f10Err.astPath}): ${f10Err.message}\n`;
     }
     return `error[${f10Err.code}]: ${f10Err.message}\n`;
+  }
+  const videoErr = rehydrateVideoError(err);
+  if (videoErr !== undefined) {
+    return `error[${videoErr.code}]: ${videoErr.message}\n`;
   }
   return `error: ${describeError(err)}\n`;
 }

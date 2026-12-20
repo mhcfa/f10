@@ -1,0 +1,361 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  CORE_ERROR_CODES,
+  ERROR_CODES,
+  F10Error,
+  FontSet,
+  ImageAssets,
+  box,
+  document,
+  page,
+  text,
+  theme,
+} from "../../src/index.js";
+import { compile } from "../../src/node/index.js";
+import { checkVideo } from "../../src/node/video/check.js";
+import { beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const DIST_DIR = resolve(REPO_ROOT, "dist");
+const DIST_VIDEO_BROWSER_URL = pathToFileURL(resolve(DIST_DIR, "video/index.js")).href;
+const DIST_VIDEO_NODE_URL = pathToFileURL(resolve(DIST_DIR, "node/video/index.js")).href;
+
+let consumerDir = "";
+
+interface NodeRunResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function runNodeScript(
+  scriptName: string,
+  source: string,
+  nodeArgs: readonly string[] = [],
+): Promise<NodeRunResult> {
+  const scriptPath = join(consumerDir, scriptName);
+  writeFileSync(scriptPath, source, "utf8");
+  return new Promise<NodeRunResult>((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [...nodeArgs, scriptPath], {
+      cwd: consumerDir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", rejectRun);
+    child.once("close", (code) => {
+      resolveRun({ exitCode: code ?? -1, stdout, stderr });
+    });
+  });
+}
+
+function collectTransitiveGraph(entryFile: string): {
+  readonly files: readonly string[];
+  readonly specifiers: readonly string[];
+} {
+  const visited = new Set<string>();
+  const specifiers = new Set<string>();
+  const queue = [entryFile];
+  const importRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g;
+
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (file === undefined || visited.has(file)) {
+      continue;
+    }
+    visited.add(file);
+    const source = readFileSync(file, "utf8");
+    for (const match of source.matchAll(importRe)) {
+      const spec = match[1];
+      if (spec === undefined) {
+        continue;
+      }
+      specifiers.add(spec);
+      if (spec.startsWith(".")) {
+        queue.push(resolve(dirname(file), spec));
+      } else if (spec === "#f10-wasm") {
+        queue.push(resolve(DIST_DIR, "wasm/f10_wasm.js"));
+      }
+    }
+  }
+  return { files: [...visited].toSorted(), specifiers: [...specifiers].toSorted() };
+}
+
+beforeAll(() => {
+  consumerDir = mkdtempSync(join(tmpdir(), "f10-video-exports-"));
+  const nodeModulesDir = join(consumerDir, "node_modules");
+  mkdirSync(nodeModulesDir, { recursive: true });
+  symlinkSync(REPO_ROOT, join(nodeModulesDir, "f10-engine"), "dir");
+});
+
+afterAll(() => {
+  if (consumerDir.length > 0) {
+    rmSync(consumerDir, { recursive: true, force: true });
+  }
+});
+
+describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser/root isolation', () => {
+  it("resolves Node 'f10-engine/video' to dist/node/video/index.js with exact Object.is parity on all 45 pure symbols, zero internal leaks, and lazy WASM init", async () => {
+    const nodeBarrelSrc = readFileSync(resolve(REPO_ROOT, "ts/src/node/video/index.ts"), "utf8");
+    expect(nodeBarrelSrc).not.toMatch(/\bexport\s+\*/);
+
+    const res = await runNodeScript(
+      "check-node-video-export.mjs",
+      [
+        `import assert from "node:assert/strict";`,
+        `import * as pkgRoot from "f10-engine";`,
+        `import * as pkgVideo from "f10-engine/video";`,
+        `import * as distBrowserVideo from ${JSON.stringify(DIST_VIDEO_BROWSER_URL)};`,
+        `import * as distNodeVideo from ${JSON.stringify(DIST_VIDEO_NODE_URL)};`,
+        `assert.strictEqual(pkgRoot.isInitialized(), false);`,
+        `const pureKeys = Object.keys(distBrowserVideo).sort();`,
+        `assert.strictEqual(pureKeys.length, 45, \`expected 45 pure runtime exports, got \${pureKeys.length}\`);`,
+        `const nodeKeys = Object.keys(distNodeVideo).sort();`,
+        `const pkgKeys = Object.keys(pkgVideo).sort();`,
+        `assert.deepStrictEqual(pkgKeys, nodeKeys);`,
+        `for (const key of pureKeys) {`,
+        `  assert.strictEqual(Object.is(pkgVideo[key], distBrowserVideo[key]), true, \`Object.is mismatch for \${key}\`);`,
+        `}`,
+        `for (const expectedNodeExport of [`,
+        `  "VIDEO_ERROR_CODES",`,
+        `  "VideoError",`,
+        `  "isVideoErrorCode",`,
+        `  "isVideoError",`,
+        `  "DEFAULT_TRIM_OPTIONS",`,
+        `  "parseWavHeader",`,
+        `  "parseWav",`,
+        `  "encodeWavPcm16",`,
+        `  "wrapPcm16AsWav",`,
+        `  "createSilenceWavPcm16",`,
+        `  "trimAndLevelWav",`,
+        `  "DEFAULT_TTS_TIMEOUT_MS",`,
+        `  "DEFAULT_TTS_MAX_RETRIES",`,
+        `  "DEFAULT_TTS_RETRY_BASE_DELAY_MS",`,
+        `  "DEFAULT_ELEVENLABS_TTS_MODEL",`,
+        `  "DEFAULT_OPENAI_TTS_MODEL",`,
+        `  "DEFAULT_OPENAI_BASE_URL",`,
+        `  "synthesizeBeat",`,
+        `  "createDefaultTtsSynthesizer",`,
+        `  "TTS_CACHE_SCHEMA_VERSION",`,
+        `  "DEFAULT_TTS_CACHE_SUBDIR",`,
+        `  "DEFAULT_TTS_CONCURRENCY",`,
+        `  "computeTtsCacheKey",`,
+        `  "resolveStoryboardAudio",`,
+        `  "DEFAULT_MASTER_SAMPLE_RATE",`,
+        `  "DEFAULT_LOUDNESS_TARGET_LUFS",`,
+        `  "DEFAULT_TRUE_PEAK_DBTP",`,
+        `  "DEFAULT_LRA_LU",`,
+        `  "assembleTimelineWav",`,
+        `  "masterNarrationAudio",`,
+        `  "checkVideo",`,
+        `]) {`,
+        `  assert.strictEqual(expectedNodeExport in pkgVideo, true, \`missing \${expectedNodeExport}\`);`,
+        `}`,
+        `for (const forbiddenInternal of [`,
+        `  "rehydrateVideoError",`,
+        `  "normalizeStoryboardSpec",`,
+        `  "normalizeVoiceSpec",`,
+        `  "writeFileAtomic",`,
+        `  "resolveTrimProfile",`,
+        `  "measureClipRmsDbfs",`,
+        `  "validateTtsOptions",`,
+        `  "validateResolveAudioOptionFields",`,
+        `  "normalizeHttpBaseUrl",`,
+        `  "resolvePrerecordedAudioPath",`,
+        `]) {`,
+        `  assert.strictEqual(forbiddenInternal in pkgVideo, false, \`leaked internal \${forbiddenInternal}\`);`,
+        `}`,
+        `// Importing f10-engine/video must NOT initialize WASM eagerly`,
+        `assert.strictEqual(pkgRoot.isInitialized(), false);`,
+      ].join("\n"),
+    );
+
+    expect(res.stderr).toBe("");
+    expect(res.exitCode).toBe(0);
+  });
+
+  it("resolves --conditions=browser 'f10-engine/video' to browser-safe dist/video/index.js with zero node:* leaks", async () => {
+    const res = await runNodeScript(
+      "check-browser-video-export.mjs",
+      [
+        `import assert from "node:assert/strict";`,
+        `import * as pkgBrowserVideo from "f10-engine/video";`,
+        `import * as distBrowserVideo from ${JSON.stringify(DIST_VIDEO_BROWSER_URL)};`,
+        `assert.deepStrictEqual(Object.keys(pkgBrowserVideo).sort(), Object.keys(distBrowserVideo).sort());`,
+        `for (const key of Object.keys(distBrowserVideo)) {`,
+        `  assert.strictEqual(Object.is(pkgBrowserVideo[key], distBrowserVideo[key]), true, \`mismatch \${key}\`);`,
+        `}`,
+        `assert.strictEqual("checkVideo" in pkgBrowserVideo, false);`,
+        `assert.strictEqual("masterNarrationAudio" in pkgBrowserVideo, false);`,
+      ].join("\n"),
+      ["--conditions=browser"],
+    );
+
+    expect(res.stderr).toBe("");
+    expect(res.exitCode).toBe(0);
+
+    // Static transitive graph verification on dist/video/index.js
+    const browserGraph = collectTransitiveGraph(resolve(DIST_DIR, "video/index.js"));
+    for (const file of browserGraph.files) {
+      expect(file.includes("/dist/node/")).toBe(false);
+      const src = readFileSync(file, "utf8");
+      expect(src).not.toMatch(/["']node:/);
+      expect(src).not.toMatch(/["'][^"']*\/node\//);
+      expect(src).not.toMatch(/\bprocess\b/);
+      expect(src).not.toMatch(/\bBuffer\b/);
+      expect(src).not.toMatch(/\brequire\s*\(/);
+    }
+
+    // Verify dist/node/video/check.js and dist/node/bin.js never pull in audio.js or node:child_process
+    const checkGraph = collectTransitiveGraph(resolve(DIST_DIR, "node/video/check.js"));
+    expect(checkGraph.files.some((f) => f.endsWith("/audio.js"))).toBe(false);
+    expect(checkGraph.specifiers).not.toContain("node:child_process");
+
+    const binGraph = collectTransitiveGraph(resolve(DIST_DIR, "node/bin.js"));
+    expect(binGraph.files.some((f) => f.endsWith("/audio.js"))).toBe(false);
+    expect(binGraph.specifiers).not.toContain("node:child_process");
+
+    // Root entrypoints & error code counts remain untouched
+    const rootBrowserGraph = collectTransitiveGraph(resolve(DIST_DIR, "index.js"));
+    const rootNodeGraph = collectTransitiveGraph(resolve(DIST_DIR, "node/root.js"));
+    expect(rootBrowserGraph.files.some((f) => f.includes("/video/"))).toBe(false);
+    expect(rootNodeGraph.files.some((f) => f.includes("/video/"))).toBe(false);
+    expect(CORE_ERROR_CODES).toHaveLength(43);
+    expect(ERROR_CODES).toHaveLength(47);
+  });
+
+  it("validates checkVideo ownership, option conflicts, and runs caption check before TTS", async () => {
+    const doc = document({
+      defaultTheme: "base",
+      defaultPageSize: { width: 960, height: 540 },
+      themes: {
+        base: theme({
+          colors: { bg: "#FFFFFF", ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 16, weight: 400, leading: 20, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      pages: [
+        page({
+          id: "slide1",
+          size: { width: 960, height: 540 },
+          root: box({
+            id: "hero",
+            width: 400,
+            height: 100,
+            child: text("body", "Hello"),
+          }),
+        }),
+      ],
+    });
+
+    const sb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Hello world.",
+              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    // offline + estimate rejected
+    await expect(checkVideo(doc, sb, { offline: true, estimate: true })).rejects.toBeInstanceOf(
+      F10Error,
+    );
+
+    // All CheckVideoOptions fields validated upfront even when estimate: true
+    for (const badOpts of [
+      { estimate: true, cacheDir: "   " },
+      { estimate: true, concurrency: 0 },
+      { estimate: true, trim: "invalid" },
+      { estimate: true, trimPrerecorded: "yes" },
+      { estimate: true, synthesizer: {} },
+      { estimate: true, onProgress: 123 },
+    ]) {
+      await expect(async () => {
+        await Reflect.apply(checkVideo, undefined, [doc, sb, badOpts]);
+      }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    }
+
+    // Caller-owned CompiledDocument rejects fonts/images and is NOT disposed
+    const compiled = compile(doc);
+    const fonts = FontSet.withBundledLatin();
+    const images = new ImageAssets();
+    try {
+      await expect(checkVideo(compiled, sb, { fonts })).rejects.toMatchObject({
+        name: "F10Error",
+        code: "INVALID_VALUE",
+      });
+      expect(compiled.summary().pageCount).toBe(1);
+
+      await expect(checkVideo(compiled, sb, { images })).rejects.toMatchObject({
+        name: "F10Error",
+        code: "INVALID_VALUE",
+      });
+      expect(compiled.summary().pageCount).toBe(1);
+
+      const res = await checkVideo(compiled, sb, { estimate: true, video: "1080p" });
+      expect(res.hasErrors).toBe(false);
+      expect(res.durationSource).toBe("estimate");
+      expect(Object.hasOwn(res, "audio")).toBe(false);
+      expect(Object.hasOwn(res, "captionReport")).toBe(true);
+      // Caller-owned CompiledDocument must still be live after checkVideo
+      expect(compiled.summary().pageCount).toBe(1);
+    } finally {
+      images.dispose();
+      fonts.dispose();
+      compiled.dispose();
+    }
+
+    // Caption check fails BEFORE burning TTS calls (e.g. unknown caption font / invalid caption options)
+    let ttsCalled = false;
+    await expect(
+      checkVideo(
+        doc,
+        {
+          voice: { provider: "openai", voiceId: "alloy" },
+          captions: {
+            mode: "outerBar",
+            style: { fontFamilies: ["DefinitelyMissingCaptionFont"] },
+          },
+          scenes: [scene({ pageId: "slide1", beats: [beat({ id: "b0", caption: "Hi" })] })],
+        },
+        {
+          ttsOptions: {
+            apiKey: "sk-test",
+            fetch: () => {
+              ttsCalled = true;
+              return Promise.reject(new Error("TTS must not run when caption check fails"));
+            },
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(F10Error);
+    expect(ttsCalled).toBe(false);
+  });
+});

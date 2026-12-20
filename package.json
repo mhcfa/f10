@@ -65,6 +65,23 @@
     "./node": {
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js"
+    },
+    "./video": {
+      "browser": {
+        "types": "./dist/video/index.d.ts",
+        "import": "./dist/video/index.js",
+        "default": "./dist/video/index.js"
+      },
+      "node": {
+        "types": "./dist/node/video/index.d.ts",
+        "import": "./dist/node/video/index.js",
+        "default": "./dist/node/video/index.js"
+      },
+      "default": {
+        "types": "./dist/node/video/index.d.ts",
+        "import": "./dist/node/video/index.js",
+        "default": "./dist/node/video/index.js"
+      }
     }
   },
   "scripts": {

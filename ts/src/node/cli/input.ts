@@ -4,6 +4,9 @@ import { pathToFileURL } from "node:url";
 
 import { F10Error, describeError, rehydrateF10Error } from "../../errors.js";
 import { isPlainRecord } from "../../validate.js";
+import { normalizeStoryboardSpec } from "../../video/builders.js";
+import type { StoryboardSpec } from "../../video/spec.js";
+import { rehydrateVideoError } from "../video/errors.js";
 
 const MODULE_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".cjs", ".ts", ".mts"]);
 
@@ -17,6 +20,11 @@ export interface LoadedDocumentInput {
   readonly baseDir: string;
 }
 
+export interface LoadedStoryboardInput {
+  readonly storyboard: StoryboardSpec;
+  readonly baseDir: string;
+}
+
 /**
  * Error thrown when a CLI input file/stdin/module cannot be read, has an unsupported extension,
  * or exports an invalid value or failing factory.
@@ -25,7 +33,18 @@ export class CliInputError extends Error {
   override readonly name = "CliInputError";
 }
 
-function parseJsonDocument(raw: string, sourceLabel: string): object {
+function rethrowKnownDomainError(err: unknown): void {
+  const f10Err = rehydrateF10Error(err);
+  if (f10Err !== undefined) {
+    throw f10Err;
+  }
+  const videoErr = rehydrateVideoError(err);
+  if (videoErr !== undefined) {
+    throw videoErr;
+  }
+}
+
+function parseJsonObject(raw: string, sourceLabel: string, expectedKind: string): object {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -35,14 +54,16 @@ function parseJsonDocument(raw: string, sourceLabel: string): object {
     });
   }
   if (!isPlainRecord(parsed)) {
-    throw new CliInputError(
-      `input ${sourceLabel} must be a JSON object (DocumentSpec or BuiltDocument)`,
-    );
+    throw new CliInputError(`input ${sourceLabel} must be a JSON object (${expectedKind})`);
   }
   return parsed;
 }
 
-async function loadModuleDocument(input: string, resolvedPath: string): Promise<object> {
+async function loadModuleObject(
+  input: string,
+  resolvedPath: string,
+  expectedKind: string,
+): Promise<object> {
   let stats: ReturnType<typeof statSync>;
   try {
     stats = statSync(resolvedPath);
@@ -60,10 +81,7 @@ async function loadModuleDocument(input: string, resolvedPath: string): Promise<
   try {
     mod = await import(pathToFileURL(resolvedPath).href);
   } catch (err: unknown) {
-    const f10Err = rehydrateF10Error(err);
-    if (f10Err !== undefined) {
-      throw f10Err;
-    }
+    rethrowKnownDomainError(err);
     throw new CliInputError(`failed to load input module "${input}": ${describeError(err)}`, {
       cause: err,
     });
@@ -71,7 +89,7 @@ async function loadModuleDocument(input: string, resolvedPath: string): Promise<
 
   if (typeof mod !== "object" || mod === null || !("default" in mod)) {
     throw new CliInputError(
-      `input module "${input}" must export a default DocumentSpec, BuiltDocument, or zero-arg factory function`,
+      `input module "${input}" must export a default ${expectedKind} or zero-arg factory function`,
     );
   }
 
@@ -82,10 +100,7 @@ async function loadModuleDocument(input: string, resolvedPath: string): Promise<
       const rawReturn: unknown = Reflect.apply(exported, undefined, []);
       produced = await rawReturn;
     } catch (err: unknown) {
-      const f10Err = rehydrateF10Error(err);
-      if (f10Err !== undefined) {
-        throw f10Err;
-      }
+      rethrowKnownDomainError(err);
       throw new CliInputError(
         `input module "${input}" default factory failed: ${describeError(err)}`,
         { cause: err },
@@ -93,7 +108,7 @@ async function loadModuleDocument(input: string, resolvedPath: string): Promise<
     }
     if (!isPlainRecord(produced)) {
       throw new CliInputError(
-        `input module "${input}" default factory must return a DocumentSpec or BuiltDocument object`,
+        `input module "${input}" default factory must return a ${expectedKind} object`,
       );
     }
     return produced;
@@ -101,22 +116,18 @@ async function loadModuleDocument(input: string, resolvedPath: string): Promise<
 
   if (!isPlainRecord(exported)) {
     throw new CliInputError(
-      `input module "${input}" default export must be a DocumentSpec, BuiltDocument, or zero-arg factory function`,
+      `input module "${input}" default export must be a ${expectedKind} or zero-arg factory function`,
     );
   }
   return exported;
 }
 
-/**
- * Loads a `DocumentInput` (`DocumentSpec | BuiltDocument`) from stdin (`-`), a `.json` file, or
- * a native Node ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), and resolves the
- * effective `baseDir` for `BuiltDocument.assets` `assetFile` entries.
- */
-export async function loadDocumentInput(
+async function loadPlainObjectInput(
   input: string,
   baseDirOption: string | undefined,
   io: CliInputSourceIo,
-): Promise<LoadedDocumentInput> {
+  expectedKind: string,
+): Promise<{ readonly value: object; readonly baseDir: string }> {
   if (input === "-") {
     const baseDir = baseDirOption !== undefined ? resolve(io.cwd, baseDirOption) : io.cwd;
     let raw: string;
@@ -126,7 +137,7 @@ export async function loadDocumentInput(
       throw new CliInputError(`failed to read stdin: ${describeError(err)}`, { cause: err });
     }
     return {
-      document: parseJsonDocument(raw, "stdin"),
+      value: parseJsonObject(raw, "stdin", expectedKind),
       baseDir,
     };
   }
@@ -155,13 +166,53 @@ export async function loadDocumentInput(
       );
     }
     return {
-      document: parseJsonDocument(raw, `"${input}"`),
+      value: parseJsonObject(raw, `"${input}"`, expectedKind),
       baseDir,
     };
   }
 
   return {
-    document: await loadModuleDocument(input, resolvedPath),
+    value: await loadModuleObject(input, resolvedPath, expectedKind),
     baseDir,
+  };
+}
+
+/**
+ * Loads a `DocumentInput` (`DocumentSpec | BuiltDocument`) from stdin (`-`), a `.json` file, or
+ * a native Node ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), and resolves the
+ * effective `baseDir` for `BuiltDocument.assets` `assetFile` entries.
+ */
+export async function loadDocumentInput(
+  input: string,
+  baseDirOption: string | undefined,
+  io: CliInputSourceIo,
+): Promise<LoadedDocumentInput> {
+  const loaded = await loadPlainObjectInput(
+    input,
+    baseDirOption,
+    io,
+    "DocumentSpec or BuiltDocument",
+  );
+  return {
+    document: loaded.value,
+    baseDir: loaded.baseDir,
+  };
+}
+
+/**
+ * Loads and validates a `StoryboardSpec` from stdin (`-`), a `.json` file, or a native Node
+ * ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), resolving `baseDir` for relative
+ * pre-recorded audio files and `.f10-cache/tts/`.
+ */
+export async function loadStoryboardInput(
+  input: string,
+  baseDirOption: string | undefined,
+  io: CliInputSourceIo,
+): Promise<LoadedStoryboardInput> {
+  const loaded = await loadPlainObjectInput(input, baseDirOption, io, "StoryboardSpec");
+  const storyboard = normalizeStoryboardSpec(loaded.value, { allowDuplicateBeatIds: true });
+  return {
+    storyboard,
+    baseDir: loaded.baseDir,
   };
 }

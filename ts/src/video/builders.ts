@@ -1598,7 +1598,20 @@ function normalizeCaptionStyle(
   });
 }
 
-function normalizeVoiceSpec(raw: unknown, astPath: string, seen: Set<object>): VoiceSpec {
+/**
+ * Normalizes and validates a `VoiceSpec` object (strict own-key checks, finite f32 speed bounds,
+ * cycle protection, and control-character hygiene).
+ *
+ * Shared internally by `normalizeStoryboardSpec` and host voice adapters. Not re-exported from
+ * public barrels.
+ *
+ * @internal
+ */
+export function normalizeVoiceSpec(
+  raw: unknown,
+  astPath = "voice",
+  seen: Set<object> = new Set(),
+): VoiceSpec {
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
     const provider = getOwnProperty(raw, "provider");

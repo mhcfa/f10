@@ -1,0 +1,614 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  assetFile,
+  box,
+  builtDocument,
+  document,
+  image,
+  page,
+  text,
+  theme,
+} from "../../src/index.js";
+import { CliUsageError, formatHelp, parseCliArgs } from "../../src/node/cli/args.js";
+import { formatError } from "../../src/node/cli/format.js";
+import { runCli } from "../../src/node/cli/index.js";
+import type { CliIo, VideoCheckJsonOutput } from "../../src/node/cli/index.js";
+import { VideoError } from "../../src/node/video/errors.js";
+import type { FetchLike } from "../../src/node/video/tts.js";
+import { encodeWavPcm16 } from "../../src/node/video/wav.js";
+import { beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
+
+const VALID_PNG_1X1 = new Uint8Array([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,
+  0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 144, 240, 152, 0, 0, 1, 108, 0,
+  241, 91, 53, 52, 97, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]);
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+interface CaptureResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+async function captureCli(
+  argv: readonly string[],
+  opts: {
+    readonly cwd: string;
+    readonly stdin?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly fetch?: FetchLike;
+  },
+): Promise<CaptureResult> {
+  let stdout = "";
+  let stderr = "";
+  const io: CliIo = {
+    cwd: opts.cwd,
+    readStdin: () => Promise.resolve(opts.stdin ?? ""),
+    writeStdout: (chunk: string) => {
+      stdout += chunk;
+    },
+    writeStdoutBytes: () => undefined,
+    writeStderr: (chunk: string) => {
+      stderr += chunk;
+    },
+    ...(opts.env !== undefined ? { env: opts.env } : {}),
+    ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
+  };
+  const exitCode = await runCli(argv, io);
+  return { exitCode, stdout, stderr };
+}
+
+function makeToneWav(sampleRate: number, durationSec: number): Uint8Array {
+  const frames = Math.round(sampleRate * durationSec);
+  const samples = new Float32Array(frames);
+  const amp = 10 ** (-20 / 20) * Math.SQRT2;
+  for (let i = 0; i < frames; i += 1) {
+    samples[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * amp;
+  }
+  return encodeWavPcm16(samples, sampleRate, 1);
+}
+
+function makeCleanSlides(opts?: { readonly overflow?: boolean; readonly extraUnusedId?: boolean }) {
+  const baseTheme = theme({
+    colors: { bg: "#FFFFFF", ink: "#111827" },
+    fonts: { sans: ["Instrument Sans"] },
+    textStyles: {
+      body: { fontRole: "sans", size: 16, weight: 400, leading: 20, color: "ink" },
+    },
+    tableStyles: {},
+  });
+
+  const rootNode =
+    opts?.overflow === true
+      ? box({
+          id: "hero",
+          width: 40,
+          height: 10,
+          child: text(
+            "body",
+            "This intentionally overflowing paragraph will definitely not fit inside a 40x10pt container box.",
+          ),
+        })
+      : box({
+          id: "hero",
+          width: 400,
+          height: 120,
+          child:
+            opts?.extraUnusedId === true
+              ? box({ id: "unusedBox", width: 200, height: 60, child: text("body", "Hello") })
+              : text("body", "Hello structured video"),
+        });
+
+  return document({
+    defaultTheme: "base",
+    defaultPageSize: { width: 960, height: 540 },
+    themes: { base: baseTheme },
+    pages: [
+      page({
+        id: "slide1",
+        size: { width: 960, height: 540 },
+        root: rootNode,
+      }),
+    ],
+  });
+}
+
+function isVideoCheckJsonOutput(value: unknown): value is VideoCheckJsonOutput {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const hasErrors: unknown = Reflect.get(value, "hasErrors");
+  const durationSource: unknown = Reflect.get(value, "durationSource");
+  const spatial: unknown = Reflect.get(value, "spatial");
+  const video: unknown = Reflect.get(value, "video");
+  return (
+    typeof hasErrors === "boolean" &&
+    (durationSource === "audio" || durationSource === "estimate") &&
+    typeof spatial === "object" &&
+    spatial !== null &&
+    typeof video === "object" &&
+    video !== null
+  );
+}
+
+function parseJsonOutput(raw: string): VideoCheckJsonOutput {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isVideoCheckJsonOutput(parsed)) {
+    throw new Error("expected VideoCheckJsonOutput");
+  }
+  return parsed;
+}
+
+describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerecorded, text/json, FFmpeg-free, exit codes 0/1/2)", () => {
+  it("routes help topics and parses/rejects video check CLI grammar cleanly", async () => {
+    const dir = makeTempDir("f10-cli-vid-help-");
+
+    expect(formatHelp("main")).toContain("video <subcommand>");
+    expect(formatHelp("video")).toContain("check <slides> <storyboard>");
+    expect(formatHelp("video-check")).toContain("--estimate");
+
+    for (const args of [
+      ["video"],
+      ["video", "--help"],
+      ["video", "-h"],
+      ["--help", "video"],
+      ["-h", "video"],
+    ]) {
+      const res = await captureCli(args, { cwd: dir });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe(formatHelp("video"));
+      expect(res.stderr).toBe("");
+    }
+
+    for (const args of [
+      ["video", "check", "--help"],
+      ["video", "check", "-h"],
+      ["video", "--help", "check"],
+    ]) {
+      const res = await captureCli(args, { cwd: dir });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe(formatHelp("video-check"));
+      expect(res.stderr).toBe("");
+    }
+
+    // Usage errors -> CliUsageError & exit 2
+    for (const badArgs of [
+      ["video", "unknown"],
+      ["video", "-h", "unknown"],
+      ["video", "-h", "check", "extra"],
+      ["video", "check"],
+      ["video", "check", "slides.json"],
+      ["video", "check", "slides.json", "sb.json", "extra"],
+      ["video", "check", "-", "-"],
+      ["video", "check", "slides.json", "sb.json", "--offline", "--estimate"],
+      ["video", "check", "slides.json", "sb.json", "--preset", "4kMagic"],
+      ["video", "check", "slides.json", "sb.json", "--width", "1920.5"],
+      ["video", "check", "slides.json", "sb.json", "--height", "abc"],
+      ["video", "check", "slides.json", "sb.json", "--fps", "30e0"],
+      ["video", "check", "slides.json", "sb.json", "--concurrency", "0"],
+      ["video", "check", "slides.json", "sb.json", "--cache-dir", "   "],
+      ["video", "check", "slides.json", "sb.json", "--format", "xml"],
+    ]) {
+      expect(() => parseCliArgs(badArgs), badArgs.join(" ")).toThrowError(CliUsageError);
+      const res = await captureCli(badArgs, { cwd: dir });
+      expect(res.exitCode, badArgs.join(" ")).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toMatch(/^error: /);
+    }
+
+    // Ensure unknown subcommand under -h is single-quoted (no double quotes)
+    const helpUnknown = await captureCli(["video", "-h", "foo"], { cwd: dir });
+    expect(helpUnknown.exitCode).toBe(2);
+    expect(helpUnknown.stderr).toBe('error: unknown video subcommand "foo" (expected "check")\n');
+
+    // VideoError formatting check
+    expect(formatError(new VideoError("TTS_CACHE_MISS", "cache miss"))).toBe(
+      "error[TTS_CACHE_MISS]: cache miss\n",
+    );
+  });
+
+  it("checks clean & warnings-only JSON, TS modules, and stdin with --estimate (text & json, exit 0)", async () => {
+    const dir = makeTempDir("f10-cli-vid-est-");
+    const slidesJsonPath = join(dir, "slides.json");
+    const sbJsonPath = join(dir, "storyboard.json");
+    const sbTsPath = join(dir, "storyboard.ts");
+
+    writeFileSync(slidesJsonPath, JSON.stringify(makeCleanSlides()), "utf8");
+    const sb = storyboard({
+      voice: { provider: "gemini", voiceId: "Kore" },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Welcome to our quarterly update.",
+              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    writeFileSync(sbJsonPath, JSON.stringify(sb), "utf8");
+    writeFileSync(sbTsPath, `export default () => (${JSON.stringify(sb)});\n`, "utf8");
+
+    // 1. Clean --estimate text (also passing Node's process.env directly)
+    const textRun = await captureCli(
+      ["video", "check", "slides.json", "storyboard.json", "--estimate"],
+      { cwd: dir, env: process.env },
+    );
+    expect(textRun.exitCode).toBe(0);
+    expect(textRun.stderr).toBe("");
+    expect(textRun.stdout).toContain("Video Audit [OK] 1920x1080 @ 30fps");
+
+    // 2. Clean --estimate --preset 720pDraft --format json with TS module
+    const jsonRun = await captureCli(
+      [
+        "video",
+        "check",
+        "slides.json",
+        "storyboard.ts",
+        "--estimate",
+        "--preset",
+        "720pDraft",
+        "-f",
+        "json",
+      ],
+      { cwd: dir },
+    );
+    expect(jsonRun.exitCode).toBe(0);
+    expect(jsonRun.stderr).toBe("");
+    expect(jsonRun.stdout.endsWith("\n")).toBe(true);
+    const parsed = parseJsonOutput(jsonRun.stdout);
+    expect(parsed.hasErrors).toBe(false);
+    expect(parsed.durationSource).toBe("estimate");
+    expect(parsed.video.video).toEqual({ widthPx: 1280, heightPx: 720, fps: 15 });
+    expect(Object.hasOwn(parsed, "audio")).toBe(false);
+
+    // 3. Stdin "-" for storyboard input
+    const stdinRun = await captureCli(
+      ["video", "check", "slides.json", "-", "--estimate", "--format", "json"],
+      { cwd: dir, stdin: JSON.stringify(sb) },
+    );
+    expect(stdinRun.exitCode).toBe(0);
+    expect(parseJsonOutput(stdinRun.stdout).hasErrors).toBe(false);
+
+    // 4. Warnings-only (UNREFERENCED_TARGET) still exits 0
+    const warnSlidesPath = join(dir, "slides-warn.json");
+    writeFileSync(warnSlidesPath, JSON.stringify(makeCleanSlides({ extraUnusedId: true })), "utf8");
+    const warnRun = await captureCli(
+      ["video", "check", "slides-warn.json", "storyboard.json", "--estimate", "-f", "json"],
+      { cwd: dir },
+    );
+    expect(warnRun.exitCode).toBe(0);
+    const warnJson = parseJsonOutput(warnRun.stdout);
+    expect(warnJson.hasErrors).toBe(false);
+    expect(warnJson.video.warningCount).toBeGreaterThan(0);
+    expect(warnJson.video.diagnostics.some((d) => d.code === "UNREFERENCED_TARGET")).toBe(true);
+  });
+
+  it("handles mocked cold TTS progress on stderr, warm --offline cache hits, --offline cache miss (exit 2), and separate slides/storyboard baseDirs", async () => {
+    const root = makeTempDir("f10-cli-vid-dirs-");
+    const slidesDir = join(root, "slides");
+    const storyDir = join(root, "story");
+    mkdirSync(slidesDir, { recursive: true });
+    mkdirSync(storyDir, { recursive: true });
+
+    // Slides with assetFile rooted in slidesDir
+    writeFileSync(join(slidesDir, "icon.png"), VALID_PNG_1X1);
+    const slidesBuilt = builtDocument({
+      spec: document({
+        defaultTheme: "base",
+        defaultPageSize: { width: 960, height: 540 },
+        themes: {
+          base: theme({
+            colors: { bg: "#FFFFFF", ink: "#111827" },
+            fonts: { sans: ["Instrument Sans"] },
+            textStyles: {
+              body: { fontRole: "sans", size: 16, weight: 400, leading: 20, color: "ink" },
+            },
+            tableStyles: {},
+          }),
+        },
+        pages: [
+          page({
+            id: "slide1",
+            size: { width: 960, height: 540 },
+            root: box({
+              id: "hero",
+              width: 100,
+              height: 100,
+              child: image("icon", { width: 50, height: 50 }),
+            }),
+          }),
+        ],
+      }),
+      assets: { icon: assetFile("icon.png") },
+    });
+    writeFileSync(join(slidesDir, "deck.json"), JSON.stringify(slidesBuilt), "utf8");
+
+    // Storyboard with one pre-recorded beat rooted in storyDir + one OpenAI TTS beat
+    writeFileSync(join(storyDir, "prerec.wav"), makeToneWav(24_000, 0.8));
+    const sb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Pre-recorded clip.",
+              audioFile: "prerec.wav",
+              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+            }),
+            beat({ id: "b1", caption: "Synthesized narration beat." }),
+          ],
+        }),
+      ],
+    });
+    writeFileSync(join(storyDir, "story.json"), JSON.stringify(sb), "utf8");
+
+    const ttsWav = makeToneWav(24_000, 1.0);
+    let fetchCalls = 0;
+    const mockFetch: FetchLike = () => {
+      fetchCalls += 1;
+      return Promise.resolve(
+        new Response(ttsWav, { status: 200, headers: { "content-type": "audio/wav" } }),
+      );
+    };
+
+    // Cold run: progress goes to stderr, stdout is pure valid JSON
+    const cold = await captureCli(
+      ["video", "check", "slides/deck.json", "story/story.json", "-f", "json"],
+      { cwd: root, env: { OPENAI_API_KEY: "sk-cli-test" }, fetch: mockFetch },
+    );
+    expect(cold.exitCode).toBe(0);
+    expect(fetchCalls).toBe(1);
+    expect(cold.stderr).toContain('Synthesizing beat "b1"');
+    expect(cold.stderr).toContain('Synthesized beat "b1"');
+    const coldJson = parseJsonOutput(cold.stdout);
+    expect(coldJson.durationSource).toBe("audio");
+    expect(coldJson.audio?.synthesized).toBe(1);
+    expect(coldJson.audio?.prerecorded).toBe(1);
+    expect(coldJson.audio?.cacheDir).toBe(join(storyDir, ".f10-cache/tts"));
+
+    // Warm run under --offline: 0 fetch calls, 0 stderr!
+    let warmFetch = 0;
+    const warm = await captureCli(
+      ["video", "check", "slides/deck.json", "story/story.json", "--offline", "-f", "json"],
+      {
+        cwd: root,
+        env: {},
+        fetch: () => {
+          warmFetch += 1;
+          return Promise.reject(new Error("no network in offline mode"));
+        },
+      },
+    );
+    expect(warm.exitCode).toBe(0);
+    expect(warmFetch).toBe(0);
+    expect(warm.stderr).toBe("");
+    const warmJson = parseJsonOutput(warm.stdout);
+    expect(warmJson.audio?.cacheHits).toBe(1);
+    expect(warmJson.audio?.synthesized).toBe(0);
+
+    // Offline cache miss with empty custom --cache-dir -> exit 2 with error[TTS_CACHE_MISS]
+    const miss = await captureCli(
+      [
+        "video",
+        "check",
+        "slides/deck.json",
+        "story/story.json",
+        "--offline",
+        "--cache-dir",
+        "empty-cache",
+      ],
+      { cwd: root, env: {}, fetch: mockFetch },
+    );
+    expect(miss.exitCode).toBe(2);
+    expect(miss.stdout).toBe("");
+    expect(miss.stderr).toContain("error[TTS_CACHE_MISS]:");
+
+    // Missing API key on cold cache -> exit 2 with error[TTS_AUTH_MISSING]
+    const noAuth = await captureCli(
+      ["video", "check", "slides/deck.json", "story/story.json", "--cache-dir", "no-auth-cache"],
+      { cwd: root, env: {}, fetch: mockFetch },
+    );
+    expect(noAuth.exitCode).toBe(2);
+    expect(noAuth.stderr).toContain("error[TTS_AUTH_MISSING]:");
+  });
+
+  it("exits 1 and surfaces spatial Pass 3 errors, temporal errors, odd --width, and caption MISSING_GLYPH in one pass", async () => {
+    const dir = makeTempDir("f10-cli-vid-fail1-");
+    writeFileSync(
+      join(dir, "overflow.json"),
+      JSON.stringify(makeCleanSlides({ overflow: true })),
+      "utf8",
+    );
+
+    // Combined spatial OVERFLOW + temporal UNKNOWN_TARGET + caption MISSING_GLYPH (CJK char without CJK font)
+    const sbErrors = storyboard({
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "季度营收增长",
+              actions: [{ effect: "reveal", target: nodeTarget("missingNode") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    writeFileSync(join(dir, "sb-errors.json"), JSON.stringify(sbErrors), "utf8");
+
+    const textFail = await captureCli(
+      ["video", "check", "overflow.json", "sb-errors.json", "--estimate"],
+      { cwd: dir },
+    );
+    expect(textFail.exitCode).toBe(1);
+    expect(textFail.stderr).toBe("");
+    expect(textFail.stdout).toMatch(/^Spatial Diagnostics \(\d+\):\n/);
+    expect(textFail.stdout).toContain("`OVERFLOW`");
+    expect(textFail.stdout).toContain("\n\nVideo Audit [FAIL]");
+    expect(textFail.stdout).toContain("[UNKNOWN_TARGET]");
+    expect(textFail.stdout).toContain("[CAPTION_MISSING_GLYPH]");
+
+    // Odd --width 1921 flows into validateVideoConfig and exits 1 (not usage exit 2!)
+    writeFileSync(join(dir, "clean.json"), JSON.stringify(makeCleanSlides()), "utf8");
+    const sbClean = storyboard({
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Valid caption.",
+              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    writeFileSync(join(dir, "sb-clean.json"), JSON.stringify(sbClean), "utf8");
+
+    const oddWidth = await captureCli(
+      [
+        "video",
+        "check",
+        "clean.json",
+        "sb-clean.json",
+        "--estimate",
+        "--width",
+        "1921",
+        "-f",
+        "json",
+      ],
+      { cwd: dir },
+    );
+    expect(oddWidth.exitCode).toBe(1);
+    const oddJson = parseJsonOutput(oddWidth.stdout);
+    expect(oddJson.hasErrors).toBe(true);
+    expect(oddJson.video.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG")).toBe(true);
+
+    // Exit 2 on Pass 1-2 F10Error, malformed storyboard JSON, bad module extension, and VideoError thrown from TS module
+    writeFileSync(join(dir, "bad-doc.json"), JSON.stringify({ pages: [] }), "utf8");
+    const pass1Fail = await captureCli(
+      ["video", "check", "bad-doc.json", "sb-clean.json", "--estimate"],
+      { cwd: dir },
+    );
+    expect(pass1Fail.exitCode).toBe(2);
+    expect(pass1Fail.stderr).toMatch(/^error\[[A-Z_]+\]/);
+
+    writeFileSync(join(dir, "bad-sb.json"), JSON.stringify({ scenes: "nope" }), "utf8");
+    const badSb = await captureCli(["video", "check", "clean.json", "bad-sb.json", "--estimate"], {
+      cwd: dir,
+    });
+    expect(badSb.exitCode).toBe(2);
+    expect(badSb.stderr).toContain("error[INVALID_VALUE]");
+
+    const badExt = await captureCli(["video", "check", "clean.json", "story.yaml", "--estimate"], {
+      cwd: dir,
+    });
+    expect(badExt.exitCode).toBe(2);
+    expect(badExt.stderr).toContain("unsupported input file extension");
+
+    const throwingTs = join(dir, "throw-video-err.ts");
+    writeFileSync(
+      throwingTs,
+      `export default () => { const e = new Error("custom video failure"); e.name = "VideoError"; Object.assign(e, { code: "AUDIO_FILE_NOT_FOUND" }); throw e; };\n`,
+      "utf8",
+    );
+    const modVideoErr = await captureCli(
+      ["video", "check", "clean.json", "throw-video-err.ts", "--estimate"],
+      { cwd: dir },
+    );
+    expect(modVideoErr.exitCode).toBe(2);
+    expect(modVideoErr.stderr).toBe("error[AUDIO_FILE_NOT_FOUND]: custom video failure\n");
+  });
+
+  it("runs built dist/node/bin.js cleanly with PATH='' (100% FFmpeg-free)", async () => {
+    const dir = makeTempDir("f10-cli-vid-bin-");
+    writeFileSync(join(dir, "slides.json"), JSON.stringify(makeCleanSlides()), "utf8");
+    writeFileSync(
+      join(dir, "story.json"),
+      JSON.stringify(
+        storyboard({
+          scenes: [
+            scene({
+              pageId: "slide1",
+              beats: [
+                beat({
+                  id: "b0",
+                  caption: "Zero ffmpeg required.",
+                  actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+                }),
+              ],
+            }),
+          ],
+        }),
+      ),
+      "utf8",
+    );
+
+    const proc = await new Promise<CaptureResult>((resolveRun, rejectRun) => {
+      const child = spawn(
+        process.execPath,
+        [DIST_BIN_PATH, "video", "check", "slides.json", "story.json", "--estimate", "-f", "json"],
+        {
+          cwd: dir,
+          env: { PATH: "" },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (c: string) => {
+        stdout += c;
+      });
+      child.stderr.on("data", (c: string) => {
+        stderr += c;
+      });
+      child.once("error", rejectRun);
+      child.once("close", (code) => {
+        resolveRun({ exitCode: code ?? -1, stdout, stderr });
+      });
+    });
+
+    expect(proc.exitCode).toBe(0);
+    expect(proc.stderr).toBe("");
+    const parsed = parseJsonOutput(proc.stdout);
+    expect(parsed.hasErrors).toBe(false);
+    expect(parsed.durationSource).toBe("estimate");
+  });
+});
