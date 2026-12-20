@@ -1681,29 +1681,48 @@ export function formatSignedDelta(value: number, format?: string): string {
   return callWasm(() => wasm.formatSignedDelta(value, format));
 }
 
+/**
+ * Immutable snapshot of the bundled-Latin flag and registered font blobs in a `FontSet`.
+ *
+ * @internal
+ */
+export interface FontSetSnapshot {
+  readonly bundledLatin: boolean;
+  readonly blobs: readonly Uint8Array[];
+}
+
 let unwrapFontSet = (_fonts: FontSet): WasmFontSet => {
   throw new Error("FontSet unwrapper not initialized");
+};
+
+let extractFontSetSnapshot = (_fonts: FontSet): FontSetSnapshot => {
+  throw new Error("FontSet snapshot extractor not initialized");
 };
 
 /**
  * Reusable, hermetic in-memory font registry backed by `f10-wasm`.
  */
 export class FontSet implements Disposable {
-  static #pendingRaw: WasmFontSet | null = null;
+  static #pendingInit: { readonly raw: WasmFontSet; readonly bundledLatin: boolean } | null = null;
   #raw: WasmFontSet | null;
+  #bundledLatin: boolean;
+  #blobs: Uint8Array[] = [];
 
   static {
     unwrapFontSet = (fonts: FontSet): WasmFontSet => fonts.#requireRaw();
+    extractFontSetSnapshot = (fonts: FontSet): FontSetSnapshot => fonts.#snapshot();
   }
 
   constructor() {
-    if (FontSet.#pendingRaw !== null) {
-      this.#raw = FontSet.#pendingRaw;
-      FontSet.#pendingRaw = null;
+    if (FontSet.#pendingInit !== null) {
+      this.#raw = FontSet.#pendingInit.raw;
+      this.#bundledLatin = FontSet.#pendingInit.bundledLatin;
+      FontSet.#pendingInit = null;
       return;
     }
     assertInitialized();
     this.#raw = callWasm(() => new wasm.FontSet());
+    this.#bundledLatin = false;
   }
 
   static withBundledLatin(): FontSet {
@@ -1716,14 +1735,14 @@ export class FontSet implements Disposable {
       );
     }
     const raw = callWasm(() => Reflect.apply(factory, wasm.FontSet, []));
-    FontSet.#pendingRaw = raw;
+    FontSet.#pendingInit = { raw, bundledLatin: true };
     try {
       return new FontSet();
     } catch (err: unknown) {
       raw.free();
       throw err;
     } finally {
-      FontSet.#pendingRaw = null;
+      FontSet.#pendingInit = null;
     }
   }
 
@@ -1737,6 +1756,8 @@ export class FontSet implements Disposable {
       return;
     }
     this.#raw = null;
+    this.#bundledLatin = false;
+    this.#blobs = [];
     raw.free();
   }
 
@@ -1751,10 +1772,20 @@ export class FontSet implements Disposable {
     return this.#raw;
   }
 
+  #snapshot(): FontSetSnapshot {
+    this.#requireRaw();
+    return {
+      bundledLatin: this.#bundledLatin,
+      blobs: this.#blobs.map((blob) => new Uint8Array(blob)),
+    };
+  }
+
   register(bytes: Uint8Array): readonly FontFaceInfo[] {
     const raw = this.#requireRaw();
     const json = callWasm(() => raw.register(bytes));
-    return decodeFontFaceInfoList(json);
+    const faces = decodeFontFaceInfoList(json);
+    this.#blobs.push(new Uint8Array(bytes));
+    return faces;
   }
 
   blobCount(): number {
@@ -1788,14 +1819,24 @@ let unwrapImageAssets = (_images: ImageAssets): WasmImageAssets => {
   throw new Error("ImageAssets unwrapper not initialized");
 };
 
+let extractImageAssetsSnapshot = (
+  _images: ImageAssets,
+): readonly (readonly [string, Uint8Array])[] => {
+  throw new Error("ImageAssets snapshot extractor not initialized");
+};
+
 /**
  * Per-compile in-memory binary image asset bundle backed by `f10-wasm`.
  */
 export class ImageAssets implements Disposable {
   #raw: WasmImageAssets | null;
+  #entries = new Map<string, Uint8Array>();
 
   static {
     unwrapImageAssets = (images: ImageAssets): WasmImageAssets => images.#requireRaw();
+    extractImageAssetsSnapshot = (
+      images: ImageAssets,
+    ): readonly (readonly [string, Uint8Array])[] => images.#snapshot();
   }
 
   constructor() {
@@ -1813,6 +1854,7 @@ export class ImageAssets implements Disposable {
       return;
     }
     this.#raw = null;
+    this.#entries.clear();
     raw.free();
   }
 
@@ -1827,11 +1869,21 @@ export class ImageAssets implements Disposable {
     return this.#raw;
   }
 
+  #snapshot(): readonly (readonly [string, Uint8Array])[] {
+    this.#requireRaw();
+    const out: (readonly [string, Uint8Array])[] = [];
+    for (const [key, bytes] of this.#entries) {
+      out.push([key, new Uint8Array(bytes)]);
+    }
+    return out;
+  }
+
   insert(key: string, bytes: Uint8Array): void {
     const raw = this.#requireRaw();
     callWasm(() => {
       raw.insert(key, bytes);
     });
+    this.#entries.set(key, new Uint8Array(bytes));
   }
 
   len(): number {
@@ -2133,6 +2185,61 @@ export function assertLiveImageAssets(images: ImageAssets): void {
 /** Internal liveness and identity check for `f10-engine/node` output save helpers before disk I/O. */
 export function assertLiveCompiledDocument(compiled: CompiledDocument): void {
   unwrapCompiledDocument(compiled);
+}
+
+/**
+ * Internal snapshot helper returning independent `Uint8Array` copies of registered font blobs
+ * and bundled-Latin flag from a live `FontSet` so Node worker threads can reconstruct it.
+ *
+ * @internal
+ */
+export function snapshotFontSet(fonts: FontSet): FontSetSnapshot {
+  if (!(fonts instanceof FontSet)) {
+    throw new F10Error("INVALID_VALUE", "snapshotFontSet expects a FontSet instance");
+  }
+  return extractFontSetSnapshot(fonts);
+}
+
+/**
+ * Internal snapshot helper returning insertion-ordered `[key, Uint8Array]` copies from a live
+ * `ImageAssets` handle so Node worker threads can reconstruct identical image bundles.
+ *
+ * @internal
+ */
+export function snapshotImageAssets(
+  images: ImageAssets,
+): readonly (readonly [string, Uint8Array])[] {
+  if (!(images instanceof ImageAssets)) {
+    throw new F10Error("INVALID_VALUE", "snapshotImageAssets expects an ImageAssets instance");
+  }
+  return extractImageAssetsSnapshot(images);
+}
+
+/**
+ * Internal compiler entrypoint accepting pre-serialized canonical `DocumentSpec` JSON directly
+ * against live `FontSet` and `ImageAssets` handles without redundant JS re-validation.
+ *
+ * @internal
+ */
+export function compileSpecJson(
+  specJson: string,
+  fonts: FontSet,
+  images: ImageAssets,
+): CompiledDocument {
+  assertInitialized();
+  if (typeof specJson !== "string") {
+    throw new F10Error("INVALID_VALUE", "compileSpecJson specJson must be a string");
+  }
+  if (!(fonts instanceof FontSet)) {
+    throw new F10Error("INVALID_VALUE", "compileSpecJson fonts must be a FontSet instance");
+  }
+  if (!(images instanceof ImageAssets)) {
+    throw new F10Error("INVALID_VALUE", "compileSpecJson images must be an ImageAssets instance");
+  }
+  const rawDoc = callWasm(() =>
+    wasm.compile(specJson, unwrapFontSet(fonts), unwrapImageAssets(images)),
+  );
+  return makeCompiledDocument(rawDoc);
 }
 
 export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;

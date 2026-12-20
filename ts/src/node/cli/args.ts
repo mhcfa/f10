@@ -15,8 +15,13 @@ import {
 import type { CliFontSource } from "./common.js";
 import { GUIDE_TOPICS, isGuideTopicName } from "./skills.js";
 import type { GuideMode, GuideTopicName, OverwritePolicy } from "./skills.js";
-import { VIDEO_CHECK_HELP, VIDEO_HELP, parseVideoArgs } from "./video.js";
-import type { VideoCheckCommand, VideoCheckFormat, VideoCommand } from "./video.js";
+import { VIDEO_CHECK_HELP, VIDEO_HELP, VIDEO_RENDER_HELP, parseVideoArgs } from "./video.js";
+import type {
+  VideoCheckCommand,
+  VideoCheckFormat,
+  VideoCommand,
+  VideoRenderCommand,
+} from "./video.js";
 
 export { CliUsageError };
 export type {
@@ -27,6 +32,7 @@ export type {
   VideoCheckCommand,
   VideoCheckFormat,
   VideoCommand,
+  VideoRenderCommand,
 };
 
 export type CheckFormat = "layout" | "summary" | "json";
@@ -36,6 +42,7 @@ export type HelpTopic =
   | "render"
   | "video"
   | "video-check"
+  | "video-render"
   | "guide"
   | "agent"
   | "agent-init";
@@ -113,7 +120,7 @@ const MAIN_HELP = `Usage:
 Commands:
   check <input>             Inspect layout diagnostics, Markdown map, or summary
   render <input> -o <path>  Compile production PDF, debug X-ray PDF, or editable PPTX
-  video <subcommand>        Inspect structured video timelines, captions, and narration
+  video <subcommand>        Inspect and render structured video timelines, captions, and MP4s
   guide [topic]             Print packaged f10 authoring guide and topic references
   agent <subcommand>        Manage agent skill files (e.g. "agent init")
 
@@ -215,6 +222,8 @@ export function formatHelp(topic: HelpTopic): string {
       return VIDEO_HELP;
     case "video-check":
       return VIDEO_CHECK_HELP;
+    case "video-render":
+      return VIDEO_RENDER_HELP;
     case "guide":
       return GUIDE_HELP;
     case "agent":

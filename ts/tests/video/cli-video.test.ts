@@ -1,5 +1,13 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,11 +27,16 @@ import {
 import { CliUsageError, formatHelp, parseCliArgs } from "../../src/node/cli/args.js";
 import { formatError } from "../../src/node/cli/format.js";
 import { runCli } from "../../src/node/cli/index.js";
-import type { CliIo, VideoCheckJsonOutput } from "../../src/node/cli/index.js";
+import type {
+  CliIo,
+  VideoCheckJsonOutput,
+  VideoRenderJsonOutput,
+} from "../../src/node/cli/index.js";
 import { VideoError } from "../../src/node/video/errors.js";
 import type { FetchLike } from "../../src/node/video/tts.js";
 import { encodeWavPcm16 } from "../../src/node/video/wav.js";
 import { beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+import { assertFaststartMoovBeforeMdat, probeMp4 } from "../helpers/mp4.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DIST_BIN_PATH = resolve(REPO_ROOT, "dist/node/bin.js");
@@ -226,7 +239,9 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
     // Ensure unknown subcommand under -h is single-quoted (no double quotes)
     const helpUnknown = await captureCli(["video", "-h", "foo"], { cwd: dir });
     expect(helpUnknown.exitCode).toBe(2);
-    expect(helpUnknown.stderr).toBe('error: unknown video subcommand "foo" (expected "check")\n');
+    expect(helpUnknown.stderr).toBe(
+      'error: unknown video subcommand "foo" (expected "check" or "render")\n',
+    );
 
     // VideoError formatting check
     expect(formatError(new VideoError("TTS_CACHE_MISS", "cache miss"))).toBe(
@@ -610,5 +625,590 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
     const parsed = parseJsonOutput(proc.stdout);
     expect(parsed.hasErrors).toBe(false);
     expect(parsed.durationSource).toBe("estimate");
+  });
+});
+
+function isVideoRenderJsonOutput(value: unknown): value is VideoRenderJsonOutput {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  return (
+    typeof Reflect.get(value, "outputPath") === "string" &&
+    typeof Reflect.get(value, "byteLength") === "number" &&
+    typeof Reflect.get(value, "totalFrames") === "number" &&
+    typeof Reflect.get(value, "warningCount") === "number" &&
+    (Reflect.get(value, "quality") === "final" || Reflect.get(value, "quality") === "draft")
+  );
+}
+
+function parseRenderJsonOutput(raw: string): VideoRenderJsonOutput {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isVideoRenderJsonOutput(parsed)) {
+    throw new Error("expected VideoRenderJsonOutput");
+  }
+  return parsed;
+}
+
+describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scaling, JSON/text output, separate baseDirs, and exit codes 0/1/2", () => {
+  it("routes video render help topics, parses --draft scaling & overrides, and rejects invalid CLI grammar with exit 2", async () => {
+    const dir = makeTempDir("f10-cli-vrender-help-");
+
+    expect(formatHelp("video")).toContain("render <slides> <storyboard> -o <path>");
+    expect(formatHelp("video-render")).toContain("--draft");
+    expect(formatHelp("video-render")).toContain("--workers");
+    expect(formatHelp("video-render")).toContain("--max-in-flight");
+
+    for (const args of [
+      ["video", "render", "--help"],
+      ["video", "render", "-h"],
+      ["video", "--help", "render"],
+    ]) {
+      const res = await captureCli(args, { cwd: dir });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe(formatHelp("video-render"));
+      expect(res.stderr).toBe("");
+    }
+
+    // Verify --draft scaling across presets and explicit --fps / --width overrides
+    const draft1080 = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "out.mp4",
+      "--draft",
+    ]);
+    expect(draft1080).toMatchObject({
+      kind: "video-render",
+      quality: "draft",
+      video: { widthPx: 1280, heightPx: 720, fps: 15 },
+    });
+
+    const draftVertical = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "out.mp4",
+      "--draft",
+      "--preset",
+      "vertical1080p",
+    ]);
+    expect(draftVertical).toMatchObject({
+      kind: "video-render",
+      quality: "draft",
+      video: { widthPx: 720, heightPx: 1280, fps: 15 },
+    });
+
+    const draftOverrideFps = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "out.mp4",
+      "--draft",
+      "--fps",
+      "24",
+    ]);
+    expect(draftOverrideFps).toMatchObject({
+      kind: "video-render",
+      quality: "draft",
+      video: { widthPx: 1280, heightPx: 720, fps: 24 },
+    });
+
+    // Distinct parent-relative paths must NOT falsely collide during CLI parsing
+    const distinctParentPaths = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "../out.mp4",
+      "--srt",
+      "../../out.mp4",
+    ]);
+    expect(distinctParentPaths).toMatchObject({
+      kind: "video-render",
+      output: "../out.mp4",
+      srt: "../../out.mp4",
+    });
+
+    const distinctParentVtt = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "../out.mp4",
+      "--srt",
+      "../../out.mp4",
+      "--vtt",
+      "../../../out.mp4",
+    ]);
+    expect(distinctParentVtt).toMatchObject({
+      kind: "video-render",
+      output: "../out.mp4",
+      srt: "../../out.mp4",
+      vtt: "../../../out.mp4",
+    });
+
+    // Usage errors -> CliUsageError & exit 2
+    for (const badArgs of [
+      ["video", "render"],
+      ["video", "render", "slides.json", "sb.json"],
+      ["video", "render", "slides.json", "sb.json", "-o", "-"],
+      ["video", "render", "slides.json", "sb.json", "-o", "   "],
+      ["video", "render", "-", "-", "-o", "out.mp4"],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--srt", "-"],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--vtt", "-"],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--srt", "./out.mp4"],
+      ["video", "render", "slides.json", "sb.json", "-o", "a/../out.mp4", "--srt", "out.mp4"],
+      ["video", "render", "slides.json", "sb.json", "-o", "/a/b/../c", "--srt", "/a/c"],
+      ["video", "render", "slides.json", "sb.json", "-o", "../a/../out.mp4", "--srt", "../out.mp4"],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--vtt", "out.mp4"],
+      [
+        "video",
+        "render",
+        "slides.json",
+        "sb.json",
+        "-o",
+        "out.mp4",
+        "--srt",
+        "sub.txt",
+        "--vtt",
+        "./sub.txt",
+      ],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--ffmpeg", "   "],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--offline", "--estimate"],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--workers", "0"],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--max-in-flight", "0"],
+      ["video", "render", "slides.json", "sb.json", "-o", "out.mp4", "--concurrency", "0"],
+    ]) {
+      expect(() => parseCliArgs(badArgs), badArgs.join(" ")).toThrowError(CliUsageError);
+      const res = await captureCli(badArgs, { cwd: dir });
+      expect(res.exitCode, badArgs.join(" ")).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toMatch(/^error: /);
+    }
+
+    // Real-cwd mixed absolute/relative path collisions pass syntax parsing but fail cleanly at runtime (exit 2)
+    const nestedCwd = join(dir, "nested");
+    mkdirSync(nestedCwd, { recursive: true });
+    for (const mixedCollisionArgs of [
+      [
+        "video",
+        "render",
+        "slides.json",
+        "sb.json",
+        "-o",
+        "out.mp4",
+        "--srt",
+        join(nestedCwd, "out.mp4"),
+      ],
+      [
+        "video",
+        "render",
+        "slides.json",
+        "sb.json",
+        "-o",
+        "../out.mp4",
+        "--vtt",
+        join(dir, "out.mp4"),
+      ],
+      [
+        "video",
+        "render",
+        "slides.json",
+        "sb.json",
+        "-o",
+        "video.mp4",
+        "--srt",
+        "sub.txt",
+        "--vtt",
+        join(nestedCwd, "sub.txt"),
+      ],
+    ]) {
+      expect(() => parseCliArgs(mixedCollisionArgs), mixedCollisionArgs.join(" ")).not.toThrow();
+      const res = await captureCli(mixedCollisionArgs, { cwd: nestedCwd });
+      expect(res.exitCode, mixedCollisionArgs.join(" ")).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain("must not point to the same path");
+    }
+  });
+
+  it("renders --estimate --draft with JSON/text stdout, progress/--quiet stderr, sidecars, and separate slides/storyboard baseDirs", async () => {
+    const root = makeTempDir("f10-cli-vrender-e2e-");
+    const slidesDir = join(root, "slides");
+    const storyDir = join(root, "story");
+    mkdirSync(slidesDir, { recursive: true });
+    mkdirSync(storyDir, { recursive: true });
+
+    // Slides BuiltDocument with assetFile rooted in slidesDir + unused node for advisory warning
+    writeFileSync(join(slidesDir, "icon.png"), VALID_PNG_1X1);
+    const slidesBuilt = builtDocument({
+      spec: document({
+        defaultTheme: "base",
+        defaultPageSize: { width: 480, height: 270 },
+        themes: {
+          base: theme({
+            colors: { bg: "#FFFFFF", ink: "#111827" },
+            fonts: { sans: ["Instrument Sans"] },
+            textStyles: {
+              body: { fontRole: "sans", size: 16, weight: 400, leading: 20, color: "ink" },
+            },
+            tableStyles: {},
+          }),
+        },
+        pages: [
+          page({
+            id: "slide1",
+            size: { width: 480, height: 270 },
+            root: box({
+              id: "hero",
+              width: 240,
+              height: 80,
+              child: image("icon", { width: 40, height: 40 }),
+            }),
+          }),
+        ],
+      }),
+      assets: { icon: assetFile("icon.png") },
+    });
+    writeFileSync(join(slidesDir, "deck.json"), JSON.stringify(slidesBuilt), "utf8");
+
+    // Pre-recorded WAV rooted in storyDir
+    writeFileSync(join(storyDir, "clip.wav"), makeToneWav(24_000, 0.8));
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Separate directory narration.",
+              audioFile: "clip.wav",
+              pauseAfter: 0.2,
+              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.3 }],
+            }),
+          ],
+        }),
+      ],
+    });
+    writeFileSync(join(storyDir, "story.json"), JSON.stringify(sb), "utf8");
+
+    // 1. Render with separate slides/story dirs + --format json + --srt + --vtt (progress on stderr, pure JSON on stdout)
+    const jsonRes = await captureCli(
+      [
+        "video",
+        "render",
+        "slides/deck.json",
+        "story/story.json",
+        "-o",
+        "out/video.mp4",
+        "--srt",
+        "out/video.srt",
+        "--vtt",
+        "out/video.vtt",
+        "--draft",
+        "--width",
+        "320",
+        "--height",
+        "180",
+        "--workers",
+        "2",
+        "-f",
+        "json",
+      ],
+      { cwd: root },
+    );
+    expect(jsonRes.exitCode).toBe(0);
+    expect(jsonRes.stderr).toContain("Rendering frames:");
+    expect(jsonRes.stdout.endsWith("\n")).toBe(true);
+    const parsed = parseRenderJsonOutput(jsonRes.stdout);
+    expect(parsed.outputPath).toBe(join(root, "out/video.mp4"));
+    expect(parsed.srtPath).toBe(join(root, "out/video.srt"));
+    expect(parsed.vttPath).toBe(join(root, "out/video.vtt"));
+    expect(parsed.captionCueCount).toBe(1);
+    expect(parsed.video).toEqual({ widthPx: 320, heightPx: 180, fps: 15 });
+    expect(parsed.quality).toBe("draft");
+    expect(parsed.durationSource).toBe("audio");
+    expect(parsed.audio?.prerecorded).toBe(1);
+
+    assertFaststartMoovBeforeMdat(parsed.outputPath);
+    const probe = await probeMp4(parsed.outputPath);
+    expect(probe.video.width).toBe(320);
+    expect(probe.video.height).toBe(180);
+    expect(probe.video.nbReadFrames).toBe(parsed.totalFrames);
+    expect(readFileSync(join(root, "out/video.srt"), "utf8")).toContain(
+      "Separate directory narration.",
+    );
+    expect(readFileSync(join(root, "out/video.vtt"), "utf8")).toContain("WEBVTT");
+
+    // 2. --estimate --quiet suppresses all stderr progress while emitting text summary on stdout
+    const quietRes = await captureCli(
+      [
+        "video",
+        "render",
+        "slides/deck.json",
+        "story/story.json",
+        "-o",
+        "out/quiet.mp4",
+        "--draft",
+        "--width",
+        "240",
+        "--height",
+        "136",
+        "--estimate",
+        "--workers",
+        "1",
+        "-q",
+      ],
+      { cwd: root },
+    );
+    expect(quietRes.exitCode).toBe(0);
+    expect(quietRes.stderr).toBe("");
+    expect(quietRes.stdout).toContain("Rendered ");
+    expect(quietRes.stdout).toContain("240x136 @ 15fps, draft");
+    expect(existsSync(join(root, "out/quiet.mp4"))).toBe(true);
+  });
+
+  it("exits 1 on blocked spatial/temporal/caption errors and exits 2 on missing FFmpeg, F10_FFMPEG_PATH, --offline cache miss, and Pass 1 errors", async () => {
+    const dir = makeTempDir("f10-cli-vrender-codes-");
+    writeFileSync(join(dir, "clean.json"), JSON.stringify(makeCleanSlides()), "utf8");
+    writeFileSync(
+      join(dir, "overflow.json"),
+      JSON.stringify(makeCleanSlides({ overflow: true })),
+      "utf8",
+    );
+    const cleanSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Clean beat.",
+              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    writeFileSync(join(dir, "clean-sb.json"), JSON.stringify(cleanSb), "utf8");
+
+    // Exit 1 (text): spatial OVERFLOW -> empty stdout, error[VIDEO_RENDER_BLOCKED] + spatial diagnostics on stderr
+    const blockedText = await captureCli(
+      ["video", "render", "overflow.json", "clean-sb.json", "-o", "never/out.mp4", "--estimate"],
+      { cwd: dir },
+    );
+    expect(blockedText.exitCode).toBe(1);
+    expect(blockedText.stdout).toBe("");
+    expect(blockedText.stderr).toContain("error[VIDEO_RENDER_BLOCKED]:");
+    expect(blockedText.stderr).toContain("`OVERFLOW`");
+    expect(existsSync(join(dir, "never"))).toBe(false);
+
+    // Exit 1 (json): odd --width 1921 -> empty stdout, valid VideoCheckJsonOutput on stderr
+    const blockedJson = await captureCli(
+      [
+        "video",
+        "render",
+        "clean.json",
+        "clean-sb.json",
+        "-o",
+        "never-odd/out.mp4",
+        "--estimate",
+        "--width",
+        "1921",
+        "-f",
+        "json",
+      ],
+      { cwd: dir },
+    );
+    expect(blockedJson.exitCode).toBe(1);
+    expect(blockedJson.stdout).toBe("");
+    const blockedPayload = parseJsonOutput(blockedJson.stderr);
+    expect(blockedPayload.hasErrors).toBe(true);
+    expect(blockedPayload.video.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG")).toBe(
+      true,
+    );
+
+    // Exit 2: F10_FFMPEG_PATH env fallback pointing to a relative missing binary
+    const envMissingFfmpeg = await captureCli(
+      [
+        "video",
+        "render",
+        "clean.json",
+        "clean-sb.json",
+        "-o",
+        "out.mp4",
+        "--draft",
+        "--width",
+        "160",
+        "--height",
+        "90",
+        "--estimate",
+        "--workers",
+        "1",
+        "-q",
+      ],
+      { cwd: dir, env: { F10_FFMPEG_PATH: "./missing-ffmpeg-bin" } },
+    );
+    expect(envMissingFfmpeg.exitCode).toBe(2);
+    expect(envMissingFfmpeg.stdout).toBe("");
+    expect(envMissingFfmpeg.stderr).toContain("error[FFMPEG_NOT_FOUND]:");
+
+    // Exit 2: --ffmpeg overrides F10_FFMPEG_PATH (fake script exiting 42)
+    const fakeBin = join(dir, "fake-ffmpeg.sh");
+    writeFileSync(fakeBin, `#!/bin/sh\necho "cli fake fail" >&2\nexit 42\n`, "utf8");
+    chmodSync(fakeBin, 0o755);
+    const cliOverrideFfmpeg = await captureCli(
+      [
+        "video",
+        "render",
+        "clean.json",
+        "clean-sb.json",
+        "-o",
+        "out2.mp4",
+        "--draft",
+        "--width",
+        "160",
+        "--height",
+        "90",
+        "--estimate",
+        "--workers",
+        "1",
+        "--ffmpeg",
+        "./fake-ffmpeg.sh",
+        "-q",
+      ],
+      { cwd: dir, env: { F10_FFMPEG_PATH: "ffmpeg" } },
+    );
+    expect(cliOverrideFfmpeg.exitCode).toBe(2);
+    expect(cliOverrideFfmpeg.stdout).toBe("");
+    expect(cliOverrideFfmpeg.stderr).toContain("error[FFMPEG_FAILED]:");
+    expect(cliOverrideFfmpeg.stderr).toContain("cli fake fail");
+
+    // Exit 2: --offline cache miss -> TTS_CACHE_MISS
+    const offlineMiss = await captureCli(
+      [
+        "video",
+        "render",
+        "clean.json",
+        "clean-sb.json",
+        "-o",
+        "out3.mp4",
+        "--offline",
+        "--cache-dir",
+        "empty-cache",
+      ],
+      { cwd: dir, env: {} },
+    );
+    expect(offlineMiss.exitCode).toBe(2);
+    expect(offlineMiss.stdout).toBe("");
+    expect(offlineMiss.stderr).toContain("error[TTS_CACHE_MISS]:");
+
+    // Exit 2: Pass 1 schema error
+    writeFileSync(join(dir, "bad.json"), JSON.stringify({ pages: [] }), "utf8");
+    const pass1Fail = await captureCli(
+      ["video", "render", "bad.json", "clean-sb.json", "-o", "out4.mp4", "--estimate"],
+      { cwd: dir },
+    );
+    expect(pass1Fail.exitCode).toBe(2);
+    expect(pass1Fail.stdout).toBe("");
+    expect(pass1Fail.stderr).toMatch(/^error\[[A-Z_]+\]/);
+  });
+
+  it("executes end-to-end f10 video render via built dist/node/bin.js subprocess", async () => {
+    const dir = makeTempDir("f10-cli-vrender-bin-");
+    writeFileSync(join(dir, "slides.json"), JSON.stringify(makeCleanSlides()), "utf8");
+    writeFileSync(
+      join(dir, "story.json"),
+      JSON.stringify(
+        storyboard({
+          scenes: [
+            scene({
+              pageId: "slide1",
+              beats: [
+                beat({
+                  id: "b0",
+                  caption: "Subprocess render verified.",
+                  durationSec: 0.4,
+                  pauseAfter: 0.1,
+                  actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.2 }],
+                }),
+              ],
+            }),
+          ],
+        }),
+      ),
+      "utf8",
+    );
+
+    const proc = await new Promise<CaptureResult>((resolveRun, rejectRun) => {
+      const child = spawn(
+        process.execPath,
+        [
+          DIST_BIN_PATH,
+          "video",
+          "render",
+          "slides.json",
+          "story.json",
+          "-o",
+          "rendered.mp4",
+          "--srt",
+          "rendered.srt",
+          "--draft",
+          "--width",
+          "240",
+          "--height",
+          "136",
+          "--estimate",
+          "--workers",
+          "2",
+          "-f",
+          "json",
+          "-q",
+        ],
+        {
+          cwd: dir,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (c: string) => {
+        stdout += c;
+      });
+      child.stderr.on("data", (c: string) => {
+        stderr += c;
+      });
+      child.once("error", rejectRun);
+      child.once("close", (code) => {
+        resolveRun({ exitCode: code ?? -1, stdout, stderr });
+      });
+    });
+
+    expect(proc.exitCode).toBe(0);
+    expect(proc.stderr).toBe("");
+    const parsed = parseRenderJsonOutput(proc.stdout);
+    expect(parsed.outputPath).toBe(join(dir, "rendered.mp4"));
+    expect(parsed.srtPath).toBe(join(dir, "rendered.srt"));
+    expect(parsed.workers).toBe(2);
+    assertFaststartMoovBeforeMdat(parsed.outputPath);
+    const probe = await probeMp4(parsed.outputPath);
+    expect(probe.video.codecName).toBe("h264");
+    expect(probe.video.pixFmt).toBe("yuv420p");
+    expect(probe.video.nbReadFrames).toBe(parsed.totalFrames);
+    expect(probe.video.colorPrimaries).toBe("bt709");
+    expect(probe.video.colorRange).toBe("tv");
+    expect(probe.audio.codecName).toBe("aac");
+    expect(probe.audio.sampleRate).toBe(48_000);
+    expect(probe.audio.channels).toBe(2);
   });
 });

@@ -1,6 +1,7 @@
 /**
- * Structured operational error contract (`VideoError`, closed 10-code `VIDEO_ERROR_CODES`)
- * for Node TTS adapters, content-hash audio cache, WAV parsing, and FFmpeg mastering.
+ * Structured operational error contract (`VideoError`, closed 12-code `VIDEO_ERROR_CODES`)
+ * for Node TTS adapters, content-hash audio cache, WAV parsing, FFmpeg mastering/muxing,
+ * raster worker pools, and blocked video renders.
  *
  * Kept strictly separate from `ts/src/errors.ts` so `CORE_ERROR_CODES` (43) and
  * `RUNTIME_ERROR_CODES` (4) stay locked 1:1 with `f10-core` and `f10-wasm`.
@@ -8,6 +9,7 @@
 
 import { keysOf } from "../../validate.js";
 import type { VoiceSpec } from "../../video/spec.js";
+import type { VideoCheckResult } from "./check.js";
 
 export const VIDEO_ERROR_CODES = [
   "INVALID_WAV",
@@ -20,6 +22,8 @@ export const VIDEO_ERROR_CODES = [
   "TTS_CACHE_CORRUPT",
   "FFMPEG_NOT_FOUND",
   "FFMPEG_FAILED",
+  "WORKER_FAILED",
+  "VIDEO_RENDER_BLOCKED",
 ] as const;
 
 export type VideoErrorCode = (typeof VIDEO_ERROR_CODES)[number];
@@ -37,20 +41,80 @@ function isVoiceProvider(value: unknown): value is VoiceSpec["provider"] {
   return typeof value === "string" && VOICE_PROVIDERS.has(value);
 }
 
+function isNonArrayObject(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isVideoCheckResultLike(value: unknown): value is VideoCheckResult {
+  if (!isNonArrayObject(value)) {
+    return false;
+  }
+  const hasErrors: unknown = Reflect.get(value, "hasErrors");
+  const durationSource: unknown = Reflect.get(value, "durationSource");
+  const spatialSummary: unknown = Reflect.get(value, "spatialSummary");
+  const spatialDiagnostics: unknown = Reflect.get(value, "spatialDiagnostics");
+  const videoReport: unknown = Reflect.get(value, "videoReport");
+  const captionReport: unknown = Reflect.get(value, "captionReport");
+  const audio: unknown = Reflect.get(value, "audio");
+
+  if (
+    typeof hasErrors !== "boolean" ||
+    (durationSource !== "audio" && durationSource !== "estimate") ||
+    !isNonArrayObject(spatialSummary) ||
+    !Array.isArray(spatialDiagnostics) ||
+    !isNonArrayObject(videoReport)
+  ) {
+    return false;
+  }
+
+  if (
+    typeof Reflect.get(spatialSummary, "pageCount") !== "number" ||
+    typeof Reflect.get(spatialSummary, "errorCount") !== "number" ||
+    typeof Reflect.get(spatialSummary, "warningCount") !== "number" ||
+    !Array.isArray(Reflect.get(spatialSummary, "pages"))
+  ) {
+    return false;
+  }
+
+  if (
+    typeof Reflect.get(videoReport, "hasErrors") !== "boolean" ||
+    !Array.isArray(Reflect.get(videoReport, "scenes")) ||
+    !Array.isArray(Reflect.get(videoReport, "diagnostics"))
+  ) {
+    return false;
+  }
+
+  if (
+    captionReport !== undefined &&
+    (!isNonArrayObject(captionReport) ||
+      typeof Reflect.get(captionReport, "hasErrors") !== "boolean")
+  ) {
+    return false;
+  }
+
+  if (audio !== undefined && !isNonArrayObject(audio)) {
+    return false;
+  }
+
+  return true;
+}
+
 export interface VideoErrorOptions {
   readonly provider?: VoiceSpec["provider"];
   readonly beatKey?: string;
   readonly status?: number;
   readonly cacheHash?: string;
   readonly exitCode?: number;
+  readonly workerId?: number;
+  readonly checkResult?: VideoCheckResult;
   readonly cause?: unknown;
 }
 
 /**
- * Structured operational error for Node video audio/TTS/cache/FFmpeg failures.
+ * Structured operational error for Node video audio/TTS/cache/FFmpeg/worker/render failures.
  *
- * Sets optional diagnostic attributes (`provider`, `beatKey`, `status`, `cacheHash`, `exitCode`)
- * as own properties iff defined in `options`.
+ * Sets optional diagnostic attributes (`provider`, `beatKey`, `status`, `cacheHash`, `exitCode`,
+ * `workerId`, `checkResult`) as own properties iff defined in `options`.
  */
 export class VideoError extends Error {
   override readonly name = "VideoError";
@@ -60,6 +124,8 @@ export class VideoError extends Error {
   declare readonly status?: number;
   declare readonly cacheHash?: string;
   declare readonly exitCode?: number;
+  declare readonly workerId?: number;
+  declare readonly checkResult?: VideoCheckResult;
 
   constructor(code: VideoErrorCode, message: string, options?: VideoErrorOptions) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
@@ -78,6 +144,12 @@ export class VideoError extends Error {
     }
     if (options?.exitCode !== undefined) {
       this.exitCode = options.exitCode;
+    }
+    if (options?.workerId !== undefined) {
+      this.workerId = options.workerId;
+    }
+    if (options?.checkResult !== undefined) {
+      this.checkResult = options.checkResult;
     }
   }
 }
@@ -123,6 +195,12 @@ export function rehydrateVideoError(err: unknown): VideoError | undefined {
         const rawExitCode: unknown = Object.hasOwn(err, "exitCode")
           ? Reflect.get(err, "exitCode")
           : undefined;
+        const rawWorkerId: unknown = Object.hasOwn(err, "workerId")
+          ? Reflect.get(err, "workerId")
+          : undefined;
+        const rawCheckResult: unknown = Object.hasOwn(err, "checkResult")
+          ? Reflect.get(err, "checkResult")
+          : undefined;
 
         return new VideoError(code, message, {
           ...(isVoiceProvider(rawProvider) ? { provider: rawProvider } : {}),
@@ -134,6 +212,12 @@ export function rehydrateVideoError(err: unknown): VideoError | undefined {
           ...(typeof rawExitCode === "number" && Number.isFinite(rawExitCode)
             ? { exitCode: rawExitCode }
             : {}),
+          ...(typeof rawWorkerId === "number" &&
+          Number.isSafeInteger(rawWorkerId) &&
+          rawWorkerId >= 0
+            ? { workerId: rawWorkerId }
+            : {}),
+          ...(isVideoCheckResultLike(rawCheckResult) ? { checkResult: rawCheckResult } : {}),
           cause: err,
         });
       }

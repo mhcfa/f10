@@ -30,10 +30,16 @@ import { loadDocumentInput } from "./input.js";
 import type { LoadedDocumentInput } from "./input.js";
 import { initAgentSkill, renderGuide } from "./skills.js";
 import { runVideoCommand } from "./video.js";
-import type { VideoCheckFormat, VideoCheckJsonOutput } from "./video.js";
+import type { VideoCheckFormat, VideoCheckJsonOutput, VideoRenderJsonOutput } from "./video.js";
 import type { FetchLike } from "../video/tts.js";
 
-export type { CheckFormat, CheckJsonOutput, VideoCheckFormat, VideoCheckJsonOutput };
+export type {
+  CheckFormat,
+  CheckJsonOutput,
+  VideoCheckFormat,
+  VideoCheckJsonOutput,
+  VideoRenderJsonOutput,
+};
 
 export interface CliIo {
   readonly cwd: string;
@@ -401,6 +407,7 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
       case "render":
         return await runRender(cmd, activeIo);
       case "video-check":
+      case "video-render":
         return await runVideoCommand(cmd, activeIo, {
           loadCliFonts,
           compileLoadedDocument,

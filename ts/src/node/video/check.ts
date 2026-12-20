@@ -10,19 +10,14 @@
 import type { CaptionCheckReport, DocumentSummary } from "../../audit.js";
 import type { DocumentInput } from "../../built.js";
 import type { Diagnostic } from "../../diagnostics.js";
-import { F10Error, formatUnknownValue } from "../../errors.js";
+import { F10Error } from "../../errors.js";
 import { CompiledDocument, compileWithFileResolver } from "../../runtime.js";
 import type { CompileOptions, FontSet, ImageAssets } from "../../runtime.js";
-import {
-  assertObjectWithKeys,
-  assertPlainOptions,
-  getOwnProperty,
-  keysOf,
-} from "../../validate.js";
+import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
 import { auditVideoTimeline, buildCaptionCheckRequest } from "../../video/audit.js";
-import { VIDEO_PRESETS } from "../../video/spec.js";
 import type {
   StoryboardSpec,
+  VIDEO_PRESETS,
   VideoAuditReport,
   VideoAuditThresholds,
   VideoConfig,
@@ -35,6 +30,7 @@ import type {
   ResolvedStoryboardAudio,
   TtsProgressEvent,
 } from "./cache.js";
+import { resolveVideoOption, validateThresholdsOption } from "./config.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
 import type { TrimAndLevelOptions } from "./wav.js";
 
@@ -83,91 +79,6 @@ const CHECK_VIDEO_OPTION_KEYS = keysOf<CheckVideoOptions>({
   onProgress: true,
   signal: true,
 });
-
-const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
-  widthPx: true,
-  heightPx: true,
-  fps: true,
-});
-
-const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
-  maxWpm: true,
-  maxCjkCharsPerMin: true,
-  maxStaticHoldSec: true,
-  targetDurationSec: true,
-});
-
-const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));
-
-function resolveVideoOption(rawVideo: unknown): VideoConfig {
-  if (rawVideo === undefined) {
-    return VIDEO_PRESETS["1080p"];
-  }
-  if (typeof rawVideo === "string") {
-    const preset = VIDEO_PRESET_MAP.get(rawVideo);
-    if (preset === undefined) {
-      const valid = [...VIDEO_PRESET_MAP.keys()].join(", ");
-      throw new F10Error(
-        "INVALID_VALUE",
-        `unknown video preset "${rawVideo}" (expected one of: ${valid})`,
-      );
-    }
-    return preset;
-  }
-  assertObjectWithKeys(rawVideo, VIDEO_CONFIG_KEYS, "VideoConfig", "video");
-  const widthPx = getOwnProperty(rawVideo, "widthPx");
-  const heightPx = getOwnProperty(rawVideo, "heightPx");
-  const fps = getOwnProperty(rawVideo, "fps");
-  if (typeof widthPx !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `video.widthPx must be a number (got ${formatUnknownValue(widthPx)})`,
-    );
-  }
-  if (typeof heightPx !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `video.heightPx must be a number (got ${formatUnknownValue(heightPx)})`,
-    );
-  }
-  if (typeof fps !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `video.fps must be a number (got ${formatUnknownValue(fps)})`,
-    );
-  }
-  return { widthPx, heightPx, fps };
-}
-
-function validateThresholdsOption(raw: unknown): VideoAuditThresholds | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  assertObjectWithKeys(raw, THRESHOLDS_KEYS, "VideoAuditThresholds", "thresholds");
-  const parsePositive = (key: string): number | undefined => {
-    const val = getOwnProperty(raw, key);
-    if (val === undefined) {
-      return undefined;
-    }
-    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) {
-      throw new F10Error(
-        "INVALID_VALUE",
-        `thresholds.${key} must be a finite number > 0 (got ${formatUnknownValue(val)})`,
-      );
-    }
-    return val;
-  };
-  const maxWpm = parsePositive("maxWpm");
-  const maxCjkCharsPerMin = parsePositive("maxCjkCharsPerMin");
-  const maxStaticHoldSec = parsePositive("maxStaticHoldSec");
-  const targetDurationSec = parsePositive("targetDurationSec");
-  return {
-    ...(maxWpm !== undefined ? { maxWpm } : {}),
-    ...(maxCjkCharsPerMin !== undefined ? { maxCjkCharsPerMin } : {}),
-    ...(maxStaticHoldSec !== undefined ? { maxStaticHoldSec } : {}),
-    ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
-  };
-}
 
 /**
  * Runs a complete FFmpeg-free spatial + hermetic caption + audio/estimate + temporal video audit.

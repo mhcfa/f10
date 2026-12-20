@@ -1,25 +1,40 @@
 /**
- * `f10 video` subcommand parser, help topics, and FFmpeg-free `f10 video check` executor.
+ * `f10 video` subcommand parser, help topics, FFmpeg-free `f10 video check` executor, and
+ * lazy-loaded `f10 video render` executor.
  *
- * Imports `../video/check.js` directly (never `../video/index.js`, `../video/audio.js`, or
- * `node:child_process`) so `dist/node/bin.js` stays 100% FFmpeg-free for `video check`, while
- * leaving a direct `VideoCommand` union seam for Increment 6's `f10 video render`.
+ * Statically imports only `../video/check.js`, `../video/config.js`, `../video/cache.js`, and
+ * `../video/errors.js` (never `../video/index.js`, `../video/audio.js`, `../video/mux.js`,
+ * `../video/pool.js`, `../video/worker.js`, `node:child_process`, or `node:worker_threads`),
+ * loading `../video/render.js` dynamically inside `runVideoRender()` so `dist/node/bin.js` stays
+ * 100% FFmpeg-free and worker-free on `f10 video check`.
  */
 
-import { resolve } from "node:path";
+import { normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import type { DocumentSummary } from "../../audit.js";
+import { BUILT_DOCUMENT_KEYS, isBuiltDocument } from "../../built.js";
 import type { Diagnostic } from "../../diagnostics.js";
-import { formatUnknownValue } from "../../errors.js";
-import type { CompiledDocument, FontSet } from "../../runtime.js";
+import { F10Error, formatUnknownValue } from "../../errors.js";
+import type { CompiledDocument, FontSet, ImageAssets } from "../../runtime.js";
+import { assertAllowedKeys, getOwnProperty, isPlainRecord } from "../../validate.js";
 import { formatVideoAuditText } from "../../video/audit.js";
 import { VIDEO_PRESETS } from "../../video/spec.js";
 import type { VideoAuditReport, VideoConfig } from "../../video/spec.js";
+import { hydrateAssetManifest } from "../images.js";
+import type { LoudnessStats } from "../video/audio.js";
 import { DEFAULT_TTS_CONCURRENCY } from "../video/cache.js";
 import type { TtsProgressEvent } from "../video/cache.js";
 import { checkVideo } from "../video/check.js";
 import type { VideoCheckResult } from "../video/check.js";
+import {
+  DEFAULT_MAX_IN_FLIGHT,
+  DEFAULT_RASTER_WORKERS,
+  deriveDraftVideoConfig,
+} from "../video/config.js";
+import { isVideoError } from "../video/errors.js";
+import type { VideoQuality } from "../video/mux.js";
+import type { RenderVideoResult, VideoRenderProgressEvent } from "../video/render.js";
 import type { FetchLike, TtsSynthesizeOptions } from "../video/tts.js";
 import {
   CliUsageError,
@@ -28,7 +43,7 @@ import {
   wrapParseArgsError,
 } from "./common.js";
 import type { CliFontSource } from "./common.js";
-import { formatDiagnosticLine } from "./format.js";
+import { formatDiagnosticLine, formatError } from "./format.js";
 import { loadDocumentInput, loadStoryboardInput } from "./input.js";
 import type { CliInputSourceIo, LoadedDocumentInput } from "./input.js";
 
@@ -49,11 +64,34 @@ export interface VideoCheckCommand {
   readonly concurrency: number;
 }
 
-export type VideoCommand = VideoCheckCommand;
+export interface VideoRenderCommand {
+  readonly kind: "video-render";
+  readonly slides: string;
+  readonly storyboard: string;
+  readonly output: string;
+  readonly format: VideoCheckFormat;
+  readonly video: VideoConfig;
+  readonly quality: VideoQuality;
+  readonly workers: number;
+  readonly maxInFlight: number;
+  readonly srt?: string;
+  readonly vtt?: string;
+  readonly ffmpeg?: string;
+  readonly quiet: boolean;
+  readonly fontSources: readonly CliFontSource[];
+  readonly bundledFonts: boolean;
+  readonly baseDir?: string;
+  readonly cacheDir?: string;
+  readonly offline: boolean;
+  readonly estimate: boolean;
+  readonly concurrency: number;
+}
+
+export type VideoCommand = VideoCheckCommand | VideoRenderCommand;
 
 export type VideoHelpCommand = {
   readonly kind: "help";
-  readonly topic: "video" | "video-check";
+  readonly topic: "video" | "video-check" | "video-render";
 };
 
 export interface VideoCheckAudioSummary {
@@ -77,6 +115,29 @@ export interface VideoCheckJsonOutput {
   readonly audio?: VideoCheckAudioSummary;
 }
 
+export interface VideoRenderJsonOutput {
+  readonly outputPath: string;
+  readonly byteLength: number;
+  readonly srtPath?: string;
+  readonly vttPath?: string;
+  readonly captionCueCount: number;
+  readonly video: VideoConfig;
+  readonly quality: VideoQuality;
+  readonly durationSec: number;
+  readonly totalFrames: number;
+  readonly uniqueRenderUnits: number;
+  readonly activeFrames: number;
+  readonly staticHoldFrames: number;
+  readonly transitionFrames: number;
+  readonly workers: number;
+  readonly maxInFlight: number;
+  readonly durationSource: "audio" | "estimate";
+  readonly loudness: LoudnessStats;
+  readonly warningCount: number;
+  readonly elapsedMs: number;
+  readonly audio?: VideoCheckAudioSummary;
+}
+
 export interface VideoCliIo extends CliInputSourceIo {
   readonly writeStdout: (text: string) => void | Promise<void>;
   readonly writeStderr: (text: string) => void | Promise<void>;
@@ -96,15 +157,17 @@ export interface VideoCliRuntimeHelpers {
 const SIGNED_INT_RE = /^-?[0-9]+$/;
 const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));
 const VIDEO_PRESET_NAMES = [...VIDEO_PRESET_MAP.keys()].join(", ");
+const RASTER_PROGRESS_THROTTLE_MS = 200;
 
 export const VIDEO_HELP = `Usage:
   f10 video <subcommand> [options]
 
 Subcommands:
-  check <slides> <storyboard>  Audit slide layout, captions, audio/estimates, and CFR timeline
+  check <slides> <storyboard>              Audit slide layout, captions, audio/estimates, and CFR timeline
+  render <slides> <storyboard> -o <path>   Render BT.709 H.264/AAC CFR MP4 (and optional .srt/.vtt sidecars)
 
 Options:
-  -h, --help                   Show video help
+  -h, --help                               Show video help
 
 Run "f10 video <subcommand> --help" for subcommand-specific options.
 `;
@@ -132,6 +195,37 @@ Options:
   -h, --help                  Show video check help
 `;
 
+export const VIDEO_RENDER_HELP = `Usage:
+  f10 video render <slides> <storyboard> -o <path> [options]
+
+Render a slides DocumentSpec/BuiltDocument and StoryboardSpec (.json, "-" for stdin on
+at most one input, or .js/.mjs/.cjs/.ts/.mts module) into a portable BT.709 H.264/AAC CFR MP4.
+
+Options:
+  -o, --output <path>         Output .mp4 file path (required; "-" stdout unsupported)
+      --preset <name>         Video canvas preset (${VIDEO_PRESET_NAMES}; default: 1080p)
+      --draft                 Fast preview render (short edge <= 720px, <= 15fps, ultrafast crf 23)
+      --width <px>            Override canvas width in pixels (integer)
+      --height <px>           Override canvas height in pixels (integer)
+      --fps <n>               Override frame rate in fps (integer)
+      --workers <n>           Raster worker thread count (default: ${DEFAULT_RASTER_WORKERS})
+      --max-in-flight <n>     Max queued/in-flight raster units (default: ${DEFAULT_MAX_IN_FLIGHT})
+      --srt <path>            Write atomic SubRip (.srt) caption sidecar
+      --vtt <path>            Write atomic WebVTT (.vtt) caption sidecar
+      --ffmpeg <path>         FFmpeg binary name or path (default: F10_FFMPEG_PATH or "ffmpeg")
+  -f, --format <text|json>    Stdout summary format (default: text)
+  -q, --quiet                 Suppress progress output on stderr
+      --cache-dir <dir>       TTS audio cache directory (resolved from cwd; default: .f10-cache/tts)
+      --offline               Fail fast on any uncached TTS beat (0 network calls)
+      --estimate              Estimate durations with exact-length silent stereo AAC track
+      --concurrency <n>       Max concurrent cold TTS requests (default: ${DEFAULT_TTS_CONCURRENCY})
+      --font <path>           Register extra font file (repeatable; resolved from cwd)
+      --font-dir <dir>        Register .ttf/.otf/.ttc/.otc files in dir (repeatable; resolved from cwd)
+      --no-bundled-fonts      Disable preloaded bundled Latin fonts
+      --base-dir <dir>        Override base directory for slide assetFile and storyboard audio paths
+  -h, --help                  Show video render help
+`;
+
 function parseStrictBase10SafeInt(raw: string, flagName: string): number {
   if (!SIGNED_INT_RE.test(raw)) {
     throw new CliUsageError(`invalid ${flagName} "${raw}" (expected base-10 integer)`);
@@ -141,6 +235,17 @@ function parseStrictBase10SafeInt(raw: string, flagName: string): number {
     throw new CliUsageError(`invalid ${flagName} "${raw}" (integer out of safe range)`);
   }
   return value === 0 ? 0 : value;
+}
+
+function parsePositiveIntFlag(raw: string | undefined, fallback: number, flagName: string): number {
+  if (raw === undefined) {
+    return fallback;
+  }
+  const parsed = parseStrictBase10SafeInt(raw, flagName);
+  if (parsed < 1) {
+    throw new CliUsageError(`invalid ${flagName} "${raw}" (must be >= 1)`);
+  }
+  return parsed;
 }
 
 function parseVideoCheckFormat(raw: string | undefined): VideoCheckFormat {
@@ -160,6 +265,53 @@ function parseVideoPreset(raw: string | undefined): VideoConfig {
     throw new CliUsageError(`unknown --preset "${name}" (expected one of: ${VIDEO_PRESET_NAMES})`);
   }
   return preset;
+}
+
+function validateVideoInputs(
+  positionals: readonly string[],
+  subcommand: "check" | "render",
+): { readonly slides: string; readonly storyboard: string } {
+  const slides = positionals[0];
+  const storyboardPath = positionals[1];
+  if (slides === undefined) {
+    throw new CliUsageError(`video ${subcommand} requires <slides> and <storyboard> input paths`);
+  }
+  if (storyboardPath === undefined) {
+    throw new CliUsageError(`video ${subcommand} requires a <storyboard> input path`);
+  }
+  if (positionals.length > 2) {
+    throw new CliUsageError(`unexpected extra positional argument "${positionals[2]}"`);
+  }
+  if (slides.trim().length === 0) {
+    throw new CliUsageError("<slides> path must not be empty");
+  }
+  if (storyboardPath.trim().length === 0) {
+    throw new CliUsageError("<storyboard> path must not be empty");
+  }
+  if (slides === "-" && storyboardPath === "-") {
+    throw new CliUsageError('cannot read both <slides> and <storyboard> from stdin ("-")');
+  }
+  return { slides, storyboard: storyboardPath };
+}
+
+function normalizePathForCollisionCheck(rawPath: string): string {
+  return normalize(rawPath);
+}
+
+function assertDistinctCliOutputPaths(
+  outputPath: string,
+  srtPath: string | undefined,
+  vttPath: string | undefined,
+): void {
+  if (srtPath !== undefined && srtPath === outputPath) {
+    throw new CliUsageError("--output and --srt must not point to the same path");
+  }
+  if (vttPath !== undefined && vttPath === outputPath) {
+    throw new CliUsageError("--output and --vtt must not point to the same path");
+  }
+  if (srtPath !== undefined && vttPath !== undefined && srtPath === vttPath) {
+    throw new CliUsageError("--srt and --vtt must not point to the same path");
+  }
 }
 
 function runVideoCheckParseArgs(args: readonly string[]) {
@@ -198,26 +350,7 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
     return { kind: "help", topic: "video-check" };
   }
 
-  const slides = parsed.positionals[0];
-  const storyboardPath = parsed.positionals[1];
-  if (slides === undefined) {
-    throw new CliUsageError("video check requires <slides> and <storyboard> input paths");
-  }
-  if (storyboardPath === undefined) {
-    throw new CliUsageError("video check requires a <storyboard> input path");
-  }
-  if (parsed.positionals.length > 2) {
-    throw new CliUsageError(`unexpected extra positional argument "${parsed.positionals[2]}"`);
-  }
-  if (slides.trim().length === 0) {
-    throw new CliUsageError("<slides> path must not be empty");
-  }
-  if (storyboardPath.trim().length === 0) {
-    throw new CliUsageError("<storyboard> path must not be empty");
-  }
-  if (slides === "-" && storyboardPath === "-") {
-    throw new CliUsageError('cannot read both <slides> and <storyboard> from stdin ("-")');
-  }
+  const { slides, storyboard: storyboardPath } = validateVideoInputs(parsed.positionals, "check");
 
   const format = parseVideoCheckFormat(parsed.values.format);
   const baseVideo = parseVideoPreset(parsed.values.preset);
@@ -245,17 +378,11 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
     throw new CliUsageError("cannot combine --offline and --estimate");
   }
 
-  let concurrency = DEFAULT_TTS_CONCURRENCY;
-  if (parsed.values.concurrency !== undefined) {
-    const parsedConc = parseStrictBase10SafeInt(parsed.values.concurrency, "--concurrency");
-    if (parsedConc < 1) {
-      throw new CliUsageError(
-        `invalid --concurrency "${parsed.values.concurrency}" (must be >= 1)`,
-      );
-    }
-    concurrency = parsedConc;
-  }
-
+  const concurrency = parsePositiveIntFlag(
+    parsed.values.concurrency,
+    DEFAULT_TTS_CONCURRENCY,
+    "--concurrency",
+  );
   const fontSources = extractFontSources(parsed.tokens);
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
@@ -266,6 +393,165 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
     storyboard: storyboardPath,
     format,
     video: { widthPx, heightPx, fps },
+    fontSources,
+    bundledFonts,
+    ...(baseDir !== undefined ? { baseDir } : {}),
+    ...(rawCacheDir !== undefined ? { cacheDir: rawCacheDir } : {}),
+    offline,
+    estimate,
+    concurrency,
+  };
+}
+
+function runVideoRenderParseArgs(args: readonly string[]) {
+  try {
+    return parseArgs({
+      args: [...args],
+      options: {
+        output: { type: "string", short: "o" },
+        format: { type: "string", short: "f" },
+        preset: { type: "string" },
+        draft: { type: "boolean" },
+        width: { type: "string" },
+        height: { type: "string" },
+        fps: { type: "string" },
+        workers: { type: "string" },
+        "max-in-flight": { type: "string" },
+        srt: { type: "string" },
+        vtt: { type: "string" },
+        ffmpeg: { type: "string" },
+        quiet: { type: "boolean", short: "q" },
+        "cache-dir": { type: "string" },
+        offline: { type: "boolean" },
+        estimate: { type: "boolean" },
+        concurrency: { type: "string" },
+        font: { type: "string", multiple: true },
+        "font-dir": { type: "string", multiple: true },
+        "no-bundled-fonts": { type: "boolean" },
+        "base-dir": { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+      allowPositionals: true,
+      strict: true,
+      tokens: true,
+    });
+  } catch (err: unknown) {
+    return wrapParseArgsError(err);
+  }
+}
+
+function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | VideoHelpCommand {
+  const parsed = runVideoRenderParseArgs(args);
+
+  if (parsed.values.help === true) {
+    return { kind: "help", topic: "video-render" };
+  }
+
+  const { slides, storyboard: storyboardPath } = validateVideoInputs(parsed.positionals, "render");
+
+  const rawOutput = parsed.values.output;
+  if (rawOutput === undefined) {
+    throw new CliUsageError("video render requires -o, --output <path>");
+  }
+  if (rawOutput.trim().length === 0) {
+    throw new CliUsageError("--output path must not be empty");
+  }
+  if (rawOutput === "-") {
+    throw new CliUsageError(
+      'video render does not support "-" (stdout) for --output; MP4 +faststart requires a seekable file path',
+    );
+  }
+
+  const rawSrt = parsed.values.srt;
+  if (rawSrt !== undefined) {
+    if (rawSrt.trim().length === 0) {
+      throw new CliUsageError("--srt path must not be empty");
+    }
+    if (rawSrt === "-") {
+      throw new CliUsageError('--srt does not support "-" (stdout); specify a file path');
+    }
+  }
+
+  const rawVtt = parsed.values.vtt;
+  if (rawVtt !== undefined) {
+    if (rawVtt.trim().length === 0) {
+      throw new CliUsageError("--vtt path must not be empty");
+    }
+    if (rawVtt === "-") {
+      throw new CliUsageError('--vtt does not support "-" (stdout); specify a file path');
+    }
+  }
+
+  const normOut = normalizePathForCollisionCheck(rawOutput);
+  const normSrt = rawSrt !== undefined ? normalizePathForCollisionCheck(rawSrt) : undefined;
+  const normVtt = rawVtt !== undefined ? normalizePathForCollisionCheck(rawVtt) : undefined;
+  assertDistinctCliOutputPaths(normOut, normSrt, normVtt);
+
+  const rawFfmpeg = parsed.values.ffmpeg;
+  if (rawFfmpeg !== undefined && rawFfmpeg.trim().length === 0) {
+    throw new CliUsageError("--ffmpeg must not be empty");
+  }
+
+  const format = parseVideoCheckFormat(parsed.values.format);
+  const quality: VideoQuality = parsed.values.draft === true ? "draft" : "final";
+  const presetVideo = parseVideoPreset(parsed.values.preset);
+  const baseVideo = quality === "draft" ? deriveDraftVideoConfig(presetVideo) : presetVideo;
+
+  const widthPx =
+    parsed.values.width !== undefined
+      ? parseStrictBase10SafeInt(parsed.values.width, "--width")
+      : baseVideo.widthPx;
+  const heightPx =
+    parsed.values.height !== undefined
+      ? parseStrictBase10SafeInt(parsed.values.height, "--height")
+      : baseVideo.heightPx;
+  const fps =
+    parsed.values.fps !== undefined
+      ? parseStrictBase10SafeInt(parsed.values.fps, "--fps")
+      : baseVideo.fps;
+
+  const workers = parsePositiveIntFlag(parsed.values.workers, DEFAULT_RASTER_WORKERS, "--workers");
+  const maxInFlight = parsePositiveIntFlag(
+    parsed.values["max-in-flight"],
+    DEFAULT_MAX_IN_FLIGHT,
+    "--max-in-flight",
+  );
+
+  const rawCacheDir = parsed.values["cache-dir"];
+  if (rawCacheDir !== undefined && rawCacheDir.trim().length === 0) {
+    throw new CliUsageError("--cache-dir must not be empty");
+  }
+
+  const offline = parsed.values.offline === true;
+  const estimate = parsed.values.estimate === true;
+  if (offline && estimate) {
+    throw new CliUsageError("cannot combine --offline and --estimate");
+  }
+
+  const concurrency = parsePositiveIntFlag(
+    parsed.values.concurrency,
+    DEFAULT_TTS_CONCURRENCY,
+    "--concurrency",
+  );
+  const quiet = parsed.values.quiet === true;
+  const fontSources = extractFontSources(parsed.tokens);
+  const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
+  const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
+
+  return {
+    kind: "video-render",
+    slides,
+    storyboard: storyboardPath,
+    output: rawOutput,
+    format,
+    video: { widthPx, heightPx, fps },
+    quality,
+    workers,
+    maxInFlight,
+    ...(rawSrt !== undefined ? { srt: rawSrt } : {}),
+    ...(rawVtt !== undefined ? { vtt: rawVtt } : {}),
+    ...(rawFfmpeg !== undefined ? { ffmpeg: rawFfmpeg } : {}),
+    quiet,
     fontSources,
     bundledFonts,
     ...(baseDir !== undefined ? { baseDir } : {}),
@@ -301,6 +587,9 @@ export function parseVideoArgs(args: readonly string[]): VideoCommand | VideoHel
   if (args[0] === "check") {
     return parseVideoCheckArgs(args.slice(1));
   }
+  if (args[0] === "render") {
+    return parseVideoRenderArgs(args.slice(1));
+  }
 
   const parsed = runVideoTopParseArgs(args);
   if (parsed.values.help === true) {
@@ -314,14 +603,34 @@ export function parseVideoArgs(args: readonly string[]): VideoCommand | VideoHel
     if (sub === "check") {
       return { kind: "help", topic: "video-check" };
     }
-    throw new CliUsageError(`unknown video subcommand "${sub}" (expected "check")`);
+    if (sub === "render") {
+      return { kind: "help", topic: "video-render" };
+    }
+    throw new CliUsageError(`unknown video subcommand "${sub}" (expected "check" or "render")`);
   }
 
   const unknownSub = parsed.positionals[0];
   if (unknownSub !== undefined) {
-    throw new CliUsageError(`unknown video subcommand "${unknownSub}" (expected "check")`);
+    throw new CliUsageError(
+      `unknown video subcommand "${unknownSub}" (expected "check" or "render")`,
+    );
   }
-  throw new CliUsageError('missing video subcommand (expected "check")');
+  throw new CliUsageError('missing video subcommand (expected "check" or "render")');
+}
+
+function buildAudioSummary(result: VideoCheckResult): VideoCheckAudioSummary | undefined {
+  if (result.audio === undefined) {
+    return undefined;
+  }
+  return {
+    cacheDir: result.audio.cacheDir,
+    totalBeats: result.audio.stats.totalBeats,
+    audioBeats: result.audio.stats.audioBeats,
+    silentBeats: result.audio.stats.silentBeats,
+    cacheHits: result.audio.stats.cacheHits,
+    synthesized: result.audio.stats.synthesized,
+    prerecorded: result.audio.stats.prerecorded,
+  };
 }
 
 export function formatVideoCheckText(result: VideoCheckResult): string {
@@ -337,6 +646,7 @@ export function formatVideoCheckText(result: VideoCheckResult): string {
 }
 
 export function formatVideoCheckJson(result: VideoCheckResult): string {
+  const audio = buildAudioSummary(result);
   const payload: VideoCheckJsonOutput = {
     hasErrors: result.hasErrors,
     durationSource: result.durationSource,
@@ -345,21 +655,65 @@ export function formatVideoCheckJson(result: VideoCheckResult): string {
       diagnostics: result.spatialDiagnostics,
     },
     video: result.videoReport,
-    ...(result.audio !== undefined
-      ? {
-          audio: {
-            cacheDir: result.audio.cacheDir,
-            totalBeats: result.audio.stats.totalBeats,
-            audioBeats: result.audio.stats.audioBeats,
-            silentBeats: result.audio.stats.silentBeats,
-            cacheHits: result.audio.stats.cacheHits,
-            synthesized: result.audio.stats.synthesized,
-            prerecorded: result.audio.stats.prerecorded,
-          },
-        }
-      : {}),
+    ...(audio !== undefined ? { audio } : {}),
   };
   return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+export function formatVideoRenderText(result: RenderVideoResult): string {
+  const warningCount =
+    result.checkResult.spatialSummary.warningCount + result.checkResult.videoReport.warningCount;
+  const lines: string[] = [
+    `Rendered ${result.outputPath} (${result.byteLength} bytes, ${result.video.widthPx}x${result.video.heightPx} @ ${result.video.fps}fps, ${result.quality})`,
+    `Timeline: ${result.durationSec.toFixed(2)}s | frames=${result.totalFrames} (unique=${result.uniqueRenderUnits}, active=${result.activeFrames}, staticHold=${result.staticHoldFrames}, transition=${result.transitionFrames}) | workers=${result.workers}`,
+    `Audio: source=${result.durationSource} | normalization=${result.loudness.normalizationType} | warnings=${warningCount} | elapsed=${result.elapsedMs}ms`,
+  ];
+  if (result.srtPath !== undefined) {
+    lines.push(`SRT: ${result.srtPath} (${result.captionCueCount} cues)`);
+  }
+  if (result.vttPath !== undefined) {
+    lines.push(`VTT: ${result.vttPath} (${result.captionCueCount} cues)`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function formatVideoRenderJson(result: RenderVideoResult): string {
+  const audio = buildAudioSummary(result.checkResult);
+  const warningCount =
+    result.checkResult.spatialSummary.warningCount + result.checkResult.videoReport.warningCount;
+  const payload: VideoRenderJsonOutput = {
+    outputPath: result.outputPath,
+    byteLength: result.byteLength,
+    ...(result.srtPath !== undefined ? { srtPath: result.srtPath } : {}),
+    ...(result.vttPath !== undefined ? { vttPath: result.vttPath } : {}),
+    captionCueCount: result.captionCueCount,
+    video: result.video,
+    quality: result.quality,
+    durationSec: result.durationSec,
+    totalFrames: result.totalFrames,
+    uniqueRenderUnits: result.uniqueRenderUnits,
+    activeFrames: result.activeFrames,
+    staticHoldFrames: result.staticHoldFrames,
+    transitionFrames: result.transitionFrames,
+    workers: result.workers,
+    maxInFlight: result.maxInFlight,
+    durationSource: result.durationSource,
+    loudness: result.loudness,
+    warningCount,
+    elapsedMs: result.elapsedMs,
+    ...(audio !== undefined ? { audio } : {}),
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+function resolveCliFfmpegPath(cmdFfmpeg: string | undefined, io: VideoCliIo): string {
+  const env = io.env ?? process.env;
+  const envFfmpeg = env.F10_FFMPEG_PATH?.trim();
+  const raw = cmdFfmpeg ?? (envFfmpeg !== undefined && envFfmpeg.length > 0 ? envFfmpeg : "ffmpeg");
+  if (raw.includes("/") || raw.includes("\\")) {
+    return resolve(io.cwd, raw);
+  }
+  return raw;
 }
 
 async function runVideoCheck(
@@ -421,6 +775,160 @@ async function runVideoCheck(
   return result.hasErrors ? 1 : 0;
 }
 
+async function runVideoRender(
+  cmd: VideoRenderCommand,
+  io: VideoCliIo,
+  helpers: VideoCliRuntimeHelpers,
+): Promise<number> {
+  const outputPath = resolve(io.cwd, cmd.output);
+  const srtPath = cmd.srt !== undefined ? resolve(io.cwd, cmd.srt) : undefined;
+  const vttPath = cmd.vtt !== undefined ? resolve(io.cwd, cmd.vtt) : undefined;
+  assertDistinctCliOutputPaths(outputPath, srtPath, vttPath);
+
+  const loadedSlides = await loadDocumentInput(cmd.slides, cmd.baseDir, io);
+  const loadedStoryboard = await loadStoryboardInput(cmd.storyboard, cmd.baseDir, io);
+
+  const ttsOptions: TtsSynthesizeOptions | undefined =
+    io.env !== undefined || io.fetch !== undefined
+      ? {
+          ...(io.env !== undefined ? { env: io.env } : {}),
+          ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),
+        }
+      : undefined;
+
+  let progressQueue: Promise<void> = Promise.resolve();
+  let lastRasterLogMs = -Infinity;
+
+  const enqueueStderr = (line: string): void => {
+    if (cmd.quiet) {
+      return;
+    }
+    progressQueue = progressQueue.then(() => io.writeStderr(line)).catch(() => undefined);
+  };
+
+  const onProgress = (event: TtsProgressEvent): void => {
+    if (event.status !== "synthesizing" && event.status !== "synthesized") {
+      return;
+    }
+    const line =
+      event.status === "synthesizing"
+        ? `Synthesizing beat "${event.beatKey}" (${event.completed + 1}/${event.total})...\n`
+        : `Synthesized beat "${event.beatKey}" (${event.completed}/${event.total}${
+            event.durationSec !== undefined ? `, ${event.durationSec.toFixed(2)}s` : ""
+          })\n`;
+    enqueueStderr(line);
+  };
+
+  const onRenderProgress = (event: VideoRenderProgressEvent): void => {
+    switch (event.phase) {
+      case "preflight":
+        return;
+      case "audio":
+        if (event.status === "completed") {
+          enqueueStderr(`Mastered narration audio (${event.normalizationType ?? "unknown"})\n`);
+        }
+        return;
+      case "raster": {
+        const now = performance.now();
+        const isEdge = event.completedUnits === 1 || event.completedUnits === event.totalUnits;
+        if (isEdge || now - lastRasterLogMs >= RASTER_PROGRESS_THROTTLE_MS) {
+          lastRasterLogMs = now;
+          enqueueStderr(
+            `Rendering frames: ${event.writtenFrames}/${event.totalFrames} (${event.completedUnits}/${event.totalUnits} units)\n`,
+          );
+        }
+        return;
+      }
+      case "mux":
+        if (event.status === "finalizing") {
+          enqueueStderr("Finalizing MP4...\n");
+        }
+        return;
+      default: {
+        const unreachable: never = event;
+        throw new Error(`unexpected render progress event: ${formatUnknownValue(unreachable)}`);
+      }
+    }
+  };
+
+  const ffmpegPath = resolveCliFfmpegPath(cmd.ffmpeg, io);
+  const cacheDir = cmd.cacheDir !== undefined ? resolve(io.cwd, cmd.cacheDir) : undefined;
+
+  const { renderVideoInput } = await import("../video/render.js");
+
+  let result: RenderVideoResult;
+  const fonts = helpers.loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
+  let hydratedImages: ImageAssets | undefined;
+
+  try {
+    let docInputForRender: unknown = loadedSlides.document;
+    if (isBuiltDocument(loadedSlides.document)) {
+      assertAllowedKeys(loadedSlides.document, BUILT_DOCUMENT_KEYS, "BuiltDocument");
+      const rawAssets = getOwnProperty(loadedSlides.document, "assets");
+      if (rawAssets !== undefined) {
+        if (!isPlainRecord(rawAssets)) {
+          throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
+        }
+        const hasAssets = Object.entries(rawAssets).some(([, source]) => source !== undefined);
+        if (hasAssets && loadedSlides.document.assets !== undefined) {
+          hydratedImages = hydrateAssetManifest(loadedSlides.document.assets, {
+            baseDir: loadedSlides.baseDir,
+          });
+          docInputForRender = loadedSlides.document.spec;
+        }
+      }
+    }
+
+    try {
+      result = await renderVideoInput(docInputForRender, loadedStoryboard.storyboard, {
+        outputPath,
+        video: cmd.video,
+        quality: cmd.quality,
+        workers: cmd.workers,
+        maxInFlight: cmd.maxInFlight,
+        ...(srtPath !== undefined ? { srtPath } : {}),
+        ...(vttPath !== undefined ? { vttPath } : {}),
+        ffmpegPath,
+        fonts,
+        ...(hydratedImages !== undefined ? { images: hydratedImages } : {}),
+        baseDir: loadedStoryboard.baseDir,
+        ...(cacheDir !== undefined ? { cacheDir } : {}),
+        offline: cmd.offline,
+        estimate: cmd.estimate,
+        concurrency: cmd.concurrency,
+        ...(ttsOptions !== undefined ? { ttsOptions } : {}),
+        onProgress,
+        onRenderProgress,
+      });
+    } catch (err: unknown) {
+      await progressQueue;
+      if (
+        isVideoError(err) &&
+        err.code === "VIDEO_RENDER_BLOCKED" &&
+        err.checkResult !== undefined
+      ) {
+        const blockedOutput =
+          cmd.format === "json"
+            ? formatVideoCheckJson(err.checkResult)
+            : `${formatError(err)}${formatVideoCheckText(err.checkResult)}`;
+        await io.writeStderr(blockedOutput);
+        return 1;
+      }
+      throw err;
+    } finally {
+      await progressQueue;
+    }
+  } finally {
+    hydratedImages?.dispose();
+    fonts.dispose();
+  }
+
+  const output =
+    cmd.format === "json" ? formatVideoRenderJson(result) : formatVideoRenderText(result);
+  await io.writeStdout(output);
+  return 0;
+}
+
 /**
  * Executes any parsed `f10 video <subcommand>` command, returning exit code `0` or `1`.
  */
@@ -432,8 +940,10 @@ export async function runVideoCommand(
   switch (cmd.kind) {
     case "video-check":
       return await runVideoCheck(cmd, io, helpers);
+    case "video-render":
+      return await runVideoRender(cmd, io, helpers);
     default: {
-      const unreachable: never = cmd.kind;
+      const unreachable: never = cmd;
       throw new Error(`unexpected video command: ${formatUnknownValue(unreachable)}`);
     }
   }

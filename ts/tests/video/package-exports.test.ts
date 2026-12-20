@@ -163,6 +163,11 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
         `  "assembleTimelineWav",`,
         `  "masterNarrationAudio",`,
         `  "checkVideo",`,
+        `  "DEFAULT_RASTER_WORKERS",`,
+        `  "DEFAULT_MAX_IN_FLIGHT",`,
+        `  "deriveDraftVideoConfig",`,
+        `  "BT709_VIDEO_FILTER",`,
+        `  "renderVideo",`,
         `]) {`,
         `  assert.strictEqual(expectedNodeExport in pkgVideo, true, \`missing \${expectedNodeExport}\`);`,
         `}`,
@@ -177,6 +182,16 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
         `  "validateResolveAudioOptionFields",`,
         `  "normalizeHttpBaseUrl",`,
         `  "resolvePrerecordedAudioPath",`,
+        `  "resolveVideoOption",`,
+        `  "validateThresholdsOption",`,
+        `  "buildFfmpegMuxArgs",`,
+        `  "openFfmpegMuxSession",`,
+        `  "resolveWorkerUrl",`,
+        `  "renderUnitsWithPool",`,
+        `  "renderVideoInput",`,
+        `  "snapshotFontSet",`,
+        `  "snapshotImageAssets",`,
+        `  "compileSpecJson",`,
         `]) {`,
         `  assert.strictEqual(forbiddenInternal in pkgVideo, false, \`leaked internal \${forbiddenInternal}\`);`,
         `}`,
@@ -202,6 +217,9 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
         `}`,
         `assert.strictEqual("checkVideo" in pkgBrowserVideo, false);`,
         `assert.strictEqual("masterNarrationAudio" in pkgBrowserVideo, false);`,
+        `assert.strictEqual("renderVideo" in pkgBrowserVideo, false);`,
+        `assert.strictEqual("BT709_VIDEO_FILTER" in pkgBrowserVideo, false);`,
+        `assert.strictEqual("deriveDraftVideoConfig" in pkgBrowserVideo, false);`,
       ].join("\n"),
       ["--conditions=browser"],
     );
@@ -221,14 +239,37 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
       expect(src).not.toMatch(/\brequire\s*\(/);
     }
 
-    // Verify dist/node/video/check.js and dist/node/bin.js never pull in audio.js or node:child_process
+    // Verify dist/node/video/check.js and dist/node/bin.js stay 100% FFmpeg-free and worker-free
+    const forbiddenStaticBasenames = [
+      "/audio.js",
+      "/mux.js",
+      "/pool.js",
+      "/worker.js",
+      "/render.js",
+    ];
+    const forbiddenBuiltins = ["node:child_process", "node:worker_threads"];
+
     const checkGraph = collectTransitiveGraph(resolve(DIST_DIR, "node/video/check.js"));
-    expect(checkGraph.files.some((f) => f.endsWith("/audio.js"))).toBe(false);
-    expect(checkGraph.specifiers).not.toContain("node:child_process");
+    for (const basename of forbiddenStaticBasenames) {
+      expect(
+        checkGraph.files.some((f) => f.endsWith(basename)),
+        `check.js leaked ${basename}`,
+      ).toBe(false);
+    }
+    for (const builtin of forbiddenBuiltins) {
+      expect(checkGraph.specifiers).not.toContain(builtin);
+    }
 
     const binGraph = collectTransitiveGraph(resolve(DIST_DIR, "node/bin.js"));
-    expect(binGraph.files.some((f) => f.endsWith("/audio.js"))).toBe(false);
-    expect(binGraph.specifiers).not.toContain("node:child_process");
+    for (const basename of forbiddenStaticBasenames) {
+      expect(
+        binGraph.files.some((f) => f.endsWith(basename)),
+        `bin.js leaked ${basename}`,
+      ).toBe(false);
+    }
+    for (const builtin of forbiddenBuiltins) {
+      expect(binGraph.specifiers).not.toContain(builtin);
+    }
 
     // Root entrypoints & error code counts remain untouched
     const rootBrowserGraph = collectTransitiveGraph(resolve(DIST_DIR, "index.js"));

@@ -129,8 +129,10 @@ function expectInvalidWav(bytes: Uint8Array, label: string): void {
 }
 
 describe("VideoError contract", () => {
-  it("enforces closed 10-code enum, own-property hygiene, and cross-realm rehydration", () => {
-    expect(VIDEO_ERROR_CODES).toHaveLength(10);
+  it("enforces closed 12-code enum, own-property hygiene, and cross-realm rehydration", () => {
+    expect(VIDEO_ERROR_CODES).toHaveLength(12);
+    expect(VIDEO_ERROR_CODES).toContain("WORKER_FAILED");
+    expect(VIDEO_ERROR_CODES).toContain("VIDEO_RENDER_BLOCKED");
     for (const code of VIDEO_ERROR_CODES) {
       expect(isVideoErrorCode(code)).toBe(true);
     }
@@ -147,14 +149,43 @@ describe("VideoError contract", () => {
     expect(Object.hasOwn(minimal, "status")).toBe(false);
     expect(Object.hasOwn(minimal, "cacheHash")).toBe(false);
     expect(Object.hasOwn(minimal, "exitCode")).toBe(false);
+    expect(Object.hasOwn(minimal, "workerId")).toBe(false);
+    expect(Object.hasOwn(minimal, "checkResult")).toBe(false);
+
+    const sampleCheckResult = {
+      hasErrors: true,
+      durationSource: "estimate" as const,
+      spatialSummary: {
+        pageCount: 1,
+        nodeCount: 1,
+        errorCount: 1,
+        warningCount: 0,
+        canEmitPdf: false,
+        diagnosticsByCode: {},
+        pages: [],
+      },
+      spatialDiagnostics: [],
+      videoReport: {
+        hasErrors: false,
+        errorCount: 0,
+        warningCount: 0,
+        video: { widthPx: 1920, heightPx: 1080, fps: 30 },
+        defaultCaptionMode: "outerBar" as const,
+        scenes: [],
+        unreferencedTargets: [],
+        diagnostics: [],
+      },
+    };
 
     const cause = new Error("root");
-    const rich = new VideoError("TTS_REQUEST_FAILED", "http 429", {
+    const rich = new VideoError("VIDEO_RENDER_BLOCKED", "blocked by errors", {
       provider: "gemini",
       beatKey: "intro",
       status: 429,
       cacheHash: "abc123",
       exitCode: 1,
+      workerId: 2,
+      checkResult: sampleCheckResult,
       cause,
     });
     expect(rich.provider).toBe("gemini");
@@ -162,25 +193,41 @@ describe("VideoError contract", () => {
     expect(rich.status).toBe(429);
     expect(rich.cacheHash).toBe("abc123");
     expect(rich.exitCode).toBe(1);
+    expect(rich.workerId).toBe(2);
+    expect(rich.checkResult).toBe(sampleCheckResult);
     expect(rich.cause).toBe(cause);
 
     expect(rehydrateVideoError(rich)).toBe(rich);
     const foreign = {
       name: "VideoError",
-      code: "TTS_CACHE_MISS",
-      message: "offline miss",
-      provider: "openai",
-      beatKey: "scene-0.beat-0",
-      cacheHash: "deadbeef",
+      code: "WORKER_FAILED",
+      message: "worker crashed",
+      workerId: 3,
+      exitCode: 17,
+      checkResult: sampleCheckResult,
     };
     const rehydrated = rehydrateVideoError(foreign);
     expect(rehydrated).toBeInstanceOf(VideoError);
-    expect(rehydrated?.code).toBe("TTS_CACHE_MISS");
-    expect(rehydrated?.provider).toBe("openai");
-    expect(rehydrated?.beatKey).toBe("scene-0.beat-0");
-    expect(rehydrated?.cacheHash).toBe("deadbeef");
+    expect(rehydrated?.code).toBe("WORKER_FAILED");
+    expect(rehydrated?.workerId).toBe(3);
+    expect(rehydrated?.exitCode).toBe(17);
+    expect(rehydrated?.checkResult).toBe(sampleCheckResult);
     expect(rehydrated?.cause).toBe(foreign);
     expect(Object.hasOwn(rehydrated ?? {}, "status")).toBe(false);
+    expect(Object.hasOwn(rehydrated ?? {}, "provider")).toBe(false);
+
+    // Malformed workerId and checkResult are safely omitted during structural rehydration
+    const malformedForeign = {
+      name: "VideoError",
+      code: "VIDEO_RENDER_BLOCKED",
+      message: "bad attrs",
+      workerId: -1,
+      checkResult: { hasErrors: "yes" },
+    };
+    const rehydratedMalformed = rehydrateVideoError(malformedForeign);
+    expect(rehydratedMalformed).toBeInstanceOf(VideoError);
+    expect(Object.hasOwn(rehydratedMalformed ?? {}, "workerId")).toBe(false);
+    expect(Object.hasOwn(rehydratedMalformed ?? {}, "checkResult")).toBe(false);
     expect(rehydrateVideoError(new Error("plain"))).toBeUndefined();
   });
 });

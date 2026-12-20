@@ -3,8 +3,8 @@
  *
  * Explicitly re-exports every public browser-safe runtime symbol (45 values) and type (46 types)
  * from `../../video/index.js` with exact `Object.is` parity, plus Node TTS adapters, content-hash
- * audio cache, WAV DSP, FFmpeg `-16 LUFS` mastering, and `checkVideo()` — without eagerly
- * initializing WASM on import.
+ * audio cache, WAV DSP, FFmpeg `-16 LUFS` mastering, `checkVideo()`, and worker-pool MP4
+ * `renderVideo()` — without eagerly initializing WASM on import.
  */
 
 // ---------------------------------------------------------------------------
@@ -192,3 +192,11 @@ export type {
 
 export { checkVideo } from "./check.js";
 export type { CheckVideoOptions, VideoCheckResult } from "./check.js";
+
+export { DEFAULT_MAX_IN_FLIGHT, DEFAULT_RASTER_WORKERS, deriveDraftVideoConfig } from "./config.js";
+
+export { BT709_VIDEO_FILTER } from "./mux.js";
+export type { VideoQuality } from "./mux.js";
+
+export { renderVideo } from "./render.js";
+export type { RenderVideoOptions, RenderVideoResult, VideoRenderProgressEvent } from "./render.js";
