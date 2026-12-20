@@ -140,6 +140,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 - **Root `f10-engine` package (pure ESM, zero runtime deps, `node >= 22.18.0`):**
   - `.` (conditional exports sharing `"types": "./dist/index.d.ts"`): `"node"` (`dist/node/root.js`, registers lazy `initNode` auto-init hook on first runtime call and routes no-arg `await init()` to `initNode()`), `"browser"` / `"default"` (`dist/index.js`, browser-safe core SDK with `"types": []` and zero `node:*` imports). Root `compile()` rejects `assetFile` uniformly across browser and Node. All TS builders and sub-spec normalizers strictly reject unknown own keys and malformed object/array inputs upfront (`F10Error("INVALID_VALUE")`, keeping `INVALID_BOX_STROKE` on box strokes), while `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `document()`'s `themes[*]` canonical passthrough preserve unknown keys for Rust Pass 1 `deny_unknown_fields`.
   - `./node` (`dist/node/index.js`): `initNode()`, sync font/image disk loaders, `assetFile` manifest hydration, `compile()`, and `savePdf()` / `saveDebugPdf()` / `savePptx()` / `savePng()` (`ts/src/node/png.ts`) file writers.
+  - `ts/src/video/`: stays browser-safe with zero `node:*` imports, isolated from root `"f10-engine"` (subpath export `"./video"` added in Increment 5).
   - Packaged TS agent skill: `ts/skills/f10-reporting/` (copied to `dist/skills/` on build).
 
 ### Workspace & module layout
@@ -175,7 +176,9 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── f10-fonts/                  # Optional bundled default Latin fonts
 │   └── f10-wasm/src/               # Thin WASM bindings (`lib.rs`, `bridge.rs`, `error.rs`)
 ├── ts/
-│   ├── src/                        # Browser-safe SDK + `node/` host loaders (`pdf.ts`, `pptx.ts`, `png.ts` `savePng()`) & `node/cli/`
+│   ├── src/                        # Browser-safe SDK
+│   │   ├── node/                   # Host loaders (`pdf.ts`, `pptx.ts`, `png.ts` `savePng()`) & `cli/`
+│   │   └── video/                  # Pure browser-safe ES2023 storyboard DSL, target resolver, CFR timeline solver, sidecar `.srt`/`.vtt` formatters, and temporal audit (isolated from root `"f10-engine"`)
 │   ├── skills/f10-reporting/       # Packaged TypeScript authoring skill + references
 │   └── tests/                      # Vitest suites
 ├── examples/

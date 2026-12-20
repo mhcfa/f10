@@ -1,0 +1,612 @@
+import { describe, expect, it } from "vitest";
+
+import type { CaptionCheckReport, DocumentTargets } from "../../src/audit.js";
+import { F10Error, isF10Error } from "../../src/errors.js";
+import {
+  VIDEO_AUDIT_DIAGNOSTIC_CODES,
+  VIDEO_PRESETS,
+  auditVideoTimeline,
+  barTarget,
+  buildCaptionCheckRequest,
+  extractCaptionCues,
+  formatSrt,
+  formatVideoAuditJson,
+  formatVideoAuditText,
+  formatVtt,
+  isVideoAuditDiagnosticCode,
+  nodeTarget,
+  scene,
+  solveVideoTimeline,
+  storyboard,
+} from "../../src/video/index.js";
+import type { CaptionCue, VideoAuditReport } from "../../src/video/index.js";
+
+const RECT = { x: 0, y: 0, width: 200, height: 100 };
+
+function makeAuditTargets(): DocumentTargets {
+  return {
+    pages: [
+      {
+        page: 1,
+        pageId: "p1",
+        size: { width: 960, height: 540 },
+        nodes: [
+          { id: "hero", kind: "box", astPath: "hero", rect: RECT },
+          { id: "photo", kind: "image", astPath: "photo", rect: RECT },
+          { id: "unused-on-p1", kind: "text", astPath: "unused", rect: RECT },
+          {
+            id: "bars",
+            kind: "chart",
+            astPath: "bars",
+            rect: RECT,
+            detail: {
+              type: "chart",
+              preset: "timelineBars",
+              categories: ["Q1", "Q2"],
+              series: [],
+              marks: [],
+              targets: [
+                {
+                  target: { kind: "bar", categoryIndex: 0 },
+                  label: "Q1",
+                  hasShape: true,
+                  hasLabel: true,
+                },
+                {
+                  target: { kind: "bar", categoryIndex: 1 },
+                  label: "Q2",
+                  hasShape: true,
+                  hasLabel: true,
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        page: 2,
+        pageId: "p2",
+        size: { width: 960, height: 540 },
+        nodes: [{ id: "p2-title", kind: "text", astPath: "p2-title", rect: RECT }],
+      },
+      {
+        page: 3,
+        pageId: "unreferenced-page",
+        size: { width: 960, height: 540 },
+        nodes: [{ id: "should-not-warn", kind: "box", astPath: "p3-box", rect: RECT }],
+      },
+    ],
+  };
+}
+
+describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
+  const targets = makeAuditTargets();
+
+  it("produces valid monotonic SubRip and WebVTT with Latin/CJK wrapping, escaping, and silent/none omission", () => {
+    const sb = storyboard({
+      captions: { mode: "sidecar" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "fade", durationSec: 0.4 },
+          beats: [
+            {
+              id: "b1",
+              caption: "Revenue grew 18% --> Q4 momentum\nwith A & B <stronger> margins",
+              durationSec: 1.5,
+              pauseAfter: 0.5,
+            },
+            {
+              id: "b2-silent",
+              pauseAfter: 0.5,
+            },
+            {
+              id: "b3-cjk",
+              caption: "今年第三季度公司核心业务营收同比增长超过百分之十八，利润率持续改善。",
+              durationSec: 1.5,
+              pauseAfter: 0.5,
+            },
+          ],
+        }),
+        scene({
+          pageId: "p2",
+          captions: { mode: "none" },
+          beats: [
+            {
+              id: "b4-none-scene",
+              caption: "Must be omitted because scene mode is none",
+              durationSec: 1.0,
+              pauseAfter: 0.5,
+            },
+          ],
+        }),
+      ],
+    });
+
+    const timeline = solveVideoTimeline({
+      storyboard: sb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+
+    const cues = extractCaptionCues(timeline);
+    expect(cues).toHaveLength(2);
+    expect(cues[0]?.index).toBe(1);
+    expect(cues[0]?.id).toBe("b1");
+    expect(cues[1]?.index).toBe(2);
+    expect(cues[1]?.id).toBe("b3-cjk");
+
+    const srt = formatSrt(timeline, { maxCharsPerLine: 26 });
+    expect(srt).toContain("1\n00:00:00,000 --> 00:00:02,000\n");
+    expect(srt).toContain("2\n00:00:02,500 --> 00:00:04,100\n");
+    expect(srt).not.toContain("Must be omitted");
+    // CJK line wrapping avoids starting a wrapped line with closing punctuation
+    const srtLines = srt.split("\n");
+    for (const line of srtLines) {
+      expect(line.startsWith("，")).toBe(false);
+      expect(line.startsWith("。")).toBe(false);
+    }
+
+    const vtt = formatVtt(timeline, { maxCharsPerLine: 26 });
+    expect(vtt.startsWith("WEBVTT\n\n")).toBe(true);
+    expect(vtt).toContain("00:00:00.000 --> 00:00:02.000");
+    expect(vtt).toContain("--&gt;");
+    expect(vtt).toContain("&amp;");
+    expect(vtt).toContain("&lt;stronger&gt;");
+    expect(vtt).not.toContain("Must be omitted");
+  });
+
+  it("handles empty cue lists, integer-ms rounding (1.9996s -> 00:00:02,000), blank internal lines, and invalid options", () => {
+    expect(formatSrt([])).toBe("");
+    expect(formatVtt([])).toBe("WEBVTT\n");
+
+    const roundingCues: readonly CaptionCue[] = [
+      {
+        index: 1,
+        sceneIndex: 0,
+        beatIndex: 0,
+        startSec: 0,
+        endSec: 1.9996,
+        text: "Line 1\n\n   \nLine 2",
+      },
+      {
+        index: 2,
+        sceneIndex: 0,
+        beatIndex: 1,
+        startSec: 1.9,
+        endSec: 1.9,
+        text: "Clamped non-overlap",
+      },
+    ];
+
+    const srt = formatSrt(roundingCues);
+    expect(srt).toContain("00:00:00,000 --> 00:00:02,000\nLine 1\nLine 2");
+    expect(srt).toContain("00:00:02,000 --> 00:00:02,001\nClamped non-overlap");
+
+    let caught: unknown;
+    try {
+      formatSrt(roundingCues, { maxCharsPerLine: 5 });
+    } catch (err: unknown) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(F10Error);
+    if (isF10Error(caught)) {
+      expect(caught.code).toBe("INVALID_VALUE");
+    }
+  });
+
+  it("splits CRLF and bare CR line breaks cleanly and rejects non-finite cue timestamps in formatSrt and formatVtt", () => {
+    const crCues: readonly CaptionCue[] = [
+      {
+        index: 1,
+        sceneIndex: 0,
+        beatIndex: 0,
+        startSec: 0,
+        endSec: 2,
+        text: "First\r\nSecond\rThird",
+      },
+    ];
+    const srt = formatSrt(crCues);
+    expect(srt).toBe("1\n00:00:00,000 --> 00:00:02,000\nFirst\nSecond\nThird\n");
+    expect(srt.includes("\r")).toBe(false);
+
+    const vtt = formatVtt(crCues);
+    expect(vtt).toBe("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nFirst\nSecond\nThird\n");
+    expect(vtt.includes("\r")).toBe(false);
+
+    const badTimestamps: readonly [number, number][] = [
+      [Number.NaN, 1],
+      [0, Number.NaN],
+      [Number.POSITIVE_INFINITY, 1],
+      [0, Number.NEGATIVE_INFINITY],
+    ];
+    for (const [startSec, endSec] of badTimestamps) {
+      const badCue: readonly CaptionCue[] = [
+        { index: 1, sceneIndex: 0, beatIndex: 0, startSec, endSec, text: "Bad time" },
+      ];
+      for (const formatter of [formatSrt, formatVtt]) {
+        let errCaught: unknown;
+        try {
+          formatter(badCue);
+        } catch (err: unknown) {
+          errCaught = err;
+        }
+        expect(errCaught).toBeInstanceOf(F10Error);
+        if (isF10Error(errCaught)) {
+          expect(errCaught.code).toBe("INVALID_VALUE");
+        }
+      }
+    }
+  });
+});
+
+describe("temporal audit, CaptionCheckReport integration & text/JSON formatters (Scenario 9)", () => {
+  const targets = makeAuditTargets();
+
+  it("enumerates all 22 VIDEO_AUDIT_DIAGNOSTIC_CODES and validates via isVideoAuditDiagnosticCode", () => {
+    expect(VIDEO_AUDIT_DIAGNOSTIC_CODES).toHaveLength(22);
+    for (const code of VIDEO_AUDIT_DIAGNOSTIC_CODES) {
+      expect(isVideoAuditDiagnosticCode(code)).toBe(true);
+    }
+    expect(isVideoAuditDiagnosticCode("NOT_A_CODE")).toBe(false);
+    expect(isVideoAuditDiagnosticCode(123)).toBe(false);
+  });
+
+  it("builds CaptionCheckRequest accurately across default/sidecar/per-scene overrides and returns undefined on invalid video or zero burned-in cues", () => {
+    const sb = storyboard({
+      captions: { mode: "sidecar", maxLines: 2 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [{ id: "sidecar-only", caption: "Sidecar cue" }],
+        }),
+        scene({
+          pageId: "p2",
+          captions: { mode: "outerBar", style: { fontSize: 16 } },
+          beats: [
+            { id: "burned-in", caption: "Visible burned-in cue" },
+            { id: "silent-beat", pauseAfter: 0.5 },
+          ],
+        }),
+      ],
+    });
+
+    const req = buildCaptionCheckRequest(sb, VIDEO_PRESETS["1080p"]);
+    expect(req).toEqual({
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+      mode: "none",
+      maxLines: 2,
+      entries: [
+        {
+          id: "burned-in",
+          text: "Visible burned-in cue",
+          mode: "outerBar",
+          style: { fontSize: 16 },
+        },
+      ],
+    });
+
+    // Invalid video returns undefined
+    expect(
+      buildCaptionCheckRequest(sb, { widthPx: 1921, heightPx: 1080, fps: 30 }),
+    ).toBeUndefined();
+
+    // All-sidecar storyboard returns undefined
+    const sidecarOnly = storyboard({
+      captions: { mode: "sidecar" },
+      scenes: [scene({ pageId: "p1", beats: [{ caption: "No burn" }] })],
+    });
+    expect(buildCaptionCheckRequest(sidecarOnly, VIDEO_PRESETS["1080p"])).toBeUndefined();
+  });
+
+  it("distinguishes advisory warnings (hasErrors: false) from hard errors (hasErrors: true) and formats text & JSON deterministically", () => {
+    // 1. Advisory-warnings-only storyboard -> hasErrors MUST be false!
+    const warnSb = storyboard({
+      targetDurationSec: 5.0,
+      captions: { mode: "outerBar" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "fade", durationSec: 0.35 },
+          beats: [
+            {
+              id: "fast-beat",
+              caption:
+                "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+              durationSec: 1.0, // 16 words in 1s = 960 WPM -> HIGH_SPEECH_PACE
+              pauseAfter: 0.5,
+              actions: [
+                // highlight before entrance in beat 1 -> ATTENTION_BEFORE_ENTRANCE
+                { effect: "highlight", target: barTarget("bars", 0), rampInSec: 0.2 },
+                // reveal exceeds beat limit -> ACTION_EXCEEDS_BEAT
+                { effect: "reveal", target: nodeTarget("hero"), durationSec: 2.0 },
+                { effect: "kenBurns", target: nodeTarget("photo"), durationSec: 1.0 },
+              ],
+            },
+            {
+              id: "hold-beat",
+              caption: "Long hold beat",
+              durationSec: 1.0,
+              pauseAfter: 9.0, // > 8s static hold -> LONG_STATIC_HOLD + DURATION_BUDGET_EXCEEDED
+              actions: [{ effect: "growBars", target: nodeTarget("bars"), durationSec: 0.3 }],
+            },
+          ],
+        }),
+        scene({
+          pageId: "p2",
+          captions: { mode: "none" }, // fade from outerBar -> none => TRANSITION_CAPTION_MODE_MISMATCH
+          beats: [
+            {
+              id: "end-beat",
+              pauseAfter: 0.5,
+              actions: [{ effect: "reveal", target: nodeTarget("p2-title") }],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const captionWarnings: CaptionCheckReport = {
+      hasErrors: false,
+      errorCount: 0,
+      warningCount: 2,
+      entries: [
+        {
+          entryIndex: 0,
+          entryId: "fast-beat",
+          lineCount: 3,
+          overflowsBox: true,
+          missingGlyphCount: 0,
+        },
+      ],
+      diagnostics: [
+        {
+          code: "CAPTION_LINE_LIMIT_EXCEEDED",
+          severity: "warning",
+          entryIndex: 0,
+          entryId: "fast-beat",
+          lineCount: 3,
+          message: "caption wraps to 3 lines, exceeding maxLines (2)",
+        },
+        {
+          code: "CAPTION_OVERFLOW",
+          severity: "warning",
+          entryIndex: 0,
+          entryId: "fast-beat",
+          lineCount: 3,
+          message: "caption text overflows outerBar box",
+        },
+      ],
+    };
+
+    const warnReport = auditVideoTimeline({
+      storyboard: warnSb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 10 },
+      captionReport: captionWarnings,
+    });
+
+    expect(warnReport.hasErrors).toBe(false);
+    expect(warnReport.errorCount).toBe(0);
+    const warnCodes = new Set(warnReport.diagnostics.map((d) => d.code));
+    expect(warnCodes).toEqual(
+      new Set([
+        "UNREFERENCED_TARGET",
+        "CAPTION_LINE_LIMIT_EXCEEDED",
+        "CAPTION_OVERFLOW",
+        "HIGH_SPEECH_PACE",
+        "LONG_STATIC_HOLD",
+        "DURATION_BUDGET_EXCEEDED",
+        "ACTION_EXCEEDS_BEAT",
+        "ATTENTION_BEFORE_ENTRANCE",
+        "TRANSITION_CAPTION_MODE_MISMATCH",
+      ]),
+    );
+    // Unreferenced page "unreferenced-page" must NOT appear in unreferencedTargets
+    expect(warnReport.unreferencedTargets).toEqual([{ pageId: "p1", nodeId: "unused-on-p1" }]);
+
+    // Verify text and JSON formatting
+    const text = formatVideoAuditText(warnReport);
+    expect(text).toContain("Video Audit [OK] 1280x720 @ 10fps");
+    expect(text).toContain("Timeline:");
+    expect(text).toContain('beat "fast-beat"');
+    expect(text).toContain("WARN [HIGH_SPEECH_PACE]");
+    expect(text).toContain("WARN [LONG_STATIC_HOLD]");
+    expect(JSON.parse(formatVideoAuditJson(warnReport))).toEqual(warnReport);
+
+    // 2. Hard errors: odd canvas width, finalPause < transitionDuration, CAPTION_MISSING_GLYPH -> hasErrors: true!
+    const errSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "fade", durationSec: 0.5 },
+          beats: [{ id: "b-err", caption: "Hi", durationSec: 1.0, pauseAfter: 0.2 }],
+        }),
+        scene({
+          pageId: "p2",
+          beats: [{ id: "b-ok", pauseAfter: 0.5 }],
+        }),
+      ],
+    });
+    const captionErrReport: CaptionCheckReport = {
+      hasErrors: true,
+      errorCount: 1,
+      warningCount: 0,
+      entries: [
+        {
+          entryIndex: 0,
+          entryId: "b-err",
+          lineCount: 1,
+          overflowsBox: false,
+          missingGlyphCount: 1,
+        },
+      ],
+      diagnostics: [
+        {
+          code: "MISSING_GLYPH",
+          severity: "error",
+          entryIndex: 0,
+          entryId: "b-err",
+          lineCount: 1,
+          message: "missing glyph U+4E2D",
+        },
+      ],
+    };
+
+    const errReport = auditVideoTimeline({
+      storyboard: errSb,
+      targets,
+      video: { widthPx: 1921, heightPx: 1080, fps: 30 },
+      captionReport: captionErrReport,
+    });
+    expect(errReport.hasErrors).toBe(true);
+    expect(errReport.errorCount).toBe(3);
+    const errCodes = new Set(
+      errReport.diagnostics.filter((d) => d.severity === "error").map((d) => d.code),
+    );
+    expect(errCodes).toEqual(
+      new Set(["INVALID_VIDEO_CONFIG", "INVALID_TRANSITION_DURATION", "CAPTION_MISSING_GLYPH"]),
+    );
+    expect(formatVideoAuditText(errReport)).toContain("Video Audit [FAIL]");
+    expect(formatVideoAuditText(errReport)).toContain("ERROR [CAPTION_MISSING_GLYPH]");
+  });
+
+  it("handles sparse solvedScene.beats indexing and partial-failure transitionStartFrame without misattribution or bogus warnings", () => {
+    // Scenario A: Beat 0 fails with MISSING_BEAT_DURATION; Beat 1 & Beat 2 have overlapping bounded
+    // kenBurns and Beat 2 has an ACTION_EXCEEDS_BEAT reveal. Sparse lookup by beatIndex MUST report
+    // both diagnostics on Beat 2 (not shift Beat 1 -> Beat 2 and drop Beat 2).
+    const sparseSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0-missing",
+              caption: "Spoken beat without duration",
+            },
+            {
+              id: "b1-kb",
+              durationSec: 1.0,
+              pauseAfter: 0.0,
+              actions: [{ effect: "kenBurns", target: nodeTarget("photo"), durationSec: 1.5 }],
+            },
+            {
+              id: "b2-overlap-and-exceed",
+              durationSec: 0.5,
+              pauseAfter: 0.0,
+              actions: [
+                { effect: "kenBurns", target: nodeTarget("photo"), durationSec: 0.4 },
+                { effect: "reveal", target: nodeTarget("hero"), durationSec: 1.2 },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const sparseReport = auditVideoTimeline({
+      storyboard: sparseSb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 10 },
+    });
+    expect(sparseReport.hasErrors).toBe(true);
+    expect(
+      sparseReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION" && d.beatIndex === 0),
+    ).toBe(true);
+    expect(
+      sparseReport.diagnostics.some((d) => d.code === "CONFLICTING_ACTION" && d.beatIndex === 2),
+    ).toBe(true);
+    expect(
+      sparseReport.diagnostics.some(
+        (d) => d.code === "ACTION_EXCEEDS_BEAT" && d.beatIndex === 2 && d.target === "hero",
+      ),
+    ).toBe(true);
+
+    // Scenario B: Beat 0 is short (0.2s) with a 0.15s reveal, Beat 1 fails with MISSING_BEAT_DURATION,
+    // and scene has fade(0.5). Because final beat (Beat 1) is absent from solvedBeats, effective
+    // transitionFrames MUST be 0 (transitionStartFrame === endFrame >= 0), producing ZERO bogus
+    // ACTION_EXCEEDS_BEAT warning on Beat 0!
+    const partialTransitionSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "fade", durationSec: 0.5 },
+          beats: [
+            {
+              id: "b0-short",
+              durationSec: 0.2,
+              pauseAfter: 0.0,
+              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.15 }],
+            },
+            {
+              id: "b1-missing-final",
+              caption: "Missing final beat duration",
+            },
+          ],
+        }),
+        scene({
+          pageId: "p2",
+          beats: [{ id: "s1-ok", pauseAfter: 0.5 }],
+        }),
+      ],
+    });
+    const partialReport = auditVideoTimeline({
+      storyboard: partialTransitionSb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+    expect(partialReport.hasErrors).toBe(true);
+    expect(
+      partialReport.diagnostics.some(
+        (d) => d.code === "MISSING_BEAT_DURATION" && d.sceneIndex === 0 && d.beatIndex === 1,
+      ),
+    ).toBe(true);
+    expect(partialReport.diagnostics.some((d) => d.code === "ACTION_EXCEEDS_BEAT")).toBe(false);
+  });
+
+  it("carries minute rollover cleanly in formatVideoAuditText clock formatting (59.996 -> 01:00.00)", () => {
+    const report: VideoAuditReport = {
+      hasErrors: false,
+      errorCount: 0,
+      warningCount: 0,
+      video: { widthPx: 1920, heightPx: 1080, fps: 30 },
+      defaultCaptionMode: "outerBar",
+      totalDurationSec: 59.996,
+      totalFrames: 1800,
+      uniqueRenderUnits: 2,
+      activeFrames: 0,
+      staticHoldFrames: 1800,
+      transitionFrames: 0,
+      scenes: [
+        {
+          sceneIndex: 0,
+          page: 1,
+          pageId: "p1",
+          captionMode: "outerBar",
+          startSec: 0,
+          endSec: 59.996,
+          transition: { type: "cut" },
+          beats: [
+            {
+              sceneIndex: 0,
+              beatIndex: 0,
+              beatKey: "b0",
+              startSec: 59.994,
+              endSec: 59.996,
+              speechDurationSec: 0,
+              pauseAfterSec: 0.002,
+              exactSilencePadSec: 0.002,
+              actions: [],
+            },
+          ],
+        },
+      ],
+      unreferencedTargets: [],
+      diagnostics: [],
+    };
+    const text = formatVideoAuditText(report);
+    expect(text).toContain("[00:00.00 - 01:00.00]");
+    expect(text).toContain("[00:59.99 - 01:00.00]");
+    expect(text).not.toContain("00:60.00");
+  });
+});
