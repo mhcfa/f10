@@ -27,7 +27,7 @@ use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{
     self, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, PptxOptions, RasterFrame,
     RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal, TargetOverride,
-    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
+    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
@@ -62,6 +62,7 @@ const _: fn() = || {
     assert_send_sync::<FrameTarget>();
     assert_send_sync::<TransformAnchor>();
     assert_send_sync::<Transform2D>();
+    assert_send_sync::<WipeBounds>();
     assert_send_sync::<WipeReveal>();
     assert_send_sync::<StrokeReveal>();
     assert_send_sync::<TargetOverride>();

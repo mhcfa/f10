@@ -386,12 +386,19 @@ function makeRichDocumentTargets(): DocumentTargets {
         series: [],
         marks: [],
         targets: [
-          { target: { kind: "tile", itemIndex: 0 }, label: "Core", hasShape: true, hasLabel: true },
+          {
+            target: { kind: "tile", itemIndex: 0 },
+            label: "Core",
+            hasShape: true,
+            hasLabel: true,
+            layoutOrder: 1,
+          },
           {
             target: { kind: "tile", itemIndex: 1 },
             label: "Adjacent",
             hasShape: true,
             hasLabel: true,
+            layoutOrder: 0,
           },
         ],
       },
@@ -414,30 +421,35 @@ function makeRichDocumentTargets(): DocumentTargets {
             label: "EMEA",
             hasShape: true,
             hasLabel: true,
+            layoutOrder: 1,
           },
           {
             target: { kind: "treemapGroup", groupIndex: 1 },
             label: "APAC",
             hasShape: true,
             hasLabel: true,
+            layoutOrder: 0,
           },
           {
             target: { kind: "tile", groupIndex: 0, itemIndex: 0 },
             label: "Shared",
             hasShape: true,
             hasLabel: true,
+            layoutOrder: 1,
           },
           {
             target: { kind: "tile", groupIndex: 0, itemIndex: 1 },
             label: "UniqueEU",
             hasShape: true,
             hasLabel: true,
+            layoutOrder: 0,
           },
           {
             target: { kind: "tile", groupIndex: 1, itemIndex: 0 },
             label: "Shared",
             hasShape: true,
             hasLabel: true,
+            layoutOrder: 0,
           },
         ],
       },
@@ -943,11 +955,21 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
 
   it("rejects every incompatible action-target pairing with INCOMPATIBLE_ACTION_TARGET", () => {
     const badActions: readonly ActionSpec[] = [
-      { effect: "growBars", target: target.node("c-pie") },
-      { effect: "growBars", target: target.node("c-bridge") },
-      { effect: "growBars", target: target.bar("c-timeline", 0, "shape") },
-      { effect: "growBars", target: target.series("c-lines", 0) },
-      { effect: "stepBridge", target: target.node("c-timeline") },
+      { effect: "revealChart", target: target.node("title") },
+      { effect: "revealChart", target: target.node("hero-box") },
+      { effect: "revealChart", target: target.chartRole("c-timeline", "data") },
+      { effect: "revealChart", target: target.chartRole("c-timeline", "chrome") },
+      { effect: "revealChart", target: target.chartRole("c-timeline", "mark") },
+      { effect: "revealChart", target: target.mark("c-timeline", 0) },
+      { effect: "revealChart", target: target.bar("c-timeline", 0, "shape") },
+      { effect: "revealChart", target: target.series("c-lines", 0, "stroke") },
+      // `order` is valid strictly on whole-chart grouped/stacked bar presets
+      { effect: "revealChart", target: target.node("c-timeline"), order: "series" },
+      { effect: "revealChart", target: target.node("c-hbars"), order: "category" },
+      { effect: "revealChart", target: target.node("c-pie"), order: "series" },
+      { effect: "revealChart", target: target.node("c-sankey"), order: "category" },
+      { effect: "revealChart", target: target.series("c-grouped", 0), order: "series" },
+      { effect: "revealChart", target: target.stackCategory("c-stacked", 0), order: "category" },
       { effect: "draw", target: target.node("title") },
       { effect: "draw", target: target.node("hero-box") },
       { effect: "draw", target: target.bar("c-timeline", 0) },
@@ -983,8 +1005,23 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
   it("detects duplicate entrances across container/leaf/alias/collection overlaps while permitting valid composite layering", () => {
     const duplicatePairs: readonly (readonly [ActionSpec, ActionSpec])[] = [
       [
-        { effect: "growBars", target: target.node("c-timeline") },
+        { effect: "revealChart", target: target.node("c-timeline") },
         { effect: "reveal", target: target.bar("c-timeline", 0) },
+      ],
+      [
+        { effect: "revealChart", target: target.node("c-gtreemap") },
+        { effect: "revealChart", target: target.tile("c-gtreemap", { group: 0, item: 1 }) },
+      ],
+      [
+        { effect: "revealChart", target: target.node("c-sankey") },
+        { effect: "revealChart", target: target.sankeyNode("c-sankey", "rev_a") },
+      ],
+      [
+        { effect: "revealChart", target: target.node("c-sankey") },
+        {
+          effect: "revealChart",
+          target: target.sankeyLink("c-sankey", { sourceId: "rev_a", targetId: "ebitda" }),
+        },
       ],
       [
         { effect: "reveal", target: target.series("c-grouped", 0) },
@@ -1080,7 +1117,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
             {
               pauseAfter: 1,
               actions: [
-                { effect: "growBars", target: target.node("c-pie") },
+                { effect: "revealChart", target: target.node("c-pie"), order: "series" },
                 { effect: "draw", target: target.node("hero-box") },
               ],
             },
@@ -1120,7 +1157,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
           beats: [
             {
               pauseAfter: 1,
-              actions: [{ effect: "growBars", target: target.node("c-timeline") }],
+              actions: [{ effect: "revealChart", target: target.node("c-timeline") }],
             },
             {
               pauseAfter: 1,
@@ -1264,5 +1301,167 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     const conflictDiags = conflictRes.diagnostics.filter((d) => d.code === "CONFLICTING_ACTION");
     expect(conflictDiags).toHaveLength(2);
     expect(conflictDiags.map((d) => d.target)).toEqual(["cap-slot", "cap-text"]);
+  });
+
+  it("expands polymorphic revealChart across all 17 presets, 15 sub-targets, treemap layoutOrder, donut center guard, and chrome/mark composition", () => {
+    // 1. All 17 presets accepted for whole-chart revealChart (plus donut without center)
+    const allWholeChartActions: readonly ActionSpec[] = [
+      { effect: "revealChart", target: target.node("c-timeline") },
+      { effect: "revealChart", target: target.node("c-hbars") },
+      { effect: "revealChart", target: target.node("c-grouped"), order: "series" },
+      { effect: "revealChart", target: target.node("c-hgrouped"), order: "category" },
+      { effect: "revealChart", target: target.node("c-stacked"), order: "series" },
+      { effect: "revealChart", target: target.node("c-hstacked"), order: "category" },
+      { effect: "revealChart", target: target.node("c-bridge") },
+      { effect: "revealChart", target: target.node("c-lines") },
+      { effect: "revealChart", target: target.node("c-area") },
+      { effect: "revealChart", target: target.node("c-ff") },
+      { effect: "revealChart", target: target.node("c-scatter") },
+      { effect: "revealChart", target: target.node("c-bubble") },
+      { effect: "revealChart", target: target.node("c-pie") },
+      { effect: "revealChart", target: target.node("c-donut") },
+      { effect: "revealChart", target: target.node("c-donut-empty") },
+      { effect: "revealChart", target: target.node("c-treemap") },
+      { effect: "revealChart", target: target.node("c-gtreemap") },
+      { effect: "revealChart", target: target.node("c-sankey") },
+      // Chrome & mark explicit entrances compose without DUPLICATE_ENTRANCE
+      { effect: "reveal", target: target.chartRole("c-timeline", "chrome") },
+      { effect: "draw", target: target.mark("c-timeline", 0) },
+      { effect: "reveal", target: target.chartRole("c-scatter", "mark") },
+    ];
+
+    const wholeRes = resolveStoryboard(
+      storyboard({ scenes: [scene({ pageId: "p1", beats: [{ actions: allWholeChartActions }] })] }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(wholeRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    const scenePlan = wholeRes.scenes[0];
+    expect(scenePlan).toBeDefined();
+    const actionFor = (id: string) =>
+      scenePlan?.actions.find(
+        (a) => a.action.effect === "revealChart" && a.resolvedTarget?.ownerNode.id === id,
+      );
+
+    // Flat treemap expands in visual layoutOrder: item 1 (rank 0) -> item 0 (rank 1)
+    expect(
+      actionFor("c-treemap")?.entranceItems.map((i) => [i.frameTarget, i.staggerSlot]),
+    ).toEqual([
+      [{ type: "chart", id: "c-treemap", target: { kind: "tile", itemIndex: 1 } }, 0],
+      [{ type: "chart", id: "c-treemap", target: { kind: "tile", itemIndex: 0 } }, 1],
+    ]);
+
+    // Grouped treemap expands groups & child tiles in layoutOrder:
+    // Group 1 (APAC, rank 0) -> Tile(1,0), then Group 0 (EMEA, rank 1) -> Tile(0,1) -> Tile(0,0)
+    expect(
+      actionFor("c-gtreemap")?.entranceItems.map((i) => [i.frameTarget, i.staggerSlot]),
+    ).toEqual([
+      [{ type: "chart", id: "c-gtreemap", target: { kind: "treemapGroup", groupIndex: 1 } }, 0],
+      [
+        { type: "chart", id: "c-gtreemap", target: { kind: "tile", groupIndex: 1, itemIndex: 0 } },
+        1,
+      ],
+      [{ type: "chart", id: "c-gtreemap", target: { kind: "treemapGroup", groupIndex: 0 } }, 2],
+      [
+        { type: "chart", id: "c-gtreemap", target: { kind: "tile", groupIndex: 0, itemIndex: 1 } },
+        3,
+      ],
+      [
+        { type: "chart", id: "c-gtreemap", target: { kind: "tile", groupIndex: 0, itemIndex: 0 } },
+        4,
+      ],
+    ]);
+
+    // Donut with center appends DonutCenter @ slot K; donut without center omits DonutCenter
+    expect(actionFor("c-donut")?.entranceItems.map((i) => [i.frameTarget, i.staggerSlot])).toEqual([
+      [{ type: "chart", id: "c-donut", target: { kind: "slice", sliceIndex: 0 } }, 0],
+      [{ type: "chart", id: "c-donut", target: { kind: "slice", sliceIndex: 1 } }, 1],
+      [{ type: "chart", id: "c-donut", target: { kind: "donutCenter" } }, 2],
+    ]);
+    expect(
+      actionFor("c-donut-empty")?.entranceItems.map((i) => [i.frameTarget, i.staggerSlot]),
+    ).toEqual([
+      [{ type: "chart", id: "c-donut-empty", target: { kind: "slice", sliceIndex: 0 } }, 0],
+    ]);
+
+    // Whole-chart revealChart collects autoChartMarks for charts with marks
+    expect(actionFor("c-timeline")?.autoChartMarks).toHaveLength(9);
+    expect(actionFor("c-scatter")?.autoChartMarks).toHaveLength(4);
+    expect(actionFor("c-pie")?.autoChartMarks).toEqual([]);
+    expect(actionFor("c-stacked")?.ownsStackedCategories).toBe(true);
+    expect(actionFor("c-hstacked")?.ownsStackedCategories).toBe(false);
+
+    // 2. All 15 non-mark chart sub-target kinds accepted (part === undefined);
+    //    target.treemapGroup expands into [TreemapGroup, ...visualOrderChildTiles];
+    //    sub-target revealChart never collects autoChartMarks.
+    const subTargetActions: readonly ActionSpec[] = [
+      { effect: "revealChart", target: target.bar("c-timeline", 0) },
+      { effect: "revealChart", target: target.groupedBar("c-grouped", { category: 0, series: 0 }) },
+      {
+        effect: "revealChart",
+        target: target.stackedSegment("c-stacked", { category: 0, series: 0 }),
+      },
+      { effect: "revealChart", target: target.stackCategory("c-hstacked", 0) },
+      { effect: "revealChart", target: target.bridgeStep("c-bridge", 0) },
+      { effect: "revealChart", target: target.series("c-lines", 0) },
+      { effect: "revealChart", target: target.series("c-area", 0) },
+      { effect: "revealChart", target: target.range("c-ff", 0) },
+      { effect: "revealChart", target: target.xyPoint("c-scatter", { series: 0, point: 0 }) },
+      { effect: "revealChart", target: target.series("c-bubble", 0) },
+      { effect: "revealChart", target: target.slice("c-pie", 0) },
+      { effect: "revealChart", target: target.donutCenter("c-donut") },
+      { effect: "revealChart", target: target.tile("c-treemap", 0) },
+      { effect: "revealChart", target: target.treemapGroup("c-gtreemap", 0) },
+      { effect: "revealChart", target: target.sankeyStage("c-sankey", 0) },
+      {
+        effect: "revealChart",
+        target: target.sankeyLink("c-sankey", { sourceId: "rev_a", targetId: "ebitda" }),
+      },
+    ];
+    const subRes = resolveStoryboard(
+      storyboard({ scenes: [scene({ pageId: "p1", beats: [{ actions: subTargetActions }] })] }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(subRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const gtmSub = subRes.scenes[0]?.actions.find(
+      (a) => a.resolvedTarget?.ownerNode.id === "c-gtreemap",
+    );
+    expect(gtmSub?.entranceItems.map((i) => [i.frameTarget, i.staggerSlot])).toEqual([
+      [{ type: "chart", id: "c-gtreemap", target: { kind: "treemapGroup", groupIndex: 0 } }, 0],
+      [
+        { type: "chart", id: "c-gtreemap", target: { kind: "tile", groupIndex: 0, itemIndex: 1 } },
+        1,
+      ],
+      [
+        { type: "chart", id: "c-gtreemap", target: { kind: "tile", groupIndex: 0, itemIndex: 0 } },
+        2,
+      ],
+    ]);
+    for (const act of subRes.scenes[0]?.actions ?? []) {
+      expect(act.autoChartMarks).toEqual([]);
+    }
+
+    // Standalone sankeyNode sub-target also accepted cleanly
+    const skNodeRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "revealChart", target: target.sankeyNode("c-sankey", "rev_a") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(skNodeRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   });
 });

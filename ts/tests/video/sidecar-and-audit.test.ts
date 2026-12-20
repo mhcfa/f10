@@ -428,7 +428,7 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
               caption: "Long hold beat",
               durationSec: 1.0,
               pauseAfter: 9.0, // > 8s static hold -> LONG_STATIC_HOLD + DURATION_BUDGET_EXCEEDED
-              actions: [{ effect: "growBars", target: target.node("bars"), durationSec: 0.3 }],
+              actions: [{ effect: "revealChart", target: target.node("bars"), durationSec: 0.3 }],
             },
           ],
         }),

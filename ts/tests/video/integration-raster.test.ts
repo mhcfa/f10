@@ -10,6 +10,7 @@ import {
   box,
   bridgeDelta,
   bridgeTotal,
+  bubble,
   builtDocument,
   bus,
   busBranch,
@@ -19,12 +20,16 @@ import {
   diagram,
   discMarker,
   document,
+  donut,
   edge,
   flex,
+  footballField,
   fr,
   grid,
   gridItem,
   groupedBars,
+  groupedHorizontalBars,
+  groupedTreemap,
   growthArrow,
   hRule,
   horizontalBars,
@@ -34,9 +39,18 @@ import {
   listItem,
   multiScenarioLines,
   page,
+  pie,
   port,
+  referenceLine,
   row,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
+  scatter,
   stack,
+  stackedArea,
+  stackedHorizontalBars,
   stackedTimelineBars,
   table,
   tableCell,
@@ -46,6 +60,7 @@ import {
   text,
   theme,
   timelineBars,
+  treemap,
   varianceBridge,
 } from "../../src/index.js";
 import { compile, initNode } from "../../src/node/index.js";
@@ -479,19 +494,19 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
                 { effect: "reveal", target: target.node("panel-hbars"), durationSec: 0.3 },
                 { effect: "draw", target: target.node("divider"), durationSec: 0.3 },
                 {
-                  effect: "growBars",
+                  effect: "revealChart",
                   target: target.node("vbars"),
                   durationSec: 0.3,
                   staggerSec: 0.04,
                 },
                 {
-                  effect: "growBars",
+                  effect: "revealChart",
                   target: target.node("hbars"),
                   durationSec: 0.3,
                   staggerSec: 0.04,
                 },
                 {
-                  effect: "stepBridge",
+                  effect: "revealChart",
                   target: target.node("bridge"),
                   durationSec: 0.3,
                   staggerSec: 0.04,
@@ -682,7 +697,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     expect(restingMatched).toBe(true);
   }, 15_000);
 
-  it("enforces the 5-tier chart overwrite lattice in real WASM RasterSession pixels (stacked growBars + reveal during highlight)", () => {
+  it("enforces the 5-tier chart overwrite lattice in real WASM RasterSession pixels (stacked revealChart + reveal during highlight)", () => {
     const latticeTheme = theme({
       colors: {
         bg: "#FFFFFF",
@@ -882,7 +897,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       size: { type: "canvas", width: video.widthPx, height: video.heightPx },
     });
 
-    // Case 1: highlight(stackCategory 0) during growBars(order: "series") while Series 1 is un-entered
+    // Case 1: highlight(stackCategory 0) during revealChart(order: "series") while Series 1 is un-entered
     const sbStacked = storyboard({
       captions: { mode: "none" },
       scenes: [
@@ -894,7 +909,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               pauseAfter: 0,
               actions: [
                 {
-                  effect: "growBars",
+                  effect: "revealChart",
                   target: target.node("sbars"),
                   order: "series",
                   staggerSec: 1.0,
@@ -1103,7 +1118,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       expect(rightMid).toBeLessThan(rightSettled);
     }
 
-    // Case 4 (Pass 2): growBars(order: "series", durationSec: 0.8) + highlight(groupedBar(0, 0), dimOpacity: 0.25)
+    // Case 4 (Pass 2): revealChart(order: "series", durationSec: 0.8) + highlight(groupedBar(0, 0), dimOpacity: 0.25)
     // on groupedBars (`showValues: true`): zero premature green label pixels at u < 0.6!
     const sbGrowLabels = storyboard({
       captions: { mode: "none" },
@@ -1116,7 +1131,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               pauseAfter: 0,
               actions: [
                 {
-                  effect: "growBars",
+                  effect: "revealChart",
                   target: target.node("gbars-lbl"),
                   order: "series",
                   durationSec: 0.8,
@@ -1693,7 +1708,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // At t = 0.9s (u = 0.875, e ~= 0.998), ink MUST be > 90% of settled (zero 0.25x crush / 4x jump!)
     expect(lrsT09).toBeGreaterThan((lrsT15 ?? 0) * 0.9);
 
-    // Case 10 (Blocker 3): growBars(order: "series") on stackedTimelineBars (`segmentLabels: "fit"`)
+    // Case 10 (Blocker 3): revealChart(order: "series") on stackedTimelineBars (`segmentLabels: "fit"`)
     // + highlight(stackedSegment(0, 1)): inside segment label renders at exact `lateFade(u_1, 0.6, 1.0)`
     // (NOT `fade^2`), verified in real WASM pixels against explicit `fade` vs `fade^2` reference frames.
     const sbStackedGrowSegSpot = storyboard({
@@ -1707,7 +1722,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               pauseAfter: 0,
               actions: [
                 {
-                  effect: "growBars",
+                  effect: "revealChart",
                   target: target.node("sbars-lbl"),
                   order: "series",
                   staggerSec: 0.6,
@@ -1808,4 +1823,582 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     expect(rootBrowserSrc).not.toContain("./video/");
     expect(rootNodeSrc).not.toContain("../video/");
   });
+
+  it("animates all 17 chart presets via polymorphic revealChart in real WASM RasterSession pixels (Scenarios 5–6)", () => {
+    const lightTheme = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        border: "#D1D5DB",
+        accent: "#2563EB",
+        green: "#16A34A",
+        red: "#DC2626",
+        amber: "#D97706",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+      },
+      tableStyles: {},
+      chart: {
+        fontRole: "sans",
+        series: ["accent", "green", "red", "amber"],
+        actualColor: "accent",
+        forecastColor: "#93C5FD",
+        positiveColor: "green",
+        negativeColor: "red",
+        mutedBarColor: "#94A3B8",
+        axisColor: "#64748B",
+        gridColor: "#E5E7EB",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "#F3F4F6",
+        legendCardFill: "#FFFFFFEE",
+        legendCardBorder: "border",
+        calloutFill: "#FFFFFF",
+        referenceLineColor: "red",
+        markerHaloColor: "bg",
+        compactThresholds: { narrowWidth: 220, shortHeight: 140 },
+        minPlotSize: { width: 80, height: 50 },
+        typography: {
+          regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+          compact: { tickSize: 7.5, axisLabelSize: 8, valueSize: 7.5, legendSize: 7.5 },
+        },
+      },
+    });
+
+    const doc = document({
+      defaultPageSize: { width: 480, height: 270 },
+      themes: { light: lightTheme },
+      defaultTheme: "light",
+      pages: [
+        // 1. timelineBars with 2 marks (referenceLine + growthArrow) for Scenario 6 pixel verification
+        makeRevealChartPage(
+          "p-timeline",
+          chart(
+            timelineBars({
+              categories: ["Q1", "Q2", "Q3"],
+              values: [40, 65, 95],
+              showValues: true,
+              marks: [
+                referenceLine(55, { label: "Goal", color: "#DC2626" }),
+                growthArrow({
+                  startIndex: 0,
+                  endIndex: 2,
+                  startValue: 40,
+                  endValue: 95,
+                  label: "+138%",
+                  color: "#16A34A",
+                }),
+              ],
+            }),
+            { id: "c-timeline" },
+          ),
+        ),
+        // 2. horizontalBars
+        makeRevealChartPage(
+          "p-hbars",
+          chart(
+            horizontalBars({
+              categories: ["North", "South", "West"],
+              values: [40, 75, 55],
+              showValues: true,
+            }),
+            { id: "c-hbars" },
+          ),
+        ),
+        // 3. groupedBars
+        makeRevealChartPage(
+          "p-grouped",
+          chart(
+            groupedBars({
+              categories: ["FY24", "FY25"],
+              series: [
+                barSeries("Actual", [50, 80], { color: "#2563EB" }),
+                barSeries("Plan", [60, 70], { color: "#16A34A" }),
+              ],
+              showValues: true,
+            }),
+            { id: "c-grouped" },
+          ),
+        ),
+        // 4. groupedHorizontalBars
+        makeRevealChartPage(
+          "p-hgrouped",
+          chart(
+            groupedHorizontalBars({
+              categories: ["US", "EU"],
+              series: [
+                barSeries("2024", [45, 65], { color: "#2563EB" }),
+                barSeries("2025", [70, 85], { color: "#16A34A" }),
+              ],
+              showValues: true,
+            }),
+            { id: "c-hgrouped" },
+          ),
+        ),
+        // 5. stackedTimelineBars
+        makeRevealChartPage(
+          "p-stacked",
+          chart(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [
+                barSeries("Core", [40, 55], { color: "#2563EB" }),
+                barSeries("Cloud", [25, 45], { color: "#16A34A" }),
+              ],
+              showTotals: true,
+            }),
+            { id: "c-stacked" },
+          ),
+        ),
+        // 6. stackedHorizontalBars
+        makeRevealChartPage(
+          "p-hstacked",
+          chart(
+            stackedHorizontalBars({
+              categories: ["A", "B"],
+              series: [
+                barSeries("S1", [30, 50], { color: "#2563EB" }),
+                barSeries("S2", [40, 35], { color: "#16A34A" }),
+              ],
+              showTotals: true,
+            }),
+            { id: "c-hstacked" },
+          ),
+        ),
+        // 7. varianceBridge
+        makeRevealChartPage(
+          "p-bridge",
+          chart(
+            varianceBridge({
+              steps: [
+                bridgeTotal("Start", 100),
+                bridgeDelta("Volume", 35),
+                bridgeDelta("FX", -15),
+                bridgeTotal("End", 120),
+              ],
+              showValues: true,
+            }),
+            { id: "c-bridge" },
+          ),
+        ),
+        // 8. multiScenarioLines
+        makeRevealChartPage(
+          "p-lines",
+          chart(
+            multiScenarioLines({
+              categories: ["24", "25", "26", "27"],
+              series: [
+                lineSeries("Base", [30, 45, 62, 85], { color: "#2563EB", marker: "circle" }),
+                lineSeries("Upside", [30, 55, 80, 110], { color: "#16A34A", marker: "diamond" }),
+              ],
+            }),
+            { id: "c-lines" },
+          ),
+        ),
+        // 9. stackedArea with leading zeros on Series 1 (PlotBox wipe sync!)
+        makeRevealChartPage(
+          "p-area",
+          chart(
+            stackedArea({
+              categories: ["Q1", "Q2", "Q3", "Q4"],
+              series: [
+                barSeries("Base", [50, 50, 50, 50], { color: "#2563EB" }),
+                barSeries("Late", [0, 0, 50, 50], { color: "#16A34A" }),
+              ],
+              legendLoc: "none",
+            }),
+            { id: "c-area" },
+          ),
+        ),
+        // 10. footballField including degenerate low == high with & without midpoint
+        makeRevealChartPage(
+          "p-ff",
+          chart(
+            footballField({
+              ranges: [
+                { label: "DCF", low: 20, high: 80, midpoint: 50, color: "#2563EB" },
+                { label: "SpotMid", low: 40, high: 40, midpoint: 40, color: "#16A34A" },
+                { label: "SpotTick", low: 65, high: 65, color: "#DC2626" },
+              ],
+            }),
+            { id: "c-ff" },
+          ),
+        ),
+        // 11. scatter
+        makeRevealChartPage(
+          "p-scatter",
+          chart(
+            scatter({
+              series: [
+                {
+                  name: "Peers",
+                  color: "#2563EB",
+                  points: [
+                    { x: 15, y: 30, label: "Alpha" },
+                    { x: 50, y: 70, label: "Beta" },
+                    { x: 85, y: 45, label: "Gamma" },
+                  ],
+                },
+              ],
+            }),
+            { id: "c-scatter" },
+          ),
+        ),
+        // 12. bubble
+        makeRevealChartPage(
+          "p-bubble",
+          chart(
+            bubble({
+              series: [
+                {
+                  name: "Regions",
+                  color: "#16A34A",
+                  points: [
+                    { x: 20, y: 35, size: 30, label: "US" },
+                    { x: 65, y: 70, size: 80, label: "EU" },
+                  ],
+                },
+              ],
+            }),
+            { id: "c-bubble" },
+          ),
+        ),
+        // 13. pie (small slices force outside leader lines!)
+        makeRevealChartPage(
+          "p-pie",
+          chart(
+            pie({
+              slices: [
+                { label: "Core", value: 65, color: "#2563EB" },
+                { label: "Growth", value: 25, color: "#16A34A" },
+                { label: "Other", value: 10, color: "#DC2626" },
+              ],
+              labelPlacement: "outside",
+              legendLoc: "none",
+            }),
+            { id: "c-pie" },
+          ),
+        ),
+        // 14a. donut with centerValue/centerLabel
+        makeRevealChartPage(
+          "p-donut-center",
+          chart(
+            donut({
+              slices: [
+                { label: "Direct", value: 60, color: "#2563EB" },
+                { label: "Partner", value: 40, color: "#16A34A" },
+              ],
+              centerValue: "$100M",
+              centerLabel: "Total",
+              legendLoc: "none",
+            }),
+            { id: "c-donut-center" },
+          ),
+        ),
+        // 14b. donut without centerValue/centerLabel
+        makeRevealChartPage(
+          "p-donut-plain",
+          chart(
+            donut({
+              slices: [
+                { label: "Direct", value: 60, color: "#2563EB" },
+                { label: "Partner", value: 40, color: "#16A34A" },
+              ],
+              legendLoc: "none",
+            }),
+            { id: "c-donut-plain" },
+          ),
+        ),
+        // 15. treemap descending ([10 red, 50 blue, 30 green] -> visual order: blue, green, red)
+        makeRevealChartPage(
+          "p-tm",
+          chart(
+            treemap({
+              sort: "descending",
+              items: [
+                { label: "Small", value: 10, color: "#DC2626" },
+                { label: "Big", value: 50, color: "#2563EB" },
+                { label: "Mid", value: 30, color: "#16A34A" },
+              ],
+            }),
+            { id: "c-tm" },
+          ),
+        ),
+        // 16. groupedTreemap descending (Small: [10 red], Big: [20 green, 60 blue])
+        makeRevealChartPage(
+          "p-gtm",
+          chart(
+            groupedTreemap({
+              sort: "descending",
+              groups: [
+                { label: "Small", items: [{ label: "S0", value: 10, color: "#DC2626" }] },
+                {
+                  label: "Big",
+                  items: [
+                    { label: "B0", value: 20, color: "#16A34A" },
+                    { label: "B1", value: 60, color: "#2563EB" },
+                  ],
+                },
+              ],
+            }),
+            { id: "c-gtm" },
+          ),
+        ),
+        // 17. 3-stage sankey with skip-stage link (s0 -> e0) + interior nodes
+        makeRevealChartPage(
+          "p-sankey",
+          chart(
+            sankey({
+              stages: [
+                sankeyStage([sankeyNode("s0", "Rev", { color: "#2563EB" })], { label: "In" }),
+                sankeyStage(
+                  [
+                    sankeyNode("m0", "Gross", { color: "#16A34A" }),
+                    sankeyNode("m1", "Cost", { color: "#DC2626" }),
+                  ],
+                  { label: "Mid" },
+                ),
+                sankeyStage([sankeyNode("e0", "Net", { color: "#D97706" })], { label: "Out" }),
+              ],
+              links: [
+                sankeyLink("s0", "m0", 60),
+                sankeyLink("s0", "m1", 20),
+                sankeyLink("s0", "e0", 20),
+                sankeyLink("m0", "e0", 60),
+              ],
+            }),
+            { id: "c-sankey" },
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics().filter((d) => d.severity === "error")).toEqual([]);
+    const targets = compiled.targets();
+    const video = { widthPx: 480, heightPx: 270, fps: 10 };
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    const presetsToTest: readonly {
+      readonly pageId: string;
+      readonly chartId: string;
+      readonly order?: "category" | "series";
+      readonly midFrame: number;
+    }[] = [
+      { pageId: "p-timeline", chartId: "c-timeline", midFrame: 4 },
+      { pageId: "p-hbars", chartId: "c-hbars", midFrame: 4 },
+      { pageId: "p-grouped", chartId: "c-grouped", order: "category", midFrame: 4 },
+      { pageId: "p-grouped", chartId: "c-grouped", order: "series", midFrame: 4 },
+      { pageId: "p-hgrouped", chartId: "c-hgrouped", order: "series", midFrame: 4 },
+      { pageId: "p-stacked", chartId: "c-stacked", order: "category", midFrame: 4 },
+      { pageId: "p-stacked", chartId: "c-stacked", order: "series", midFrame: 4 },
+      { pageId: "p-hstacked", chartId: "c-hstacked", order: "category", midFrame: 4 },
+      { pageId: "p-bridge", chartId: "c-bridge", midFrame: 5 },
+      { pageId: "p-lines", chartId: "c-lines", midFrame: 5 },
+      { pageId: "p-area", chartId: "c-area", midFrame: 5 },
+      { pageId: "p-ff", chartId: "c-ff", midFrame: 5 },
+      { pageId: "p-scatter", chartId: "c-scatter", midFrame: 4 },
+      { pageId: "p-bubble", chartId: "c-bubble", midFrame: 4 },
+      { pageId: "p-pie", chartId: "c-pie", midFrame: 4 },
+      { pageId: "p-donut-center", chartId: "c-donut-center", midFrame: 5 },
+      { pageId: "p-donut-plain", chartId: "c-donut-plain", midFrame: 4 },
+      { pageId: "p-tm", chartId: "c-tm", midFrame: 4 },
+      { pageId: "p-gtm", chartId: "c-gtm", midFrame: 5 },
+      { pageId: "p-sankey", chartId: "c-sankey", midFrame: 9 },
+    ];
+
+    for (const tc of presetsToTest) {
+      const sb = storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId: tc.pageId,
+            beats: [
+              {
+                durationSec: 2.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "revealChart",
+                    target: target.node(tc.chartId),
+                    delaySec: 0.2,
+                    ...(tc.order !== undefined ? { order: tc.order } : {}),
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      });
+      const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+      const restingPng = session.renderPng(tc.pageId);
+      const restingFrame = session.renderFrame(tc.pageId);
+
+      // Pre-entrance frame (t = 0.0s < 0.2s): all data + marks hidden, exact chrome-only parity
+      const chromeOnly = session.renderFrame(tc.pageId, {
+        overrides: [
+          { target: { type: "chartRole", id: tc.chartId, role: "data" }, opacity: 0 },
+          { target: { type: "chartRole", id: tc.chartId, role: "mark" }, opacity: 0 },
+        ],
+      });
+      const u0 = tl.stateAt(0);
+      expect(u0.type).toBe("frame");
+      const uMid = tl.stateAt(tc.midFrame);
+      expect(uMid.type).toBe("frame");
+      const uEnd = tl.stateAt(19);
+      expect(uEnd.type).toBe("frame");
+
+      if (u0.type === "frame" && uMid.type === "frame" && uEnd.type === "frame") {
+        const f0 = session.renderFrame(u0.page, u0.state);
+        const fMid = session.renderFrame(uMid.page, uMid.state);
+        const endPng = session.renderPng(uEnd.page, uEnd.state);
+
+        // Resting state is exact `{}` and PNG bytes match resting bit-for-bit
+        expect(uEnd.state).toEqual({});
+        expect(endPng).toEqual(restingPng);
+
+        // Pre-entrance matches chrome-only frame bit-for-bit (all data/marks hidden, chrome intact),
+        // differs from resting (data actually non-empty), and mid-entrance differs from BOTH f0 and resting!
+        expect(
+          Buffer.compare(f0.data, chromeOnly.data),
+          `${tc.pageId} (${tc.order ?? "default"}) pre-entrance must match chrome-only RGBA8 bytes`,
+        ).toBe(0);
+        expect(diffRgbPixels(f0.data, restingFrame.data)).toBeGreaterThan(20);
+        expect(diffRgbPixels(fMid.data, f0.data)).toBeGreaterThan(0);
+        expect(diffRgbPixels(fMid.data, restingFrame.data)).toBeGreaterThan(0);
+      }
+    }
+
+    // Visual-order pixel verification on treemap descending (`Big` blue rank 0 appears before `Small` red rank 2)
+    for (const [pageId, chartId] of [
+      ["p-tm", "c-tm"],
+      ["p-gtm", "c-gtm"],
+    ] as const) {
+      const sbTm = storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId,
+            beats: [
+              {
+                durationSec: 2.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "revealChart",
+                    target: target.node(chartId),
+                    durationSec: 0.4,
+                    staggerSec: 0.3,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      });
+      const tlTm = solveVideoTimeline({ storyboard: sbTm, targets, video });
+      // For p-tm: slot 0 (Big blue) starts at 0.0s, slot 2 (Small red) starts at 0.6s -> at t=0.4s (frame 4), blue visible, red 0!
+      // For p-gtm: slot 0 BigGrp @ 0.0s, slot 1 B1 blue @ 0.3s, slot 4 S0 red @ 1.2s -> at t=0.5s (frame 5), blue visible, red 0!
+      const checkFrame = pageId === "p-tm" ? 4 : 5;
+      const unit = tlTm.stateAt(checkFrame);
+      expect(unit.type).toBe("frame");
+      if (unit.type === "frame") {
+        const rendered = session.renderFrame(unit.page, unit.state);
+        expect(countRgbPixels(rendered.data, isBlueRgb)).toBeGreaterThan(200);
+        expect(countRgbPixels(rendered.data, isRedRgb)).toBe(0);
+      }
+    }
+
+    // Scenario 6 real-WASM pixel verification: auto-late-fade marks + mark yielding
+    const sbMarksYield = storyboard({
+      captions: { mode: "none" },
+      scenes: [
+        scene({
+          pageId: "p-timeline",
+          beats: [
+            {
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.node("c-timeline"),
+                  durationSec: 0.5,
+                  staggerSec: 0.1,
+                },
+              ],
+            },
+            {
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [{ effect: "draw", target: target.mark("c-timeline", 1), durationSec: 0.4 }],
+            },
+          ],
+        }),
+      ],
+    });
+    const tlMarks = solveVideoTimeline({ storyboard: sbMarksYield, targets, video });
+    const mEarly = tlMarks.stateAt(2); // t = 0.2s (< fadeStart = 0.5s): red refLine = 0, green arrow = 0
+    const mBeat1End = tlMarks.stateAt(8); // t = 0.8s (>= maxEndSec = 0.7s): red refLine visible, green arrow yielded & hidden
+    const mBeat2End = tlMarks.stateAt(16); // t = 1.6s: both marks visible, resting `{}`
+    expect(
+      mEarly.type === "frame" && mBeat1End.type === "frame" && mBeat2End.type === "frame",
+    ).toBe(true);
+    if (mEarly.type === "frame" && mBeat1End.type === "frame" && mBeat2End.type === "frame") {
+      const fEarly = session.renderFrame(mEarly.page, mEarly.state);
+      const fB1End = session.renderFrame(mBeat1End.page, mBeat1End.state);
+      const fB2End = session.renderFrame(mBeat2End.page, mBeat2End.state);
+      expect(countRgbPixels(fEarly.data, isRedRgb)).toBe(0);
+      expect(countRgbPixels(fEarly.data, isGreenRgb)).toBe(0);
+      expect(countRgbPixels(fB1End.data, isRedRgb)).toBeGreaterThan(20);
+      expect(countRgbPixels(fB1End.data, isGreenRgb)).toBe(0);
+      expect(countRgbPixels(fB2End.data, isRedRgb)).toBeGreaterThan(20);
+      expect(countRgbPixels(fB2End.data, isGreenRgb)).toBeGreaterThan(20);
+      expect(mBeat2End.state).toEqual({});
+    }
+  });
 });
+
+function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {
+  return page({ id: pageId, fill: "bg" }, box({ padding: 20, width: 480, height: 270 }, chartNode));
+}
+
+function diffRgbPixels(a: Uint8Array, b: Uint8Array): number {
+  let count = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countRgbPixels(
+  data: Uint8Array,
+  pred: (r: number, g: number, b: number) => boolean,
+): number {
+  let c = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (pred(data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0)) {
+      c += 1;
+    }
+  }
+  return c;
+}
+
+function isBlueRgb(r: number, g: number, b: number): boolean {
+  return b > 180 && b > r + 40 && b > g + 20;
+}
+
+function isRedRgb(r: number, g: number, b: number): boolean {
+  return r > 180 && r > g + 40 && r > b + 40;
+}
+
+function isGreenRgb(r: number, g: number, b: number): boolean {
+  return g > 130 && g > r + 25 && g > b + 25;
+}

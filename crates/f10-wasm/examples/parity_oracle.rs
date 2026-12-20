@@ -24,7 +24,7 @@ use f10_core::WrapperDisplay;
 use f10_core::raster::{
     EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterOptions, RasterSize,
     SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
-    TransitionSpec, WipeReveal,
+    TransitionSpec, WipeBounds, WipeReveal,
 };
 #[cfg(feature = "raster")]
 use f10_core::text_fill::{TextFill, TextFillFit};
@@ -530,7 +530,10 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     },
                     opacity: Some(0.3),
                     transform: None,
-                    wipe: Some(WipeReveal { progress: 0.85 }),
+                    wipe: Some(WipeReveal {
+                        progress: 0.85,
+                        bounds: WipeBounds::Target,
+                    }),
                     stroke_reveal: None,
                     text_fill: None,
                 },

@@ -3011,7 +3011,16 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).not.toContain("safeZone");
     expect(videoGuide).not.toContain("TRANSITION_CAPTION_MODE_MISMATCH");
     expect(videoGuide).toContain("target.node(");
-    expect(videoGuide).toContain("growBars");
+    expect(videoGuide).toContain("revealChart");
+    expect(videoGuide).toContain('effect: "revealChart"');
+    expect(videoGuide).toContain("RevealChartOrder");
+    expect(videoGuide).toContain("stackedArea");
+    expect(videoGuide).toContain("footballField");
+    expect(videoGuide).toContain("groupedTreemap");
+    expect(videoGuide).toContain("sankey");
+    expect(videoGuide).not.toContain("growBars");
+    expect(videoGuide).not.toContain("stepBridge");
+    expect(videoGuide).not.toContain("GrowBarsOrder");
     expect(videoGuide).toContain('effect: "draw"');
     expect(videoGuide).toContain("revealRows");
     expect(videoGuide).toContain("highlight");

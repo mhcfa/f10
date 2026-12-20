@@ -5,7 +5,7 @@
  * Pure ES2023 browser-safe TypeScript with zero host runtime, I/O, or WASM coupling.
  */
 
-import type { ChartMarkKind, DocumentTargets, Rect } from "../audit.js";
+import type { ChartMarkKind, ChartPreset, DocumentTargets, Rect } from "../audit.js";
 import type { Severity } from "../diagnostics.js";
 import type {
   ChartPart,
@@ -43,15 +43,38 @@ export const DEFAULT_EMPHASIS_COLOR = "#0F766E";
 
 export const DEFAULT_REVEAL_DISTANCE_PT = 12;
 export const DEFAULT_REVEAL_DURATION_SEC = 0.45;
-export const DEFAULT_GROW_BARS_STAGGER_SEC = 0.06;
-export const DEFAULT_GROW_BARS_DURATION_SEC = 0.4;
-export const DEFAULT_STEP_BRIDGE_STAGGER_SEC = 0.08;
-export const DEFAULT_STEP_BRIDGE_DURATION_SEC = 0.45;
 export const DEFAULT_DRAW_STAGGER_SEC = 0.1;
 export const DEFAULT_DRAW_DURATION_SEC = 0.55;
 export const DEFAULT_REVEAL_ROWS_DISTANCE_PT = 8;
 export const DEFAULT_REVEAL_ROWS_STAGGER_SEC = 0.06;
 export const DEFAULT_REVEAL_ROWS_DURATION_SEC = 0.35;
+
+/**
+ * Single source of truth for per-preset `revealChart` default timing `(durationSec, staggerSec)`.
+ *
+ * @internal
+ */
+export const DEFAULT_REVEAL_CHART_TIMING: Readonly<
+  Record<ChartPreset, { readonly durationSec: number; readonly staggerSec: number }>
+> = Object.freeze({
+  timelineBars: Object.freeze({ durationSec: 0.4, staggerSec: 0.06 }),
+  horizontalBars: Object.freeze({ durationSec: 0.4, staggerSec: 0.06 }),
+  groupedBars: Object.freeze({ durationSec: 0.4, staggerSec: 0.06 }),
+  groupedHorizontalBars: Object.freeze({ durationSec: 0.4, staggerSec: 0.06 }),
+  stackedTimelineBars: Object.freeze({ durationSec: 0.4, staggerSec: 0.06 }),
+  stackedHorizontalBars: Object.freeze({ durationSec: 0.4, staggerSec: 0.06 }),
+  varianceBridge: Object.freeze({ durationSec: 0.45, staggerSec: 0.08 }),
+  multiScenarioLines: Object.freeze({ durationSec: 0.55, staggerSec: 0.1 }),
+  stackedArea: Object.freeze({ durationSec: 0.6, staggerSec: 0 }),
+  footballField: Object.freeze({ durationSec: 0.4, staggerSec: 0.07 }),
+  scatter: Object.freeze({ durationSec: 0.35, staggerSec: 0.08 }),
+  bubble: Object.freeze({ durationSec: 0.35, staggerSec: 0.08 }),
+  pie: Object.freeze({ durationSec: 0.35, staggerSec: 0.06 }),
+  donut: Object.freeze({ durationSec: 0.35, staggerSec: 0.06 }),
+  treemap: Object.freeze({ durationSec: 0.35, staggerSec: 0.05 }),
+  groupedTreemap: Object.freeze({ durationSec: 0.35, staggerSec: 0.05 }),
+  sankey: Object.freeze({ durationSec: 0.3, staggerSec: 0.25 }),
+});
 
 export const DEFAULT_ATTENTION_RAMP_IN_SEC = 0.2;
 export const DEFAULT_EMPHASIS_STROKE_WIDTH = 2.0;
@@ -221,15 +244,15 @@ export type TargetSelector =
     };
 
 // ---------------------------------------------------------------------------
-// Closed 7-action editorial motion vocabulary (Increment 1)
+// Closed 6-action editorial motion vocabulary (4 entrances + 2 attention)
 // ---------------------------------------------------------------------------
 
 export type RevealDirection = "none" | "up" | "down" | "left" | "right";
-export type GrowBarsOrder = "category" | "series";
+export type RevealChartOrder = "category" | "series";
 export type AttentionUntil = "nextBeat" | "sceneEnd";
 
 export type ActionSpec =
-  // Entrances (5)
+  // Entrances (4)
   | {
       readonly effect: "reveal";
       readonly target: TargetSelector;
@@ -246,22 +269,15 @@ export type ActionSpec =
       readonly durationSec?: number;
     }
   | {
+      readonly effect: "revealChart";
+      readonly target: TargetSelector;
+      readonly order?: RevealChartOrder;
+      readonly staggerSec?: number;
+      readonly delaySec?: number;
+      readonly durationSec?: number;
+    }
+  | {
       readonly effect: "draw";
-      readonly target: TargetSelector;
-      readonly staggerSec?: number;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
-    }
-  | {
-      readonly effect: "growBars";
-      readonly target: TargetSelector;
-      readonly order?: GrowBarsOrder;
-      readonly staggerSec?: number;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
-    }
-  | {
-      readonly effect: "stepBridge";
       readonly target: TargetSelector;
       readonly staggerSec?: number;
       readonly delaySec?: number;

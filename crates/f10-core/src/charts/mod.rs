@@ -120,7 +120,7 @@ pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;
 pub(crate) use timeline_bars::{TimelineBarsInput, render_timeline_bars};
 pub(crate) use treemap::{
     GroupedTreemapInput, TreemapGroupInput, TreemapInput, TreemapItemInput, render_grouped_treemap,
-    render_treemap,
+    render_treemap, treemap_layout_ranks,
 };
 pub(crate) use variance_bridge::{
     VarianceBridgeInput, VarianceBridgeStepInput, render_variance_bridge,

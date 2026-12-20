@@ -32,8 +32,8 @@ import type {
   ChartTargetSelector,
   DiagramConnectorSelector,
   DiagramLabelSelector,
-  GrowBarsOrder,
   IndexOrName,
+  RevealChartOrder,
   RevealDirection,
   SankeyNodeSelector,
   SceneCaptionsSpec,
@@ -93,7 +93,7 @@ const REVEAL_DIRECTIONS: ReadonlySet<RevealDirection> = new Set([
   "left",
   "right",
 ]);
-const GROW_BARS_ORDERS: ReadonlySet<GrowBarsOrder> = new Set(["category", "series"]);
+const REVEAL_CHART_ORDERS: ReadonlySet<RevealChartOrder> = new Set(["category", "series"]);
 const ATTENTION_UNTILS: ReadonlySet<AttentionUntil> = new Set(["nextBeat", "sceneEnd"]);
 const CHART_ROLES: ReadonlySet<ChartRole> = new Set(["chrome", "data", "mark"]);
 const CHART_PARTS: ReadonlySet<ChartPart> = new Set([
@@ -218,14 +218,7 @@ const ACTION_KEYS_REVEAL_ROWS = keysOf<Extract<ActionSpec, { effect: "revealRows
   delaySec: true,
   durationSec: true,
 });
-const ACTION_KEYS_DRAW = keysOf<Extract<ActionSpec, { effect: "draw" }>>({
-  effect: true,
-  target: true,
-  staggerSec: true,
-  delaySec: true,
-  durationSec: true,
-});
-const ACTION_KEYS_GROW_BARS = keysOf<Extract<ActionSpec, { effect: "growBars" }>>({
+const ACTION_KEYS_REVEAL_CHART = keysOf<Extract<ActionSpec, { effect: "revealChart" }>>({
   effect: true,
   target: true,
   order: true,
@@ -233,7 +226,7 @@ const ACTION_KEYS_GROW_BARS = keysOf<Extract<ActionSpec, { effect: "growBars" }>
   delaySec: true,
   durationSec: true,
 });
-const ACTION_KEYS_STEP_BRIDGE = keysOf<Extract<ActionSpec, { effect: "stepBridge" }>>({
+const ACTION_KEYS_DRAW = keysOf<Extract<ActionSpec, { effect: "draw" }>>({
   effect: true,
   target: true,
   staggerSec: true,
@@ -1613,8 +1606,8 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }
-      case "growBars": {
-        assertAllowedKeys(raw, ACTION_KEYS_GROW_BARS, "ActionSpec", astPath);
+      case "revealChart": {
+        assertAllowedKeys(raw, ACTION_KEYS_REVEAL_CHART, "ActionSpec", astPath);
         const target = normalizeTargetSelector(
           getOwnProperty(raw, "target"),
           joinAstPath(astPath, "target"),
@@ -1623,33 +1616,15 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const rawOrder = getOwnProperty(raw, "order");
         const order =
           rawOrder !== undefined
-            ? assertEnumValue(rawOrder, GROW_BARS_ORDERS, joinAstPath(astPath, "order"))
+            ? assertEnumValue(rawOrder, REVEAL_CHART_ORDERS, joinAstPath(astPath, "order"))
             : undefined;
         const staggerSec = optNonNeg("staggerSec");
         const delaySec = optNonNeg("delaySec");
         const durationSec = optPos("durationSec");
         return {
-          effect: "growBars",
+          effect: "revealChart",
           target,
           ...(order !== undefined ? { order } : {}),
-          ...(staggerSec !== undefined ? { staggerSec } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
-        };
-      }
-      case "stepBridge": {
-        assertAllowedKeys(raw, ACTION_KEYS_STEP_BRIDGE, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const staggerSec = optNonNeg("staggerSec");
-        const delaySec = optNonNeg("delaySec");
-        const durationSec = optPos("durationSec");
-        return {
-          effect: "stepBridge",
-          target,
           ...(staggerSec !== undefined ? { staggerSec } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
           ...(durationSec !== undefined ? { durationSec } : {}),

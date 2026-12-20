@@ -1,17 +1,16 @@
 /**
- * Audio-driven constant-frame-rate (CFR) timeline solver, 7-action kinematics,
+ * Audio-driven constant-frame-rate (CFR) timeline solver, 6-action kinematics,
  * zero-flash spotlight cross-fading, cross-page transition composition, and
  * contiguous `(RenderUnit, repeatCount)` run-length deduplication.
  */
 
-import type { ChartTarget, ChartTargets, DiagramTargets } from "../audit.js";
+import type { ChartPreset, ChartTarget, ChartTargets, DiagramTargets } from "../audit.js";
 import { F10Error } from "../errors.js";
 import { resolveSceneCaptionConfig } from "./builders.js";
 import type { ResolvedSceneCaptionConfig } from "./builders.js";
 import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } from "./easing.js";
 import { beatKey, estimateSpeechDurationSec, resolveBeatSpeech } from "./pronunciation.js";
 import {
-  HORIZONTAL_BAR_PRESETS,
   STACKED_BAR_PRESETS,
   chartTargetKey,
   frameTargetKey,
@@ -36,6 +35,7 @@ import type {
   Transform2D,
   TransformAnchor,
   TransitionSpec,
+  WipeReveal,
 } from "./runtime.js";
 import {
   DEFAULT_ATTENTION_RAMP_IN_SEC,
@@ -47,17 +47,14 @@ import {
   DEFAULT_EMPHASIS_PADDING,
   DEFAULT_EMPHASIS_RADIUS,
   DEFAULT_EMPHASIS_STROKE_WIDTH,
-  DEFAULT_GROW_BARS_DURATION_SEC,
-  DEFAULT_GROW_BARS_STAGGER_SEC,
   DEFAULT_RELEASE_DURATION_SEC,
+  DEFAULT_REVEAL_CHART_TIMING,
   DEFAULT_REVEAL_DISTANCE_PT,
   DEFAULT_REVEAL_DURATION_SEC,
   DEFAULT_REVEAL_ROWS_DISTANCE_PT,
   DEFAULT_REVEAL_ROWS_DURATION_SEC,
   DEFAULT_REVEAL_ROWS_STAGGER_SEC,
   DEFAULT_SCENE_END_PAUSE_SEC,
-  DEFAULT_STEP_BRIDGE_DURATION_SEC,
-  DEFAULT_STEP_BRIDGE_STAGGER_SEC,
   DEFAULT_TRANSITION_DURATION_SEC,
   DEFAULT_VOICE_SPEED,
 } from "./spec.js";
@@ -82,6 +79,82 @@ export { beatKey };
 const TIMING_EPS_SEC = 1e-6;
 const WEIGHT_UNIT_EPS = 1e-12;
 const CHART_OPACITY_EPS = 1e-6;
+
+function assertExhaustive(value: never, context: string): never {
+  throw new F10Error("INVALID_VALUE", `unexpected ${context}: ${String(value)}`);
+}
+
+// ---------------------------------------------------------------------------
+// Shared `revealChart` timing & auto-mark ownership helpers (Pass 1 & Pass 2)
+// ---------------------------------------------------------------------------
+
+function isAutoChartMarkOwned(
+  autoMark: { readonly frameTarget: FrameTarget },
+  resolvedPlan: ResolvedScenePlan,
+): boolean {
+  return !resolvedPlan.explicitEntranceTargets.some((et) =>
+    frameTargetsOverlapForEntrance(autoMark.frameTarget, et, resolvedPlan.nodeById),
+  );
+}
+
+function isWholeSankeyRevealChart(entry: ResolvedActionEntry): ChartTargets | undefined {
+  if (entry.action.effect !== "revealChart" || entry.resolvedTarget?.frameTarget.type !== "node") {
+    return undefined;
+  }
+  const owner = entry.resolvedTarget.ownerNode;
+  if (owner.detail?.type === "chart" && owner.detail.preset === "sankey") {
+    return owner.detail;
+  }
+  return undefined;
+}
+
+interface WholeSankeyTiming {
+  readonly stageWindow: (stageIndex: number) => { readonly start: number; readonly end: number };
+  readonly linkWindow: (
+    sourceId: string,
+    targetId: string,
+  ) => { readonly start: number; readonly end: number };
+  readonly maxEndSec: number;
+}
+
+function createWholeSankeyTiming(
+  chart: ChartTargets,
+  tStart: number,
+  stageDur: number,
+  flowGap: number,
+): WholeSankeyTiming {
+  const stages = chart.sankeyStages ?? [];
+  const nodeToStage = new Map<string, number>();
+  let maxStageIndex = 0;
+  for (const st of stages) {
+    if (st.stageIndex > maxStageIndex) {
+      maxStageIndex = st.stageIndex;
+    }
+    for (const nodeId of st.nodeIds) {
+      nodeToStage.set(nodeId, st.stageIndex);
+    }
+  }
+  const step = stageDur + flowGap;
+  const stageWindow = (stageIndex: number): { readonly start: number; readonly end: number } => {
+    const start = normalizeZero(tStart + stageIndex * step);
+    const end = normalizeZero(start + stageDur);
+    return { start, end };
+  };
+  const linkWindow = (
+    sourceId: string,
+    targetId: string,
+  ): { readonly start: number; readonly end: number } => {
+    const srcStage = nodeToStage.get(sourceId) ?? 0;
+    const dstStage = nodeToStage.get(targetId) ?? srcStage + 1;
+    return {
+      start: stageWindow(srcStage).end,
+      end: stageWindow(dstStage).start,
+    };
+  };
+  const maxEndSec =
+    stages.length > 0 ? stageWindow(maxStageIndex).end : normalizeZero(tStart + stageDur);
+  return { stageWindow, linkWindow, maxEndSec };
+}
 
 // ---------------------------------------------------------------------------
 // Beat duration lookup (prototype-safe)
@@ -353,6 +426,7 @@ interface MutableOverride {
   sy: number;
   anchor?: TransformAnchor;
   hasTransform: boolean;
+  wipe?: WipeReveal;
   strokeReveal?: StrokeReveal;
   textFill?: TextFill;
 }
@@ -411,6 +485,19 @@ class FrameOverrideComposer {
     }
   }
 
+  setWipe(target: FrameTarget, wipe: WipeReveal): void {
+    const entry = this.#getOrCreate(target);
+    const progress = normalizeZero(clamp01(wipe.progress));
+    if (progress >= 1) {
+      entry.wipe = undefined;
+      return;
+    }
+    entry.wipe =
+      wipe.bounds === undefined || wipe.bounds === "target"
+        ? { progress }
+        : { progress, bounds: wipe.bounds };
+  }
+
   setStrokeReveal(target: FrameTarget, sr: StrokeReveal): void {
     const entry = this.#getOrCreate(target);
     entry.strokeReveal = sr;
@@ -458,6 +545,13 @@ class FrameOverrideComposer {
         }
       }
 
+      const wipe =
+        entry.wipe !== undefined && entry.wipe.progress < 1
+          ? entry.wipe.bounds !== undefined && entry.wipe.bounds !== "target"
+            ? { progress: normalizeZero(entry.wipe.progress), bounds: entry.wipe.bounds }
+            : { progress: normalizeZero(entry.wipe.progress) }
+          : undefined;
+
       const strokeReveal =
         entry.strokeReveal !== undefined && entry.strokeReveal.progress < 1
           ? entry.strokeReveal
@@ -468,6 +562,7 @@ class FrameOverrideComposer {
       if (
         opacity === undefined &&
         transform === undefined &&
+        wipe === undefined &&
         strokeReveal === undefined &&
         textFill === undefined
       ) {
@@ -478,6 +573,7 @@ class FrameOverrideComposer {
         target: entry.target,
         ...(opacity !== undefined ? { opacity } : {}),
         ...(transform !== undefined ? { transform } : {}),
+        ...(wipe !== undefined ? { wipe } : {}),
         ...(strokeReveal !== undefined ? { strokeReveal } : {}),
         ...(textFill !== undefined ? { textFill } : {}),
       });
@@ -618,7 +714,7 @@ interface EmittedChartOpacities {
  * Pure entrance opacity factor for any chart `(target, part)`.
  * Orthogonal whole containers (`Series` x `StackCategory`) multiply so un-entered `0` always
  * dominates `StackedSegment(c, s)`, while container-part entries follow exact Tier 3 precedence
- * (`Series` -> `StackCategory`) so `growBars(order: "series")` never squares `lateFade`.
+ * (`Series` -> `StackCategory`) so `revealChart(order: "series")` never squares `lateFade`.
  */
 function chartEntranceFactor(
   entrance: ChartEntranceState | undefined,
@@ -1065,7 +1161,16 @@ function evaluateSceneFrameState(
     unenteredKeys.add(item.targetKey);
   };
 
-  // 1. Evaluate all 5 entrance actions (non-opacity overrides compose directly; chart opacities
+  const applySankeyNodeParts = (cid: string, ct: ChartTarget, u: number, e: number): void => {
+    composer.addTransform({ type: "chart", id: cid, target: ct, part: "shape" }, { scaleY: e });
+    recordChartEntrance(cid, ct, "shape", e);
+    const fade = lateFade(u, 0.5, 1.0);
+    recordChartEntrance(cid, ct, "leader", fade);
+    recordChartEntrance(cid, ct, "backdrop", fade);
+    recordChartEntrance(cid, ct, "label", fade);
+  };
+
+  // 1. Evaluate all 4 entrance actions (non-opacity overrides compose directly; chart opacities
   //    record into `chartEntrances` for unified 5-tier emission in Step 2)
   for (const rec of sceneData.entrances) {
     const { entry, tStart, itemDurationSec, staggerSec } = rec;
@@ -1113,45 +1218,257 @@ function evaluateSceneFrameState(
         break;
       }
 
-      case "growBars": {
+      case "revealChart": {
         const owner = entry.resolvedTarget?.ownerNode;
         const chart = owner?.detail?.type === "chart" ? owner.detail : undefined;
-        const isHorizontal = chart !== undefined && HORIZONTAL_BAR_PRESETS.has(chart.preset);
+        if (chart === undefined) {
+          break;
+        }
+        const wholeSankeyChart = isWholeSankeyRevealChart(entry);
+        const sankeyTiming =
+          wholeSankeyChart !== undefined
+            ? createWholeSankeyTiming(wholeSankeyChart, tStart, itemDurationSec, staggerSec)
+            : undefined;
 
         for (const item of entry.entranceItems) {
           if (item.frameTarget.type !== "chart") {
             continue;
           }
-          const itemStart = tStart + item.staggerSlot * staggerSec;
-          const itemEnd = itemStart + itemDurationSec;
           const ct = item.frameTarget.target;
           const cid = item.frameTarget.id;
+
+          if (sankeyTiming !== undefined) {
+            if (ct.kind === "sankeyStage") {
+              const { start, end } = sankeyTiming.stageWindow(ct.stageIndex);
+              if (t < start - TIMING_EPS_SEC) {
+                markUnentered(item);
+              } else if (t < end - TIMING_EPS_SEC) {
+                const u = (t - start) / itemDurationSec;
+                applySankeyNodeParts(cid, ct, u, easeOutCubic(u));
+              }
+            } else if (ct.kind === "sankeyLink") {
+              const { start, end } = sankeyTiming.linkWindow(ct.sourceId, ct.targetId);
+              if (t < start - TIMING_EPS_SEC) {
+                markUnentered(item);
+              } else if (end > start + TIMING_EPS_SEC && t < end - TIMING_EPS_SEC) {
+                const lu = (t - start) / (end - start);
+                composer.setWipe(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { progress: easeInOutCubic(lu) },
+                );
+              }
+            }
+            continue;
+          }
+
+          const itemStart = tStart + item.staggerSlot * staggerSec;
+          const itemEnd = itemStart + itemDurationSec;
 
           if (t < itemStart - TIMING_EPS_SEC) {
             markUnentered(item);
           } else if (t < itemEnd - TIMING_EPS_SEC) {
             const u = (t - itemStart) / itemDurationSec;
-            const p = easeOutCubic(u);
-            const lblFade = lateFade(u, 0.6, 1.0);
-            const scaleTr: Transform2D = isHorizontal
-              ? { scaleX: p, anchor: { type: "baseline" } }
-              : { scaleY: p, anchor: { type: "baseline" } };
+            const e = easeOutCubic(u);
 
-            composer.addTransform({ type: "chart", id: cid, target: ct, part: "shape" }, scaleTr);
-            if (ct.kind === "stackCategory") {
-              composer.addTransform(
-                { type: "chart", id: cid, target: ct, part: "stroke" },
-                scaleTr,
-              );
+            switch (chart.preset) {
+              case "timelineBars":
+              case "groupedBars":
+              case "stackedTimelineBars": {
+                const scaleTr: Transform2D = { scaleY: e, anchor: { type: "baseline" } };
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  scaleTr,
+                );
+                if (ct.kind === "stackCategory") {
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "stroke" },
+                    scaleTr,
+                  );
+                }
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
+              case "horizontalBars":
+              case "groupedHorizontalBars":
+              case "stackedHorizontalBars": {
+                const scaleTr: Transform2D = { scaleX: e, anchor: { type: "baseline" } };
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  scaleTr,
+                );
+                if (ct.kind === "stackCategory") {
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "stroke" },
+                    scaleTr,
+                  );
+                }
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
+              case "varianceBridge": {
+                if (ct.kind === "bridgeStep") {
+                  if (ct.stepIndex === 0) {
+                    composer.addTransform(
+                      { type: "chart", id: cid, target: ct, part: "shape" },
+                      { scaleY: e, anchor: { type: "baseline" } },
+                    );
+                  } else {
+                    if (u < 0.35) {
+                      composer.setStrokeReveal(
+                        { type: "chart", id: cid, target: ct, part: "connector" },
+                        { progress: easeOutCubic(u / 0.35) },
+                      );
+                    }
+                    if (u < 0.15) {
+                      recordChartEntrance(cid, ct, "shape", 0);
+                    } else {
+                      const p = easeOutCubic((u - 0.15) / 0.85);
+                      composer.addTransform(
+                        { type: "chart", id: cid, target: ct, part: "shape" },
+                        { scaleY: p, anchor: { type: "baseline" } },
+                      );
+                    }
+                  }
+                  const lblFade = lateFade(u, 0.6, 1.0);
+                  recordChartEntrance(cid, ct, "label", lblFade);
+                  recordChartEntrance(cid, ct, "backdrop", lblFade);
+                }
+                break;
+              }
+              case "multiScenarioLines": {
+                composer.setStrokeReveal(
+                  { type: "chart", id: cid, target: ct, part: "stroke" },
+                  { progress: e },
+                );
+                const lblFade = lateFade(u, 0.85, 1.0);
+                recordChartEntrance(cid, ct, "leader", lblFade);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
+              case "stackedArea": {
+                composer.setWipe(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { progress: e, bounds: "plotBox" },
+                );
+                composer.setWipe(
+                  { type: "chart", id: cid, target: ct, part: "stroke" },
+                  { progress: e, bounds: "plotBox" },
+                );
+                const lblFade = lateFade(u, 0.85, 1.0);
+                recordChartEntrance(cid, ct, "leader", lblFade);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
+              case "footballField": {
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { scaleX: e },
+                );
+                if (u < 0.35) {
+                  recordChartEntrance(cid, ct, "marker", 0);
+                } else {
+                  const mp = easeOutCubic((u - 0.35) / 0.65);
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "marker" },
+                    { scaleX: mp, scaleY: mp },
+                  );
+                }
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
+              case "scatter":
+              case "bubble": {
+                const bodyPart: ChartPart = chart.preset === "scatter" ? "marker" : "shape";
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: bodyPart },
+                  { scaleX: e, scaleY: e },
+                );
+                recordChartEntrance(cid, ct, bodyPart, e);
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
+              case "pie":
+              case "donut": {
+                if (ct.kind === "slice") {
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "shape" },
+                    { scaleX: e, scaleY: e },
+                  );
+                  recordChartEntrance(cid, ct, "shape", e);
+                  if (u < 0.5) {
+                    recordChartEntrance(cid, ct, "leader", 0);
+                  } else {
+                    composer.setStrokeReveal(
+                      { type: "chart", id: cid, target: ct, part: "leader" },
+                      { progress: easeOutCubic((u - 0.5) / 0.5) },
+                    );
+                  }
+                  recordChartEntrance(cid, ct, "label", lateFade(u, 0.65, 1.0));
+                } else if (ct.kind === "donutCenter") {
+                  const s = lerp(0.85, 1.0, e);
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "label" },
+                    { scaleX: s, scaleY: s },
+                  );
+                  recordChartEntrance(cid, ct, "label", e);
+                }
+                break;
+              }
+              case "treemap": {
+                const s = lerp(0.85, 1.0, e);
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { scaleX: s, scaleY: s },
+                );
+                recordChartEntrance(cid, ct, "shape", e);
+                recordChartEntrance(cid, ct, "label", lateFade(u, 0.6, 1.0));
+                break;
+              }
+              case "groupedTreemap": {
+                if (ct.kind === "treemapGroup") {
+                  recordChartEntrance(cid, ct, "shape", e);
+                  recordChartEntrance(cid, ct, "label", lateFade(u, 0.5, 1.0));
+                } else {
+                  const s = lerp(0.85, 1.0, e);
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "shape" },
+                    { scaleX: s, scaleY: s },
+                  );
+                  recordChartEntrance(cid, ct, "shape", e);
+                  recordChartEntrance(cid, ct, "label", lateFade(u, 0.6, 1.0));
+                }
+                break;
+              }
+              case "sankey": {
+                if (ct.kind === "sankeyLink") {
+                  composer.setWipe(
+                    { type: "chart", id: cid, target: ct, part: "shape" },
+                    { progress: easeInOutCubic(u) },
+                  );
+                } else {
+                  applySankeyNodeParts(cid, ct, u, e);
+                }
+                break;
+              }
+              default:
+                assertExhaustive(chart.preset, "ChartPreset");
             }
-            recordChartEntrance(cid, ct, "label", lblFade);
-            recordChartEntrance(cid, ct, "backdrop", lblFade);
           }
         }
 
         // Stacked chart `order: "series"` holds StackCategory separators (stroke) & totals (label/backdrop)
         // hidden until late-fading [0.6, 1.0] with the final series S - 1.
-        if (entry.ownsStackedCategories && owner !== undefined && chart !== undefined) {
+        if (entry.ownsStackedCategories && owner !== undefined) {
           const finalSeriesSlot = Math.max(0, chart.series.length - 1);
           const finalStart = tStart + finalSeriesSlot * staggerSec;
           const finalEnd = finalStart + itemDurationSec;
@@ -1169,49 +1486,30 @@ function evaluateSceneFrameState(
             }
           }
         }
-        break;
-      }
 
-      case "stepBridge": {
-        for (const item of entry.entranceItems) {
-          if (item.frameTarget.type !== "chart" || item.frameTarget.target.kind !== "bridgeStep") {
-            continue;
-          }
-          const itemStart = tStart + item.staggerSlot * staggerSec;
-          const itemEnd = itemStart + itemDurationSec;
-          const ct = item.frameTarget.target;
-          const cid = item.frameTarget.id;
-
-          if (t < itemStart - TIMING_EPS_SEC) {
-            markUnentered(item);
-          } else if (t < itemEnd - TIMING_EPS_SEC) {
-            const u = (t - itemStart) / itemDurationSec;
-            if (ct.stepIndex === 0) {
-              const p = easeOutCubic(u);
-              composer.addTransform(
-                { type: "chart", id: cid, target: ct, part: "shape" },
-                { scaleY: p, anchor: { type: "baseline" } },
-              );
-            } else {
-              if (u < 0.35) {
-                composer.setStrokeReveal(
-                  { type: "chart", id: cid, target: ct, part: "connector" },
-                  { progress: easeOutCubic(u / 0.35) },
-                );
-              }
-              if (u < 0.15) {
-                recordChartEntrance(cid, ct, "shape", 0);
-              } else {
-                const p = easeOutCubic((u - 0.15) / 0.85);
-                composer.addTransform(
-                  { type: "chart", id: cid, target: ct, part: "shape" },
-                  { scaleY: p, anchor: { type: "baseline" } },
-                );
-              }
+        // Whole-chart `revealChart` auto-late-fades unowned overlay marks over
+        // `[max(tStart, maxEndSec - 0.4 * itemDurationSec), maxEndSec]`.
+        if (entry.autoChartMarks.length > 0) {
+          const fadeStart = normalizeZero(Math.max(tStart, rec.maxEndSec - 0.4 * itemDurationSec));
+          const fadeDur = rec.maxEndSec - fadeStart;
+          for (const autoMark of entry.autoChartMarks) {
+            if (!isAutoChartMarkOwned(autoMark, resolvedPlan)) {
+              continue;
             }
-            const lblFade = lateFade(u, 0.6, 1.0);
-            recordChartEntrance(cid, ct, "label", lblFade);
-            recordChartEntrance(cid, ct, "backdrop", lblFade);
+            if (autoMark.frameTarget.type !== "chart") {
+              continue;
+            }
+            if (t < fadeStart - TIMING_EPS_SEC) {
+              markUnentered(autoMark);
+            } else if (t < rec.maxEndSec - TIMING_EPS_SEC) {
+              const alpha = fadeDur > TIMING_EPS_SEC ? clamp01((t - fadeStart) / fadeDur) : 1;
+              recordChartEntrance(
+                autoMark.frameTarget.id,
+                autoMark.frameTarget.target,
+                undefined,
+                alpha,
+              );
+            }
           }
         }
         break;
@@ -1916,14 +2214,18 @@ export function analyzeResolvedVideoTimeline(
           case "reveal":
             itemDur = action.durationSec ?? DEFAULT_REVEAL_DURATION_SEC;
             break;
-          case "growBars":
-            itemDur = action.durationSec ?? DEFAULT_GROW_BARS_DURATION_SEC;
-            stagger = action.staggerSec ?? DEFAULT_GROW_BARS_STAGGER_SEC;
+          case "revealChart": {
+            const owner = entry.resolvedTarget?.ownerNode;
+            const preset: ChartPreset | undefined =
+              owner?.detail?.type === "chart" ? owner.detail.preset : undefined;
+            const defaults =
+              preset !== undefined
+                ? DEFAULT_REVEAL_CHART_TIMING[preset]
+                : DEFAULT_REVEAL_CHART_TIMING.timelineBars;
+            itemDur = action.durationSec ?? defaults.durationSec;
+            stagger = action.staggerSec ?? defaults.staggerSec;
             break;
-          case "stepBridge":
-            itemDur = action.durationSec ?? DEFAULT_STEP_BRIDGE_DURATION_SEC;
-            stagger = action.staggerSec ?? DEFAULT_STEP_BRIDGE_STAGGER_SEC;
-            break;
+          }
           case "draw":
             itemDur = action.durationSec ?? DEFAULT_DRAW_DURATION_SEC;
             stagger = action.staggerSec ?? DEFAULT_DRAW_STAGGER_SEC;
@@ -1941,18 +2243,46 @@ export function analyzeResolvedVideoTimeline(
           }
         }
 
-        let maxSlot = 0;
-        for (const item of entry.entranceItems) {
-          if (item.staggerSlot > maxSlot) {
-            maxSlot = item.staggerSlot;
+        const wholeSankeyChart = isWholeSankeyRevealChart(entry);
+        let maxEndSec: number;
+        if (wholeSankeyChart !== undefined) {
+          const sankeyTiming = createWholeSankeyTiming(wholeSankeyChart, tStart, itemDur, stagger);
+          for (const item of entry.entranceItems) {
+            let itemStart = tStart;
+            if (item.frameTarget.type === "chart") {
+              if (item.frameTarget.target.kind === "sankeyStage") {
+                itemStart = sankeyTiming.stageWindow(item.frameTarget.target.stageIndex).start;
+              } else if (item.frameTarget.target.kind === "sankeyLink") {
+                itemStart = sankeyTiming.linkWindow(
+                  item.frameTarget.target.sourceId,
+                  item.frameTarget.target.targetId,
+                ).start;
+              }
+            }
+            entranceSpans.push({
+              frameTarget: item.frameTarget,
+              targetKey: item.targetKey,
+              ownerNodeId: item.ownerNodeId,
+              tStart: itemStart,
+            });
           }
-          entranceSpans.push({
-            frameTarget: item.frameTarget,
-            targetKey: item.targetKey,
-            ownerNodeId: item.ownerNodeId,
-            tStart: normalizeZero(tStart + item.staggerSlot * stagger),
-          });
+          maxEndSec = sankeyTiming.maxEndSec;
+        } else {
+          let maxSlot = 0;
+          for (const item of entry.entranceItems) {
+            if (item.staggerSlot > maxSlot) {
+              maxSlot = item.staggerSlot;
+            }
+            entranceSpans.push({
+              frameTarget: item.frameTarget,
+              targetKey: item.targetKey,
+              ownerNodeId: item.ownerNodeId,
+              tStart: normalizeZero(tStart + item.staggerSlot * stagger),
+            });
+          }
+          maxEndSec = normalizeZero(tStart + maxSlot * stagger + itemDur);
         }
+
         for (const autoLbl of entry.autoConnectorLabels) {
           if (!resolvedPlan.explicitEntranceKeys.has(autoLbl.targetKey)) {
             entranceSpans.push({
@@ -1963,8 +2293,16 @@ export function analyzeResolvedVideoTimeline(
             });
           }
         }
-
-        const maxEndSec = normalizeZero(tStart + maxSlot * stagger + itemDur);
+        for (const autoMark of entry.autoChartMarks) {
+          if (isAutoChartMarkOwned(autoMark, resolvedPlan)) {
+            entranceSpans.push({
+              frameTarget: autoMark.frameTarget,
+              targetKey: autoMark.targetKey,
+              ownerNodeId: entry.resolvedTarget?.ownerNode.id ?? "",
+              tStart,
+            });
+          }
+        }
         const beatLimit = Math.min(solvedBeat.endSec, solvedScene.transitionStartSec);
         if (maxEndSec > beatLimit + TIMING_EPS_SEC) {
           diagnostics.push({
@@ -2173,9 +2511,8 @@ export function analyzeResolvedVideoTimeline(
         }
         case "reveal":
         case "revealRows":
+        case "revealChart":
         case "draw":
-        case "growBars":
-        case "stepBridge":
           break;
         default: {
           const exhaustive: never = action;

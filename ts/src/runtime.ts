@@ -945,6 +945,7 @@ function decodeChartDetail(raw: object, context: string): TargetNodeDetail {
     const label = getOwnProperty(entry, "label");
     const hasShape = getOwnProperty(entry, "hasShape");
     const hasLabel = getOwnProperty(entry, "hasLabel");
+    const rawLayoutOrder = getOwnProperty(entry, "layoutOrder");
     if (
       (label !== undefined && typeof label !== "string") ||
       typeof hasShape !== "boolean" ||
@@ -952,9 +953,31 @@ function decodeChartDetail(raw: object, context: string): TargetNodeDetail {
     ) {
       throw new F10Error("INVALID_JSON", `malformed ChartTargetEntry at ${entryCtx}`);
     }
-    return label !== undefined
-      ? Object.freeze({ target, label, hasShape, hasLabel })
-      : Object.freeze({ target, hasShape, hasLabel });
+    const expectsLayoutOrder =
+      (preset === "treemap" && target.kind === "tile") ||
+      (preset === "groupedTreemap" && (target.kind === "treemapGroup" || target.kind === "tile"));
+    const decoded: {
+      target: ChartTarget;
+      label?: string;
+      hasShape: boolean;
+      hasLabel: boolean;
+      layoutOrder?: number;
+    } = { target, hasShape, hasLabel };
+    if (label !== undefined) {
+      decoded.label = label;
+    }
+    if (expectsLayoutOrder) {
+      if (!isNonNegativeInt(rawLayoutOrder)) {
+        throw new F10Error("INVALID_JSON", `malformed ChartTargetEntry.layoutOrder at ${entryCtx}`);
+      }
+      decoded.layoutOrder = normalizeZero(rawLayoutOrder);
+    } else if (rawLayoutOrder !== undefined) {
+      throw new F10Error(
+        "INVALID_JSON",
+        `unexpected ChartTargetEntry.layoutOrder for preset "${preset}" target "${target.kind}" at ${entryCtx}`,
+      );
+    }
+    return Object.freeze(decoded);
   });
 
   const out: {

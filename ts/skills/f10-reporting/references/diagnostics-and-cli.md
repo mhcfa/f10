@@ -21,7 +21,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `NodeTargetInfo`: `{ id, kind, astPath, label?, rect: { x, y, width, height }, detail?, textFillSlot? }`.
   - `textFillSlot` (`TextFillSlotInfo = { innerRect: Rect, childId?: string }`): Attached exclusively to named `box` nodes whose sole child is a `text` node (addressable by dynamic `TextFill` overrides and `"slot"` captions).
   - Composite `detail` (`TargetNodeDetail`) attaches to named `chart`, `table`, `list`, and `diagram` nodes:
-    - `chart`: `{ type: "chart", preset, categories, series, marks, sankeyStages?, targets }` pairing each authored-order `ChartTarget` (16-variant union) with optional `label` and emitted `hasShape`/`hasLabel` flags (`false`/`false` on skipped or error-recovered charts).
+    - `chart`: `{ type: "chart", preset, categories, series, marks, sankeyStages?, targets }` pairing each authored-order `ChartTarget` (16-variant union) with optional `label`, emitted `hasShape`/`hasLabel` flags (`false`/`false` on skipped or error-recovered charts), and optional `layoutOrder` (0-based squarified visual rank emitted unconditionally on `treemap` `tile` and `groupedTreemap` `treemapGroup`/`tile` entries, omitted on all other 15 presets).
     - `table`: `{ type: "table", headerRows, bodyRows, columns }` with normalized `firstCellText`, `TableRowKind`, and bottom-up single-span `headerText`.
     - `list`: `{ type: "list", items }` in DFS pre-order with 0-based `index`, `depth`, and normalized `text`.
     - `diagram`: `{ type: "diagram", connectors }` listing `edge` and `bus` connectors, anchor names, branch targets, and connector-label `elementId`s.

@@ -21,7 +21,7 @@ pub use compiled::{
 pub use emit::{
     EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, PptxOptions, RasterFrame,
     RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal, TargetOverride,
-    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
+    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 pub use text_fill::{

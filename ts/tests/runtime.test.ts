@@ -29,6 +29,7 @@ import {
   formatSignedDelta,
   fr,
   grid,
+  groupedTreemap,
   hasBundledFonts,
   hasPptxSupport,
   hasRasterSupport,
@@ -64,6 +65,7 @@ import {
   text,
   theme,
   timelineBars,
+  treemap,
   vRule,
 } from "../src/index.js";
 import type {
@@ -2881,6 +2883,9 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
           { markIndex: 0, kind: "referenceLine", label: "Target" },
         ]);
         expect(Object.hasOwn(barsNode.detail, "sankeyStages")).toBe(false);
+        for (const entry of barsNode.detail.targets) {
+          expect(Object.hasOwn(entry, "layoutOrder")).toBe(false);
+        }
         expect(barsNode.detail.targets).toEqual([
           {
             target: { kind: "bar", categoryIndex: 0 },
@@ -3218,6 +3223,155 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
                   series: [],
                   marks: [{ markIndex: 0, kind: "sparkline" }],
                   targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing layoutOrder on treemap tile
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "treemap",
+                  categories: ["A"],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    { target: { kind: "tile", itemIndex: 0 }, hasShape: true, hasLabel: true },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing layoutOrder on groupedTreemap group
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "groupedTreemap",
+                  categories: [],
+                  series: ["G0"],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "treemapGroup", groupIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Malformed negative layoutOrder on groupedTreemap tile
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "groupedTreemap",
+                  categories: [],
+                  series: ["G0"],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "tile", groupIndex: 0, itemIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                      layoutOrder: -1,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Malformed fractional layoutOrder on treemap tile
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "treemap",
+                  categories: ["A"],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "tile", itemIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                      layoutOrder: 0.5,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected layoutOrder on non-treemap preset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: ["Q1"],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "bar", categoryIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                      layoutOrder: 0,
+                    },
+                  ],
                 },
               },
             ],
@@ -3778,5 +3932,206 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
     expectF10Error(() => sess.renderTransitionPng(1, 2, t50), "HANDLE_DISPOSED");
     compiled.dispose();
     expectF10Error(() => checkTextFills(compiled, checkReq), "HANDLE_DISPOSED");
+  });
+
+  it("Scenario 15 (Increment 2 Scenario 3): exposes treemap and groupedTreemap layoutOrder via WASM targets() while preserving declaration order", () => {
+    initSync(readWasmBytes());
+
+    const chartTheme: ChartThemeSpec = {
+      fontRole: "sans",
+      series: ["#1D4ED8", "#0F766E", "#D97706"],
+      actualColor: "#1D4ED8",
+      forecastColor: "#93C5FD",
+      positiveColor: "#166534",
+      negativeColor: "#991B1B",
+      mutedBarColor: "#9CA3AF",
+      axisColor: "ink",
+      gridColor: "border",
+      labelColor: "ink",
+      mutedLabelColor: "muted",
+      forecastZoneFill: "surface",
+      legendCardFill: "canvas",
+      legendCardBorder: "border",
+      calloutFill: "canvas",
+      referenceLineColor: "#DC2626",
+      markerHaloColor: "canvas",
+      compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+      minPlotSize: { width: 80, height: 50 },
+      typography: {
+        regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+        compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+      },
+    };
+    const treemapTheme = theme({
+      colors: {
+        canvas: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        surface: "#F9FAFB",
+        border: "#CBD5E1",
+      },
+      fonts: {
+        sans: ["Instrument Sans"],
+        mono: ["JetBrains Mono"],
+      },
+      textStyles: {
+        body: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "ink" },
+      },
+      tableStyles: {
+        clean: {
+          cellPadding: 3,
+          textStyle: "body",
+        },
+      },
+      chart: chartTheme,
+    });
+
+    const spec = document({
+      defaultPageSize: { width: 612, height: 820 },
+      themes: { light: treemapTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p1" },
+          stack({ gap: 8 }, [
+            box(
+              { height: 140 },
+              chart(
+                treemap({
+                  sort: "descending",
+                  items: [
+                    { label: "Small", value: 10 },
+                    { label: "Big", value: 50 },
+                    { label: "Mid", value: 30 },
+                  ],
+                }),
+                { id: "tm-desc" },
+              ),
+            ),
+            box(
+              { height: 140 },
+              chart(
+                treemap({
+                  sort: "none",
+                  items: [
+                    { label: "Small", value: 10 },
+                    { label: "Big", value: 50 },
+                    { label: "Mid", value: 30 },
+                  ],
+                }),
+                { id: "tm-none" },
+              ),
+            ),
+            box(
+              { height: 160 },
+              chart(
+                groupedTreemap({
+                  sort: "descending",
+                  groups: [
+                    { label: "Small", items: [{ label: "S0", value: 10 }] },
+                    {
+                      label: "Big",
+                      items: [
+                        { label: "B0", value: 20 },
+                        { label: "B1", value: 60 },
+                      ],
+                    },
+                  ],
+                }),
+                { id: "gtm-desc" },
+              ),
+            ),
+            box(
+              { height: 160 },
+              chart(
+                groupedTreemap({
+                  sort: "none",
+                  groups: [
+                    { label: "Small", items: [{ label: "S0", value: 10 }] },
+                    {
+                      label: "Big",
+                      items: [
+                        { label: "B0", value: 20 },
+                        { label: "B1", value: 60 },
+                      ],
+                    },
+                  ],
+                }),
+                { id: "gtm-none" },
+              ),
+            ),
+            box(
+              { width: 30, height: 20 },
+              chart(
+                treemap({
+                  sort: "descending",
+                  items: [
+                    { label: "Small", value: 10 },
+                    { label: "Big", value: 50 },
+                    { label: "Mid", value: 30 },
+                  ],
+                }),
+                { id: "tm-small" },
+              ),
+            ),
+          ]),
+        ),
+      ],
+    });
+
+    const compiled = compile(spec);
+    try {
+      expect(compiled.diagnostics().some((d) => d.code === "CHART_TOO_SMALL")).toBe(true);
+      const docTargets = compiled.targets();
+      const byId = new Map(docTargets.pages[0]?.nodes.map((n) => [n.id, n]));
+
+      const tmDesc = byId.get("tm-desc")?.detail;
+      expect(tmDesc?.type).toBe("chart");
+      if (tmDesc?.type === "chart") {
+        expect(tmDesc.targets.map((e) => e.target)).toEqual([
+          { kind: "tile", itemIndex: 0 },
+          { kind: "tile", itemIndex: 1 },
+          { kind: "tile", itemIndex: 2 },
+        ]);
+        expect(tmDesc.targets.map((e) => e.layoutOrder)).toEqual([2, 0, 1]);
+      }
+
+      const tmNone = byId.get("tm-none")?.detail;
+      expect(tmNone?.type).toBe("chart");
+      if (tmNone?.type === "chart") {
+        expect(tmNone.targets.map((e) => e.layoutOrder)).toEqual([0, 1, 2]);
+      }
+
+      const gtmDesc = byId.get("gtm-desc")?.detail;
+      expect(gtmDesc?.type).toBe("chart");
+      if (gtmDesc?.type === "chart") {
+        expect(gtmDesc.targets.map((e) => e.target)).toEqual([
+          { kind: "treemapGroup", groupIndex: 0 },
+          { kind: "treemapGroup", groupIndex: 1 },
+          { kind: "tile", groupIndex: 0, itemIndex: 0 },
+          { kind: "tile", groupIndex: 1, itemIndex: 0 },
+          { kind: "tile", groupIndex: 1, itemIndex: 1 },
+        ]);
+        expect(gtmDesc.targets.map((e) => e.layoutOrder)).toEqual([1, 0, 0, 1, 0]);
+      }
+
+      const gtmNone = byId.get("gtm-none")?.detail;
+      expect(gtmNone?.type).toBe("chart");
+      if (gtmNone?.type === "chart") {
+        expect(gtmNone.targets.map((e) => e.layoutOrder)).toEqual([0, 1, 0, 0, 1]);
+      }
+
+      const tmSmall = byId.get("tm-small")?.detail;
+      expect(tmSmall?.type).toBe("chart");
+      if (tmSmall?.type === "chart") {
+        expect(tmSmall.targets.map((e) => [e.hasShape, e.hasLabel, e.layoutOrder])).toEqual([
+          [false, false, 2],
+          [false, false, 0],
+          [false, false, 1],
+        ]);
+      }
+    } finally {
+      compiled.dispose();
+    }
   });
 });

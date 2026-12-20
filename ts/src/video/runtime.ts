@@ -85,8 +85,11 @@ export interface Transform2D {
   readonly anchor?: TransformAnchor;
 }
 
+export type WipeBounds = "target" | "plotBox";
+
 export interface WipeReveal {
   readonly progress: number;
+  readonly bounds?: WipeBounds;
 }
 
 export interface StrokeReveal {

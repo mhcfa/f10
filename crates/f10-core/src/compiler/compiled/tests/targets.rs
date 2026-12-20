@@ -1007,3 +1007,313 @@ fn scenario_7_targets_composite_table_list_and_diagram_inventories_and_json_cont
             .is_none()
     );
 }
+
+#[test]
+fn scenario_3_treemap_targets_expose_squarified_layout_order_preserving_declaration_order() {
+    use crate::charts::treemap_layout_ranks;
+    use crate::spec::TreemapSort;
+
+    // Direct single-source-of-truth rank helper checks (empty, descending, none, equal-value tie-break).
+    assert!(treemap_layout_ranks(&[], TreemapSort::Descending).is_empty());
+    assert!(treemap_layout_ranks(&[], TreemapSort::None).is_empty());
+    assert_eq!(
+        treemap_layout_ranks(&[10.0, 50.0, 30.0], TreemapSort::Descending),
+        vec![2, 0, 1]
+    );
+    assert_eq!(
+        treemap_layout_ranks(&[10.0, 50.0, 30.0], TreemapSort::None),
+        vec![0, 1, 2]
+    );
+    assert_eq!(
+        treemap_layout_ranks(&[30.0, 50.0, 30.0], TreemapSort::Descending),
+        vec![1, 0, 2]
+    );
+
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 900.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "gap": 8.0,
+                "children": [
+                    item(json!({
+                        "type": "box",
+                        "height": 140.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-desc",
+                            "spec": {
+                                "type": "treemap",
+                                "sort": "descending",
+                                "items": [
+                                    { "label": "Small", "value": 10.0 },
+                                    { "label": "Big", "value": 50.0 },
+                                    { "label": "Mid", "value": 30.0 }
+                                ]
+                            }
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "height": 140.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-none",
+                            "spec": {
+                                "type": "treemap",
+                                "sort": "none",
+                                "items": [
+                                    { "label": "Small", "value": 10.0 },
+                                    { "label": "Big", "value": 50.0 },
+                                    { "label": "Mid", "value": 30.0 }
+                                ]
+                            }
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "height": 140.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-tie",
+                            "spec": {
+                                "type": "treemap",
+                                "sort": "descending",
+                                "items": [
+                                    { "label": "First30", "value": 30.0 },
+                                    { "label": "Top50", "value": 50.0 },
+                                    { "label": "Second30", "value": 30.0 }
+                                ]
+                            }
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "height": 140.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "gtm-desc",
+                            "spec": {
+                                "type": "groupedTreemap",
+                                "sort": "descending",
+                                "groups": [
+                                    { "label": "Small", "items": [{ "label": "S0", "value": 10.0 }] },
+                                    { "label": "Big", "items": [{ "label": "B0", "value": 20.0 }, { "label": "B1", "value": 60.0 }] }
+                                ]
+                            }
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "height": 140.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "gtm-none",
+                            "spec": {
+                                "type": "groupedTreemap",
+                                "sort": "none",
+                                "groups": [
+                                    { "label": "Small", "items": [{ "label": "S0", "value": 10.0 }] },
+                                    { "label": "Big", "items": [{ "label": "B0", "value": 20.0 }, { "label": "B1", "value": 60.0 }] }
+                                ]
+                            }
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "width": 30.0,
+                        "height": 20.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-too-small",
+                            "spec": {
+                                "type": "treemap",
+                                "sort": "descending",
+                                "items": [
+                                    { "label": "A", "value": 10.0 },
+                                    { "label": "B", "value": 50.0 },
+                                    { "label": "C", "value": 30.0 }
+                                ]
+                            }
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "height": 120.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "bars-non-tm",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "values": [10.0, 20.0]
+                            }
+                        }
+                    }))
+                ]
+            }
+        }]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(
+        doc.diagnostics()
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ChartTooSmall)
+    );
+    let targets = doc.targets();
+    let find_chart = |id: &str| match &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .unwrap()
+        .detail
+    {
+        Some(TargetNodeDetail::Chart(ct)) => ct,
+        other => panic!("expected ChartTargets for `{id}`, got {other:?}"),
+    };
+
+    // 1. Flat treemap descending: declaration order preserved, layout_order = [2, 0, 1].
+    let tm_desc = find_chart("tm-desc");
+    assert_eq!(
+        tm_desc
+            .targets
+            .iter()
+            .map(|e| (&e.target, e.layout_order))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                &ChartTarget::Tile {
+                    group_index: None,
+                    item_index: 0
+                },
+                Some(2)
+            ),
+            (
+                &ChartTarget::Tile {
+                    group_index: None,
+                    item_index: 1
+                },
+                Some(0)
+            ),
+            (
+                &ChartTarget::Tile {
+                    group_index: None,
+                    item_index: 2
+                },
+                Some(1)
+            ),
+        ]
+    );
+
+    // 2. Flat treemap sort: "none": layout_order = [0, 1, 2].
+    let tm_none = find_chart("tm-none");
+    assert_eq!(
+        tm_none
+            .targets
+            .iter()
+            .map(|e| e.layout_order)
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(2)]
+    );
+
+    // 3. Equal-value tie-breaking: ascending declaration index wins ([1, 0, 2]).
+    let tm_tie = find_chart("tm-tie");
+    assert_eq!(
+        tm_tie
+            .targets
+            .iter()
+            .map(|e| e.layout_order)
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(0), Some(2)]
+    );
+
+    // 4. Grouped treemap descending: groups [1, 0], Small tiles [0], Big tiles [1, 0].
+    let gtm_desc = find_chart("gtm-desc");
+    assert_eq!(
+        gtm_desc
+            .targets
+            .iter()
+            .map(|e| (&e.target, e.layout_order))
+            .collect::<Vec<_>>(),
+        vec![
+            (&ChartTarget::TreemapGroup { group_index: 0 }, Some(1)),
+            (&ChartTarget::TreemapGroup { group_index: 1 }, Some(0)),
+            (
+                &ChartTarget::Tile {
+                    group_index: Some(0),
+                    item_index: 0
+                },
+                Some(0)
+            ),
+            (
+                &ChartTarget::Tile {
+                    group_index: Some(1),
+                    item_index: 0
+                },
+                Some(1)
+            ),
+            (
+                &ChartTarget::Tile {
+                    group_index: Some(1),
+                    item_index: 1
+                },
+                Some(0)
+            ),
+        ]
+    );
+
+    // 5. Grouped treemap sort: "none": groups [0, 1], Small tiles [0], Big tiles [0, 1].
+    let gtm_none = find_chart("gtm-none");
+    assert_eq!(
+        gtm_none
+            .targets
+            .iter()
+            .map(|e| e.layout_order)
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(0), Some(0), Some(1)]
+    );
+
+    // 6. Error-recovered CHART_TOO_SMALL treemap still computes layout_order unconditionally.
+    let tm_small = find_chart("tm-too-small");
+    assert_eq!(
+        tm_small
+            .targets
+            .iter()
+            .map(|e| (e.has_shape, e.has_label, e.layout_order))
+            .collect::<Vec<_>>(),
+        vec![
+            (false, false, Some(2)),
+            (false, false, Some(0)),
+            (false, false, Some(1)),
+        ]
+    );
+
+    // 7. Non-treemap preset omits `layout_order` (None in Rust, absent key in JSON).
+    let bars = find_chart("bars-non-tm");
+    assert!(bars.targets.iter().all(|e| e.layout_order.is_none()));
+    let json_val = serde_json::to_value(&targets).unwrap();
+    let bars_json = json_val["pages"][0]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "bars-non-tm")
+        .unwrap();
+    for entry in bars_json["detail"]["targets"].as_array().unwrap() {
+        assert!(entry.get("layoutOrder").is_none());
+    }
+    let tm_desc_json = json_val["pages"][0]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "tm-desc")
+        .unwrap();
+    assert_eq!(tm_desc_json["detail"]["targets"][0]["layoutOrder"], 2);
+    assert_eq!(tm_desc_json["detail"]["targets"][1]["layoutOrder"], 0);
+    assert_eq!(tm_desc_json["detail"]["targets"][2]["layoutOrder"], 1);
+}

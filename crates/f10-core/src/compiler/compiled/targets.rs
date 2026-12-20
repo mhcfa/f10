@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::charts::marks::{ChartMark, XyChartMark};
 use crate::charts::{
     ChartPart, ChartPrimitive, ChartRenderSpec, ChartRole, ChartScene, ChartTag, ChartTarget,
+    treemap_layout_ranks,
 };
 use crate::compiler::bind::table::{BoundTable, BoundTableCell, BoundTableRow, BoundTableRowKind};
 use crate::compiler::bind::{
@@ -134,6 +135,8 @@ pub struct ChartTargetEntry {
     pub label: Option<String>,
     pub has_shape: bool,
     pub has_label: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_order: Option<usize>,
 }
 
 /// Sub-target inventory for a named `chart` node.
@@ -492,11 +495,22 @@ fn push_target_entry(
     label: Option<String>,
     presence: TargetPresence,
 ) {
+    push_target_entry_with_layout_order(targets, target, label, presence, None);
+}
+
+fn push_target_entry_with_layout_order(
+    targets: &mut Vec<ChartTargetEntry>,
+    target: ChartTarget,
+    label: Option<String>,
+    presence: TargetPresence,
+    layout_order: Option<usize>,
+) {
     targets.push(ChartTargetEntry {
         target,
         label,
         has_shape: presence.has_shape,
         has_label: presence.has_label,
+        layout_order,
     });
 }
 
@@ -655,17 +669,31 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
         }
         ChartRenderSpec::Treemap(spec) => {
             categories = spec.items.iter().map(|i| i.label.clone()).collect();
+            let values: Vec<f64> = spec.items.iter().map(|i| i.value).collect();
+            let ranks = treemap_layout_ranks(&values, spec.sort);
             for (item_index, item) in spec.items.iter().enumerate() {
                 let target = ChartTarget::Tile {
                     group_index: None,
                     item_index,
                 };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(item.label.clone()), p);
+                push_target_entry_with_layout_order(
+                    &mut targets,
+                    target,
+                    Some(item.label.clone()),
+                    p,
+                    ranks.get(item_index).copied(),
+                );
             }
         }
         ChartRenderSpec::GroupedTreemap(spec) => {
             series = spec.groups.iter().map(|g| g.label.clone()).collect();
+            let group_sums: Vec<f64> = spec
+                .groups
+                .iter()
+                .map(|g| g.items.iter().fold(0.0_f64, |acc, item| acc + item.value))
+                .collect();
+            let group_ranks = treemap_layout_ranks(&group_sums, spec.sort);
             for (group_index, group) in spec.groups.iter().enumerate() {
                 let target = ChartTarget::TreemapGroup { group_index };
                 let mut agg = direct_presence(&presence, &target);
@@ -678,16 +706,30 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                         },
                     ));
                 }
-                push_target_entry(&mut targets, target, Some(group.label.clone()), agg);
+                push_target_entry_with_layout_order(
+                    &mut targets,
+                    target,
+                    Some(group.label.clone()),
+                    agg,
+                    group_ranks.get(group_index).copied(),
+                );
             }
             for (group_index, group) in spec.groups.iter().enumerate() {
+                let item_values: Vec<f64> = group.items.iter().map(|i| i.value).collect();
+                let item_ranks = treemap_layout_ranks(&item_values, spec.sort);
                 for (item_index, item) in group.items.iter().enumerate() {
                     let target = ChartTarget::Tile {
                         group_index: Some(group_index),
                         item_index,
                     };
                     let p = direct_presence(&presence, &target);
-                    push_target_entry(&mut targets, target, Some(item.label.clone()), p);
+                    push_target_entry_with_layout_order(
+                        &mut targets,
+                        target,
+                        Some(item.label.clone()),
+                        p,
+                        item_ranks.get(item_index).copied(),
+                    );
                 }
             }
         }

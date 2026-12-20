@@ -17,7 +17,8 @@ use crate::compiler::emit::RasterOptions;
 #[cfg(feature = "raster")]
 use crate::compiler::emit::frame::{
     EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, SlideDirection, StrokeReveal,
-    TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
+    TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds,
+    WipeReveal,
 };
 #[cfg(feature = "raster")]
 use crate::compiler::emit::{RasterFrame, RasterOptions, RasterSize};
@@ -506,7 +507,10 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             TargetOverride {
                 opacity: Some(1.0),
                 transform: Some(Transform2D::default()),
-                wipe: Some(WipeReveal { progress: 1.0 }),
+                wipe: Some(WipeReveal {
+                    progress: 1.0,
+                    bounds: WipeBounds::Target,
+                }),
                 ..ov(FrameTarget::ChartRole {
                     id: "bar-chart".to_owned(),
                     role: ChartRole::Data,
@@ -514,7 +518,10 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             },
             TargetOverride {
                 opacity: Some(1.0),
-                wipe: Some(WipeReveal { progress: 1.0 }),
+                wipe: Some(WipeReveal {
+                    progress: 1.0,
+                    bounds: WipeBounds::PlotBox,
+                }),
                 stroke_reveal: Some(stroke_rev(1.0)),
                 ..ov(FrameTarget::Chart {
                     id: "bar-chart".to_owned(),
@@ -1253,7 +1260,10 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
             &p1(),
             Some(&FrameState {
                 overrides: vec![TargetOverride {
-                    wipe: Some(WipeReveal { progress: 0.0 }),
+                    wipe: Some(WipeReveal {
+                        progress: 0.0,
+                        bounds: WipeBounds::Target,
+                    }),
                     ..ov(sankey_link_target.clone())
                 }],
                 ..Default::default()
@@ -1265,7 +1275,10 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
             &p1(),
             Some(&FrameState {
                 overrides: vec![TargetOverride {
-                    wipe: Some(WipeReveal { progress: 0.5 }),
+                    wipe: Some(WipeReveal {
+                        progress: 0.5,
+                        bounds: WipeBounds::Target,
+                    }),
                     ..ov(sankey_link_target.clone())
                 }],
                 ..Default::default()
@@ -1277,7 +1290,10 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
             &p1(),
             Some(&FrameState {
                 overrides: vec![TargetOverride {
-                    wipe: Some(WipeReveal { progress: 1.0 }),
+                    wipe: Some(WipeReveal {
+                        progress: 1.0,
+                        bounds: WipeBounds::Target,
+                    }),
                     ..ov(sankey_link_target.clone())
                 }],
                 ..Default::default()
@@ -1328,14 +1344,20 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                 overrides: vec![
                     hide_s1.clone(),
                     TargetOverride {
-                        wipe: Some(WipeReveal { progress: 0.8 }),
+                        wipe: Some(WipeReveal {
+                            progress: 0.8,
+                            bounds: WipeBounds::Target,
+                        }),
                         ..ov(FrameTarget::ChartRole {
                             id: "area".to_owned(),
                             role: ChartRole::Data,
                         })
                     },
                     TargetOverride {
-                        wipe: Some(WipeReveal { progress: 0.4 }),
+                        wipe: Some(WipeReveal {
+                            progress: 0.4,
+                            bounds: WipeBounds::Target,
+                        }),
                         ..ov(FrameTarget::Chart {
                             id: "area".to_owned(),
                             target: ChartTarget::Series { series_index: 0 },
@@ -1354,14 +1376,20 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                 overrides: vec![
                     hide_s1.clone(),
                     TargetOverride {
-                        wipe: Some(WipeReveal { progress: 0.4 }),
+                        wipe: Some(WipeReveal {
+                            progress: 0.4,
+                            bounds: WipeBounds::Target,
+                        }),
                         ..ov(FrameTarget::ChartRole {
                             id: "area".to_owned(),
                             role: ChartRole::Data,
                         })
                     },
                     TargetOverride {
-                        wipe: Some(WipeReveal { progress: 0.8 }),
+                        wipe: Some(WipeReveal {
+                            progress: 0.8,
+                            bounds: WipeBounds::Target,
+                        }),
                         ..ov(FrameTarget::Chart {
                             id: "area".to_owned(),
                             target: ChartTarget::Series { series_index: 0 },
@@ -1380,7 +1408,10 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                 overrides: vec![
                     hide_s1,
                     TargetOverride {
-                        wipe: Some(WipeReveal { progress: 0.4 }),
+                        wipe: Some(WipeReveal {
+                            progress: 0.4,
+                            bounds: WipeBounds::Target,
+                        }),
                         ..ov(FrameTarget::Chart {
                             id: "area".to_owned(),
                             target: ChartTarget::Series { series_index: 0 },
@@ -4562,5 +4593,477 @@ fn inc3_regression_table_row_identity_transform_snaps_dashed_colrule() {
     assert!(
         worst_diff.is_none(),
         "explicit identity Transform2D on TableBodyRow(0) adjacent to untargeted TableBodyRow(1) must have <= 1 LSB delta on dashed colRule split; worst={worst_diff:?}"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn wipe_bounds_plot_box_synchronizes_leading_zero_stacked_area_and_composes_with_target() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 200.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                "child": {
+                    "type": "box",
+                    "width": 300.0,
+                    "height": 180.0,
+                    "child": {
+                        "type": "chart",
+                        "id": "area",
+                        "spec": {
+                            "type": "stackedArea",
+                            "categories": ["Q1", "Q2", "Q3", "Q4"],
+                            "series": [
+                                { "name": "Base", "values": [50.0, 50.0, 50.0, 50.0], "color": "#2563eb" },
+                                { "name": "Late", "values": [0.0, 0.0, 50.0, 50.0], "color": "#16a34a" }
+                            ]
+                        }
+                    }
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors());
+    // Extract exact page-space `plot_box` directly from Pass 3 layout for exact pixel assertions.
+    let (page_plot_x0, plot_w) = {
+        let validated = crate::compiler::ingest::ingest_json(&spec.to_string()).unwrap();
+        let bound = crate::compiler::bind::bind_document(validated, &fonts, &images).unwrap();
+        let laid_out = crate::compiler::layout::layout_document(&bound, &fonts).unwrap();
+        let chart_node_id = bound.pages[0].node_by_element_id["area"];
+        let chart_node = laid_out.layout.node(chart_node_id).unwrap();
+        let scene = crate::compiler::inspect::laid_out_chart_scene(&chart_node.kind).unwrap();
+        (
+            chart_node.rect.x().get() + scene.plot_box.x().get(),
+            scene.plot_box.width().get(),
+        )
+    };
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let resting = session.render_frame(&p1(), None).unwrap();
+    assert_all_opaque(&resting);
+
+    let s0_shape = FrameTarget::Chart {
+        id: "area".to_owned(),
+        target: ChartTarget::Series { series_index: 0 },
+        part: Some(ChartPart::Shape),
+    };
+    let s0_stroke = FrameTarget::Chart {
+        id: "area".to_owned(),
+        target: ChartTarget::Series { series_index: 0 },
+        part: Some(ChartPart::Stroke),
+    };
+    let s1_shape = FrameTarget::Chart {
+        id: "area".to_owned(),
+        target: ChartTarget::Series { series_index: 1 },
+        part: Some(ChartPart::Shape),
+    };
+    let s1_stroke = FrameTarget::Chart {
+        id: "area".to_owned(),
+        target: ChartTarget::Series { series_index: 1 },
+        part: Some(ChartPart::Stroke),
+    };
+
+    let is_blue = |p: [u8; 4]| p[2] > p[0].saturating_add(3) && p[2] > p[1].saturating_add(3);
+    let is_green = |p: [u8; 4]| p[1] > p[0].saturating_add(3) && p[1] > p[2].saturating_add(3);
+
+    // Compute baseline frame with Series 0 & Series 1 shapes+strokes hidden (leaving chrome + endLabels intact).
+    let hidden_opacity = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(s0_shape.clone())
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(s0_stroke.clone())
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(s1_shape.clone())
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(s1_stroke.clone())
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+
+    // Measure horizontal span of pixels newly painted relative to `hidden_opacity` (strictly area shapes/strokes).
+    let x_span = |frame: &RasterFrame, pred: &dyn Fn([u8; 4]) -> bool| -> Option<(u32, u32)> {
+        let mut min_x = u32::MAX;
+        let mut max_x = 0_u32;
+        let mut any = false;
+        for y in 10..190 {
+            for x in 10..310 {
+                let p = px(frame, x, y);
+                if p != px(&hidden_opacity, x, y) && pred(p) {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    any = true;
+                }
+            }
+        }
+        any.then_some((min_x, max_x))
+    };
+
+    let (rest_s0_min, rest_s0_max) = x_span(&resting, &is_blue).expect("Series 0 blue pixels");
+    let (rest_s1_min, rest_s1_max) = x_span(&resting, &is_green).expect("Series 1 green pixels");
+    assert!(
+        rest_s1_min > rest_s0_min + 20,
+        "Series 1 with leading zeros must begin strictly right of Series 0 ({rest_s1_min} vs {rest_s0_min})"
+    );
+    assert!(
+        rest_s0_max.abs_diff(rest_s1_max) <= 2,
+        "Both series must share the same right edge at rest ({rest_s0_max} vs {rest_s1_max})"
+    );
+    // Confirm end-labels outside plot box remain visible in `hidden_opacity` (tests cursor preservation).
+    assert!(
+        count_color_in_rect(&hidden_opacity, rest_s0_max + 2, 10, 310, 190, is_blue) > 0,
+        "expected Base end label right of plot box in hidden_opacity"
+    );
+
+    // 1. Resting identity with `WipeBounds::PlotBox` progress = 1.0.
+    let wipe_100 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 1.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s0_shape.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 1.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s0_stroke.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 1.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s1_shape.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 1.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s1_stroke.clone())
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(wipe_100, resting);
+
+    // 2. `-0.0` normalizes to `0.0`, culls both series completely, and preserves text cursors
+    //    (matching opacity: 0.0 on shapes & strokes byte-for-byte, keeping end labels intact).
+    let wipe_neg_zero = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: -0.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s0_shape.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: -0.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s0_stroke.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: -0.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s1_shape.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: -0.0,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(s1_stroke.clone())
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(wipe_neg_zero, hidden_opacity);
+    assert!(x_span(&wipe_neg_zero, &is_blue).is_none());
+    assert!(x_span(&wipe_neg_zero, &is_green).is_none());
+
+    // 3. `progress: 0.25` with `PlotBox`: Series 1 paints zero pixels while Series 0 stops at
+    //    `plot_box.x + 0.25 * plot_box.width`.
+    let render_both_wipe =
+        |session: &mut crate::compiler::emit::RasterSession, progress: f32, bounds: WipeBounds| {
+            session
+                .render_frame(
+                    &p1(),
+                    Some(&FrameState {
+                        overrides: vec![
+                            TargetOverride {
+                                wipe: Some(WipeReveal { progress, bounds }),
+                                ..ov(s0_shape.clone())
+                            },
+                            TargetOverride {
+                                wipe: Some(WipeReveal { progress, bounds }),
+                                ..ov(s0_stroke.clone())
+                            },
+                            TargetOverride {
+                                wipe: Some(WipeReveal { progress, bounds }),
+                                ..ov(s1_shape.clone())
+                            },
+                            TargetOverride {
+                                wipe: Some(WipeReveal { progress, bounds }),
+                                ..ov(s1_stroke.clone())
+                            },
+                        ],
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+        };
+
+    let plot_25 = render_both_wipe(&mut session, 0.25, WipeBounds::PlotBox);
+    assert!(
+        x_span(&plot_25, &is_green).is_none(),
+        "Series 1 with leading zeros must paint zero pixels at PlotBox progress 0.25"
+    );
+    let (_, s0_25_max) = x_span(&plot_25, &is_blue).expect("Series 0 visible at 0.25");
+    let expected_25_x = page_plot_x0 + 0.25 * plot_w;
+    assert!(
+        (s0_25_max as f32 - expected_25_x).abs() <= 1.5,
+        "Series 0 at PlotBox 0.25 must stop near {expected_25_x}, got {s0_25_max}"
+    );
+
+    // 4. `progress: 0.75` with `PlotBox` vs `Target`:
+    //    Under `PlotBox`, both series terminate at the exact same pixel column;
+    //    under `Target`, Series 1 starts further right so its local 75% advances further right!
+    let plot_75 = render_both_wipe(&mut session, 0.75, WipeBounds::PlotBox);
+    let (_, p75_s0_max) = x_span(&plot_75, &is_blue).expect("Series 0 visible at PlotBox 0.75");
+    let (_, p75_s1_max) = x_span(&plot_75, &is_green).expect("Series 1 visible at PlotBox 0.75");
+    assert_eq!(
+        p75_s0_max, p75_s1_max,
+        "PlotBox wipe at 0.75 must terminate Series 0 and Series 1 at the exact same pixel column"
+    );
+
+    let target_75 = render_both_wipe(&mut session, 0.75, WipeBounds::Target);
+    let (_, t75_s0_max) = x_span(&target_75, &is_blue).expect("Series 0 visible at Target 0.75");
+    let (_, t75_s1_max) = x_span(&target_75, &is_green).expect("Series 1 visible at Target 0.75");
+    assert!(
+        t75_s1_max > t75_s0_max + 8,
+        "Target wipe at 0.75 advances leading-zero Series 1 further right than Series 0 ({t75_s1_max} vs {t75_s0_max})"
+    );
+
+    // 5. Scenario 2: Mixed-tier `ChartRole::Data` (`PlotBox` 0.6) + leaf `Series 1` (`Target` 0.5)
+    //    intersects both horizontal wipe half-spaces; omitted `bounds` JSON equals `WipeBounds::Target`.
+    let mixed_json = json!({
+        "overrides": [
+            {
+                "target": { "type": "chartRole", "id": "area", "role": "data" },
+                "wipe": { "progress": 0.6, "bounds": "plotBox" }
+            },
+            {
+                "target": { "type": "chart", "id": "area", "target": { "kind": "series", "seriesIndex": 1 }, "part": "shape" },
+                "wipe": { "progress": 0.5 }
+            },
+            {
+                "target": { "type": "chart", "id": "area", "target": { "kind": "series", "seriesIndex": 1 }, "part": "stroke" },
+                "wipe": { "progress": 0.5 }
+            }
+        ]
+    });
+    let mixed_from_json: FrameState = serde_json::from_value(mixed_json).unwrap();
+    let mixed_explicit = FrameState {
+        overrides: vec![
+            TargetOverride {
+                wipe: Some(WipeReveal {
+                    progress: 0.6,
+                    bounds: WipeBounds::PlotBox,
+                }),
+                ..ov(FrameTarget::ChartRole {
+                    id: "area".to_owned(),
+                    role: ChartRole::Data,
+                })
+            },
+            TargetOverride {
+                wipe: Some(WipeReveal {
+                    progress: 0.5,
+                    bounds: WipeBounds::Target,
+                }),
+                ..ov(s1_shape.clone())
+            },
+            TargetOverride {
+                wipe: Some(WipeReveal {
+                    progress: 0.5,
+                    bounds: WipeBounds::Target,
+                }),
+                ..ov(s1_stroke.clone())
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(mixed_from_json, mixed_explicit);
+    let mixed_frame = session.render_frame(&p1(), Some(&mixed_from_json)).unwrap();
+    let plot_60_only = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    wipe: Some(WipeReveal {
+                        progress: 0.6,
+                        bounds: WipeBounds::PlotBox,
+                    }),
+                    ..ov(FrameTarget::ChartRole {
+                        id: "area".to_owned(),
+                        role: ChartRole::Data,
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let s1_target_50_only = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 0.5,
+                            bounds: WipeBounds::Target,
+                        }),
+                        ..ov(s1_shape.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 0.5,
+                            bounds: WipeBounds::Target,
+                        }),
+                        ..ov(s1_stroke.clone())
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+
+    let (_, s1_plot60_max) = x_span(&plot_60_only, &is_green).expect("S1 visible at plotBox 0.6");
+    let (_, s1_target50_max) =
+        x_span(&s1_target_50_only, &is_green).expect("S1 visible at target 0.5");
+    let (_, s1_mixed_max) = x_span(&mixed_frame, &is_green).expect("S1 visible in mixed wipe");
+    // Here PlotBox 0.6 is strictly left of Target 0.5 on Series 1 (since Series 1 starts at 1/3 of plot_w):
+    // plot_x0 + 0.6 * plot_w < (plot_x0 + 0.33 * plot_w) + 0.5 * (0.67 * plot_w) = plot_x0 + 0.67 * plot_w.
+    assert!(s1_plot60_max < s1_target50_max);
+    assert_eq!(
+        s1_mixed_max,
+        s1_plot60_max.min(s1_target50_max),
+        "mixed PlotBox + Target wipe must clamp to min right edge"
+    );
+
+    // Also test the opposite dominance: PlotBox 0.85 + Target 0.25 on Series 1 -> Target 0.25 wins!
+    let mixed_target_wins = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 0.85,
+                            bounds: WipeBounds::PlotBox,
+                        }),
+                        ..ov(FrameTarget::ChartRole {
+                            id: "area".to_owned(),
+                            role: ChartRole::Data,
+                        })
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 0.25,
+                            bounds: WipeBounds::Target,
+                        }),
+                        ..ov(s1_shape.clone())
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 0.25,
+                            bounds: WipeBounds::Target,
+                        }),
+                        ..ov(s1_stroke.clone())
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let s1_target25_only = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 0.25,
+                            bounds: WipeBounds::Target,
+                        }),
+                        ..ov(s1_shape)
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal {
+                            progress: 0.25,
+                            bounds: WipeBounds::Target,
+                        }),
+                        ..ov(s1_stroke)
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let (_, s1_t25_max) = x_span(&s1_target25_only, &is_green).expect("S1 visible at target 0.25");
+    let (_, s1_twins_max) =
+        x_span(&mixed_target_wins, &is_green).expect("S1 visible when target wins");
+    assert_eq!(s1_twins_max, s1_t25_max);
+    let (_, s0_plot85_max) =
+        x_span(&mixed_target_wins, &is_blue).expect("S0 visible at plotBox 0.85");
+    assert!(
+        s0_plot85_max > s1_twins_max + 20,
+        "Series 0 follows PlotBox 0.85 while Series 1 is clamped by Target 0.25"
     );
 }

@@ -1538,7 +1538,7 @@ export default storyboard({
           actions: [
             { effect: "reveal", target: target.node("rev-title") },
             { effect: "draw", target: target.node("rev-rule") },
-            { effect: "growBars", target: target.node("rev-chart") },
+            { effect: "revealChart", target: target.node("rev-chart") },
           ],
         }),
         beat({

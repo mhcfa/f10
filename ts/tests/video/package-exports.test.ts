@@ -36,6 +36,25 @@ interface NodeRunResult {
   readonly stderr: string;
 }
 
+function countExportedTypes(dts: string): readonly string[] {
+  const names: string[] = [];
+  for (const m of dts.matchAll(/export\s+type\s*\{([^}]+)\}/g)) {
+    const body = m[1] ?? "";
+    for (const rawItem of body.split(",")) {
+      const trimmed = rawItem.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      const parts = trimmed.split(/\s+as\s+/);
+      const exportedName = (parts[1] ?? parts[0] ?? "").trim();
+      if (exportedName.length > 0) {
+        names.push(exportedName);
+      }
+    }
+  }
+  return names.toSorted();
+}
+
 function runNodeScript(
   scriptName: string,
   source: string,
@@ -170,6 +189,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  assert.strictEqual(expectedRuntimeExport in pkgRoot, false, \`leaked root \${expectedRuntimeExport}\`);`,
         `}`,
         `for (const trimmedOrInternal of [`,
+        `  "DEFAULT_REVEAL_CHART_TIMING",`,
         `  // Internalized browser runtime / timeline / audit / speech / flat target exports`,
         `  "openRasterSession",`,
         `  "RasterSession",`,
@@ -254,6 +274,22 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
 
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
+
+    // Scenario 7: verify built .d.ts type export counts (43 browser / 60 Node) and RevealChartOrder / no GrowBarsOrder
+    const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
+    const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
+    const browserTypes = countExportedTypes(browserDts);
+    const nodeTypes = countExportedTypes(nodeDts);
+
+    expect(browserTypes).toHaveLength(43);
+    expect(nodeTypes).toHaveLength(60);
+    expect(browserTypes).toContain("RevealChartOrder");
+    expect(nodeTypes).toContain("RevealChartOrder");
+    expect(browserTypes).not.toContain("GrowBarsOrder");
+    expect(nodeTypes).not.toContain("GrowBarsOrder");
+    for (const t of browserTypes) {
+      expect(nodeTypes).toContain(t);
+    }
   });
 
   it("resolves --conditions=browser 'f10-engine/video' to browser-safe dist/video/index.js with zero node:* leaks", async () => {

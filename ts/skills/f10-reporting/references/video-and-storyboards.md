@@ -51,7 +51,7 @@ export default storyboard({
         beat({
           id: "rev-grow",
           caption: "FY26E ARR rises 28% YoY to $420M.",
-          actions: [{ effect: "growBars", target: target.node("rev-chart") }],
+          actions: [{ effect: "revealChart", target: target.node("rev-chart") }],
         }),
         beat({
           id: "rev-focus",
@@ -101,7 +101,7 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 - Pass a string for exact case-sensitive matching against `categories`, `series`, `firstCellText`, `headerText`, list item text, or bus `toAnchor`; zero matches emit `UNKNOWN_TARGET` and 2+ matches emit `AMBIGUOUS_TARGET`.
 - On `groupedTreemap`, pass `{ group, item }` for numeric tile indices; omit `group` only when the string `item` label is unique across all groups.
 
-## 4. Motion Vocabulary (7 Actions) & Transitions
+## 4. Motion Vocabulary (6 Actions) & Transitions
 
 ### Scene-Entry Visibility & Entrance Rules
 
@@ -109,13 +109,24 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 - Give each target at most one entrance per scene (overlapping container and leaf entrances emit `DUPLICATE_ENTRANCE`).
 - Schedule every attention action at or after its target's entrance start to avoid `ATTENTION_BEFORE_ENTRANCE`, and finish entrances before the beat end or transition start to avoid `ACTION_EXCEEDS_BEAT`.
 
-### Entrances (5)
+### Entrances (4)
 
 - `reveal`: Fades and translates (`from?: "none" | "up" | "down" | "left" | "right"`, `delaySec?`, `durationSec?` default `0.45`; fixed `12pt` travel when `from !== "none"`) on any target.
 - `revealRows`: Staggered row entrance (`includeHeader?` default `false`, `staggerSec?` `0.06`, `delaySec?`, `durationSec?` `0.35`; fixed `8pt` travel, flat DFS item order on `list`) on a `table` or `list` node, table row, or `listItem`.
+- `revealChart`: Polymorphic semantic chart entrance (`order?: "category" | "series"`, `staggerSec?`, `delaySec?`, `durationSec?`) across all 17 chart presets on a whole-chart `target.node(id)` or any of the 15 data sub-target kinds with `part` omitted (rejects `chartRole`, `mark`, explicit `part`, and non-chart nodes with `INCOMPATIBLE_ACTION_TARGET`). Keeps `chrome` (axes, gridlines, legends, Sankey headers) visible from frame 0 (compose `reveal(target.chartRole(id, "chrome"))` separately if needed).
+  - `order?: RevealChartOrder` (`"category" | "series"`): Valid strictly on whole-chart `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, and `stackedHorizontalBars` (emits `INCOMPATIBLE_ACTION_TARGET` on all other presets or sub-targets).
+  - Per-preset defaults `(durationSec, staggerSec)` & choreography:
+    - Bars (`timelineBars`, `horizontalBars`, `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, `stackedHorizontalBars`): `(0.40, 0.06)` baseline scale (`scaleY`/`scaleX`) + late-faded value/total labels and backdrops (holding stacked totals/separators until the final series under `order: "series"`).
+    - `varianceBridge`: `(0.45, 0.08)` staggered bridge steps with progressive connector stroke reveal followed by baseline bar growth and late-faded labels.
+    - `multiScenarioLines`: `(0.55, 0.10)` arc-length `StrokeReveal` with `AlongStroke` markers and late-faded leaders/labels/backdrops.
+    - `stackedArea`: `(0.60, 0.00)` synchronized plot-box left-to-right wipe across all series (including leading-zero series) + late-faded leaders/labels/backdrops.
+    - `footballField`: `(0.40, 0.07)` center `scaleX` range bars, delayed uniform midpoint diamond pop-in, and late-faded labels/backdrops.
+    - `scatter`, `bubble`: `(0.35, 0.08)` leaf-centered scale + fade on `marker` (`scatter`) or `shape` (`bubble`) + late-faded labels/backdrops.
+    - `pie`, `donut`: `(0.35, 0.06)` center-scaled slices, delayed outside leader `StrokeReveal`, late-faded slice labels, and trailing `donutCenter` pop-in when present.
+    - `treemap`, `groupedTreemap`: `(0.35, 0.05)` squarified visual `layoutOrder` reveal (`0.85 -> 1.0` center scale + fade on tiles; opacity-only fade on `treemapGroup` cards; `target.treemapGroup` expands into group + visual-order tiles).
+    - `sankey`: `(0.30, 0.25)` sequential stage-by-stage `scaleY` + fade (gating shape, leader, backdrop, label) interleaved with eased left-to-right link wipes across `[stageEnd(src), stageStart(dst)]` (including skip-stage links); standalone `sankeyStage`/`sankeyNode`/`sankeyLink` sub-targets animate over `durationSec`.
+  - Auto-late-fade overlay marks: Whole-chart `revealChart` automatically hides and late-fades any unowned `mark` overlays over `[max(tStart, maxEndSec - 0.4 * durationSec), maxEndSec]` without extending `maxEndSec`. Marks given an explicit entrance (`draw(target.mark(...))`, `reveal(target.mark(...))`, or `reveal(target.chartRole(id, "mark"))`) yield cleanly without `DUPLICATE_ENTRANCE`. Sub-target `revealChart` never auto-owns marks.
 - `draw`: Polymorphic arc-length stroke reveal (`staggerSec?` default `0.1`, `delaySec?`, `durationSec?` default `0.55`) across `rule` nodes, `multiScenarioLines` charts/series (`part` omitted or `"stroke"`), stroke marks (`referenceLine`, `categoryLine`, `growthArrow`, `lineOverlay`; `part` omitted or `"stroke"`), `callout` marks (`part` omitted or `"leader"`), and `diagram` nodes with connectors (`diagramConnector`, `diagramBusBranch`). Applies opinionated defaults (`LateFade` arrowheads, `AlongStroke` line markers, `Sequential` strokes, `PerSubpath` bus fan-out); reveals `callout` markers immediately on `p > 0` with late-faded backdrop/label; auto-fades attached diagram connector labels unless given explicit entrances.
-- `growBars`: Staggered bar growth (`order?: "category" | "series"`, `staggerSec?` `0.06`, `delaySec?`, `durationSec?` `0.4`) on the 6 bar presets (`timelineBars`, `groupedBars`, `stackedTimelineBars`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`) or a bar, segment, or series sub-target without explicit `part`.
-- `stepBridge`: Staggered bridge steps (`staggerSec?` `0.08`, `delaySec?`, `durationSec?` `0.45`) on a `varianceBridge` node or `bridgeStep` target without explicit `part`.
 
 ### Attention (2)
 

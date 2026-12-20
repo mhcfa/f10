@@ -992,6 +992,20 @@ fn sort_indices(values: &[f64], sort: TreemapSort) -> Vec<usize> {
     order
 }
 
+/// Computes deterministic squarified visual rank per authored declaration index
+/// (`ranks[decl_idx] = visual_rank`), inverting `sort_indices` with identical equal-value
+/// ascending `decl_idx` tie-breaking.
+pub(crate) fn treemap_layout_ranks(values: &[f64], sort: TreemapSort) -> Vec<usize> {
+    let order = sort_indices(values, sort);
+    let mut ranks = vec![0_usize; values.len()];
+    for (visual_rank, &decl_idx) in order.iter().enumerate() {
+        if let Some(slot) = ranks.get_mut(decl_idx) {
+            *slot = visual_rank;
+        }
+    }
+    ranks
+}
+
 struct TreemapLegendConfig {
     loc: Option<TreemapLegendLoc>,
     ncol: Option<NonZeroUsize>,

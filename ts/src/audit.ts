@@ -150,6 +150,7 @@ export interface ChartTargetEntry {
   readonly label?: string;
   readonly hasShape: boolean;
   readonly hasLabel: boolean;
+  readonly layoutOrder?: number;
 }
 
 export interface ChartTargets {

@@ -49,7 +49,7 @@ pub mod raster {
     pub use crate::compiler::{
         EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterFrame, RasterOptions,
         RasterSession, RasterSize, SlideDirection, StrokeReveal, TargetOverride, Transform2D,
-        TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
+        TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
     };
 }
 

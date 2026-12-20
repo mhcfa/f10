@@ -147,8 +147,8 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
                 { effect: "revealRows", target: target.node("tbl"), includeHeader: false },
                 { effect: "draw", target: target.series("lines", 0), staggerSec: 0.12 },
                 { effect: "draw", target: target.node("diag"), durationSec: 0.6 },
-                { effect: "growBars", target: target.node("bars"), order: "category" },
-                { effect: "stepBridge", target: target.node("bridge"), staggerSec: 0.08 },
+                { effect: "revealChart", target: target.node("bars"), order: "category" },
+                { effect: "revealChart", target: target.node("bridge"), staggerSec: 0.08 },
                 {
                   effect: "highlight",
                   target: target.bar("bars", 0),
@@ -194,6 +194,8 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       { effect: "wipe", target: target.node("panel") },
       { effect: "drawLine", target: target.series("lines", 0) },
       { effect: "drawConnector", target: target.node("diag") },
+      { effect: "growBars", target: target.node("bars") },
+      { effect: "stepBridge", target: target.node("bridge") },
     ];
     for (const action of removedActions) {
       expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [action] }]));
@@ -222,6 +224,12 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       { effect: "emphasisBox", target: target.node("hero"), pulse: false },
       { effect: "emphasisBox", target: target.node("hero"), strokeStyle: "dashed" },
       { effect: "emphasisBox", target: target.node("hero"), fillColor: "#0F766E" },
+      { effect: "revealChart", target: target.node("bars"), unknownKey: true },
+      { effect: "revealChart", target: target.node("bars"), order: "row" },
+      { effect: "revealChart", target: target.node("bars"), durationSec: 0 },
+      { effect: "revealChart", target: target.node("bars"), durationSec: Number.NaN },
+      { effect: "revealChart", target: target.node("bars"), staggerSec: -0.1 },
+      { effect: "revealChart", target: target.node("bars"), delaySec: Number.POSITIVE_INFINITY },
     ];
     for (const action of removedKnobActions) {
       expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [action] }]));

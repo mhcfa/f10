@@ -48,23 +48,6 @@ import type {
 // Chart preset classification sets
 // ---------------------------------------------------------------------------
 
-export const VERTICAL_BAR_PRESETS: ReadonlySet<ChartPreset> = new Set([
-  "timelineBars",
-  "groupedBars",
-  "stackedTimelineBars",
-]);
-
-export const HORIZONTAL_BAR_PRESETS: ReadonlySet<ChartPreset> = new Set([
-  "horizontalBars",
-  "groupedHorizontalBars",
-  "stackedHorizontalBars",
-]);
-
-export const ALL_GROW_BAR_PRESETS: ReadonlySet<ChartPreset> = new Set([
-  ...VERTICAL_BAR_PRESETS,
-  ...HORIZONTAL_BAR_PRESETS,
-]);
-
 const SINGLE_BAR_PRESETS: ReadonlySet<ChartPreset> = new Set(["timelineBars", "horizontalBars"]);
 const GROUPED_BAR_PRESETS: ReadonlySet<ChartPreset> = new Set([
   "groupedBars",
@@ -348,7 +331,7 @@ export interface ResolvedActionEntry {
   readonly action: ActionSpec;
   readonly targetDescription: string;
   readonly resolvedTarget?: ResolvedTargetResult;
-  /** Populated for the 5 entrance actions: canonical targets entered by this action. */
+  /** Populated for the 4 entrance actions: canonical targets entered by this action. */
   readonly entranceItems: readonly EntranceOwnershipEntry[];
   /**
    * Populated for `draw` on diagram targets: attached label targets
@@ -360,7 +343,15 @@ export interface ResolvedActionEntry {
     readonly labelElementId?: string;
     readonly staggerSlot: number;
   }[];
-  /** True for `growBars` with `order: "series"` on stacked bar presets (owns StackCategory totals/separators). */
+  /**
+   * Populated for whole-chart `revealChart`: every authored mark in `chart.marks`,
+   * filtered during timing & evaluation to yield to any overlapping explicit entrance.
+   */
+  readonly autoChartMarks: readonly {
+    readonly frameTarget: FrameTarget;
+    readonly targetKey: string;
+  }[];
+  /** True for whole-chart `revealChart` with `order: "series"` on stacked bar presets (owns StackCategory totals/separators). */
   readonly ownsStackedCategories: boolean;
 }
 
@@ -373,6 +364,8 @@ export interface ResolvedScenePlan {
   readonly actions: readonly ResolvedActionEntry[];
   /** Set of canonical `frameTargetKey`s having an explicit entrance anywhere in the scene. */
   readonly explicitEntranceKeys: ReadonlySet<string>;
+  /** All canonical `FrameTarget`s having an explicit entrance anywhere in the scene. */
+  readonly explicitEntranceTargets: readonly FrameTarget[];
 }
 
 export interface ResolvedStoryboardResult {
@@ -1365,6 +1358,10 @@ interface ActionCompatibilityResult {
     readonly labelElementId?: string;
     readonly staggerSlot: number;
   }[];
+  readonly autoChartMarks: readonly {
+    readonly frameTarget: FrameTarget;
+    readonly targetKey: string;
+  }[];
   readonly ownsStackedCategories: boolean;
 }
 
@@ -1382,6 +1379,10 @@ function checkAndExpandAction(
     readonly targetKey: string;
     readonly labelElementId?: string;
     readonly staggerSlot: number;
+  }[] = [];
+  const emptyAutoMarks: readonly {
+    readonly frameTarget: FrameTarget;
+    readonly targetKey: string;
   }[] = [];
 
   if (action.effect === "emphasisBox") {
@@ -1413,6 +1414,7 @@ function checkAndExpandAction(
       ok: true,
       entranceItems: [],
       autoConnectorLabels: emptyAuto,
+      autoChartMarks: emptyAutoMarks,
       ownsStackedCategories: false,
     };
   }
@@ -1437,6 +1439,7 @@ function checkAndExpandAction(
       },
     ],
     autoConnectorLabels: emptyAuto,
+    autoChartMarks: emptyAutoMarks,
     ownsStackedCategories: false,
   });
 
@@ -1444,55 +1447,217 @@ function checkAndExpandAction(
     case "reveal":
       return singleEntrance();
 
-    case "growBars": {
+    case "revealChart": {
       if (owner.kind !== "chart" || owner.detail?.type !== "chart") {
         return {
           ok: false,
-          message: `growBars requires a bar chart node or bar sub-target (got "${owner.kind}")`,
+          message: `revealChart requires a chart node or chart data sub-target (got "${owner.kind}")`,
         };
       }
       const chart = owner.detail;
-      if (!ALL_GROW_BAR_PRESETS.has(chart.preset)) {
+      if (ft.type === "chartRole") {
         return {
           ok: false,
-          message: `growBars does not support chart preset "${chart.preset}"`,
+          message: `revealChart does not support chartRole target "${describeTargetSelector(action.target)}"; use reveal instead`,
         };
       }
-      if (ft.type === "node") {
-        const order = action.order ?? "category";
-        const items: EntranceOwnershipEntry[] = [];
-        if (SINGLE_BAR_PRESETS.has(chart.preset)) {
-          if (chart.categories.length === 0) {
-            return { ok: false, message: `growBars chart "${owner.id}" has no categories` };
-          }
-          for (let c = 0; c < chart.categories.length; c += 1) {
-            const target: FrameTarget = {
-              type: "chart",
-              id: owner.id,
-              target: { kind: "bar", categoryIndex: c },
-            };
-            items.push({
-              frameTarget: target,
-              targetKey: frameTargetKey(target),
-              ownerNodeId: owner.id,
-              staggerSlot: c,
-            });
-          }
-          return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: emptyAuto,
-            ownsStackedCategories: false,
-          };
+      if (
+        action.order !== undefined &&
+        (ft.type !== "node" || !GROUPED_OR_STACKED_BAR_PRESETS.has(chart.preset))
+      ) {
+        return {
+          ok: false,
+          message: `revealChart "order" option is valid only on whole-chart grouped or stacked bar presets (got "${describeTargetSelector(action.target)}" on preset "${chart.preset}")`,
+        };
+      }
+
+      const expandGroupedTreemapGroup = (
+        groupIndex: number,
+        startSlot: number,
+        out: EntranceOwnershipEntry[],
+      ): number => {
+        let slot = startSlot;
+        const groupFt: FrameTarget = {
+          type: "chart",
+          id: owner.id,
+          target: { kind: "treemapGroup", groupIndex },
+        };
+        out.push({
+          frameTarget: groupFt,
+          targetKey: frameTargetKey(groupFt),
+          ownerNodeId: owner.id,
+          staggerSlot: slot,
+        });
+        slot += 1;
+
+        const childTiles = chart.targets
+          .filter(
+            (
+              e,
+            ): e is typeof e & {
+              readonly target: Extract<ChartTarget, { readonly kind: "tile" }>;
+            } => e.target.kind === "tile" && e.target.groupIndex === groupIndex,
+          )
+          .toSorted(
+            (a, b) =>
+              (a.layoutOrder ?? a.target.itemIndex) - (b.layoutOrder ?? b.target.itemIndex) ||
+              a.target.itemIndex - b.target.itemIndex,
+          );
+        for (const tile of childTiles) {
+          const tileFt: FrameTarget = { type: "chart", id: owner.id, target: tile.target };
+          out.push({
+            frameTarget: tileFt,
+            targetKey: frameTargetKey(tileFt),
+            ownerNodeId: owner.id,
+            staggerSlot: slot,
+          });
+          slot += 1;
         }
-        if (GROUPED_BAR_PRESETS.has(chart.preset)) {
-          if (chart.categories.length === 0 || chart.series.length === 0) {
-            return {
-              ok: false,
-              message: `growBars grouped chart "${owner.id}" has no categories or series`,
-            };
+        return slot;
+      };
+
+      if (ft.type === "node") {
+        const autoChartMarks = chart.marks.map((m) => {
+          const mft: FrameTarget = {
+            type: "chart",
+            id: owner.id,
+            target: { kind: "mark", markIndex: m.markIndex },
+          };
+          return { frameTarget: mft, targetKey: frameTargetKey(mft) };
+        });
+        const items: EntranceOwnershipEntry[] = [];
+        let ownsStackedCategories = false;
+
+        switch (chart.preset) {
+          case "timelineBars":
+          case "horizontalBars": {
+            if (chart.categories.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no categories` };
+            }
+            for (let c = 0; c < chart.categories.length; c += 1) {
+              const target: FrameTarget = {
+                type: "chart",
+                id: owner.id,
+                target: { kind: "bar", categoryIndex: c },
+              };
+              items.push({
+                frameTarget: target,
+                targetKey: frameTargetKey(target),
+                ownerNodeId: owner.id,
+                staggerSlot: c,
+              });
+            }
+            break;
           }
-          if (order === "series") {
+          case "groupedBars":
+          case "groupedHorizontalBars": {
+            if (chart.categories.length === 0 || chart.series.length === 0) {
+              return {
+                ok: false,
+                message: `revealChart grouped chart "${owner.id}" has no categories or series`,
+              };
+            }
+            const order = action.order ?? "category";
+            if (order === "series") {
+              for (let s = 0; s < chart.series.length; s += 1) {
+                const target: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "series", seriesIndex: s },
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: s,
+                });
+              }
+            } else {
+              for (let c = 0; c < chart.categories.length; c += 1) {
+                for (let s = 0; s < chart.series.length; s += 1) {
+                  const target: FrameTarget = {
+                    type: "chart",
+                    id: owner.id,
+                    target: { kind: "groupedBar", categoryIndex: c, seriesIndex: s },
+                  };
+                  items.push({
+                    frameTarget: target,
+                    targetKey: frameTargetKey(target),
+                    ownerNodeId: owner.id,
+                    staggerSlot: c,
+                  });
+                }
+              }
+            }
+            break;
+          }
+          case "stackedTimelineBars":
+          case "stackedHorizontalBars": {
+            if (chart.categories.length === 0 || chart.series.length === 0) {
+              return {
+                ok: false,
+                message: `revealChart stacked chart "${owner.id}" has no categories or series`,
+              };
+            }
+            const order = action.order ?? "category";
+            if (order === "series") {
+              for (let s = 0; s < chart.series.length; s += 1) {
+                const target: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "series", seriesIndex: s },
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: s,
+                });
+              }
+              ownsStackedCategories = true;
+            } else {
+              for (let c = 0; c < chart.categories.length; c += 1) {
+                const target: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "stackCategory", categoryIndex: c },
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: c,
+                });
+              }
+            }
+            break;
+          }
+          case "varianceBridge": {
+            if (chart.categories.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no bridge steps` };
+            }
+            for (let i = 0; i < chart.categories.length; i += 1) {
+              const target: FrameTarget = {
+                type: "chart",
+                id: owner.id,
+                target: { kind: "bridgeStep", stepIndex: i },
+              };
+              items.push({
+                frameTarget: target,
+                targetKey: frameTargetKey(target),
+                ownerNodeId: owner.id,
+                staggerSlot: i,
+              });
+            }
+            break;
+          }
+          case "multiScenarioLines":
+          case "stackedArea":
+          case "scatter":
+          case "bubble": {
+            if (chart.series.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no series` };
+            }
             for (let s = 0; s < chart.series.length; s += 1) {
               const target: FrameTarget = {
                 type: "chart",
@@ -1506,145 +1671,214 @@ function checkAndExpandAction(
                 staggerSlot: s,
               });
             }
-          } else {
-            for (let c = 0; c < chart.categories.length; c += 1) {
-              for (let s = 0; s < chart.series.length; s += 1) {
-                const target: FrameTarget = {
-                  type: "chart",
-                  id: owner.id,
-                  target: { kind: "groupedBar", categoryIndex: c, seriesIndex: s },
-                };
-                items.push({
-                  frameTarget: target,
-                  targetKey: frameTargetKey(target),
-                  ownerNodeId: owner.id,
-                  staggerSlot: c,
-                });
+            break;
+          }
+          case "footballField": {
+            if (chart.categories.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no ranges` };
+            }
+            for (let r = 0; r < chart.categories.length; r += 1) {
+              const target: FrameTarget = {
+                type: "chart",
+                id: owner.id,
+                target: { kind: "range", rangeIndex: r },
+              };
+              items.push({
+                frameTarget: target,
+                targetKey: frameTargetKey(target),
+                ownerNodeId: owner.id,
+                staggerSlot: r,
+              });
+            }
+            break;
+          }
+          case "pie":
+          case "donut": {
+            if (chart.categories.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no slices` };
+            }
+            for (let k = 0; k < chart.categories.length; k += 1) {
+              const target: FrameTarget = {
+                type: "chart",
+                id: owner.id,
+                target: { kind: "slice", sliceIndex: k },
+              };
+              items.push({
+                frameTarget: target,
+                targetKey: frameTargetKey(target),
+                ownerNodeId: owner.id,
+                staggerSlot: k,
+              });
+            }
+            if (
+              chart.preset === "donut" &&
+              chart.targets.some((e) => e.target.kind === "donutCenter")
+            ) {
+              const centerTarget: FrameTarget = {
+                type: "chart",
+                id: owner.id,
+                target: { kind: "donutCenter" },
+              };
+              items.push({
+                frameTarget: centerTarget,
+                targetKey: frameTargetKey(centerTarget),
+                ownerNodeId: owner.id,
+                staggerSlot: chart.categories.length,
+              });
+            }
+            break;
+          }
+          case "treemap": {
+            const tiles = chart.targets
+              .filter(
+                (
+                  e,
+                ): e is typeof e & {
+                  readonly target: Extract<ChartTarget, { readonly kind: "tile" }>;
+                } => e.target.kind === "tile" && e.target.groupIndex === undefined,
+              )
+              .toSorted(
+                (a, b) =>
+                  (a.layoutOrder ?? a.target.itemIndex) - (b.layoutOrder ?? b.target.itemIndex) ||
+                  a.target.itemIndex - b.target.itemIndex,
+              );
+            if (tiles.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no tiles` };
+            }
+            for (let rank = 0; rank < tiles.length; rank += 1) {
+              const tile = tiles[rank];
+              if (tile === undefined) {
+                continue;
+              }
+              const target: FrameTarget = { type: "chart", id: owner.id, target: tile.target };
+              items.push({
+                frameTarget: target,
+                targetKey: frameTargetKey(target),
+                ownerNodeId: owner.id,
+                staggerSlot: rank,
+              });
+            }
+            break;
+          }
+          case "groupedTreemap": {
+            const groups = chart.targets
+              .filter(
+                (
+                  e,
+                ): e is typeof e & {
+                  readonly target: Extract<ChartTarget, { readonly kind: "treemapGroup" }>;
+                } => e.target.kind === "treemapGroup",
+              )
+              .toSorted(
+                (a, b) =>
+                  (a.layoutOrder ?? a.target.groupIndex) - (b.layoutOrder ?? b.target.groupIndex) ||
+                  a.target.groupIndex - b.target.groupIndex,
+              );
+            if (groups.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no groups` };
+            }
+            let slot = 0;
+            for (const grp of groups) {
+              slot = expandGroupedTreemapGroup(grp.target.groupIndex, slot, items);
+            }
+            break;
+          }
+          case "sankey": {
+            const stages = chart.sankeyStages ?? [];
+            if (stages.length === 0) {
+              return { ok: false, message: `revealChart "${owner.id}" has no sankey stages` };
+            }
+            const nodeToStage = new Map<string, number>();
+            for (const st of stages) {
+              const stageFt: FrameTarget = {
+                type: "chart",
+                id: owner.id,
+                target: { kind: "sankeyStage", stageIndex: st.stageIndex },
+              };
+              items.push({
+                frameTarget: stageFt,
+                targetKey: frameTargetKey(stageFt),
+                ownerNodeId: owner.id,
+                staggerSlot: st.stageIndex,
+              });
+              for (const nodeId of st.nodeIds) {
+                nodeToStage.set(nodeId, st.stageIndex);
               }
             }
+            for (const entry of chart.targets) {
+              if (entry.target.kind !== "sankeyLink") {
+                continue;
+              }
+              const linkFt: FrameTarget = { type: "chart", id: owner.id, target: entry.target };
+              items.push({
+                frameTarget: linkFt,
+                targetKey: frameTargetKey(linkFt),
+                ownerNodeId: owner.id,
+                staggerSlot: nodeToStage.get(entry.target.sourceId) ?? 0,
+              });
+            }
+            break;
           }
-          return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: emptyAuto,
-            ownsStackedCategories: false,
-          };
+          default:
+            return assertExhaustive(chart.preset, "ChartPreset");
         }
-        // Stacked bar presets
-        if (chart.categories.length === 0 || chart.series.length === 0) {
-          return {
-            ok: false,
-            message: `growBars stacked chart "${owner.id}" has no categories or series`,
-          };
-        }
-        if (order === "series") {
-          for (let s = 0; s < chart.series.length; s += 1) {
-            const target: FrameTarget = {
-              type: "chart",
-              id: owner.id,
-              target: { kind: "series", seriesIndex: s },
-            };
-            items.push({
-              frameTarget: target,
-              targetKey: frameTargetKey(target),
-              ownerNodeId: owner.id,
-              staggerSlot: s,
-            });
-          }
-          return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: emptyAuto,
-            ownsStackedCategories: true,
-          };
-        }
-        for (let c = 0; c < chart.categories.length; c += 1) {
-          const target: FrameTarget = {
-            type: "chart",
-            id: owner.id,
-            target: { kind: "stackCategory", categoryIndex: c },
-          };
-          items.push({
-            frameTarget: target,
-            targetKey: frameTargetKey(target),
-            ownerNodeId: owner.id,
-            staggerSlot: c,
-          });
-        }
+
         return {
           ok: true,
           entranceItems: items,
           autoConnectorLabels: emptyAuto,
-          ownsStackedCategories: false,
+          autoChartMarks,
+          ownsStackedCategories,
         };
       }
+
       if (ft.type === "chart") {
         if (ft.part !== undefined) {
           return {
             ok: false,
-            message: `growBars requires chart target without explicit part (got "${ft.part}")`,
+            message: `revealChart requires a chart data target without explicit part (got "${ft.part}")`,
           };
         }
-        const k = ft.target.kind;
-        if (
-          k === "bar" ||
-          k === "groupedBar" ||
-          k === "stackedSegment" ||
-          k === "stackCategory" ||
-          (k === "series" && GROUPED_OR_STACKED_BAR_PRESETS.has(chart.preset))
-        ) {
-          return singleEntrance();
+        switch (ft.target.kind) {
+          case "mark":
+            return {
+              ok: false,
+              message: `revealChart does not support mark target "${describeTargetSelector(action.target)}"; use draw or reveal instead`,
+            };
+          case "treemapGroup": {
+            const items: EntranceOwnershipEntry[] = [];
+            expandGroupedTreemapGroup(ft.target.groupIndex, 0, items);
+            return {
+              ok: true,
+              entranceItems: items,
+              autoConnectorLabels: emptyAuto,
+              autoChartMarks: emptyAutoMarks,
+              ownsStackedCategories: false,
+            };
+          }
+          case "bar":
+          case "groupedBar":
+          case "stackedSegment":
+          case "stackCategory":
+          case "bridgeStep":
+          case "series":
+          case "range":
+          case "xyPoint":
+          case "slice":
+          case "donutCenter":
+          case "tile":
+          case "sankeyStage":
+          case "sankeyNode":
+          case "sankeyLink":
+            return singleEntrance();
+          default:
+            return assertExhaustive(ft.target, "ChartTarget");
         }
       }
-      return {
-        ok: false,
-        message: `growBars does not support target "${describeTargetSelector(action.target)}"`,
-      };
-    }
 
-    case "stepBridge": {
-      if (
-        owner.kind !== "chart" ||
-        owner.detail?.type !== "chart" ||
-        owner.detail.preset !== "varianceBridge"
-      ) {
-        return {
-          ok: false,
-          message: `stepBridge requires a "varianceBridge" chart node or bridgeStep target`,
-        };
-      }
-      const chart = owner.detail;
-      if (ft.type === "node") {
-        if (chart.categories.length === 0) {
-          return { ok: false, message: `stepBridge chart "${owner.id}" has no bridge steps` };
-        }
-        const items: EntranceOwnershipEntry[] = [];
-        for (let i = 0; i < chart.categories.length; i += 1) {
-          const target: FrameTarget = {
-            type: "chart",
-            id: owner.id,
-            target: { kind: "bridgeStep", stepIndex: i },
-          };
-          items.push({
-            frameTarget: target,
-            targetKey: frameTargetKey(target),
-            ownerNodeId: owner.id,
-            staggerSlot: i,
-          });
-        }
-        return {
-          ok: true,
-          entranceItems: items,
-          autoConnectorLabels: emptyAuto,
-          ownsStackedCategories: false,
-        };
-      }
-      if (ft.type === "chart" && ft.target.kind === "bridgeStep" && ft.part === undefined) {
-        return singleEntrance();
-      }
       return {
         ok: false,
-        message: `stepBridge requires a varianceBridge chart node or bridgeStep target without explicit part`,
+        message: `revealChart does not support target "${describeTargetSelector(action.target)}"`,
       };
     }
 
@@ -1706,6 +1940,7 @@ function checkAndExpandAction(
             ok: true,
             entranceItems: items,
             autoConnectorLabels: emptyAuto,
+            autoChartMarks: emptyAutoMarks,
             ownsStackedCategories: false,
           };
         }
@@ -1745,6 +1980,7 @@ function checkAndExpandAction(
             ok: true,
             entranceItems: items,
             autoConnectorLabels: autoLabels,
+            autoChartMarks: emptyAutoMarks,
             ownsStackedCategories: false,
           };
         }
@@ -1797,6 +2033,7 @@ function checkAndExpandAction(
             },
           ],
           autoConnectorLabels: autoLabels,
+          autoChartMarks: emptyAutoMarks,
           ownsStackedCategories: false,
         };
       }
@@ -1821,6 +2058,7 @@ function checkAndExpandAction(
             },
           ],
           autoConnectorLabels: autoLabels,
+          autoChartMarks: emptyAutoMarks,
           ownsStackedCategories: false,
         };
       }
@@ -1877,6 +2115,7 @@ function checkAndExpandAction(
             ok: true,
             entranceItems: items,
             autoConnectorLabels: emptyAuto,
+            autoChartMarks: emptyAutoMarks,
             ownsStackedCategories: false,
           };
         }
@@ -1910,6 +2149,7 @@ function checkAndExpandAction(
             ok: true,
             entranceItems: items,
             autoConnectorLabels: emptyAuto,
+            autoChartMarks: emptyAutoMarks,
             ownsStackedCategories: false,
           };
         }
@@ -1941,6 +2181,7 @@ function checkAndExpandAction(
           ok: true,
           entranceItems: [],
           autoConnectorLabels: emptyAuto,
+          autoChartMarks: emptyAutoMarks,
           ownsStackedCategories: false,
         };
       }
@@ -2092,9 +2333,8 @@ function attentionConflictKey(
     }
     case "reveal":
     case "revealRows":
+    case "revealChart":
     case "draw":
-    case "growBars":
-    case "stepBridge":
       return undefined;
     default:
       return assertExhaustive(action, "ActionSpec");
@@ -2188,6 +2428,7 @@ export function resolveNormalizedStoryboard(
       readonly effect: ActionSpec["effect"];
     }[] = [];
     const explicitEntranceKeys = new Set<string>();
+    const explicitEntranceTargets: FrameTarget[] = [];
     const refNodes = referencedNodesByPage.get(scene.pageId);
 
     // Validate & reserve author-owned `box -> text` caption slot (including on silent scenes).
@@ -2394,6 +2635,7 @@ export function resolveNormalizedStoryboard(
                 effect: action.effect,
               });
               explicitEntranceKeys.add(item.targetKey);
+              explicitEntranceTargets.push(item.frameTarget);
             }
           }
         }
@@ -2426,6 +2668,7 @@ export function resolveNormalizedStoryboard(
             ...(resolvedTarget !== undefined ? { resolvedTarget } : {}),
             entranceItems: compat.entranceItems,
             autoConnectorLabels: compat.autoConnectorLabels,
+            autoChartMarks: compat.autoChartMarks,
             ownsStackedCategories: compat.ownsStackedCategories,
           });
         }
@@ -2440,6 +2683,7 @@ export function resolveNormalizedStoryboard(
       nodeById,
       actions: sceneActions,
       explicitEntranceKeys,
+      explicitEntranceTargets,
     });
   }
 

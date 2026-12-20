@@ -158,11 +158,22 @@ impl Transform2D {
     }
 }
 
+/// Horizontal coordinate domain for left-to-right `WipeReveal` clipping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WipeBounds {
+    #[default]
+    Target,
+    PlotBox,
+}
+
 /// Chart-only left-to-right clip reveal (`0.0..=1.0`, valid on `ChartRole` and `Chart` targets only).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WipeReveal {
     pub progress: f32,
+    #[serde(default)]
+    pub bounds: WipeBounds,
 }
 
 #[cfg(any(feature = "raster", test))]
@@ -695,6 +706,7 @@ mod validated {
                 }
                 Some(WipeReveal {
                     progress: normalize_f32_zero(w.progress),
+                    bounds: w.bounds,
                 })
             }
             None => None,
@@ -1726,8 +1738,8 @@ mod tests {
     use crate::compile;
     use crate::compiler::emit::frame::{
         EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, SlideDirection, StrokeReveal,
-        TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
-        validate_frame_state,
+        TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds,
+        WipeReveal, validate_frame_state,
     };
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
@@ -1841,7 +1853,10 @@ mod tests {
                     scale_y: 0.9,
                     anchor: TransformAnchor::Baseline {},
                 }),
-                wipe: Some(WipeReveal { progress: 0.6 }),
+                wipe: Some(WipeReveal {
+                    progress: 0.6,
+                    bounds: WipeBounds::PlotBox,
+                }),
                 stroke_reveal: Some(StrokeReveal { progress: 0.75 }),
                 text_fill: Some(crate::compiler::text_fill::TextFill {
                     text: "Line 1\nLine 2".to_owned(),
@@ -1897,6 +1912,55 @@ mod tests {
         );
         assert!(serde_json::from_value::<FrameState>(json!({ "extra": 1 })).is_err());
         assert!(serde_json::from_value::<Transform2D>(json!({ "extra": 1 })).is_err());
+
+        // `WipeReveal` omitted `bounds` defaults to `WipeBounds::Target`; explicit `plotBox` round-trips;
+        // unknown `bounds` string and unknown fields fail deserialization.
+        let default_wipe: WipeReveal = serde_json::from_value(json!({ "progress": 0.4 })).unwrap();
+        assert_eq!(
+            default_wipe,
+            WipeReveal {
+                progress: 0.4,
+                bounds: WipeBounds::Target
+            }
+        );
+        let plot_box_wipe: WipeReveal =
+            serde_json::from_value(json!({ "progress": 0.4, "bounds": "plotBox" })).unwrap();
+        assert_eq!(
+            plot_box_wipe,
+            WipeReveal {
+                progress: 0.4,
+                bounds: WipeBounds::PlotBox
+            }
+        );
+        assert!(
+            serde_json::from_value::<WipeReveal>(json!({ "progress": 0.4, "bounds": "viewport" }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<WipeReveal>(json!({ "progress": 0.4, "extra": true }))
+                .is_err()
+        );
+        assert!(
+            WipeReveal {
+                progress: 1.0,
+                bounds: WipeBounds::Target
+            }
+            .is_identity()
+        );
+        assert!(
+            WipeReveal {
+                progress: 1.0,
+                bounds: WipeBounds::PlotBox
+            }
+            .is_identity()
+        );
+        assert!(
+            !WipeReveal {
+                progress: 0.99,
+                bounds: WipeBounds::PlotBox
+            }
+            .is_identity()
+        );
 
         let removed_frame_states = [
             // Removed `textReveal`
@@ -2226,14 +2290,20 @@ mod tests {
                     label_index: 0,
                 }),
                 TargetOverride {
-                    wipe: Some(WipeReveal { progress: -0.0 }),
+                    wipe: Some(WipeReveal {
+                        progress: -0.0,
+                        bounds: WipeBounds::PlotBox,
+                    }),
                     ..mk_ov(FrameTarget::ChartRole {
                         id: "donut-no-center".to_owned(),
                         role: ChartRole::Data,
                     })
                 },
                 TargetOverride {
-                    wipe: Some(WipeReveal { progress: 0.5 }),
+                    wipe: Some(WipeReveal {
+                        progress: 0.5,
+                        bounds: WipeBounds::Target,
+                    }),
                     ..mk_ov(FrameTarget::Chart {
                         id: "donut-no-center".to_owned(),
                         target: ChartTarget::Slice { slice_index: 1 },
@@ -2250,13 +2320,9 @@ mod tests {
             .values()
             .next()
             .expect("chart override");
-        let role_wipe = chart_ov.role_overrides[1]
-            .as_ref()
-            .unwrap()
-            .wipe
-            .unwrap()
-            .progress;
-        assert_eq!(role_wipe.to_bits(), 0.0_f32.to_bits());
+        let role_wipe = chart_ov.role_overrides[1].as_ref().unwrap().wipe.unwrap();
+        assert_eq!(role_wipe.progress.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(role_wipe.bounds, WipeBounds::PlotBox);
         let divider_id = doc.pages[0].node_by_element_id["divider"];
         assert_eq!(
             validated.node_overrides[&divider_id]
@@ -2271,7 +2337,10 @@ mod tests {
             target,
             opacity: None,
             transform: None,
-            wipe: Some(WipeReveal { progress: 0.5 }),
+            wipe: Some(WipeReveal {
+                progress: 0.5,
+                bounds: WipeBounds::Target,
+            }),
             stroke_reveal: None,
             text_fill: None,
         };
@@ -2417,7 +2486,10 @@ mod tests {
             // Out-of-range / NaN wipe progress
             FrameState {
                 overrides: vec![TargetOverride {
-                    wipe: Some(WipeReveal { progress: 1.1 }),
+                    wipe: Some(WipeReveal {
+                        progress: 1.1,
+                        bounds: WipeBounds::Target,
+                    }),
                     ..mk_ov(FrameTarget::ChartRole {
                         id: "donut-no-center".to_owned(),
                         role: ChartRole::Data,
@@ -2427,7 +2499,10 @@ mod tests {
             },
             FrameState {
                 overrides: vec![TargetOverride {
-                    wipe: Some(WipeReveal { progress: f32::NAN }),
+                    wipe: Some(WipeReveal {
+                        progress: f32::NAN,
+                        bounds: WipeBounds::PlotBox,
+                    }),
                     ..mk_ov(FrameTarget::ChartRole {
                         id: "donut-no-center".to_owned(),
                         role: ChartRole::Data,

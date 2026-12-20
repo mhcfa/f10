@@ -199,7 +199,7 @@ function makeSimpleDoc(opts?: { readonly overflow?: boolean; readonly withCaptio
 }
 
 describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, transitions, slot captions, and sidecars", () => {
-  it("renders a 2-scene BuiltDocument (assetFile + CONNECTOR_COLLISION warning + growBars/reveal/highlight + fade + slot captions) with atomic .srt/.vtt and zero temp leaks", async () => {
+  it("renders a 2-scene BuiltDocument (assetFile + CONNECTOR_COLLISION warning + revealChart/reveal/highlight + fade + slot captions) with atomic .srt/.vtt and zero temp leaks", async () => {
     const workDir = makeTempDir("f10-render-s5-");
     const outDir = join(workDir, "out");
     writeFileSync(join(workDir, "logo.png"), VALID_PNG_1X1);
@@ -349,7 +349,9 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
               caption: "Annual trajectory climbed to two hundred ten.",
               audioFile: "b2.wav",
               pauseAfter: 0.2,
-              actions: [{ effect: "growBars", target: target.node("revChart"), durationSec: 0.4 }],
+              actions: [
+                { effect: "revealChart", target: target.node("revChart"), durationSec: 0.4 },
+              ],
             }),
             beat({
               id: "b3",

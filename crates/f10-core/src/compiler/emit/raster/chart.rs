@@ -13,7 +13,7 @@ use crate::charts::{
 use crate::compiler::bind::BoundStrokeSide;
 use crate::compiler::emit::common::stroke_dash_pattern;
 use crate::compiler::emit::frame::{
-    StrokeReveal, Transform2D, ValidatedChartOverrides, ValidatedTargetOverride,
+    StrokeReveal, Transform2D, ValidatedChartOverrides, ValidatedTargetOverride, WipeBounds,
 };
 use crate::compiler::emit::raster::paint::{
     RenderTarget, build_transform_2d, circle_path, make_skia_stroke, resolve_anchor_point,
@@ -78,6 +78,7 @@ struct ChartDrawState<'a> {
     pre_shaped: &'a [Option<PreShapedChartText>],
     text_cursor: usize,
     origin: ChartOrigin,
+    plot_box: Rect,
     overrides: Option<&'a ValidatedChartOverrides>,
     stroke_chains: IndexMap<(ChartTarget, ChartPart), ChartStrokeChain>,
 }
@@ -144,6 +145,7 @@ pub(super) fn paint_chart_scene(
         pre_shaped,
         text_cursor: 0,
         origin,
+        plot_box: scene.plot_box,
         overrides: active_overrides,
         stroke_chains,
     };
@@ -346,7 +348,8 @@ fn collect_subtree_chain_prim_counts(
 struct ResolvedChartTagOverride {
     opacity: f32,
     transforms: Vec<Transform2D>,
-    wipe_progress: Option<f32>,
+    target_wipe_progress: Option<f32>,
+    plot_box_wipe_progress: Option<f32>,
     stroke_reveal: Option<StrokeReveal>,
     has_singular_transform: bool,
 }
@@ -355,9 +358,15 @@ impl ResolvedChartTagOverride {
     fn is_resting_identity(&self) -> bool {
         self.opacity == 1.0
             && self.transforms.is_empty()
-            && self.wipe_progress.is_none()
+            && self.target_wipe_progress.is_none()
+            && self.plot_box_wipe_progress.is_none()
             && self.stroke_reveal.is_none_or(|sr| sr.is_resting_identity())
             && !self.has_singular_transform
+    }
+
+    fn has_zero_wipe(&self) -> bool {
+        self.target_wipe_progress.is_some_and(|p| p <= 0.0)
+            || self.plot_box_wipe_progress.is_some_and(|p| p <= 0.0)
     }
 
     fn apply_tier(&mut self, ov: &ValidatedTargetOverride) {
@@ -374,7 +383,11 @@ impl ResolvedChartTagOverride {
         if let Some(w) = ov.wipe
             && w.progress < 1.0
         {
-            self.wipe_progress = Some(match self.wipe_progress {
+            let slot = match w.bounds {
+                WipeBounds::Target => &mut self.target_wipe_progress,
+                WipeBounds::PlotBox => &mut self.plot_box_wipe_progress,
+            };
+            *slot = Some(match *slot {
                 Some(existing) => existing.min(w.progress),
                 None => w.progress,
             });
@@ -773,10 +786,7 @@ fn paint_chart_tagged(
         }
     }
 
-    if resolved.opacity <= 0.0
-        || resolved.has_singular_transform
-        || resolved.wipe_progress.is_some_and(|p| p <= 0.0)
-    {
+    if resolved.opacity <= 0.0 || resolved.has_singular_transform || resolved.has_zero_wipe() {
         state.text_cursor = expected_text_cursor;
         for (key, expected) in expected_prim_cursors {
             if let Some(chain) = state.stroke_chains.get_mut(&key) {
@@ -790,7 +800,8 @@ fn paint_chart_tagged(
     let oy = state.origin.oy as f32;
     let needs_bbox = resolved.opacity < 1.0
         || !resolved.transforms.is_empty()
-        || resolved.wipe_progress.is_some();
+        || resolved.target_wipe_progress.is_some()
+        || resolved.plot_box_wipe_progress.is_some();
     let subtree_bbox = if needs_bbox {
         let mut cursor = state.text_cursor;
         compute_primitives_bbox(ox, oy, children, state.pre_shaped, &mut cursor)
@@ -820,28 +831,72 @@ fn paint_chart_tagged(
             }
         };
 
-    let apply_wipe =
-        |t: &mut RenderTarget<'_>, st: &mut ChartDrawState<'_>| -> Result<(), F10Error> {
-            let Some(progress) = resolved.wipe_progress else {
-                return apply_opacity(t, st);
-            };
-            let Some([min_x, min_y, max_x, max_y]) = subtree_bbox else {
-                return Ok(());
-            };
-            let w = max_x - min_x;
-            let h = max_y - min_y;
-            if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 || progress <= 0.0 {
-                return Ok(());
-            }
-            let clip_w = w * progress.clamp(0.0, 1.0);
-            let Some(path) = rounded_rect_path(min_x, min_y, clip_w, h, 0.0) else {
-                return Ok(());
-            };
-            let page_ts = t.page_transform();
-            t.with_clip_path(&path, FillRule::Winding, page_ts, |wt| {
-                apply_opacity(wt, st)
-            })
+    let apply_wipe = |t: &mut RenderTarget<'_>,
+                      st: &mut ChartDrawState<'_>|
+     -> Result<(), F10Error> {
+        if resolved.target_wipe_progress.is_none() && resolved.plot_box_wipe_progress.is_none() {
+            return apply_opacity(t, st);
+        }
+        let Some([sub_min_x, sub_min_y, sub_max_x, sub_max_y]) = subtree_bbox else {
+            return Ok(());
         };
+        let sub_w = sub_max_x - sub_min_x;
+        let sub_h = sub_max_y - sub_min_y;
+        if !sub_w.is_finite() || !sub_h.is_finite() || sub_w <= 0.0 || sub_h <= 0.0 {
+            return Ok(());
+        }
+
+        let (clip_x0, clip_w) = match (
+            resolved.target_wipe_progress,
+            resolved.plot_box_wipe_progress,
+        ) {
+            (Some(tp), None) => {
+                if tp <= 0.0 {
+                    return Ok(());
+                }
+                (sub_min_x, sub_w * tp.clamp(0.0, 1.0))
+            }
+            (target_opt, Some(pp)) => {
+                if pp <= 0.0 {
+                    return Ok(());
+                }
+                let plot_w = st.plot_box.width().get();
+                if !plot_w.is_finite() || plot_w <= 0.0 {
+                    return Ok(());
+                }
+                let plot_x0_f64 = st.origin.ox + f64::from(st.plot_box.x().get());
+                let plot_x0 = plot_x0_f64 as f32;
+                let plot_x1 =
+                    (plot_x0_f64 + f64::from(plot_w) * f64::from(pp.clamp(0.0, 1.0))) as f32;
+                if !plot_x0.is_finite() || !plot_x1.is_finite() {
+                    return Ok(());
+                }
+                let target_x1 = match target_opt {
+                    Some(tp) => {
+                        if tp <= 0.0 {
+                            return Ok(());
+                        }
+                        sub_min_x + sub_w * tp.clamp(0.0, 1.0)
+                    }
+                    None => sub_max_x,
+                };
+                let clip_x0 = sub_min_x.max(plot_x0);
+                let clip_x1 = target_x1.min(plot_x1);
+                (clip_x0, clip_x1 - clip_x0)
+            }
+            (None, None) => return apply_opacity(t, st),
+        };
+        if !clip_w.is_finite() || clip_w <= 0.0 {
+            return Ok(());
+        }
+        let Some(path) = rounded_rect_path(clip_x0, sub_min_y, clip_w, sub_h, 0.0) else {
+            return Ok(());
+        };
+        let page_ts = t.page_transform();
+        t.with_clip_path(&path, FillRule::Winding, page_ts, |wt| {
+            apply_opacity(wt, st)
+        })
+    };
 
     let result = if resolved.transforms.is_empty() {
         apply_wipe(target, state)
@@ -1785,7 +1840,7 @@ fn include_chart_primitives_bounds(
                     let resolved = resolve_chart_tag_override(ov, tag);
                     if resolved.opacity <= 0.0
                         || resolved.has_singular_transform
-                        || resolved.wipe_progress.is_some_and(|p| p <= 0.0)
+                        || resolved.has_zero_wipe()
                     {
                         continue;
                     }
