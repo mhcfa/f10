@@ -133,6 +133,8 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
   </tr>
 </table>
 
+For a video-first example, see `examples/narrated-briefing/` (`slides.ts` and `storyboard.ts`), a 4-scene 16:9 narrated executive briefing exercising all seven `"f10-engine/video"` motion actions, camera zoom with pinned captions, custom pronunciations, and `.mp4`/`.srt`/`.vtt` output using only bundled fonts.
+
 ## License
 
 - Licensed under the Apache License, Version 2.0 (`Apache-2.0`); see `LICENSE`.
