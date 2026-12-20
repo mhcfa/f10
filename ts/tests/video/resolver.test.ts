@@ -1464,4 +1464,163 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     );
     expect(skNodeRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   });
+
+  it("validates zoom node/rect targets, unreferenced suppression, non-node rejection, caption-slot conflict, and same-beat singleton conflict (Scenario 5)", () => {
+    // 1. Valid target.node(id) marks id referenced (suppressing UNREFERENCED_TARGET) & explicit in-bounds rect passes.
+    const validSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            { actions: [{ effect: "zoom", target: target.node("hero-box") }] },
+            {
+              actions: [
+                {
+                  effect: "zoom",
+                  rect: { x: 100, y: 60, width: 400, height: 225 },
+                  paddingPt: 0,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const validRes = resolveStoryboard(validSb, docTargets, VIDEO_PRESETS["1080p"]);
+    expect(validRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(validRes.unreferencedTargets.some((u) => u.nodeId === "hero-box")).toBe(false);
+
+    // 2. Non-node selectors (including named diagramConnectorLabel alias) emit INCOMPATIBLE_ACTION_TARGET.
+    const nonNodeZooms: readonly ActionSpec[] = [
+      { effect: "zoom", target: target.bar("c-timeline", 0) },
+      { effect: "zoom", target: target.tableBodyRow("tbl", 0) },
+      { effect: "zoom", target: target.chartRole("c-timeline", "data") },
+      { effect: "zoom", target: target.listItem("lst", 0) },
+      { effect: "zoom", target: target.diagramConnector("diag", 0) },
+      {
+        effect: "zoom",
+        target: target.diagramConnectorLabel("diag", {
+          connector: 0,
+          label: { elementId: "lbl-text" },
+        }),
+      },
+      {
+        effect: "zoom",
+        target: target.diagramConnectorLabel("diag", { connector: 0, label: 0 }),
+      },
+    ];
+    const nonNodeRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: nonNodeZooms.map((a) => ({ actions: [a] })),
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      nonNodeRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(nonNodeZooms.length);
+
+    // 3. Zero-area node and out-of-page-bounds explicit rect emit INCOMPATIBLE_ACTION_TARGET.
+    const customTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "ok-card",
+              kind: "box",
+              astPath: "ok",
+              rect: { x: 40, y: 40, width: 200, height: 100 },
+            },
+            {
+              id: "zero-w",
+              kind: "box",
+              astPath: "zw",
+              rect: { x: 40, y: 40, width: 0, height: 100 },
+            },
+            {
+              id: "zero-h",
+              kind: "box",
+              astPath: "zh",
+              rect: { x: 40, y: 40, width: 100, height: 0 },
+            },
+            {
+              id: "cap-slot",
+              kind: "box",
+              astPath: "cap",
+              rect: { x: 80, y: 470, width: 800, height: 56 },
+              textFillSlot: {
+                innerRect: { x: 96, y: 478, width: 768, height: 40 },
+                childId: "cap-text",
+              },
+            },
+            {
+              id: "cap-text",
+              kind: "text",
+              astPath: "cap.child",
+              rect: { x: 96, y: 478, width: 768, height: 40 },
+            },
+          ],
+        },
+      ],
+    };
+
+    const boundsAndZeroRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { actions: [{ effect: "zoom", target: target.node("zero-w") }] },
+              { actions: [{ effect: "zoom", target: target.node("zero-h") }] },
+              { actions: [{ effect: "zoom", rect: { x: 960, y: 0, width: 1, height: 10 } }] },
+              { actions: [{ effect: "zoom", rect: { x: 0, y: 540, width: 10, height: 1 } }] },
+              { actions: [{ effect: "zoom", rect: { x: 500, y: 0, width: 461, height: 100 } }] },
+              { actions: [{ effect: "zoom", rect: { x: 0, y: 300, width: 100, height: 241 } }] },
+            ],
+          }),
+        ],
+      }),
+      customTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      boundsAndZeroRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(6);
+
+    // 4. Two zooms in the same beat, and zoom targeting reserved caption slot or its child text -> CONFLICTING_ACTION.
+    const conflictRes = resolveStoryboard(
+      storyboard({
+        captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "zoom", target: target.node("ok-card") },
+                  { effect: "zoom", rect: { x: 10, y: 10, width: 200, height: 100 } },
+                ],
+              },
+              { actions: [{ effect: "zoom", target: target.node("cap-slot") }] },
+              { actions: [{ effect: "zoom", target: target.node("cap-text") }] },
+            ],
+          }),
+        ],
+      }),
+      customTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    const conflicts = conflictRes.diagnostics.filter(
+      (d) => d.code === "CONFLICTING_ACTION" && d.severity === "error",
+    );
+    expect(conflicts).toHaveLength(3);
+  });
 });

@@ -25,9 +25,10 @@ use crate::charts::{ChartPart, ChartRole, ChartTarget};
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{
-    self, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, PptxOptions, RasterFrame,
-    RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal, TargetOverride,
-    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    self, CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
+    PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection,
+    StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
+    WipeBounds, WipeReveal,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
@@ -68,6 +69,8 @@ const _: fn() = || {
     assert_send_sync::<TargetOverride>();
     assert_send_sync::<EmphasisBoxRegion>();
     assert_send_sync::<EmphasisBox>();
+    assert_send_sync::<CameraRect>();
+    assert_send_sync::<CameraSpec>();
     assert_send_sync::<TextFillFit>();
     assert_send_sync::<TextFill>();
     assert_send_sync::<FrameState>();

@@ -81,6 +81,13 @@ export const DEFAULT_EMPHASIS_STROKE_WIDTH = 2.0;
 export const DEFAULT_EMPHASIS_PADDING = 4.0;
 export const DEFAULT_EMPHASIS_RADIUS = 4.0;
 
+export const DEFAULT_ZOOM_PADDING_PT = 24;
+export const DEFAULT_ZOOM_MAX_ZOOM = 3.5;
+export const MAX_CAMERA_ZOOM = 64;
+export const DEFAULT_ZOOM_DURATION_SEC = 0.6;
+export const MIN_ZOOM_SAFE_BAND_RATIO = 0.25;
+export const CAMERA_BOUNDS_EPS_PT = 1e-3;
+
 export const DEFAULT_SIDECAR_MIN_CHARS_PER_LINE = 10;
 export const DEFAULT_SIDECAR_MAX_CHARS_PER_LINE = 42;
 
@@ -244,7 +251,7 @@ export type TargetSelector =
     };
 
 // ---------------------------------------------------------------------------
-// Closed 6-action editorial motion vocabulary (4 entrances + 2 attention)
+// Closed 7-action editorial motion vocabulary (4 entrances + 2 attention + 1 camera)
 // ---------------------------------------------------------------------------
 
 export type RevealDirection = "none" | "up" | "down" | "left" | "right";
@@ -301,6 +308,17 @@ export type ActionSpec =
       readonly radius?: number;
       readonly until?: AttentionUntil;
       readonly delaySec?: number;
+    }
+  // Camera (1)
+  | {
+      readonly effect: "zoom";
+      readonly target?: TargetSelector;
+      readonly rect?: Rect;
+      readonly paddingPt?: number;
+      readonly maxZoom?: number;
+      readonly until?: AttentionUntil;
+      readonly delaySec?: number;
+      readonly durationSec?: number;
     };
 
 export interface BeatSpec {

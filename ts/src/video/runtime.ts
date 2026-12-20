@@ -131,9 +131,22 @@ export interface EmphasisBox {
   readonly opacity?: number;
 }
 
+export interface CameraRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface CameraSpec {
+  readonly rect: CameraRect;
+  readonly pinnedNodes?: readonly string[];
+}
+
 export interface FrameState {
   readonly overrides?: readonly TargetOverride[];
   readonly emphasisBoxes?: readonly EmphasisBox[];
+  readonly camera?: CameraSpec;
 }
 
 export type SlideDirection = "left" | "right" | "up" | "down";

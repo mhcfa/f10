@@ -16,6 +16,7 @@ import type {
   DocumentTargets,
   NodeTargetInfo,
   PageTargets,
+  Size,
   TableTargets,
 } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
@@ -23,6 +24,7 @@ import { normalizeStoryboardSpec, resolveSceneCaptionConfig } from "./builders.j
 import { normalizeZero } from "./easing.js";
 import type { ChartPart, FrameTarget } from "./runtime.js";
 import {
+  CAMERA_BOUNDS_EPS_PT,
   DEFAULT_VIDEO_MAX_CANVAS_BYTES,
   DEFAULT_VIDEO_MAX_EDGE_PX,
   DEFAULT_VIDEO_MAX_FPS,
@@ -276,14 +278,14 @@ export function describeTargetSelector(selector: TargetSelector): string {
 }
 
 export function describeAction(action: ActionSpec): string {
-  if (action.effect === "emphasisBox") {
+  if (action.effect === "emphasisBox" || action.effect === "zoom") {
     if (action.target !== undefined) {
-      return `emphasisBox(${describeTargetSelector(action.target)})`;
+      return `${action.effect}(${describeTargetSelector(action.target)})`;
     }
     if (action.rect !== undefined) {
-      return `emphasisBox(rect:${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`;
+      return `${action.effect}(rect:${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`;
     }
-    return "emphasisBox";
+    return action.effect;
   }
   return `${action.effect}(${describeTargetSelector(action.target)})`;
 }
@@ -1373,6 +1375,7 @@ interface ActionCompatibilityError {
 function checkAndExpandAction(
   action: ActionSpec,
   resolved: ResolvedTargetResult | undefined,
+  pageSize: Size,
 ): ActionCompatibilityResult | ActionCompatibilityError {
   const emptyAuto: readonly {
     readonly frameTarget: FrameTarget;
@@ -1407,6 +1410,73 @@ function checkAndExpandAction(
         return {
           ok: false,
           message: `emphasisBox rect (${r.x}, ${r.y}, ${r.width}x${r.height}) must be finite with positive f32 width and height`,
+        };
+      }
+    }
+    return {
+      ok: true,
+      entranceItems: [],
+      autoConnectorLabels: emptyAuto,
+      autoChartMarks: emptyAutoMarks,
+      ownsStackedCategories: false,
+    };
+  }
+
+  if (action.effect === "zoom") {
+    const hasTarget = action.target !== undefined;
+    const hasRect = action.rect !== undefined;
+    if (hasTarget === hasRect) {
+      return {
+        ok: false,
+        message: "zoom requires exactly one of `target` or `rect`",
+      };
+    }
+    if (hasTarget) {
+      if (resolved === undefined) {
+        return {
+          ok: false,
+          message: "missing target for zoom",
+        };
+      }
+      if (resolved.selectorType !== "node") {
+        return {
+          ok: false,
+          message: `zoom requires a named node target (target.node(id)) or explicit rect (got "${resolved.selectorType}")`,
+        };
+      }
+      const r = resolved.ownerNode.rect;
+      if (
+        !Number.isFinite(r.width) ||
+        !Number.isFinite(r.height) ||
+        r.width <= 0 ||
+        r.height <= 0
+      ) {
+        return {
+          ok: false,
+          message: `zoom target node "${resolved.ownerNode.id}" has zero area (${r.width}x${r.height}pt)`,
+        };
+      }
+    } else if (action.rect !== undefined) {
+      const r = action.rect;
+      const pageW = pageSize.width;
+      const pageH = pageSize.height;
+      if (
+        !Number.isFinite(r.x) ||
+        !Number.isFinite(r.y) ||
+        !Number.isFinite(r.width) ||
+        !Number.isFinite(r.height) ||
+        Math.fround(r.width) <= 0 ||
+        Math.fround(r.height) <= 0 ||
+        r.x < 0 ||
+        r.y < 0 ||
+        r.x >= pageW ||
+        r.y >= pageH ||
+        r.x + r.width > pageW + CAMERA_BOUNDS_EPS_PT ||
+        r.y + r.height > pageH + CAMERA_BOUNDS_EPS_PT
+      ) {
+        return {
+          ok: false,
+          message: `zoom rect (${r.x}, ${r.y}, ${r.width}x${r.height}) is out of page bounds (${pageW}x${pageH}pt)`,
         };
       }
     }
@@ -2331,6 +2401,8 @@ function attentionConflictKey(
       }
       return undefined;
     }
+    case "zoom":
+      return "zoom";
     case "reveal":
     case "revealRows":
     case "revealChart":
@@ -2503,12 +2575,12 @@ export function resolveNormalizedStoryboard(
         }
 
         const targetDesc =
-          action.effect === "emphasisBox"
+          action.effect === "emphasisBox" || action.effect === "zoom"
             ? action.target !== undefined
               ? describeTargetSelector(action.target)
               : action.rect !== undefined
                 ? `rect(${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`
-                : "emphasisBox"
+                : action.effect
             : describeTargetSelector(action.target);
 
         if (pageTargets === undefined) {
@@ -2516,7 +2588,7 @@ export function resolveNormalizedStoryboard(
         }
 
         let resolvedTarget: ResolvedTargetResult | undefined;
-        if (action.effect === "emphasisBox") {
+        if (action.effect === "emphasisBox" || action.effect === "zoom") {
           if (action.target !== undefined) {
             const res = resolveTargetSelector(action.target, nodeById);
             if (!res.ok) {
@@ -2578,7 +2650,7 @@ export function resolveNormalizedStoryboard(
         }
 
         // Compatibility & entrance expansion
-        const compat = checkAndExpandAction(action, resolvedTarget);
+        const compat = checkAndExpandAction(action, resolvedTarget, pageTargets.size);
         if (!compat.ok) {
           diagnostics.push({
             code: "INCOMPATIBLE_ACTION_TARGET",

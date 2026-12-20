@@ -47,9 +47,10 @@ pub mod text_fill {
 /// Pure-Rust rasterization session, frame-state, and transition DTOs.
 pub mod raster {
     pub use crate::compiler::{
-        EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterFrame, RasterOptions,
-        RasterSession, RasterSize, SlideDirection, StrokeReveal, TargetOverride, Transform2D,
-        TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+        CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
+        RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal,
+        TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds,
+        WipeReveal,
     };
 }
 

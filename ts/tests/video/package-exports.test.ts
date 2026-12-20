@@ -190,6 +190,12 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `}`,
         `for (const trimmedOrInternal of [`,
         `  "DEFAULT_REVEAL_CHART_TIMING",`,
+        `  "DEFAULT_ZOOM_PADDING_PT",`,
+        `  "DEFAULT_ZOOM_MAX_ZOOM",`,
+        `  "MAX_CAMERA_ZOOM",`,
+        `  "DEFAULT_ZOOM_DURATION_SEC",`,
+        `  "MIN_ZOOM_SAFE_BAND_RATIO",`,
+        `  "CAMERA_BOUNDS_EPS_PT",`,
         `  // Internalized browser runtime / timeline / audit / speech / flat target exports`,
         `  "openRasterSession",`,
         `  "RasterSession",`,
@@ -287,6 +293,10 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(nodeTypes).toContain("RevealChartOrder");
     expect(browserTypes).not.toContain("GrowBarsOrder");
     expect(nodeTypes).not.toContain("GrowBarsOrder");
+    expect(browserTypes).not.toContain("CameraRect");
+    expect(nodeTypes).not.toContain("CameraRect");
+    expect(browserTypes).not.toContain("CameraSpec");
+    expect(nodeTypes).not.toContain("CameraSpec");
     for (const t of browserTypes) {
       expect(nodeTypes).toContain(t);
     }

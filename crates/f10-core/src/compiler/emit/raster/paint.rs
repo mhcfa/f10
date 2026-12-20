@@ -147,6 +147,7 @@ pub(super) struct RenderTarget<'a> {
 }
 
 impl<'a> RenderTarget<'a> {
+    #[cfg(test)]
     pub(super) fn new(
         pixmap: &'a mut Pixmap,
         mask_pool: &'a mut MaskPool,
@@ -543,13 +544,14 @@ pub(super) fn paint_page_fill(
     dest_rect: SkiaRect,
     placed_rect: [f32; 4],
     fill: &BoundFill,
+    mask: Option<&Mask>,
 ) {
     let [px, py, pw, ph] = placed_rect;
     let Some(mut paint) = make_fill_paint(fill, px, py, pw, ph) else {
         return;
     };
     paint.anti_alias = false;
-    pixmap.fill_rect(dest_rect, &paint, Transform::identity(), None);
+    pixmap.fill_rect(dest_rect, &paint, Transform::identity(), mask);
 }
 
 pub(super) fn make_skia_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error> {

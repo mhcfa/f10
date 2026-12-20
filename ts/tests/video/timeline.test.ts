@@ -5096,4 +5096,473 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
       ).toBe(false);
     }
   });
+
+  it("computes caption-safe camera framing, automatic slot pinning, piecewise continuous A->B pans, interrupted releases, FrameRun dedup, warnings, and zoomed transitions (Scenarios 6 & 7)", () => {
+    const pageW = 960;
+    const pageH = 540;
+    const aspect = pageW / pageH;
+    const fps10 = { widthPx: 960, heightPx: 540, fps: 10 };
+
+    const makeTargets = (slotRect?: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }): DocumentTargets => ({
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: pageW, height: pageH },
+          nodes: [
+            {
+              id: "card-a",
+              kind: "box",
+              astPath: "a",
+              rect: { x: 60, y: 120, width: 320, height: 180 },
+            },
+            {
+              id: "card-b",
+              kind: "box",
+              astPath: "b",
+              rect: { x: 560, y: 140, width: 300, height: 180 },
+            },
+            {
+              id: "full-bg",
+              kind: "box",
+              astPath: "bg",
+              rect: { x: 0, y: 0, width: pageW, height: pageH },
+            },
+            ...(slotRect !== undefined
+              ? [
+                  {
+                    id: "cap-slot",
+                    kind: "box" as const,
+                    astPath: "cap",
+                    rect: slotRect,
+                    textFillSlot: {
+                      innerRect: {
+                        x: slotRect.x + 8,
+                        y: slotRect.y + 4,
+                        width: slotRect.width - 16,
+                        height: slotRect.height - 8,
+                      },
+                    },
+                  },
+                ]
+              : []),
+          ],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: pageW, height: pageH },
+          nodes: [
+            {
+              id: "next-card",
+              kind: "box",
+              astPath: "n",
+              rect: { x: 100, y: 100, width: 300, height: 200 },
+            },
+          ],
+        },
+      ],
+    });
+
+    const assertValidCameraRect = (r: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }): void => {
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.y).toBeGreaterThanOrEqual(0);
+      expect(r.width).toBeGreaterThan(0);
+      expect(r.height).toBeGreaterThan(0);
+      expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
+      expect(r.y + r.height).toBeLessThanOrEqual(pageH + 1e-6);
+      expect(Math.abs(r.width / r.height - aspect)).toBeLessThan(1e-6);
+    };
+
+    // 1. Caption-safe framing for bottom slot (y=470, h=56 -> safe band [0, 470]) vs top slot (y=14, h=56 -> [70, 540]) vs sidecar/none.
+    const bottomTargets = makeTargets({ x: 80, y: 470, width: 800, height: 56 });
+    const topTargets = makeTargets({ x: 80, y: 14, width: 800, height: 56 });
+
+    const bottomTl = solveVideoTimeline({
+      storyboard: storyboard({
+        captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: true },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                caption: "Line 1 caption",
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
+              },
+              {
+                // Silent beat: empty caption (opacity: 0), MUST still keep pinnedNodes: ["cap-slot"] and identical camera rect!
+                durationSec: 1.0,
+                pauseAfter: 0,
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: bottomTargets,
+      video: fps10,
+    });
+    const bottomHold1 = bottomTl.stateAt(8); // t=0.8s (after 0.6s ramp)
+    const bottomHoldSilent = bottomTl.stateAt(15); // t=1.5s (silent beat)
+    expect(bottomHold1.type).toBe("frame");
+    expect(bottomHoldSilent.type).toBe("frame");
+    if (bottomHold1.type === "frame" && bottomHoldSilent.type === "frame") {
+      const cam = bottomHold1.state.camera;
+      expect(cam).toBeDefined();
+      if (cam !== undefined) {
+        assertValidCameraRect(cam.rect);
+        expect(cam.pinnedNodes).toEqual(["cap-slot"]);
+        // Verify padded card-a [36..404, 96..324] maps into screen safe band [0, 470]!
+        const zoom = pageW / cam.rect.width;
+        expect(zoom).toBeLessThanOrEqual(3.5 + 1e-9);
+        const screenTop = (96 - cam.rect.y) * zoom;
+        const screenBottom = (324 - cam.rect.y) * zoom;
+        expect(screenTop).toBeGreaterThanOrEqual(-1e-6);
+        expect(screenBottom).toBeLessThanOrEqual(470 + 1e-6);
+      }
+      // Silent beat keeps identical camera rect and pinnedNodes, with opacity: 0 on cap-slot!
+      expect(bottomHoldSilent.state.camera).toEqual(bottomHold1.state.camera);
+      expect(
+        bottomHoldSilent.state.overrides?.find(
+          (o) => o.target.type === "node" && o.target.id === "cap-slot",
+        )?.opacity,
+      ).toBe(0);
+    }
+
+    // Top slot safe band [70, 540]
+    const topTl = solveVideoTimeline({
+      storyboard: storyboard({
+        captions: { mode: "slot", target: "cap-slot", fit: "hug" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: topTargets,
+      video: fps10,
+    });
+    const topHold = topTl.stateAt(8);
+    expect(topHold.type).toBe("frame");
+    if (topHold.type === "frame" && topHold.state.camera !== undefined) {
+      const cam = topHold.state.camera;
+      assertValidCameraRect(cam.rect);
+      expect(cam.pinnedNodes).toEqual(["cap-slot"]);
+      const zoom = pageW / cam.rect.width;
+      const screenTop = (96 - cam.rect.y) * zoom;
+      const screenBottom = (324 - cam.rect.y) * zoom;
+      expect(screenTop).toBeGreaterThanOrEqual(70 - 1e-6);
+      expect(screenBottom).toBeLessThanOrEqual(540 + 1e-6);
+    }
+
+    // Sidecar / none mode omits pinnedNodes; full-page target omits FrameState.camera completely.
+    const sidecarFullTl = solveVideoTimeline({
+      storyboard: storyboard({
+        captions: { mode: "sidecar" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
+              },
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [{ effect: "zoom", target: target.node("full-bg"), durationSec: 0.4 }],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: makeTargets(),
+      video: fps10,
+    });
+    const sidecarZoomed = sidecarFullTl.stateAt(8);
+    const sidecarZoomedOut = sidecarFullTl.stateAt(16); // after 0.4s zoom-out to full-bg
+    expect(sidecarZoomed.type).toBe("frame");
+    expect(sidecarZoomedOut.type).toBe("frame");
+    if (sidecarZoomed.type === "frame" && sidecarZoomedOut.type === "frame") {
+      expect(sidecarZoomed.state.camera).toBeDefined();
+      expect(sidecarZoomed.state.camera?.pinnedNodes).toBeUndefined();
+      // Explicit zoom to full-page smoothly returns to resting `{}` with camera omitted!
+      expect(sidecarZoomedOut.state).toEqual({});
+    }
+    // Mid-zoom-out frame at t=1.2s is strictly between card-a rect and full page!
+    const sidecarMidOut = sidecarFullTl.stateAt(12);
+    if (
+      sidecarZoomed.type === "frame" &&
+      sidecarMidOut.type === "frame" &&
+      sidecarZoomed.state.camera !== undefined &&
+      sidecarMidOut.state.camera !== undefined
+    ) {
+      expect(sidecarMidOut.state.camera.rect.width).toBeGreaterThan(
+        sidecarZoomed.state.camera.rect.width,
+      );
+      expect(sidecarMidOut.state.camera.rect.width).toBeLessThan(pageW);
+    }
+
+    // 2. Single zoom (`until: "nextBeat"`): easeInOutCubic geometric scale, static-hold FrameRun dedup,
+    //    smooth release over `defaults.releaseDurationSec`, and final-beat release before transitionStartSec.
+    const singleZoomTl = solveVideoTimeline({
+      storyboard: storyboard({
+        captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "fade", durationSec: 0.3 },
+            beats: [
+              {
+                durationSec: 1.2,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "zoom",
+                    target: target.node("card-a"),
+                    durationSec: 0.6,
+                    until: "nextBeat",
+                  },
+                ],
+              },
+              {
+                // Unzoomed beat: releases [1.2, 1.6], then rests [1.6, 2.2]
+                durationSec: 1.0,
+                pauseAfter: 0,
+              },
+              {
+                // Final beat with until: "nextBeat": zooms [2.2, 2.6], holds, releases [3.1, 3.5] before transition [3.5, 3.8]
+                durationSec: 1.3,
+                pauseAfter: 0.3,
+                actions: [
+                  {
+                    effect: "zoom",
+                    target: target.node("card-b"),
+                    durationSec: 0.4,
+                    until: "nextBeat",
+                  },
+                ],
+              },
+            ],
+          }),
+          scene({
+            pageId: "p2",
+            beats: [{ durationSec: 0.5, pauseAfter: 0 }],
+          }),
+        ],
+      }),
+      targets: makeTargets(),
+      video: fps10,
+    });
+    // Frame 0 (t=0) is unzoomed `{}`.
+    const sz0 = singleZoomTl.stateAt(0);
+    expect(sz0.type === "frame" && sz0.state.camera === undefined).toBe(true);
+    // Frame 3 (t=0.3s, u=0.5, easeInOutCubic(0.5)=0.5): geometric midpoint sqrt(pageW * targetW)!
+    const szMid = singleZoomTl.stateAt(3);
+    const szHold = singleZoomTl.stateAt(8);
+    if (
+      szMid.type === "frame" &&
+      szHold.type === "frame" &&
+      szMid.state.camera !== undefined &&
+      szHold.state.camera !== undefined
+    ) {
+      assertValidCameraRect(szMid.state.camera.rect);
+      const expectedGeomW = Math.sqrt(pageW * szHold.state.camera.rect.width);
+      expect(Math.abs(szMid.state.camera.rect.width - expectedGeomW)).toBeLessThan(1e-6);
+    }
+    // Static hold frames [6..12] coalesce into a single static-hold FrameRun!
+    const holdRun = singleZoomTl.renderPlan.find(
+      (r) => r.startFrame === 6 && r.unit.type === "frame",
+    );
+    expect(holdRun?.isStaticHold).toBe(true);
+    expect(holdRun?.repeatCount).toBe(7); // frames 6,7,8,9,10,11,12 (t=1.2 snaps to startSec of release = fromRect = R_A!)
+    // Release mid frame 14 (t=1.4s) is strictly between hold width and pageW; frame 16 (t=1.6s) omits camera!
+    const szRelMid = singleZoomTl.stateAt(14);
+    const szRelDone = singleZoomTl.stateAt(16);
+    expect(szRelMid.type === "frame" && szRelMid.state.camera !== undefined).toBe(true);
+    expect(szRelDone.type === "frame" && szRelDone.state.camera === undefined).toBe(true);
+    // Outgoing transition at frame 35 (t=3.5s) omits fromState because final-beat until:"nextBeat" released cleanly!
+    const szTr = singleZoomTl.stateAt(35);
+    expect(szTr.type).toBe("transition");
+    if (szTr.type === "transition") {
+      expect(szTr.transition.fromState).toBeUndefined();
+    }
+
+    // 3. Consecutive zoom beats A -> B:
+    //    (a) until:"nextBeat" + delaySec:0 pans directly R_A -> R_B with zero zoom-out bounce.
+    //    (b) mid-release delaySec:0.2 (releaseDurationSec=0.4) transitions continuously from mid-release pose.
+    //    (c) until:"sceneEnd" preserves fromState.camera across outgoing slide/fade transition even with empty overrides!
+    const panTl = solveVideoTimeline({
+      storyboard: storyboard({
+        captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "slide", direction: "left", durationSec: 0.3 },
+            beats: [
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "zoom",
+                    target: target.node("card-a"),
+                    durationSec: 0.4,
+                    until: "nextBeat",
+                  },
+                ],
+              },
+              {
+                // Immediate A -> B pan (delaySec: 0)
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "zoom",
+                    target: target.node("card-b"),
+                    durationSec: 0.4,
+                    until: "nextBeat",
+                  },
+                ],
+              },
+              {
+                // Interrupted release: beat 1 releases [2.0, 2.4], beat 2 zooms back to card-a at t=2.2 (delaySec: 0.2)!
+                durationSec: 1.0,
+                pauseAfter: 0.3,
+                actions: [
+                  {
+                    effect: "zoom",
+                    target: target.node("card-a"),
+                    delaySec: 0.2,
+                    durationSec: 0.4,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+          scene({
+            pageId: "p2",
+            beats: [{ durationSec: 0.5, pauseAfter: 0 }],
+          }),
+        ],
+      }),
+      targets: makeTargets(),
+      video: fps10,
+    });
+
+    const poseA = panTl.stateAt(6);
+    const poseB = panTl.stateAt(16);
+    expect(poseA.type === "frame" && poseB.type === "frame").toBe(true);
+    if (
+      poseA.type === "frame" &&
+      poseB.type === "frame" &&
+      poseA.state.camera !== undefined &&
+      poseB.state.camera !== undefined
+    ) {
+      const maxABWidth = Math.max(poseA.state.camera.rect.width, poseB.state.camera.rect.width);
+      // Every frame during direct A -> B pan [10..14] must stay <= max(wA, wB) (zero zoom-out bounce!)
+      for (let f = 10; f <= 14; f += 1) {
+        const u = panTl.stateAt(f);
+        expect(u.type).toBe("frame");
+        if (u.type === "frame" && u.state.camera !== undefined) {
+          assertValidCameraRect(u.state.camera.rect);
+          expect(u.state.camera.rect.width).toBeLessThanOrEqual(maxABWidth + 1e-6);
+        }
+      }
+      // Mid-release interruption at frame 21 (t=2.1, releasing), frame 22 (t=2.2, exact handoff), frame 23 (zooming to A)
+      const f21 = panTl.stateAt(21);
+      const f22 = panTl.stateAt(22);
+      const f23 = panTl.stateAt(23);
+      if (
+        f21.type === "frame" &&
+        f22.type === "frame" &&
+        f23.type === "frame" &&
+        f21.state.camera !== undefined &&
+        f22.state.camera !== undefined &&
+        f23.state.camera !== undefined
+      ) {
+        // At t=2.1 width is growing toward pageW; at t=2.2 it reaches mid-release width sqrt(wB * pageW);
+        // at t=2.3 it starts zooming back down toward wA smoothly (width strictly < f22 width)!
+        expect(f21.state.camera.rect.width).toBeGreaterThan(poseB.state.camera.rect.width);
+        const expectedMidRelW = Math.sqrt(poseB.state.camera.rect.width * pageW);
+        expect(Math.abs(f22.state.camera.rect.width - expectedMidRelW)).toBeLessThan(1e-6);
+        expect(f23.state.camera.rect.width).toBeLessThan(f22.state.camera.rect.width);
+      }
+      // Outgoing slide transition preserves fromState.camera even with empty overrides & emphasisBoxes!
+      const tr = panTl.stateAt(31);
+      expect(tr.type).toBe("transition");
+      if (tr.type === "transition") {
+        expect(tr.transition.fromState?.overrides).toBeUndefined();
+        expect(tr.transition.fromState?.emphasisBoxes).toBeUndefined();
+        expect(tr.transition.fromState?.camera).toEqual(poseA.state.camera);
+      }
+    }
+
+    // 4. Timing warnings: ACTION_EXCEEDS_BEAT (vs beat end / transitionStartSec) & ATTENTION_BEFORE_ENTRANCE.
+    const warnAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "fade", durationSec: 0.3 },
+            beats: [
+              {
+                durationSec: 0.4,
+                pauseAfter: 0,
+                actions: [{ effect: "zoom", target: target.node("card-a"), durationSec: 0.6 }],
+              },
+              {
+                durationSec: 0.6,
+                pauseAfter: 0.3,
+                actions: [
+                  { effect: "reveal", target: target.node("card-a"), durationSec: 0.3 },
+                  {
+                    effect: "zoom",
+                    target: target.node("card-b"),
+                    delaySec: 0.3,
+                    durationSec: 0.5,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+          scene({
+            pageId: "p2",
+            beats: [{ durationSec: 0.5, pauseAfter: 0 }],
+          }),
+        ],
+      }),
+      targets: makeTargets(),
+      video: fps10,
+    });
+    expect(warnAudit.hasErrors).toBe(false);
+    expect(warnAudit.diagnostics.filter((d) => d.code === "ACTION_EXCEEDS_BEAT")).toHaveLength(2);
+    expect(
+      warnAudit.diagnostics.filter((d) => d.code === "ATTENTION_BEFORE_ENTRANCE"),
+    ).toHaveLength(1);
+  });
 });

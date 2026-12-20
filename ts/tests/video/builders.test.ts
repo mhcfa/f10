@@ -643,4 +643,86 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       }
     }
   });
+
+  it("normalizes and strictly validates the 7th zoom camera action (Scenario 5)", () => {
+    const validTargetZoom = beat({
+      id: "b-zoom-node",
+      caption: "Zooming into chart",
+      actions: [
+        {
+          effect: "zoom",
+          target: target.node("rev-chart"),
+          paddingPt: -0,
+          maxZoom: 4,
+          until: "sceneEnd",
+          delaySec: -0,
+          durationSec: 0.75,
+        },
+      ],
+    });
+    expect(Object.isFrozen(validTargetZoom)).toBe(true);
+    expect(validTargetZoom.actions?.[0]).toEqual({
+      effect: "zoom",
+      target: { type: "node", id: "rev-chart" },
+      paddingPt: 0,
+      maxZoom: 4,
+      until: "sceneEnd",
+      delaySec: 0,
+      durationSec: 0.75,
+    });
+    const zAct = validTargetZoom.actions?.[0];
+    if (zAct?.effect === "zoom") {
+      expect(Object.is(zAct.paddingPt, 0)).toBe(true);
+      expect(Object.is(zAct.delaySec, 0)).toBe(true);
+    }
+
+    const validRectZoom = beat({
+      actions: [
+        {
+          effect: "zoom",
+          rect: { x: -0, y: 12, width: 320, height: 180 },
+          maxZoom: 64,
+        },
+      ],
+    });
+    expect(validRectZoom.actions?.[0]).toEqual({
+      effect: "zoom",
+      rect: { x: 0, y: 12, width: 320, height: 180 },
+      maxZoom: 64,
+    });
+
+    const invalidZoomActions: readonly unknown[] = [
+      // Unknown keys including releaseDurationSec
+      { effect: "zoom", target: target.node("a"), releaseDurationSec: 0.3 },
+      { effect: "zoom", target: target.node("a"), extra: true },
+      // Neither or both of target / rect
+      { effect: "zoom" },
+      { effect: "zoom", target: target.node("a"), rect: { x: 0, y: 0, width: 100, height: 100 } },
+      // Negative / non-finite paddingPt
+      { effect: "zoom", target: target.node("a"), paddingPt: -1 },
+      { effect: "zoom", target: target.node("a"), paddingPt: Number.NaN },
+      // maxZoom <= 1 or > 64 or non-finite
+      { effect: "zoom", target: target.node("a"), maxZoom: 1 },
+      { effect: "zoom", target: target.node("a"), maxZoom: 0.5 },
+      { effect: "zoom", target: target.node("a"), maxZoom: 1 + 1e-12 },
+      { effect: "zoom", target: target.node("a"), maxZoom: 64.1 },
+      { effect: "zoom", target: target.node("a"), maxZoom: Number.POSITIVE_INFINITY },
+      // Non-positive durationSec / negative delaySec
+      { effect: "zoom", target: target.node("a"), durationSec: 0 },
+      { effect: "zoom", target: target.node("a"), durationSec: -0.5 },
+      { effect: "zoom", target: target.node("a"), delaySec: -0.1 },
+      // Invalid until
+      { effect: "zoom", target: target.node("a"), until: "forever" },
+      // Negative rect.x / rect.y (distinct from emphasisBox), non-positive width/height, unknown rect key
+      { effect: "zoom", rect: { x: -1, y: 0, width: 100, height: 100 } },
+      { effect: "zoom", rect: { x: 0, y: -0.5, width: 100, height: 100 } },
+      { effect: "zoom", rect: { x: 0, y: 0, width: 0, height: 100 } },
+      { effect: "zoom", rect: { x: 0, y: 0, width: 100, height: -5 } },
+      { effect: "zoom", rect: { x: 0, y: 0, width: Number.NaN, height: 100 } },
+      { effect: "zoom", rect: { x: 0, y: 0, width: 100, height: 100, extra: 1 } },
+    ];
+    for (const badAction of invalidZoomActions) {
+      expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [badAction] }]));
+    }
+  });
 });

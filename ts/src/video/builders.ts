@@ -23,7 +23,12 @@ import {
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
 import type { ChartPart, ChartRole, SlideDirection, TextFillFit } from "./runtime.js";
-import { DEFAULT_CAPTION_MAX_LINES, MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
+import {
+  DEFAULT_CAPTION_MAX_LINES,
+  MAX_CAMERA_ZOOM,
+  MAX_VOICE_SPEED,
+  MIN_VOICE_SPEED,
+} from "./spec.js";
 import type {
   ActionSpec,
   AttentionUntil,
@@ -250,6 +255,16 @@ const ACTION_KEYS_EMPHASIS_BOX = keysOf<Extract<ActionSpec, { effect: "emphasisB
   radius: true,
   until: true,
   delaySec: true,
+});
+const ACTION_KEYS_ZOOM = keysOf<Extract<ActionSpec, { effect: "zoom" }>>({
+  effect: true,
+  target: true,
+  rect: true,
+  paddingPt: true,
+  maxZoom: true,
+  until: true,
+  delaySec: true,
+  durationSec: true,
 });
 
 const TARGET_NODE_KEYS = keysOf<Extract<TargetSelector, { type: "node" }>>({
@@ -1516,6 +1531,17 @@ function normalizePositiveRect(raw: unknown, astPath: string, seen: Set<object>)
   });
 }
 
+function normalizeCameraRect(raw: unknown, astPath: string, seen: Set<object>): Rect {
+  assertObjectWithKeys(raw, RECT_KEYS, "Rect", astPath);
+  return withCycleGuard(raw, astPath, seen, () => {
+    const x = assertNonNegativeF32(getOwnProperty(raw, "x"), joinAstPath(astPath, "x"));
+    const y = assertNonNegativeF32(getOwnProperty(raw, "y"), joinAstPath(astPath, "y"));
+    const width = assertPositiveF32(getOwnProperty(raw, "width"), joinAstPath(astPath, "width"));
+    const height = assertPositiveF32(getOwnProperty(raw, "height"), joinAstPath(astPath, "height"));
+    return { x, y, width, height };
+  });
+}
+
 function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): ActionSpec {
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
@@ -1683,6 +1709,47 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           ...(radius !== undefined ? { radius } : {}),
           ...(until !== undefined ? { until } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
+        };
+      }
+      case "zoom": {
+        assertAllowedKeys(raw, ACTION_KEYS_ZOOM, "ActionSpec", astPath);
+        const rawTarget = getOwnProperty(raw, "target");
+        const rawRect = getOwnProperty(raw, "rect");
+        const hasTarget = rawTarget !== undefined;
+        const hasRect = rawRect !== undefined;
+        if (hasTarget === hasRect) {
+          fail("zoom requires exactly one of `target` or `rect`", astPath);
+        }
+        const target = hasTarget
+          ? normalizeTargetSelector(rawTarget, joinAstPath(astPath, "target"), seen)
+          : undefined;
+        const rect = hasRect
+          ? normalizeCameraRect(rawRect, joinAstPath(astPath, "rect"), seen)
+          : undefined;
+        const paddingPt = optNonNeg("paddingPt");
+        const rawMaxZoom = getOwnProperty(raw, "maxZoom");
+        const maxZoom =
+          rawMaxZoom !== undefined
+            ? assertRangeF32(
+                rawMaxZoom,
+                1,
+                MAX_CAMERA_ZOOM,
+                { minExclusive: true },
+                joinAstPath(astPath, "maxZoom"),
+              )
+            : undefined;
+        const until = optUntil();
+        const delaySec = optNonNeg("delaySec");
+        const durationSec = optPos("durationSec");
+        return {
+          effect: "zoom",
+          ...(target !== undefined ? { target } : {}),
+          ...(rect !== undefined ? { rect } : {}),
+          ...(paddingPt !== undefined ? { paddingPt } : {}),
+          ...(maxZoom !== undefined ? { maxZoom } : {}),
+          ...(until !== undefined ? { until } : {}),
+          ...(delaySec !== undefined ? { delaySec } : {}),
+          ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }
       default:

@@ -22,9 +22,9 @@ use f10_core::PptxOptions;
 use f10_core::WrapperDisplay;
 #[cfg(feature = "raster")]
 use f10_core::raster::{
-    EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterOptions, RasterSize,
-    SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
-    TransitionSpec, WipeBounds, WipeReveal,
+    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterOptions,
+    RasterSize, SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor,
+    TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 #[cfg(feature = "raster")]
 use f10_core::text_fill::{TextFill, TextFillFit};
@@ -581,6 +581,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                 radius: 4.0,
                 opacity: 1.0,
             }],
+            camera: None,
         };
         let state_json = serde_json::to_string(&frame_state)?;
         let anim_frame = session.render_frame(&p1, Some(&frame_state))?;
@@ -612,6 +613,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),
+                camera: None,
             }),
             to_state: Some(FrameState {
                 overrides: vec![TargetOverride {
@@ -625,6 +627,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),
+                camera: None,
             }),
         };
         let fade_json = serde_json::to_string(&fade_spec)?;
@@ -648,6 +651,67 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
         fs::write(dir.join("transition_slide.json"), &slide_json)?;
         fs::write(dir.join("transition_slide.rgba"), slide_frame.pixels())?;
         fs::write(dir.join("transition_slide.png"), &slide_png)?;
+
+        let camera_state = FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::Node {
+                    id: "caption-slot".to_owned(),
+                },
+                opacity: None,
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+                text_fill: Some(TextFill {
+                    text: "Zoomed into Q4 bar with pinned caption.".to_owned(),
+                    fit: TextFillFit::Hug,
+                }),
+            }],
+            emphasis_boxes: vec![EmphasisBox {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Chart {
+                        id: "rev-chart".to_owned(),
+                        target: ChartTarget::Bar { category_index: 3 },
+                        part: None,
+                    },
+                },
+                stroke_color: "#dc2626".to_owned(),
+                stroke_width: 2.0,
+                padding: 4.0,
+                radius: 4.0,
+                opacity: 1.0,
+            }],
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 240.0,
+                    y: 40.0,
+                    width: 320.0,
+                    height: 180.0,
+                },
+                pinned_nodes: vec!["caption-slot".to_owned()],
+            }),
+        };
+        let camera_state_json = serde_json::to_string(&camera_state)?;
+        let camera_frame = session.render_frame(&p1, Some(&camera_state))?;
+        let camera_png = session.render_png(&p1, Some(&camera_state))?;
+        fs::write(dir.join("camera_state.json"), &camera_state_json)?;
+        fs::write(dir.join("camera_frame.rgba"), camera_frame.pixels())?;
+        fs::write(dir.join("camera_frame.png"), &camera_png)?;
+
+        let cam_fade_spec = TransitionSpec {
+            kind: TransitionKind::Fade {},
+            progress: 0.4,
+            from_state: Some(camera_state),
+            to_state: None,
+        };
+        let cam_fade_json = serde_json::to_string(&cam_fade_spec)?;
+        let cam_fade_frame = session.render_transition(&p1, &p2, &cam_fade_spec)?;
+        let cam_fade_png = session.render_transition_png(&p1, &p2, &cam_fade_spec)?;
+        fs::write(dir.join("transition_camera_fade.json"), &cam_fade_json)?;
+        fs::write(
+            dir.join("transition_camera_fade.rgba"),
+            cam_fade_frame.pixels(),
+        )?;
+        fs::write(dir.join("transition_camera_fade.png"), &cam_fade_png)?;
     }
 
     Ok(())

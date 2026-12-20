@@ -775,6 +775,42 @@ mod tests {
             };
             assert_eq!(wasm_anim_rgba, core_anim_frame.pixels());
 
+            let cam_state_json = r#"{"overrides":[{"target":{"type":"node","id":"hello-slot"},"textFill":{"text":"Pinned WASM","fit":"hug"}}],"camera":{"rect":{"x":0,"y":0,"width":200,"height":100},"pinnedNodes":["hello-slot"]}}"#;
+            let Ok(cam_state) = serde_json::from_str::<FrameState>(cam_state_json) else {
+                panic!("cam_state should parse");
+            };
+            let Ok(wasm_cam_rgba) = wasm_sess.render_frame("1", Some(cam_state_json.to_owned()))
+            else {
+                panic!("wasm camera render_frame should succeed");
+            };
+            let Ok(core_cam_frame) = core_sess.render_frame(&sel, Some(&cam_state)) else {
+                panic!("core camera render_frame should succeed");
+            };
+            assert_eq!(wasm_cam_rgba, core_cam_frame.pixels());
+            let Ok(wasm_cam_png) = wasm_sess.render_png("1", Some(cam_state_json.to_owned()))
+            else {
+                panic!("wasm camera render_png should succeed");
+            };
+            let Ok(core_cam_png) = core_sess.render_png(&sel, Some(&cam_state)) else {
+                panic!("core camera render_png should succeed");
+            };
+            assert_eq!(wasm_cam_png, core_cam_png);
+
+            let cam_tr_json = format!(
+                r#"{{"kind":{{"type":"fade"}},"progress":0.5,"fromState":{cam_state_json}}}"#
+            );
+            let Ok(cam_tr_spec) = serde_json::from_str::<TransitionSpec>(&cam_tr_json) else {
+                panic!("cam_tr_spec should parse");
+            };
+            let Ok(wasm_cam_tr_rgba) = wasm_sess.render_transition("1", "1", &cam_tr_json) else {
+                panic!("wasm camera render_transition should succeed");
+            };
+            let Ok(core_cam_tr_frame) = core_sess.render_transition(&sel, &sel, &cam_tr_spec)
+            else {
+                panic!("core camera render_transition should succeed");
+            };
+            assert_eq!(wasm_cam_tr_rgba, core_cam_tr_frame.pixels());
+
             let Ok(wasm_png) = wasm_sess.render_png(r#""p1""#, None) else {
                 panic!("wasm render_png should succeed");
             };

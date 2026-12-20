@@ -34,6 +34,8 @@ import {
   hRule,
   horizontalBars,
   image,
+  layer,
+  layerItem,
   lineSeries,
   list,
   listItem,
@@ -2362,6 +2364,147 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       expect(mBeat2End.state).toEqual({});
     }
   });
+
+  it("renders zoomed + pinned slot-caption frames and outgoing transition end-to-end through real WASM RasterSession (Scenario 7)", () => {
+    const zoomTheme = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#111827",
+        red: "#DC2626",
+        blue: "#2563EB",
+        hudBg: "#0F172A",
+        hudFg: "#FFFFFF",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        caption: { fontRole: "sans", size: 12, weight: 600, leading: 16, color: "hudFg" },
+      },
+      tableStyles: {},
+    });
+
+    // Root `layer` separates slide content from unclipped opaque-ancestor caption slot (Pass-2 HUD).
+    const doc = document({
+      defaultPageSize: { width: 480, height: 270 },
+      themes: { light: zoomTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "zoom-slide", fill: "bg" },
+          layer([
+            layerItem(
+              { inset: { top: 30, left: 40 } },
+              box({ id: "red-target", width: 100, height: 60, fill: "red" }),
+            ),
+            layerItem(
+              { inset: { top: 30, left: 320 } },
+              box({ id: "blue-other", width: 100, height: 60, fill: "blue" }),
+            ),
+            layerItem(
+              { align: "center", valign: "end", inset: { bottom: 10 } },
+              box(
+                {
+                  id: "cap-slot",
+                  width: 400,
+                  height: 36,
+                  padding: [8, 12],
+                  align: "center",
+                  valign: "center",
+                  fill: "hudBg",
+                },
+                text("caption", "", { align: "center" }),
+              ),
+            ),
+          ]),
+        ),
+        page({ id: "outro", fill: "hudBg" }, box({ width: 480, height: 270 })),
+      ],
+    });
+
+    using compiled = compile(builtDocument({ spec: doc }));
+    expect(compiled.hasErrors()).toBe(false);
+    const targets = compiled.targets();
+    const video = { widthPx: 480, heightPx: 270, fps: 10 };
+
+    const sb = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
+      scenes: [
+        scene({
+          pageId: "zoom-slide",
+          transition: { type: "fade", durationSec: 0.2 },
+          beats: [
+            {
+              id: "rest-beat",
+              caption: "Full slide overview.",
+              durationSec: 0.4,
+              pauseAfter: 0,
+            },
+            {
+              id: "zoom-beat",
+              caption: "Zoomed detail with pinned HUD.",
+              durationSec: 0.8,
+              pauseAfter: 0.2,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("red-target"),
+                  paddingPt: 10,
+                  maxZoom: 3,
+                  durationSec: 0.4,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+        scene({
+          pageId: "outro",
+          captions: { mode: "none" },
+          beats: [{ id: "end", durationSec: 0.3, pauseAfter: 0 }],
+        }),
+      ],
+    });
+
+    const timeline = solveVideoTimeline({ storyboard: sb, targets, video });
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    const restUnit = timeline.stateAt(1); // t=0.1s (resting)
+    const zoomedUnit = timeline.stateAt(10); // t=1.0s (held zoomed with pinned caption)
+    const trUnit = timeline.stateAt(12); // t=1.2s (outgoing fade from zoomed slide)
+
+    expect(restUnit.type).toBe("frame");
+    expect(zoomedUnit.type).toBe("frame");
+    expect(trUnit.type).toBe("transition");
+
+    if (restUnit.type === "frame" && zoomedUnit.type === "frame" && trUnit.type === "transition") {
+      expect(restUnit.state.camera).toBeUndefined();
+      expect(zoomedUnit.state.camera?.pinnedNodes).toEqual(["cap-slot"]);
+      expect(trUnit.transition.fromState?.camera?.pinnedNodes).toEqual(["cap-slot"]);
+
+      const fRest = session.renderFrame(restUnit.page, restUnit.state);
+      const fZoom = session.renderFrame(zoomedUnit.page, zoomedUnit.state);
+      const fTr = session.renderTransition(trUnit.fromPage, trUnit.toPage, trUnit.transition);
+
+      // Red target expands massively under camera zoom (> 4x resting area).
+      const redRest = countRgbPixels(fRest.data, isRedRgb);
+      const redZoom = countRgbPixels(fZoom.data, isRedRgb);
+      expect(redRest).toBeGreaterThan(5000);
+      expect(redZoom).toBeGreaterThan(redRest * 4);
+
+      // Pinned caption slot (`hudBg` #0F172A at bottom y=224..260, x=40..440) remains stationary at exact resting pixels!
+      // Sample left/right corners of the pinned caption bar (away from centered text)
+      expect(readRgbPixel(fRest.data, 480, 48, 240)).toEqual([0x0f, 0x17, 0x2a]);
+      expect(readRgbPixel(fZoom.data, 480, 48, 240)).toEqual([0x0f, 0x17, 0x2a]);
+      expect(readRgbPixel(fRest.data, 480, 432, 240)).toEqual([0x0f, 0x17, 0x2a]);
+      expect(readRgbPixel(fZoom.data, 480, 432, 240)).toEqual([0x0f, 0x17, 0x2a]);
+
+      // Outgoing zoomed fade transition renders cleanly at exact canvas dimensions.
+      expect(fTr.width).toBe(480);
+      expect(fTr.height).toBe(270);
+      expect(diffRgbPixels(fTr.data, fZoom.data)).toBeGreaterThan(10_000);
+    }
+  });
 });
 
 function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {
@@ -2401,4 +2544,14 @@ function isRedRgb(r: number, g: number, b: number): boolean {
 
 function isGreenRgb(r: number, g: number, b: number): boolean {
   return g > 130 && g > r + 25 && g > b + 25;
+}
+
+function readRgbPixel(
+  data: Uint8Array,
+  width: number,
+  x: number,
+  y: number,
+): readonly [number, number, number] {
+  const idx = (y * width + x) * 4;
+  return [data[idx] ?? 0, data[idx + 1] ?? 0, data[idx + 2] ?? 0];
 }

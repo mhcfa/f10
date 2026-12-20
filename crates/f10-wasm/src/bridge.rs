@@ -482,17 +482,26 @@ mod tests {
             Ok(Some(FrameState::default()))
         );
         let Ok(Some(parsed_fs)) = parse_frame_state(Some(
-            r#"{"overrides":[{"target":{"type":"node","id":"card"},"opacity":0.5}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"opacity":0.5}],"camera":{"rect":{"x":10,"y":20,"width":320,"height":180},"pinnedNodes":["caption-slot"]}}"#,
         )) else {
             panic!("valid frame state JSON should parse");
         };
         assert_eq!(parsed_fs.overrides.len(), 1);
+        let Some(cam) = parsed_fs.camera.as_ref() else {
+            panic!("expected parsed camera");
+        };
+        assert_eq!(cam.rect.width, 320.0);
+        assert_eq!(cam.pinned_nodes, vec!["caption-slot".to_owned()]);
         for bad in [
             "",
             "{bad",
             "null",
             r#"{"unknown":1}"#,
             r#"{"overrides":null}"#,
+            r#"{"camera":{"rect":{"x":0,"y":0,"width":100,"height":100,"extra":1}}}"#,
+            r#"{"camera":{"rect":{"x":0,"y":0,"width":100,"height":100},"extra":true}}"#,
+            r#"{"camera":{"rect":{"x":0,"y":0,"width":100}}}"#,
+            r#"{"camera":{"rect":{"x":0,"y":0,"width":100,"height":100},"pinnedNodes":null}}"#,
             r#"{"overrides":[{"target":{"type":"node","id":"card"},"textReveal":{"cutoff":{"type":"progress","progress":0.5}}}]}"#,
             r#"{"overrides":[{"target":{"type":"node","id":"card"},"imageTransform":{"scale":1.1}}]}"#,
             r#"{"overrides":[{"target":{"type":"node","id":"card"},"clip":{"type":"wipe","direction":"leftToRight","progress":0.5}}]}"#,

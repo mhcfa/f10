@@ -1,10 +1,18 @@
 /**
- * Audio-driven constant-frame-rate (CFR) timeline solver, 6-action kinematics,
- * zero-flash spotlight cross-fading, cross-page transition composition, and
- * contiguous `(RenderUnit, repeatCount)` run-length deduplication.
+ * Audio-driven constant-frame-rate (CFR) timeline solver, 7-action kinematics,
+ * zero-flash spotlight cross-fading, piecewise continuous camera framing,
+ * cross-page transition composition, and contiguous `(RenderUnit, repeatCount)`
+ * run-length deduplication.
  */
 
-import type { ChartPreset, ChartTarget, ChartTargets, DiagramTargets } from "../audit.js";
+import type {
+  ChartPreset,
+  ChartTarget,
+  ChartTargets,
+  DiagramTargets,
+  Rect,
+  Size,
+} from "../audit.js";
 import { F10Error } from "../errors.js";
 import { resolveSceneCaptionConfig } from "./builders.js";
 import type { ResolvedSceneCaptionConfig } from "./builders.js";
@@ -23,6 +31,8 @@ import type {
   ResolvedStoryboardResult,
 } from "./resolver.js";
 import type {
+  CameraRect,
+  CameraSpec,
   ChartPart,
   ChartRole,
   EmphasisBox,
@@ -57,6 +67,10 @@ import {
   DEFAULT_SCENE_END_PAUSE_SEC,
   DEFAULT_TRANSITION_DURATION_SEC,
   DEFAULT_VOICE_SPEED,
+  DEFAULT_ZOOM_DURATION_SEC,
+  DEFAULT_ZOOM_MAX_ZOOM,
+  DEFAULT_ZOOM_PADDING_PT,
+  MIN_ZOOM_SAFE_BAND_RATIO,
 } from "./spec.js";
 import type {
   AttentionUntil,
@@ -242,6 +256,23 @@ interface TimedEntranceRecord {
   readonly maxEndSec: number;
 }
 
+interface CameraSegment {
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly fromRect: CameraRect;
+  readonly toRect: CameraRect;
+}
+
+interface RawZoomAction {
+  readonly beatIndex: number;
+  readonly tStart: number;
+  readonly durationSec: number;
+  readonly until: AttentionUntil;
+  readonly relStart: number;
+  readonly relEnd: number;
+  readonly targetRect: CameraRect;
+}
+
 interface CompiledSceneEvaluatorData {
   readonly solvedScene: SolvedScene;
   readonly resolvedPlan: ResolvedScenePlan;
@@ -252,6 +283,176 @@ interface CompiledSceneEvaluatorData {
   readonly listSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly diagramSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly emphasisBoxes: readonly TimedEmphasisAction[];
+  readonly fullPageRect?: CameraRect;
+  readonly cameraSegments: readonly CameraSegment[];
+}
+
+// ---------------------------------------------------------------------------
+// Caption-safe camera framing & piecewise continuous camera choreography
+// ---------------------------------------------------------------------------
+
+function fullPageCameraRect(pageSize: Size): CameraRect {
+  return {
+    x: 0,
+    y: 0,
+    width: normalizeZero(pageSize.width),
+    height: normalizeZero(pageSize.height),
+  };
+}
+
+function cameraRectsEqual(a: CameraRect, b: CameraRect): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function computeZoomTargetRect(
+  pageSize: Size,
+  targetRect: Rect,
+  paddingPt: number,
+  maxZoom: number,
+  captionSlotRect: Rect | undefined,
+): CameraRect {
+  const pageW = pageSize.width;
+  const pageH = pageSize.height;
+  const full = fullPageCameraRect(pageSize);
+
+  let safeTop = 0;
+  let safeBottom = pageH;
+  if (captionSlotRect !== undefined) {
+    const slotMidY = captionSlotRect.y + captionSlotRect.height * 0.5;
+    const minSafeH = pageH * MIN_ZOOM_SAFE_BAND_RATIO;
+    if (slotMidY >= pageH * 0.5) {
+      if (captionSlotRect.y >= minSafeH && captionSlotRect.y < pageH) {
+        safeTop = 0;
+        safeBottom = captionSlotRect.y;
+      }
+    } else {
+      const slotBottom = captionSlotRect.y + captionSlotRect.height;
+      if (slotBottom > 0 && pageH - slotBottom >= minSafeH) {
+        safeTop = slotBottom;
+        safeBottom = pageH;
+      }
+    }
+  }
+
+  const px0 = Math.max(0, targetRect.x - paddingPt);
+  const py0 = Math.max(0, targetRect.y - paddingPt);
+  const px1 = Math.min(pageW, targetRect.x + targetRect.width + paddingPt);
+  const py1 = Math.min(pageH, targetRect.y + targetRect.height + paddingPt);
+  const pw = px1 - px0;
+  const ph = py1 - py0;
+  if (!Number.isFinite(pw) || !Number.isFinite(ph) || pw <= 0 || ph <= 0) {
+    return full;
+  }
+
+  const pcx = (px0 + px1) * 0.5;
+  const pcy = (py0 + py1) * 0.5;
+  const safeH = safeBottom - safeTop;
+  const zoom = Math.min(maxZoom, Math.max(1, Math.min(pageW / pw, safeH / ph)));
+  if (!Number.isFinite(zoom) || zoom <= 1 + 1e-9) {
+    return full;
+  }
+
+  const vw = normalizeZero(pageW / zoom);
+  const vh = normalizeZero(pageH / zoom);
+  const safeCenterY = (safeTop + safeBottom) * 0.5;
+  const vx = normalizeZero(Math.min(Math.max(0, pageW - vw), Math.max(0, pcx - vw * 0.5)));
+  const vy = normalizeZero(
+    Math.min(Math.max(0, pageH - vh), Math.max(0, pcy - safeCenterY / zoom)),
+  );
+  return { x: vx, y: vy, width: vw, height: vh };
+}
+
+function interpolateCameraRect(
+  a: CameraRect,
+  b: CameraRect,
+  e: number,
+  pageW: number,
+  pageH: number,
+): CameraRect {
+  const w = normalizeZero(a.width === b.width ? a.width : a.width * Math.pow(b.width / a.width, e));
+  const h = normalizeZero(
+    a.height === b.height ? a.height : a.height * Math.pow(b.height / a.height, e),
+  );
+  const acx = a.x + a.width * 0.5;
+  const acy = a.y + a.height * 0.5;
+  const bcx = b.x + b.width * 0.5;
+  const bcy = b.y + b.height * 0.5;
+  const cx = lerp(acx, bcx, e);
+  const cy = lerp(acy, bcy, e);
+  const x = normalizeZero(Math.min(Math.max(0, pageW - w), Math.max(0, cx - w * 0.5)));
+  const y = normalizeZero(Math.min(Math.max(0, pageH - h), Math.max(0, cy - h * 0.5)));
+  return { x, y, width: w, height: h };
+}
+
+function evaluateCameraSegments(
+  segments: readonly CameraSegment[],
+  fullRect: CameraRect,
+  t: number,
+): CameraRect {
+  let active: CameraSegment | undefined;
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const seg = segments[i];
+    if (seg !== undefined && seg.startSec <= t + TIMING_EPS_SEC) {
+      active = seg;
+      break;
+    }
+  }
+  if (active === undefined) {
+    return fullRect;
+  }
+  if (t >= active.endSec - TIMING_EPS_SEC) {
+    return active.toRect;
+  }
+  if (t <= active.startSec + TIMING_EPS_SEC) {
+    return active.fromRect;
+  }
+  const span = active.endSec - active.startSec;
+  if (span <= TIMING_EPS_SEC) {
+    return active.toRect;
+  }
+  const u = clamp01((t - active.startSec) / span);
+  const e = easeInOutCubic(u);
+  return interpolateCameraRect(active.fromRect, active.toRect, e, fullRect.width, fullRect.height);
+}
+
+function compileCameraSegments(
+  rawZooms: readonly RawZoomAction[],
+  fullRect: CameraRect,
+): readonly CameraSegment[] {
+  const activeZooms = rawZooms
+    .filter((z) => !(z.until === "nextBeat" && z.tStart >= z.relEnd - TIMING_EPS_SEC))
+    .toSorted((a, b) => a.tStart - b.tStart || a.beatIndex - b.beatIndex);
+
+  const segments: CameraSegment[] = [];
+  const pushSegment = (segStart: number, segEnd: number, toRect: CameraRect): void => {
+    while (segments.length > 0) {
+      const last = segments[segments.length - 1];
+      if (last !== undefined && last.startSec >= segStart - TIMING_EPS_SEC) {
+        segments.pop();
+      } else {
+        break;
+      }
+    }
+    const fromRect = evaluateCameraSegments(segments, fullRect, segStart);
+    if (!cameraRectsEqual(fromRect, toRect)) {
+      segments.push({
+        startSec: normalizeZero(segStart),
+        endSec: normalizeZero(Math.max(segStart, segEnd)),
+        fromRect,
+        toRect,
+      });
+    }
+  };
+
+  for (const z of activeZooms) {
+    pushSegment(z.tStart, z.tStart + z.durationSec, z.targetRect);
+    if (z.until === "nextBeat") {
+      const effRelStart = Math.max(z.tStart, z.relStart);
+      pushSegment(effRelStart, z.relEnd, fullRect);
+    }
+  }
+
+  return segments;
 }
 
 // ---------------------------------------------------------------------------
@@ -1605,6 +1806,7 @@ function evaluateSceneFrameState(
 
       case "highlight":
       case "emphasisBox":
+      case "zoom":
         break;
 
       default: {
@@ -1899,23 +2101,41 @@ function evaluateSceneFrameState(
 
   applySlotCaptionOverride(composer, sceneData.solvedScene, activeCaptionText);
 
+  // 8. Evaluate piecewise continuous camera track (omitted when at full-page resting view)
+  let camera: CameraSpec | undefined;
+  if (sceneData.cameraSegments.length > 0 && sceneData.fullPageRect !== undefined) {
+    const camRect = evaluateCameraSegments(sceneData.cameraSegments, sceneData.fullPageRect, t);
+    if (!cameraRectsEqual(camRect, sceneData.fullPageRect)) {
+      const pinnedTarget =
+        sceneData.solvedScene.captionMode === "slot"
+          ? sceneData.solvedScene.captionTarget
+          : undefined;
+      camera =
+        pinnedTarget !== undefined
+          ? { rect: camRect, pinnedNodes: [pinnedTarget] }
+          : { rect: camRect };
+    }
+  }
+
   const overrides = composer.build();
 
-  // Resting-state identity: exact `{}` when zero overrides and zero emphasisBoxes
-  if (overrides.length === 0 && emphasisBoxes.length === 0) {
+  // Resting-state identity: exact `{}` when zero overrides, zero emphasisBoxes, and no camera
+  if (overrides.length === 0 && emphasisBoxes.length === 0 && camera === undefined) {
     return {};
   }
 
   return {
     ...(overrides.length > 0 ? { overrides } : {}),
     ...(emphasisBoxes.length > 0 ? { emphasisBoxes } : {}),
+    ...(camera !== undefined ? { camera } : {}),
   };
 }
 
 function isEmptyFrameState(state: FrameState): boolean {
   return (
     (state.overrides === undefined || state.overrides.length === 0) &&
-    (state.emphasisBoxes === undefined || state.emphasisBoxes.length === 0)
+    (state.emphasisBoxes === undefined || state.emphasisBoxes.length === 0) &&
+    state.camera === undefined
   );
 }
 
@@ -2182,6 +2402,12 @@ export function analyzeResolvedVideoTimeline(
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
     const emphasisBoxes: TimedEmphasisAction[] = [];
+    const rawZooms: RawZoomAction[] = [];
+    const pageSize = resolvedPlan.pageTargets?.size;
+    const captionSlotRect =
+      solvedScene.captionMode === "slot" && solvedScene.captionTarget !== undefined
+        ? resolvedPlan.nodeById.get(solvedScene.captionTarget)?.rect
+        : undefined;
 
     const beatByIndex = new Map<number, SolvedBeat>();
     for (const sb of solvedScene.beats) {
@@ -2236,6 +2462,7 @@ export function analyzeResolvedVideoTimeline(
             break;
           case "highlight":
           case "emphasisBox":
+          case "zoom":
             break;
           default: {
             const exhaustive: never = action;
@@ -2509,6 +2736,64 @@ export function analyzeResolvedVideoTimeline(
           }
           break;
         }
+        case "zoom": {
+          const until = action.until ?? "nextBeat";
+          const durationSec = action.durationSec ?? DEFAULT_ZOOM_DURATION_SEC;
+          const paddingPt = action.paddingPt ?? DEFAULT_ZOOM_PADDING_PT;
+          const maxZoom = action.maxZoom ?? DEFAULT_ZOOM_MAX_ZOOM;
+          const releaseDurationSec = defaultReleaseDur;
+          const { relStart, relEnd } = computeReleaseWindow(
+            until,
+            entry.beatIndex,
+            tStart,
+            releaseDurationSec,
+            beatByIndex,
+            totalRawBeats,
+            solvedScene.transitionStartSec,
+          );
+
+          const beatLimit = Math.min(solvedBeat.endSec, solvedScene.transitionStartSec);
+          if (tStart + durationSec > beatLimit + TIMING_EPS_SEC) {
+            diagnostics.push({
+              code: "ACTION_EXCEEDS_BEAT",
+              severity: "warning",
+              sceneIndex: solvedScene.sceneIndex,
+              beatIndex: entry.beatIndex,
+              pageId: solvedScene.pageId,
+              target: entry.targetDescription,
+              message: `zoom on "${entry.targetDescription}" ends at ${(tStart + durationSec).toFixed(2)}s, exceeding beat limit ${beatLimit.toFixed(2)}s`,
+            });
+          }
+          if (entry.resolvedTarget !== undefined) {
+            checkAttentionBeforeEntrance(entry, tStart);
+          }
+
+          if (pageSize !== undefined) {
+            const subjectRect =
+              entry.resolvedTarget !== undefined
+                ? entry.resolvedTarget.ownerNode.rect
+                : action.rect;
+            if (subjectRect !== undefined) {
+              const targetRect = computeZoomTargetRect(
+                pageSize,
+                subjectRect,
+                paddingPt,
+                maxZoom,
+                captionSlotRect,
+              );
+              rawZooms.push({
+                beatIndex: entry.beatIndex,
+                tStart,
+                durationSec,
+                until,
+                relStart,
+                relEnd,
+                targetRect,
+              });
+            }
+          }
+          break;
+        }
         case "reveal":
         case "revealRows":
         case "revealChart":
@@ -2531,6 +2816,12 @@ export function analyzeResolvedVideoTimeline(
       return res;
     };
 
+    const fullPageRect = pageSize !== undefined ? fullPageCameraRect(pageSize) : undefined;
+    const cameraSegments =
+      fullPageRect !== undefined && rawZooms.length > 0
+        ? compileCameraSegments(rawZooms, fullPageRect)
+        : [];
+
     compiledScenes.push({
       solvedScene,
       resolvedPlan,
@@ -2541,6 +2832,8 @@ export function analyzeResolvedVideoTimeline(
       listSpotlightsByNode: coupleMap(listSpotlightsRaw),
       diagramSpotlightsByNode: coupleMap(diagramSpotlightsRaw),
       emphasisBoxes,
+      ...(fullPageRect !== undefined ? { fullPageRect } : {}),
+      cameraSegments,
     });
   }
 

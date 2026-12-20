@@ -1,22 +1,20 @@
 //! Unconditional canonical animation, transition, and emphasis-box DTOs plus upfront
 //! single-pass `FrameState` validation & lowering into dense lookup tables.
 
+#[cfg(any(feature = "raster", test))]
+use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
-
-use crate::charts::{ChartPart, ChartRole, ChartTarget};
-use crate::compiler::text_fill::TextFill;
-#[cfg(any(feature = "raster", test))]
-use crate::compiler::text_fill::{resolve_bound_text_fill_slot, validate_text_fill_text};
-
-#[cfg(any(feature = "raster", test))]
-use indexmap::IndexMap;
 
 #[cfg(any(feature = "raster", test))]
 use crate::charts::ChartRenderSpec;
+use crate::charts::{ChartPart, ChartRole, ChartTarget};
 #[cfg(any(feature = "raster", test))]
 use crate::compiler::bind::table::BoundTableRowKind;
 #[cfg(any(feature = "raster", test))]
 use crate::compiler::bind::{BoundConnector, BoundDocument, BoundListItem, BoundNode};
+use crate::compiler::text_fill::TextFill;
+#[cfg(any(feature = "raster", test))]
+use crate::compiler::text_fill::{resolve_bound_text_fill_slot, validate_text_fill_text};
 #[cfg(any(feature = "raster", test))]
 use crate::error::F10Error;
 #[cfg(any(feature = "raster", test))]
@@ -39,6 +37,12 @@ const fn default_emphasis_padding() -> f32 {
 const fn default_emphasis_radius() -> f32 {
     4.0
 }
+
+#[cfg(any(feature = "raster", test))]
+pub(crate) const MAX_CAMERA_ZOOM: f64 = 64.0;
+
+#[cfg(any(feature = "raster", test))]
+pub(crate) const CAMERA_BOUNDS_EPS_PT: f64 = 1e-3;
 
 /// Canonical 10-variant semantic target addressing nodes and composite sub-targets matching `CompiledDocument::targets()` 1:1.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -246,6 +250,25 @@ pub struct EmphasisBox {
     pub opacity: f32,
 }
 
+/// Page-space camera framing rectangle in PostScript points (`1pt = 1/72in`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CameraRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Single-slide 2D vector camera framing and pinned HUD overlay specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CameraSpec {
+    pub rect: CameraRect,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_nodes: Vec<String>,
+}
+
 /// Complete per-frame animation state passed to `RasterSession::render_frame` / `render_png`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -254,6 +277,8 @@ pub struct FrameState {
     pub overrides: Vec<TargetOverride>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emphasis_boxes: Vec<EmphasisBox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraSpec>,
 }
 
 /// Slide direction for `TransitionKind::Slide`.
@@ -301,11 +326,11 @@ pub(crate) use validated::{
 #[cfg(any(feature = "raster", test))]
 mod validated {
     use super::{
-        BoundConnector, BoundDocument, BoundListItem, BoundNode, BoundTableRowKind, ChartPart,
-        ChartRenderSpec, ChartRole, ChartTarget, EmphasisBox, EmphasisBoxRegion, F10Error,
-        FrameState, FrameTarget, IndexMap, NodeId, Rgba, StrokeReveal, TargetOverride, TextFill,
-        Transform2D, WipeReveal, parse_hex_rgba, resolve_bound_text_fill_slot,
-        validate_text_fill_text,
+        BoundConnector, BoundDocument, BoundListItem, BoundNode, BoundTableRowKind,
+        CAMERA_BOUNDS_EPS_PT, CameraSpec, ChartPart, ChartRenderSpec, ChartRole, ChartTarget,
+        EmphasisBox, EmphasisBoxRegion, F10Error, FrameState, FrameTarget, IndexMap, IndexSet,
+        MAX_CAMERA_ZOOM, NodeId, Rgba, StrokeReveal, TargetOverride, TextFill, Transform2D,
+        WipeReveal, parse_hex_rgba, resolve_bound_text_fill_slot, validate_text_fill_text,
     };
 
     #[derive(Debug, Clone, Default, PartialEq)]
@@ -410,6 +435,22 @@ mod validated {
         pub opacity: f32,
     }
 
+    #[derive(Debug, Clone, PartialEq)]
+    pub(crate) struct ValidatedCamera {
+        pub view_x: f64,
+        pub view_y: f64,
+        pub zoom: f64,
+        pub is_identity_view: bool,
+        pub pinned_nodes: Vec<NodeId>,
+        pub pinned_set: IndexSet<NodeId>,
+    }
+
+    impl ValidatedCamera {
+        pub(crate) fn is_resting_identity(&self) -> bool {
+            self.is_identity_view && self.pinned_nodes.is_empty()
+        }
+    }
+
     #[derive(Debug, Clone, Default)]
     pub(crate) struct ValidatedFrameState {
         pub node_overrides: IndexMap<NodeId, ValidatedTargetOverride>,
@@ -418,14 +459,21 @@ mod validated {
         pub list_overrides: IndexMap<NodeId, IndexMap<usize, ValidatedTargetOverride>>,
         pub diagram_overrides: IndexMap<NodeId, ValidatedDiagramOverrides>,
         pub emphasis_boxes: Vec<ValidatedEmphasisBox>,
+        pub camera: Option<ValidatedCamera>,
         pub has_active_overrides: bool,
     }
 
     impl ValidatedFrameState {
-        /// Returns `true` when zero active overrides and zero emphasis boxes exist (resting fast path).
+        /// Returns `true` when zero active overrides, zero emphasis boxes, and no active camera
+        /// framing or pinned nodes exist (resting fast path).
         #[cfg(feature = "raster")]
         pub(crate) fn is_resting_fast_path(&self) -> bool {
-            !self.has_active_overrides && self.emphasis_boxes.is_empty()
+            !self.has_active_overrides
+                && self.emphasis_boxes.is_empty()
+                && self
+                    .camera
+                    .as_ref()
+                    .is_none_or(ValidatedCamera::is_resting_identity)
         }
     }
 
@@ -632,7 +680,200 @@ mod validated {
                 .push(validate_emphasis_box(doc, page_idx, eb, eb_idx)?);
         }
 
+        if let Some(camera) = &state.camera {
+            out.camera = Some(validate_camera(doc, page_idx, camera, &out.node_overrides)?);
+        }
+
         Ok(out)
+    }
+
+    fn validate_camera(
+        doc: &BoundDocument,
+        page_idx: usize,
+        camera: &CameraSpec,
+        node_overrides: &IndexMap<NodeId, ValidatedTargetOverride>,
+    ) -> Result<ValidatedCamera, F10Error> {
+        let Some(bound_page) = doc.pages.get(page_idx) else {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("page index {page_idx} out of bounds"),
+            });
+        };
+
+        let page_w = f64::from(bound_page.size.width().get());
+        let page_h = f64::from(bound_page.size.height().get());
+        if !page_w.is_finite() || !page_h.is_finite() || page_w <= 0.0 || page_h <= 0.0 {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("invalid page dimensions ({page_w}pt x {page_h}pt) for camera"),
+            });
+        }
+
+        let rect = camera.rect;
+        if !rect.x.is_finite()
+            || !rect.y.is_finite()
+            || !rect.width.is_finite()
+            || !rect.height.is_finite()
+        {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "camera.rect ({}, {}, {}x{}) must be finite",
+                    rect.x, rect.y, rect.width, rect.height
+                ),
+            });
+        }
+
+        let rx = f64::from(normalize_f32_zero(rect.x));
+        let ry = f64::from(normalize_f32_zero(rect.y));
+        let raw_w = f64::from(normalize_f32_zero(rect.width));
+        let raw_h = f64::from(normalize_f32_zero(rect.height));
+
+        if rx < 0.0
+            || ry < 0.0
+            || rx >= page_w
+            || ry >= page_h
+            || raw_w <= 0.0
+            || raw_h <= 0.0
+            || rx + raw_w > page_w + CAMERA_BOUNDS_EPS_PT
+            || ry + raw_h > page_h + CAMERA_BOUNDS_EPS_PT
+        {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "camera.rect ({rx}, {ry}, {raw_w}x{raw_h}) out of page bounds ({page_w}x{page_h})"
+                ),
+            });
+        }
+
+        let rw = raw_w.min(page_w);
+        let rh = raw_h.min(page_h);
+        let zoom_raw = (page_w / rw).min(page_h / rh);
+        if !zoom_raw.is_finite() || zoom_raw > MAX_CAMERA_ZOOM {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("camera zoom ({zoom_raw}) must be finite and <= {MAX_CAMERA_ZOOM}"),
+            });
+        }
+
+        let zoom = zoom_raw.max(1.0);
+        let vw = page_w / zoom;
+        let vh = page_h / zoom;
+        let cx = rx + raw_w * 0.5;
+        let cy = ry + raw_h * 0.5;
+        let view_x = normalize_f64_zero((cx - vw * 0.5).clamp(0.0, (page_w - vw).max(0.0)));
+        let view_y = normalize_f64_zero((cy - vh * 0.5).clamp(0.0, (page_h - vh).max(0.0)));
+        let is_identity_view = zoom == 1.0 && view_x == 0.0 && view_y == 0.0;
+
+        let mut pinned_entries: Vec<(NodeId, &str)> = Vec::with_capacity(camera.pinned_nodes.len());
+        let mut pinned_set = IndexSet::with_capacity(camera.pinned_nodes.len());
+        for (idx, elem_id) in camera.pinned_nodes.iter().enumerate() {
+            let Some(&node_id) = bound_page.node_by_element_id.get(elem_id.as_str()) else {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "unknown pinned node id `{elem_id}` on page {} at camera.pinnedNodes[{idx}]",
+                        page_idx + 1
+                    ),
+                });
+            };
+            if doc.node(node_id).is_none() {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!("missing bound node for pinned node id `{elem_id}`"),
+                });
+            }
+            if !pinned_set.insert(node_id) {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "duplicate pinned node id `{elem_id}` at camera.pinnedNodes[{idx}]"
+                    ),
+                });
+            }
+            pinned_entries.push((node_id, elem_id.as_str()));
+        }
+
+        let max_steps = doc.node_count();
+        for &(pinned_id, elem_id) in &pinned_entries {
+            let Some(node) = doc.node(pinned_id) else {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!("missing bound node for pinned node id `{elem_id}`"),
+                });
+            };
+            let mut maybe_parent = node.parent;
+            let mut steps = 0_usize;
+            while let Some(ancestor_id) = maybe_parent {
+                if ancestor_id == pinned_id || steps >= max_steps {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "cycle detected in ancestor chain of pinned node `{elem_id}`"
+                        ),
+                    });
+                }
+                steps += 1;
+
+                if pinned_set.contains(&ancestor_id) {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "pinned node `{elem_id}` cannot be nested inside another pinned node"
+                        ),
+                    });
+                }
+
+                let Some(ancestor) = doc.node(ancestor_id) else {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "missing ancestor node {ancestor_id} for pinned node `{elem_id}`"
+                        ),
+                    });
+                };
+
+                if let BoundNode::Box(bound_box) = &ancestor.kind {
+                    if bound_box.clip {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "pinned node `{elem_id}` cannot descend from a clipped box (`clip: true`)"
+                            ),
+                        });
+                    }
+                    if !bound_box.opacity.is_finite() || bound_box.opacity < 1.0 {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "pinned node `{elem_id}` cannot descend from a translucent box (`opacity: {}`)",
+                                bound_box.opacity
+                            ),
+                        });
+                    }
+                }
+
+                if let Some(ov) = node_overrides.get(&ancestor_id)
+                    && (ov.opacity.is_some_and(|op| op < 1.0)
+                        || ov.transform.is_some_and(|t| !t.is_identity())
+                        || ov.text_fill.is_some())
+                {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "pinned node `{elem_id}` cannot descend from a node with an active opacity, transform, or textFill override"
+                        ),
+                    });
+                }
+
+                let next = ancestor.parent;
+                if next == Some(ancestor_id) {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "cycle detected in ancestor chain of pinned node `{elem_id}`"
+                        ),
+                    });
+                }
+                maybe_parent = next;
+            }
+        }
+
+        let mut pinned_nodes: Vec<NodeId> = pinned_entries.into_iter().map(|(id, _)| id).collect();
+        pinned_nodes.sort_unstable();
+
+        Ok(ValidatedCamera {
+            view_x,
+            view_y,
+            zoom,
+            is_identity_view,
+            pinned_nodes,
+            pinned_set,
+        })
     }
 
     #[derive(Clone, Copy)]
@@ -1727,6 +1968,10 @@ mod validated {
     fn normalize_f32_zero(v: f32) -> f32 {
         if v == 0.0 { 0.0 } else { v }
     }
+
+    fn normalize_f64_zero(v: f64) -> f64 {
+        if v == 0.0 { 0.0 } else { v }
+    }
 }
 
 #[cfg(test)]
@@ -1737,9 +1982,9 @@ mod tests {
     use crate::charts::{ChartPart, ChartRole, ChartTarget};
     use crate::compile;
     use crate::compiler::emit::frame::{
-        EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, SlideDirection, StrokeReveal,
-        TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds,
-        WipeReveal, validate_frame_state,
+        CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
+        SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+        TransitionSpec, WipeBounds, WipeReveal, validate_frame_state,
     };
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
@@ -1876,6 +2121,15 @@ mod tests {
                 radius: 6.0,
                 opacity: 0.9,
             }],
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 40.0,
+                    y: 20.0,
+                    width: 320.0,
+                    height: 180.0,
+                },
+                pinned_nodes: vec!["caption-slot".to_owned()],
+            }),
         };
         let state_json = serde_json::to_string(&state).unwrap();
         let state_rt: FrameState = serde_json::from_str(&state_json).unwrap();
@@ -2312,6 +2566,7 @@ mod tests {
                 },
             ],
             emphasis_boxes: vec![],
+            camera: None,
         };
         let validated = validate_frame_state(doc, 0, &valid).unwrap();
         // Verify -0.0 normalization on WipeReveal and StrokeReveal
@@ -2554,6 +2809,571 @@ mod tests {
         for (idx, bad) in invalid_states.into_iter().enumerate() {
             let err = validate_frame_state(doc, 0, &bad)
                 .expect_err(&format!("expected InvalidFrameState for case {idx}"));
+            assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+            assert_eq!(err.ast_path(), None);
+        }
+    }
+
+    #[test]
+    fn camera_spec_serde_bounds_zoom_and_pinned_ancestor_validation() {
+        // 1. Serde round-trip and deny_unknown_fields on CameraSpec / CameraRect.
+        let cam_default_pinned: CameraSpec = serde_json::from_value(json!({
+            "rect": { "x": 10.0, "y": 20.0, "width": 320.0, "height": 180.0 }
+        }))
+        .unwrap();
+        assert!(cam_default_pinned.pinned_nodes.is_empty());
+        let cam_val = serde_json::to_value(&cam_default_pinned).unwrap();
+        assert_eq!(
+            cam_val,
+            json!({ "rect": { "x": 10.0, "y": 20.0, "width": 320.0, "height": 180.0 } })
+        );
+        for bad_cam in [
+            json!({ "rect": { "x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0, "extra": 1 } }),
+            json!({ "rect": { "x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0 }, "extra": true }),
+            json!({ "rect": { "x": 0.0, "y": 0.0, "width": 100.0 } }),
+        ] {
+            assert!(
+                serde_json::from_value::<CameraSpec>(bad_cam.clone()).is_err(),
+                "expected serde error for {bad_cam}"
+            );
+        }
+
+        // 2. Build a 960x540pt page covering unclipped/clipped/translucent/nested/own-styled nodes.
+        let fonts = bundled_fonts();
+        let spec = json!({
+            "defaultPageSize": { "width": 960.0, "height": 540.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "bg": "#ffffff", "accent": "#2563eb" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 12.0, "weight": 400, "leading": 16.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "ancestor-plain",
+                                "width": 400.0,
+                                "height": 200.0,
+                                "child": {
+                                    "type": "box",
+                                    "id": "hud-nested-child",
+                                    "width": 100.0,
+                                    "height": 40.0,
+                                    "child": {
+                                        "type": "text",
+                                        "id": "hud-leaf-text",
+                                        "textStyle": "body",
+                                        "runs": [{ "type": "text", "text": "Nested" }]
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "ancestor-clipped",
+                                "width": 200.0,
+                                "height": 100.0,
+                                "clip": true,
+                                "child": {
+                                    "type": "box",
+                                    "id": "under-clipped",
+                                    "width": 100.0,
+                                    "height": 40.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "ancestor-translucent",
+                                "width": 200.0,
+                                "height": 100.0,
+                                "opacity": 0.5,
+                                "child": {
+                                    "type": "box",
+                                    "id": "under-translucent",
+                                    "width": 100.0,
+                                    "height": 40.0
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "slot-parent",
+                                "width": 300.0,
+                                "height": 48.0,
+                                "child": {
+                                    "type": "text",
+                                    "id": "slot-child-text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "Caption" }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "hud-self-styled",
+                                "width": 320.0,
+                                "height": 48.0,
+                                "clip": true,
+                                "opacity": 0.85,
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "HUD" }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+        let doc = compiled.doc();
+
+        // 3. Valid resting full-page identity camera (with -0.0 normalization).
+        let full_identity = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: -0.0,
+                    y: -0.0,
+                    width: 960.0,
+                    height: 540.0,
+                },
+                pinned_nodes: vec![],
+            }),
+            ..FrameState::default()
+        };
+        let v_id = validate_frame_state(doc, 0, &full_identity).unwrap();
+        let cam_id = v_id.camera.as_ref().expect("validated camera");
+        assert!(cam_id.is_identity_view);
+        assert!(cam_id.is_resting_identity());
+        assert_eq!(cam_id.zoom, 1.0);
+        assert_eq!(cam_id.view_x.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(cam_id.view_y.to_bits(), 0.0_f64.to_bits());
+        assert!(cam_id.pinned_nodes.is_empty());
+        assert!(cam_id.pinned_set.is_empty());
+
+        // Full-page rect with pinned nodes is identity view but NOT resting identity.
+        let full_with_pin = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 960.0,
+                    height: 540.0,
+                },
+                pinned_nodes: vec!["hud-self-styled".to_owned(), "slot-parent".to_owned()],
+            }),
+            ..FrameState::default()
+        };
+        let v_pin = validate_frame_state(doc, 0, &full_with_pin).unwrap();
+        let cam_pin = v_pin.camera.as_ref().expect("validated camera");
+        assert!(cam_pin.is_identity_view);
+        assert!(!cam_pin.is_resting_identity());
+        let slot_id = doc.pages[0].node_by_element_id["slot-parent"];
+        let hud_id = doc.pages[0].node_by_element_id["hud-self-styled"];
+        assert!(slot_id < hud_id);
+        assert_eq!(cam_pin.pinned_nodes, vec![slot_id, hud_id]);
+        assert!(cam_pin.pinned_set.contains(&slot_id));
+        assert!(cam_pin.pinned_set.contains(&hud_id));
+
+        // 4. Right/bottom-edge maxZoom = 64 frame within 1e-3 pt f32 ULP slop succeeds cleanly.
+        let max_zoom_edge = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 945.0005,
+                    y: 531.563,
+                    width: 15.0,
+                    height: 8.4375,
+                },
+                pinned_nodes: vec![],
+            }),
+            ..FrameState::default()
+        };
+        let v_edge = validate_frame_state(doc, 0, &max_zoom_edge).unwrap();
+        let cam_edge = v_edge.camera.as_ref().expect("validated edge camera");
+        assert!(!cam_edge.is_identity_view);
+        assert_eq!(cam_edge.zoom, 64.0);
+        assert_eq!(cam_edge.view_x, 945.0);
+        assert_eq!(cam_edge.view_y, 531.5625);
+
+        // 5. Non-page-aspect sub-rect computes uniform contain zoom and clamps viewport inside page.
+        let non_aspect = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 100.0,
+                    y: 50.0,
+                    width: 240.0,
+                    height: 270.0,
+                },
+                pinned_nodes: vec![],
+            }),
+            ..FrameState::default()
+        };
+        let v_na = validate_frame_state(doc, 0, &non_aspect).unwrap();
+        let cam_na = v_na.camera.as_ref().expect("validated non-aspect camera");
+        // zoom = min(960/240 = 4, 540/270 = 2) = 2 -> vw=480, vh=270; cx=220 -> vx=clamp(220-240, 0, 480)=0; cy=185 -> vy=50
+        assert_eq!(cam_na.zoom, 2.0);
+        assert_eq!(cam_na.view_x, 0.0);
+        assert_eq!(cam_na.view_y, 50.0);
+
+        // 6. Pinned node with its OWN clip/opacity/override (opacity, transform, textFill) succeeds,
+        //    and an ancestor with explicit identity override (opacity=1, identity transform) also succeeds.
+        let own_styled_pinned = FrameState {
+            overrides: vec![
+                TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "ancestor-plain".to_owned(),
+                    },
+                    opacity: Some(1.0),
+                    transform: Some(Transform2D::default()),
+                    wipe: None,
+                    stroke_reveal: None,
+                    text_fill: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "hud-self-styled".to_owned(),
+                    },
+                    opacity: Some(0.5),
+                    transform: Some(Transform2D {
+                        translate_y: -4.0,
+                        ..Transform2D::default()
+                    }),
+                    wipe: None,
+                    stroke_reveal: None,
+                    text_fill: Some(crate::compiler::text_fill::TextFill {
+                        text: "Pinned caption".to_owned(),
+                        fit: crate::compiler::text_fill::TextFillFit::Hug,
+                    }),
+                },
+            ],
+            emphasis_boxes: vec![],
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 480.0,
+                    height: 270.0,
+                },
+                pinned_nodes: vec!["hud-self-styled".to_owned(), "hud-nested-child".to_owned()],
+            }),
+        };
+        assert!(validate_frame_state(doc, 0, &own_styled_pinned).is_ok());
+
+        // 7. Invalid camera bounds, zoom > 64, unknown/duplicate/nested pinned nodes, and forbidden ancestors.
+        let invalid_cases = vec![
+            // Non-finite coords
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: f32::NAN,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: f32::INFINITY,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            // Negative x / y
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: -0.01,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: -1.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            // x >= page_w / y >= page_h
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 960.0,
+                        y: 0.0,
+                        width: 0.0005,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 540.0,
+                        width: 480.0,
+                        height: 0.0005,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            // Non-positive width / height
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 0.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: -10.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            // Out of page bounds beyond CAMERA_BOUNDS_EPS_PT (1e-3)
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 500.0,
+                        y: 0.0,
+                        width: 460.01,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 300.0,
+                        width: 480.0,
+                        height: 240.01,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            // Zoom > 64.0 (width=14.0 -> 960/14 = 68.57, height=8.0 -> 540/8 = 67.5)
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 100.0,
+                        y: 100.0,
+                        width: 14.0,
+                        height: 8.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            },
+            // Unknown pinned node ID
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["does-not-exist".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Duplicate pinned node ID
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["slot-parent".to_owned(), "slot-parent".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Nested pinned nodes (parent before child)
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["ancestor-plain".to_owned(), "hud-nested-child".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Nested pinned nodes (child before parent — order-independent)
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["hud-leaf-text".to_owned(), "ancestor-plain".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Pinned node under clipped ancestor
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["under-clipped".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Pinned node under translucent ancestor
+            FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["under-translucent".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Pinned node under ancestor with NodeOverride opacity < 1.0
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "ancestor-plain".to_owned(),
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                    text_fill: None,
+                }],
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["hud-nested-child".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Pinned node under ancestor with non-identity Transform2D
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "ancestor-plain".to_owned(),
+                    },
+                    opacity: None,
+                    transform: Some(Transform2D {
+                        translate_x: 10.0,
+                        ..Transform2D::default()
+                    }),
+                    wipe: None,
+                    stroke_reveal: None,
+                    text_fill: None,
+                }],
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["hud-leaf-text".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+            // Pinned child text under ancestor box with textFill override
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "slot-parent".to_owned(),
+                    },
+                    opacity: None,
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                    text_fill: Some(crate::compiler::text_fill::TextFill {
+                        text: "Dynamic".to_owned(),
+                        fit: crate::compiler::text_fill::TextFillFit::Fixed,
+                    }),
+                }],
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 480.0,
+                        height: 270.0,
+                    },
+                    pinned_nodes: vec!["slot-child-text".to_owned()],
+                }),
+                ..FrameState::default()
+            },
+        ];
+
+        for (idx, bad) in invalid_cases.into_iter().enumerate() {
+            let err = validate_frame_state(doc, 0, &bad)
+                .expect_err(&format!("expected InvalidFrameState for camera case {idx}"));
             assert_eq!(err.code(), ErrorCode::InvalidFrameState);
             assert_eq!(err.ast_path(), None);
         }

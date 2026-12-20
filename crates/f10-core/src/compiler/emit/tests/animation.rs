@@ -16,9 +16,9 @@ use crate::compile;
 use crate::compiler::emit::RasterOptions;
 #[cfg(feature = "raster")]
 use crate::compiler::emit::frame::{
-    EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, SlideDirection, StrokeReveal,
-    TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds,
-    WipeReveal,
+    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
+    SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeBounds, WipeReveal,
 };
 #[cfg(feature = "raster")]
 use crate::compiler::emit::{RasterFrame, RasterOptions, RasterSize};
@@ -547,6 +547,7 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             },
         ],
         emphasis_boxes: Vec::new(),
+        camera: None,
     };
 
     let identity_frame = session
@@ -1546,6 +1547,7 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                 opacity: 1.0,
             },
         ],
+        camera: None,
     };
     let emph_frame = session.render_frame(&p1(), Some(&emphasis_state)).unwrap();
     assert_all_opaque(&emph_frame);
@@ -2912,6 +2914,7 @@ fn text_fill_scenario_2_hug_pills_lower_third_full_width_bar_and_empty_zero_pain
                         radius: 4.0,
                         opacity: 1.0,
                     }],
+                    camera: None,
                 }),
             )
             .unwrap();
@@ -5066,4 +5069,1060 @@ fn wipe_bounds_plot_box_synchronizes_leading_zero_stacked_area_and_composes_with
         s0_plot85_max > s1_twins_max + 20,
         "Series 0 follows PlotBox 0.85 while Series 1 is clamped by Target 0.25"
     );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    let jpeg_bytes = make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Little, 1);
+    images.insert("photo", jpeg_bytes);
+    #[cfg(feature = "svg")]
+    {
+        let svg_bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="4" y="4" width="32" height="32" fill="#059669"/><circle cx="20" cy="20" r="10" fill="#ffffff"/></svg>"##;
+        images.insert("icon", svg_bytes.to_vec());
+    }
+
+    let mut row_children = vec![
+        json!({
+            "size": { "type": "auto" },
+            "node": {
+                "type": "box",
+                "id": "red-card",
+                "width": 60.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "#dc2626" },
+                "child": {
+                    "type": "text",
+                    "id": "card-txt",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Zoom" }]
+                }
+            }
+        }),
+        json!({
+            "size": { "type": "auto" },
+            "node": {
+                "type": "box",
+                "id": "photo-box",
+                "width": 48.0,
+                "height": 36.0,
+                "child": { "type": "image", "key": "photo", "fit": "cover" }
+            }
+        }),
+    ];
+    #[cfg(feature = "svg")]
+    row_children.push(json!({
+        "size": { "type": "auto" },
+        "node": {
+            "type": "box",
+            "id": "svg-box",
+            "width": 40.0,
+            "height": 40.0,
+            "child": { "type": "image", "key": "icon", "fit": "contain" }
+        }
+    }));
+
+    let chart_and_table_row = json!({
+        "type": "row",
+        "gap": 12.0,
+        "children": [
+            {
+                "size": { "type": "auto" },
+                "node": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 110.0,
+                    "child": {
+                        "type": "chart",
+                        "id": "bars",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["Q1", "Q2"],
+                            "values": [30.0, 70.0]
+                        }
+                    }
+                }
+            },
+            {
+                "size": { "type": "auto" },
+                "node": {
+                    "type": "table",
+                    "id": "tbl",
+                    "tableStyle": "grid",
+                    "columns": [{ "width": { "type": "pt", "value": 100.0 } }],
+                    "headers": [{ "cells": [{ "runs": [{ "type": "text", "text": "Col" }] }] }],
+                    "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "Val" }] }] }]
+                }
+            }
+        ]
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 225.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 12.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "row",
+                                "gap": 12.0,
+                                "children": row_children
+                            }
+                        },
+                        {
+                            "node": chart_and_table_row
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // 1. Resting fast-path byte identity for full-page camera with no pinned nodes.
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let resting_png = session.render_png(&p1(), None).unwrap();
+    let full_cam = FrameState {
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 225.0,
+            },
+            pinned_nodes: vec![],
+        }),
+        ..FrameState::default()
+    };
+    assert_eq!(
+        session.render_frame(&p1(), Some(&full_cam)).unwrap(),
+        resting
+    );
+    assert_eq!(
+        session.render_png(&p1(), Some(&full_cam)).unwrap(),
+        resting_png
+    );
+    let base_glyph_instances = session.cache_stats().0;
+    assert!(base_glyph_instances > 0);
+
+    // 2. Uniform 2x zoom scales `red-card` (20..80, 20..60) -> (40..160, 40..120) uniformly (sx == sy)
+    //    and zooms EmphasisBox in camera space without churning GlyphOutlineCache instances.
+    let is_red = |p: [u8; 4]| p[0] > 180 && p[1] < 80 && p[2] < 80;
+    let is_amber = |p: [u8; 4]| p[0] > 220 && p[1] > 130 && p[1] < 190 && p[2] < 40;
+    let resting_red = count_color_in_rect(&resting, 0, 0, 400, 225, is_red);
+
+    let zoom_2x = FrameState {
+        emphasis_boxes: vec![EmphasisBox {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "red-card".to_owned(),
+                },
+            },
+            stroke_color: "#f59e0b".to_owned(),
+            stroke_width: 2.0,
+            padding: 4.0,
+            radius: 0.0,
+            opacity: 1.0,
+        }],
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 112.5,
+            },
+            pinned_nodes: vec![],
+        }),
+        ..FrameState::default()
+    };
+    let f2x = session.render_frame(&p1(), Some(&zoom_2x)).unwrap();
+    assert_all_opaque(&f2x);
+    // At 2x zoom from (0,0), red-card [20..80, 20..60] maps to [40..160, 40..120]: area ~4x.
+    let zoomed_red = count_color_in_rect(&f2x, 40, 40, 160, 120, is_red);
+    assert!(
+        zoomed_red > resting_red * 3,
+        "2x zoomed red card pixel count ({zoomed_red}) must be ~4x resting ({resting_red})"
+    );
+    assert_eq!(
+        count_color_in_rect(&f2x, 0, 0, 38, 225, is_red),
+        0,
+        "red card must shift right to x=40 under 2x zoom"
+    );
+    // EmphasisBox around red-card (padding 4 -> y=16 -> 2x y=32) zooms into camera space.
+    assert!(
+        count_color_in_rect(&f2x, 30, 30, 170, 36, is_amber) > 80,
+        "EmphasisBox top edge must appear at camera-mapped y=32"
+    );
+
+    // Non-page-aspect sub-rect + high zoom scales must NOT churn GlyphOutlineCache instances.
+    for rect in [
+        CameraRect {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 112.5,
+        },
+        CameraRect {
+            x: 15.0,
+            y: 15.0,
+            width: 50.0,
+            height: 28.125,
+        },
+        CameraRect {
+            x: 10.0,
+            y: 10.0,
+            width: 160.0,
+            height: 90.0,
+        },
+    ] {
+        let f = session
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    camera: Some(CameraSpec {
+                        rect,
+                        pinned_nodes: vec![],
+                    }),
+                    ..FrameState::default()
+                }),
+            )
+            .unwrap();
+        assert_all_opaque(&f);
+    }
+    assert_eq!(
+        session.cache_stats().0,
+        base_glyph_instances,
+        "GlyphOutlineCache instance count must stay constant across zoom scales"
+    );
+
+    // 3. Unsnapped Pass-1 vertical motion: standalone text-only page (zero box fills/strokes)
+    //    shifted by two 0.30px screen steps (total 0.60px < 1.0px). At most one half-integer
+    //    rounding boundary fits in 0.60px, so at least one adjacent pair would be identical if
+    //    Pass-1 text baselines snapped to integer pixels.
+    let text_only_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 30.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "child": {
+                    "type": "text",
+                    "textStyle": "heading",
+                    "runs": [{ "type": "text", "text": "Subpixel Pan" }]
+                }
+            }
+        }]
+    });
+    let text_only_compiled =
+        compile(&text_only_spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+    let mut text_only_sess = text_only_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let render_text_pan = |sess: &mut crate::compiler::emit::RasterSession, y: f32| {
+        sess.render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y,
+                        width: 100.0,
+                        height: 50.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap()
+    };
+    let pan_0 = render_text_pan(&mut text_only_sess, 10.0);
+    let pan_1 = render_text_pan(&mut text_only_sess, 10.15);
+    let pan_2 = render_text_pan(&mut text_only_sess, 10.30);
+    let is_dark_ink = |p: [u8; 4]| p[0] < 100 && p[1] < 100 && p[2] < 100;
+    assert!(
+        count_color_in_rect(&pan_0, 0, 0, 200, 100, is_dark_ink) > 100,
+        "text-only page must render visible glyph ink under 2x camera"
+    );
+    assert_ne!(
+        pan_0.pixels(),
+        pan_1.pixels(),
+        "sub-pixel vertical camera pan (0.0 -> 0.30px) must shift glyph pixels without baseline snapping"
+    );
+    assert_ne!(
+        pan_1.pixels(),
+        pan_2.pixels(),
+        "sub-pixel vertical camera pan (0.30 -> 0.60px) must shift glyph pixels without baseline snapping"
+    );
+
+    // 4. Fractional Scale MediaBox clip: 101x101pt at scale 1.5 -> placed 151.5px on 152px canvas.
+    let frac_spec = json!({
+        "defaultPageSize": { "width": 101.0, "height": 101.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "width": 101.0,
+                "height": 101.0,
+                "fill": { "type": "solid", "color": "#dc2626" }
+            }
+        }]
+    });
+    let frac_compiled = compile(&frac_spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+    let mut frac_sess = frac_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.5 },
+        })
+        .unwrap();
+    let frac_zoomed = frac_sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 50.5,
+                        height: 50.5,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&frac_zoomed);
+    assert_eq!((frac_zoomed.width(), frac_zoomed.height()), (152, 152));
+    // Row 151 has 0.5px MediaBox coverage over white -> blended lighter than full interior red.
+    let interior_px = px(&frac_zoomed, 75, 75);
+    let edge_px = px(&frac_zoomed, 75, 151);
+    assert_eq!(interior_px, [0xdc, 0x26, 0x26, 255]);
+    assert!(
+        edge_px[1] > interior_px[1] + 50,
+        "fractional Scale right/bottom strip must clip to MediaBox instead of solid red bleed: {edge_px:?}"
+    );
+
+    // 5. Matted Canvas MediaBox clip: 200x200pt page on 400x200 canvas (100px left/right mattes).
+    let matte_spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "fill": { "type": "solid", "color": "#10b981" },
+            "root": {
+                "type": "box",
+                "width": 200.0,
+                "height": 200.0,
+                "fill": { "type": "solid", "color": "#dc2626" }
+            }
+        }]
+    });
+    let matte_compiled = compile(&matte_spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+    let mut matte_sess = matte_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 400,
+                height: 200,
+            },
+        })
+        .unwrap();
+    let matte_zoomed = matte_sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 50.0,
+                        y: 50.0,
+                        width: 100.0,
+                        height: 100.0,
+                    },
+                    pinned_nodes: vec![],
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&matte_zoomed);
+    assert_eq!(px(&matte_zoomed, 20, 100), [0x10, 0xb9, 0x81, 255]);
+    assert_eq!(px(&matte_zoomed, 380, 100), [0x10, 0xb9, 0x81, 255]);
+    assert_eq!(px(&matte_zoomed, 200, 100), [0xdc, 0x26, 0x26, 255]);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn camera_page_fill_linear_gradient_unmatted_matted_translucent_and_empty_root() {
+    let fonts = default_latin_fonts();
+    let make_grad_doc = |stops: Value, with_root: bool| {
+        let mut page_obj = serde_json::Map::new();
+        page_obj.insert("type".to_owned(), json!("page"));
+        page_obj.insert("id".to_owned(), json!("p1"));
+        page_obj.insert(
+            "fill".to_owned(),
+            json!({
+                "type": "linearGradient",
+                "start": { "x": 0.0, "y": 0.5 },
+                "end": { "x": 1.0, "y": 0.5 },
+                "stops": stops
+            }),
+        );
+        if with_root {
+            page_obj.insert(
+                "root".to_owned(),
+                json!({
+                    "type": "box",
+                    "width": 20.0,
+                    "height": 20.0,
+                    "fill": { "type": "solid", "color": "#111827" }
+                }),
+            );
+        }
+        let spec = json!({
+            "defaultPageSize": { "width": 200.0, "height": 200.0 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [Value::Object(page_obj)]
+        });
+        compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap()
+    };
+
+    let right_half_cam = FrameState {
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 100.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            pinned_nodes: vec![],
+        }),
+        ..FrameState::default()
+    };
+
+    // 1. Opaque LinearGradient (black -> white): non-matted vs matted Canvas.
+    let opaque_stops = json!([
+        { "offset": 0.0, "color": "#000000" },
+        { "offset": 1.0, "color": "#ffffff" }
+    ]);
+    let opaque_doc = make_grad_doc(opaque_stops, true);
+    let mut unmatted = opaque_doc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let unmatted_zoomed = unmatted.render_frame(&p1(), Some(&right_half_cam)).unwrap();
+    assert_all_opaque(&unmatted_zoomed);
+    // Zoomed into right half [100..200]: x=0 should be ~128 gray, x=199 should be ~255 white.
+    assert!((120..=136).contains(&px(&unmatted_zoomed, 1, 100)[0]));
+    assert!(px(&unmatted_zoomed, 198, 100)[0] >= 250);
+
+    let mut matted = opaque_doc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 400,
+                height: 200,
+            },
+        })
+        .unwrap();
+    let matted_rest = matted.render_frame(&p1(), None).unwrap();
+    let matted_zoomed = matted.render_frame(&p1(), Some(&right_half_cam)).unwrap();
+    assert_all_opaque(&matted_zoomed);
+    // Mattes (x < 100 and x >= 300) stay identical to resting fill; MediaBox interior zooms.
+    assert!(rect_pixels_equal(
+        &matted_rest,
+        &matted_zoomed,
+        0,
+        0,
+        99,
+        200
+    ));
+    assert!(rect_pixels_equal(
+        &matted_rest,
+        &matted_zoomed,
+        301,
+        0,
+        400,
+        200
+    ));
+    assert!((120..=136).contains(&px(&matted_zoomed, 101, 100)[0]));
+    assert!(px(&matted_zoomed, 298, 100)[0] >= 250);
+
+    // 2. Translucent LinearGradient (#ff000080 -> #0000ff80) on BOTH rooted and empty-root pages:
+    //    must keep steady resting mattes AND avoid double-blending inside MediaBox.
+    let translucent_stops = json!([
+        { "offset": 0.0, "color": "#ff000080" },
+        { "offset": 1.0, "color": "#0000ff80" }
+    ]);
+    for with_root in [true, false] {
+        let doc = make_grad_doc(translucent_stops.clone(), with_root);
+        let mut s_unmatted = doc
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+        let ref_zoomed = s_unmatted
+            .render_frame(&p1(), Some(&right_half_cam))
+            .unwrap();
+
+        let mut s_matted = doc
+            .raster_session(&RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 400,
+                    height: 200,
+                },
+            })
+            .unwrap();
+        let rest_matted = s_matted.render_frame(&p1(), None).unwrap();
+        let zoom_matted = s_matted.render_frame(&p1(), Some(&right_half_cam)).unwrap();
+        assert_all_opaque(&zoom_matted);
+
+        // Mattes remain steady resting gradient.
+        assert!(rect_pixels_equal(&rest_matted, &zoom_matted, 0, 0, 99, 200));
+        assert!(rect_pixels_equal(
+            &rest_matted,
+            &zoom_matted,
+            301,
+            0,
+            400,
+            200
+        ));
+        // Interior matches single-pass unmatted zoomed gradient pixel-for-pixel (no double blend!).
+        for sample_x in [5_u32, 50, 100, 150, 195] {
+            assert_eq!(
+                px(&zoom_matted, 100 + sample_x, 100),
+                px(&ref_zoomed, sample_x, 100),
+                "with_root={with_root} sample_x={sample_x}: translucent zoomed gradient must not double-blend"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn camera_pass2_pinned_hud_paint_order_text_fill_and_transition() {
+    let fonts = default_latin_fonts();
+    let mut themes = chart_themes();
+    themes["light"]["textStyles"]["caption"] = json!({
+        "fontRole": "sans",
+        "size": 10.0,
+        "weight": 400,
+        "leading": 14.0,
+        "color": "#ffffff"
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 225.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "slide-card",
+                                "width": 100.0,
+                                "height": 80.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 150.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hud-a",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 160.0, "right": 0.0, "bottom": 0.0, "left": 50.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hud-b",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#16a34a" }
+                            }
+                        },
+                        {
+                            "align": "center",
+                            "valign": "end",
+                            "inset": { "top": 0.0, "right": 0.0, "bottom": 10.0, "left": 0.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "caption-slot",
+                                "width": 320.0,
+                                "height": 34.0,
+                                "padding": { "top": 6.0, "right": 12.0, "bottom": 6.0, "left": 12.0 },
+                                "align": "center",
+                                "valign": "center",
+                                "fill": { "type": "solid", "color": "#111827" },
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "caption",
+                                    "align": "center",
+                                    "runs": [{ "type": "text", "text": "" }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#0f172a" },
+                "root": {
+                    "type": "box",
+                    "width": 400.0,
+                    "height": 225.0
+                }
+            }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let caption_override = TargetOverride {
+        text_fill: Some(TextFill {
+            text: "Pinned HUD caption".to_owned(),
+            fit: TextFillFit::Hug,
+        }),
+        ..ov(FrameTarget::Node {
+            id: "caption-slot".to_owned(),
+        })
+    };
+
+    // Resting render (`camera: None`) with the same caption TextFill serves as the Pass-2
+    // `snap_baseline_y = true` pixel oracle for `caption-slot`.
+    let resting_caption = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![caption_override.clone()],
+                emphasis_boxes: vec![],
+                camera: None,
+            }),
+        )
+        .unwrap();
+
+    // Locate the exact hugged pill bounds inside `[120..280, 181..215]` (disjoint from `hud-b`).
+    let mut pill_x0 = u32::MAX;
+    let mut pill_y0 = u32::MAX;
+    let mut pill_x1 = 0_u32;
+    let mut pill_y1 = 0_u32;
+    for y in 181..215_u32 {
+        for x in 120..280_u32 {
+            if px(&resting_caption, x, y) != [255, 255, 255, 255] {
+                pill_x0 = pill_x0.min(x);
+                pill_y0 = pill_y0.min(y);
+                pill_x1 = pill_x1.max(x + 1);
+                pill_y1 = pill_y1.max(y + 1);
+            }
+        }
+    }
+    assert!(
+        pill_x0 < 180 && pill_x1 > 220 && pill_y0 < 192 && pill_y1 > 206,
+        "expected centered hugged caption pill, found [{pill_x0}..{pill_x1}, {pill_y0}..{pill_y1}]"
+    );
+
+    // 1. Deterministic Pass-2 AST pre-order regardless of `pinnedNodes` input order + Pass-2
+    //    resting caption-slot `snap_baseline_y = true` byte-for-byte parity.
+    //    Camera zooms 2x on [0..200, 0..112.5]; `slide-card` [20..120, 20..100] expands to [40..240, 40..200],
+    //    covering `(55, 165)` where `hud-a` and `hud-b` overlap at resting coords.
+    let make_hud_state = |pinned: Vec<String>| FrameState {
+        overrides: vec![caption_override.clone()],
+        emphasis_boxes: vec![EmphasisBox {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "slide-card".to_owned(),
+                },
+            },
+            stroke_color: "#f59e0b".to_owned(),
+            stroke_width: 4.0,
+            padding: 0.0,
+            radius: 0.0,
+            opacity: 1.0,
+        }],
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 112.5,
+            },
+            pinned_nodes: pinned,
+        }),
+    };
+
+    let reversed_order = session
+        .render_frame(
+            &p1(),
+            Some(&make_hud_state(vec![
+                "caption-slot".to_owned(),
+                "hud-b".to_owned(),
+                "hud-a".to_owned(),
+            ])),
+        )
+        .unwrap();
+    let canonical_order = session
+        .render_frame(
+            &p1(),
+            Some(&make_hud_state(vec![
+                "hud-a".to_owned(),
+                "hud-b".to_owned(),
+                "caption-slot".to_owned(),
+            ])),
+        )
+        .unwrap();
+    assert_all_opaque(&reversed_order);
+    assert_eq!(
+        reversed_order, canonical_order,
+        "pinnedNodes input order must produce byte-identical output in AST pre-order"
+    );
+
+    // Zoomed slide-card red at (100, 100); hud-a blue at (35, 155); hud-b green on top of hud-a at (60, 170)
+    // and on top of zoomed EmphasisBox bottom edge (y=196..200) at (60, 198).
+    assert_eq!(px(&canonical_order, 100, 100), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&canonical_order, 35, 155), [0x25, 0x63, 0xeb, 255]);
+    assert_eq!(px(&canonical_order, 60, 170), [0x16, 0xa3, 0x4a, 255]);
+    assert_eq!(px(&canonical_order, 60, 198), [0x16, 0xa3, 0x4a, 255]);
+    // Zoomed EmphasisBox amber visible at right edge (x=240, y=100), while Pass-2 caption-slot's
+    // left padding strip `(pill_x0 + 4, 198)` covers the zoomed EmphasisBox bottom edge.
+    assert_eq!(px(&canonical_order, 240, 100), [0xf5, 0x9e, 0x0b, 255]);
+    assert_eq!(
+        px(&canonical_order, pill_x0 + 4, 198),
+        [0x11, 0x18, 0x27, 255]
+    );
+    // Pinned caption-slot renders both dark `#111827` pill and contrasting `#ffffff` glyph ink,
+    // and its entire opaque interior matches the resting (`camera: None`) render byte-for-byte.
+    let is_dark_pill = |p: [u8; 4]| p[0] < 40 && p[1] < 45 && p[2] < 60;
+    let is_light_ink = |p: [u8; 4]| p[0] > 180 && p[1] > 180 && p[2] > 180;
+    assert!(
+        count_color_in_rect(
+            &canonical_order,
+            pill_x0,
+            pill_y0,
+            pill_x1,
+            pill_y1,
+            is_dark_pill
+        ) > 200,
+        "pinned non-empty hug caption-slot must render dark pill at resting bottom position"
+    );
+    assert!(
+        count_color_in_rect(
+            &canonical_order,
+            pill_x0 + 1,
+            pill_y0 + 1,
+            pill_x1 - 1,
+            pill_y1 - 1,
+            is_light_ink
+        ) > 40,
+        "pinned caption-slot must render contrasting white glyph ink pixels"
+    );
+    assert!(
+        rect_pixels_equal(
+            &canonical_order,
+            &resting_caption,
+            pill_x0 + 1,
+            pill_y0 + 1,
+            pill_x1 - 1,
+            pill_y1 - 1
+        ),
+        "Pass-2 pinned caption-slot interior must match resting render byte-for-byte (snap_baseline_y = true)"
+    );
+
+    // 1b. Falsify Pass-1 `ctx.skip_nodes`: zoom 2x on the bottom-left quadrant [0..200, 112.5..225]
+    //     so `hud-a` [30..90, 150..190], `hud-b` [50..110, 160..200], and `caption-slot` all map
+    //     on-screen in Pass 1 (`hud-a` -> [60..180, 75..155], `hud-b` -> [100..220, 95..175],
+    //     `caption-slot` -> x>=280, y=145..197).
+    let bottom_left_cam = CameraRect {
+        x: 0.0,
+        y: 112.5,
+        width: 200.0,
+        height: 112.5,
+    };
+    let is_blue = |p: [u8; 4]| p[2] > 200 && p[0] < 80 && p[1] < 130;
+    let is_green = |p: [u8; 4]| p[1] > 140 && p[0] < 60 && p[2] < 100;
+
+    // Control without pinning confirms all three HUD nodes genuinely paint on-screen in Pass 1.
+    let unpinned_bottom = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![caption_override.clone()],
+                emphasis_boxes: vec![],
+                camera: Some(CameraSpec {
+                    rect: bottom_left_cam,
+                    pinned_nodes: vec![],
+                }),
+            }),
+        )
+        .unwrap();
+    assert_eq!(px(&unpinned_bottom, 80, 110), [0x25, 0x63, 0xeb, 255]);
+    assert_eq!(px(&unpinned_bottom, 160, 130), [0x16, 0xa3, 0x4a, 255]);
+    assert!(
+        count_color_in_rect(&unpinned_bottom, 280, 140, 400, 178, is_dark_pill) > 100,
+        "unpinned control must show zoomed caption-slot on-screen in Pass 1"
+    );
+
+    // With pinning enabled, Pass 1 skips all three so zero zoomed ghosts appear on-screen,
+    // while Pass 2 renders each HUD node at its exact resting coordinates.
+    let pinned_bottom = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![caption_override.clone()],
+                emphasis_boxes: vec![],
+                camera: Some(CameraSpec {
+                    rect: bottom_left_cam,
+                    pinned_nodes: vec![
+                        "hud-a".to_owned(),
+                        "hud-b".to_owned(),
+                        "caption-slot".to_owned(),
+                    ],
+                }),
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&pinned_bottom);
+    assert_eq!(
+        count_color_in_rect(&pinned_bottom, 60, 75, 180, 148, is_blue),
+        0,
+        "pinned hud-a must leave zero zoomed ghost pixels in Pass 1"
+    );
+    assert_eq!(
+        count_color_in_rect(&pinned_bottom, 100, 95, 220, 148, is_green),
+        0,
+        "pinned hud-b must leave zero zoomed ghost pixels in Pass 1"
+    );
+    assert_eq!(
+        count_color_in_rect(&pinned_bottom, 280, 140, 400, 178, is_dark_pill),
+        0,
+        "pinned caption-slot must leave zero zoomed ghost pixels in Pass 1"
+    );
+    assert_eq!(px(&pinned_bottom, 80, 110), [255, 255, 255, 255]);
+    assert_eq!(px(&pinned_bottom, 160, 130), [255, 255, 255, 255]);
+    assert_eq!(px(&pinned_bottom, 35, 155), [0x25, 0x63, 0xeb, 255]);
+    assert_eq!(px(&pinned_bottom, 60, 170), [0x16, 0xa3, 0x4a, 255]);
+    assert!(
+        rect_pixels_equal(&pinned_bottom, &resting_caption, 40, 181, 360, 215),
+        "full pinned caption-slot region must match resting render byte-for-byte"
+    );
+
+    // 2. Pinned slot with `opacity: 0` or empty `fit: Hug` paints zero HUD pixels while slide stays zoomed.
+    let zoom_only = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "hud-a".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "hud-b".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "caption-slot".to_owned(),
+                        })
+                    },
+                ],
+                emphasis_boxes: vec![],
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 112.5,
+                    },
+                    pinned_nodes: vec![],
+                }),
+            }),
+        )
+        .unwrap();
+    let pinned_hidden_op = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "hud-a".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "hud-b".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "caption-slot".to_owned(),
+                        })
+                    },
+                ],
+                emphasis_boxes: vec![],
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 112.5,
+                    },
+                    pinned_nodes: vec!["caption-slot".to_owned()],
+                }),
+            }),
+        )
+        .unwrap();
+    let pinned_empty_hug = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "hud-a".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "hud-b".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: String::new(),
+                            fit: TextFillFit::Hug,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "caption-slot".to_owned(),
+                        })
+                    },
+                ],
+                emphasis_boxes: vec![],
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 112.5,
+                    },
+                    pinned_nodes: vec!["caption-slot".to_owned()],
+                }),
+            }),
+        )
+        .unwrap();
+    assert_eq!(pinned_hidden_op, zoom_only);
+    assert_eq!(pinned_empty_hug, zoom_only);
+
+    // 3. Cross-page `render_transition` with zoomed + pinned `from_state` (`Fade` and `Slide`).
+    let zoomed_from = make_hud_state(vec![
+        "hud-a".to_owned(),
+        "hud-b".to_owned(),
+        "caption-slot".to_owned(),
+    ]);
+    let p2_rest = session.render_frame(&p2(), None).unwrap();
+
+    for kind in [
+        TransitionKind::Fade {},
+        TransitionKind::Slide {
+            direction: SlideDirection::Left,
+        },
+    ] {
+        let f0 = session
+            .render_transition(
+                &p1(),
+                &p2(),
+                &TransitionSpec {
+                    kind,
+                    progress: 0.0,
+                    from_state: Some(zoomed_from.clone()),
+                    to_state: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(f0, canonical_order);
+
+        let f_mid = session
+            .render_transition(
+                &p1(),
+                &p2(),
+                &TransitionSpec {
+                    kind,
+                    progress: 0.5,
+                    from_state: Some(zoomed_from.clone()),
+                    to_state: None,
+                },
+            )
+            .unwrap();
+        assert_all_opaque(&f_mid);
+        assert_ne!(f_mid, canonical_order);
+        assert_ne!(f_mid, p2_rest);
+
+        let f1 = session
+            .render_transition(
+                &p1(),
+                &p2(),
+                &TransitionSpec {
+                    kind,
+                    progress: 1.0,
+                    from_state: Some(zoomed_from.clone()),
+                    to_state: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(f1, p2_rest);
+    }
 }

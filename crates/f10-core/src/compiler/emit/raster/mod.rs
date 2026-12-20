@@ -13,17 +13,19 @@ mod tests;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, Pixmap, PixmapPaint, Rect as SkiaRect, Transform,
+    BlendMode, Color, FillRule, FilterQuality, Paint, Pixmap, PixmapPaint, Rect as SkiaRect,
+    Shader, Transform,
 };
 
 use crate::charts::ChartRenderSpec;
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
 use crate::compiler::bind::{
-    BoundBox, BoundBusConnector, BoundConnector, BoundDiagram, BoundDocument, BoundImage,
-    BoundList, BoundListMarker, BoundNode, BoundRule, BoundStrokeSide, BoundText, ImageAssetId,
+    BoundBox, BoundBusConnector, BoundConnector, BoundDiagram, BoundDocument, BoundFill,
+    BoundImage, BoundList, BoundListMarker, BoundNode, BoundRule, BoundStrokeSide, BoundText,
+    ImageAssetId,
 };
 use crate::compiler::emit::common::{
     clamp_radius, collect_bound_list_items, validate_document_pages, validate_table_shape,
@@ -792,30 +794,87 @@ fn paint_page_params(
         });
     };
 
+    let active_camera = params.frame.and_then(|fs| fs.camera.as_ref());
+    let has_camera_zoom = active_camera.is_some_and(|cam| !cam.is_identity_view);
+
+    let canvas_w = pixmap_size.0 as f32;
+    let canvas_h = pixmap_size.1 as f32;
+    let viewport_matches_canvas = vp.offset_x == 0.0
+        && vp.offset_y == 0.0
+        && vp.placed_w == canvas_w
+        && vp.placed_h == canvas_h;
+    let needs_mediabox_clip =
+        vp.needs_mediabox_clip || (has_camera_zoom && !viewport_matches_canvas);
+
+    let base_ts = Transform::from_row(vp.scale, 0.0, 0.0, vp.scale, vp.offset_x, vp.offset_y);
+    let (pass1_ts, cam_placed_rect) = if let Some(cam) = active_camera
+        && !cam.is_identity_view
+    {
+        let eff_scale_f64 = f64::from(vp.scale) * cam.zoom;
+        let eff_tx_f64 = f64::from(vp.offset_x) - cam.view_x * eff_scale_f64;
+        let eff_ty_f64 = f64::from(vp.offset_y) - cam.view_y * eff_scale_f64;
+        let page_w_f64 = f64::from(laid_out_page.size.width().get());
+        let page_h_f64 = f64::from(laid_out_page.size.height().get());
+        let eff_scale = eff_scale_f64 as f32;
+        let eff_tx = eff_tx_f64 as f32;
+        let eff_ty = eff_ty_f64 as f32;
+        let cam_w = (page_w_f64 * eff_scale_f64) as f32;
+        let cam_h = (page_h_f64 * eff_scale_f64) as f32;
+        let cam_ts = Transform::from_row(eff_scale, 0.0, 0.0, eff_scale, eff_tx, eff_ty);
+        if !cam_ts.is_finite() || !cam_w.is_finite() || !cam_h.is_finite() {
+            return Err(F10Error::RasterEmitFailed {
+                reason: format!(
+                    "camera transform overflows coordinate space (zoom={}, view=({}, {}))",
+                    cam.zoom, cam.view_x, cam.view_y
+                ),
+            });
+        }
+        (cam_ts, Some([eff_tx, eff_ty, cam_w, cam_h]))
+    } else {
+        (base_ts, None)
+    };
+
     // Initialize opaque `#FFFFFF` base across the canvas.
     pixmap.fill(Color::WHITE);
 
-    // Paint optional `Page.fill` across the entire canvas (matte-matched).
+    // Paint optional `Page.fill`:
+    // - `Solid`: uniform everywhere; paint once over `dest_rect`.
+    // - `LinearGradient` under active zoom on non-matted canvas: paint once in camera space.
+    // - `LinearGradient` under active zoom on matted/clipped canvas: paint resting fill first for
+    //   steady mattes, then repaint zoomed gradient inside the MediaBox clip.
+    let mut needs_clipped_zoomed_gradient = false;
+    let resting_placed_rect = [vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h];
     if let Some(fill) = &bound_page.fill {
-        paint_page_fill(
-            pixmap,
-            dest_rect,
-            [vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h],
-            fill,
-        );
+        match fill {
+            BoundFill::Solid(_) => {
+                paint_page_fill(pixmap, dest_rect, resting_placed_rect, fill, None);
+            }
+            BoundFill::LinearGradient { .. } => {
+                if let Some(cam_rect) = cam_placed_rect {
+                    if needs_mediabox_clip {
+                        paint_page_fill(pixmap, dest_rect, resting_placed_rect, fill, None);
+                        needs_clipped_zoomed_gradient = true;
+                    } else {
+                        paint_page_fill(pixmap, dest_rect, cam_rect, fill, None);
+                    }
+                } else {
+                    paint_page_fill(pixmap, dest_rect, resting_placed_rect, fill, None);
+                }
+            }
+        }
     }
 
     let has_emphasis = params.frame.is_some_and(|fs| !fs.emphasis_boxes.is_empty());
-    if laid_out_page.root.is_none() && !has_emphasis {
+    if laid_out_page.root.is_none() && !has_emphasis && !needs_clipped_zoomed_gradient {
         return Ok(());
     }
 
-    let mut target = RenderTarget::new(
+    let mut target = RenderTarget::with_transform(
         pixmap,
         &mut caches.mask_pool,
         vp.scale,
-        vp.offset_x,
-        vp.offset_y,
+        pass1_ts,
+        !has_camera_zoom,
     );
     let paint_result = {
         let mut ctx = RasterContext {
@@ -826,8 +885,34 @@ fn paint_page_params(
             dashed_paths: &mut caches.dashed_paths,
             frame: params.frame,
             text_fills: params.text_fills,
+            skip_nodes: None,
         };
         let mut paint_page_body = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+            if needs_clipped_zoomed_gradient
+                && let Some(fill @ BoundFill::LinearGradient { stops, .. }) = &bound_page.fill
+                && let Some(cam_rect) = cam_placed_rect
+            {
+                if stops.iter().any(|stop| stop.color.a < 255) {
+                    let white_paint = Paint {
+                        shader: Shader::SolidColor(Color::WHITE),
+                        blend_mode: BlendMode::SourceOver,
+                        anti_alias: false,
+                        ..Paint::default()
+                    };
+                    t.pixmap.fill_rect(
+                        dest_rect,
+                        &white_paint,
+                        Transform::identity(),
+                        t.clips.active(),
+                    );
+                }
+                paint_page_fill(t.pixmap, dest_rect, cam_rect, fill, t.clips.active());
+            }
+
+            // Pass 1: camera-transformed slide + EmphasisBoxes, skipping pinned HUD subtrees.
+            ctx.skip_nodes = active_camera
+                .filter(|cam| !cam.pinned_nodes.is_empty())
+                .map(|cam| &cam.pinned_set);
             if let Some(root_id) = laid_out_page.root {
                 ctx.paint_node(t, root_id)?;
             }
@@ -836,10 +921,22 @@ fn paint_page_params(
             {
                 ctx.paint_emphasis_boxes(t, &fs.emphasis_boxes)?;
             }
+
+            // Pass 2: pinned HUD overlays in ascending AST pre-order at resting coordinates.
+            if let Some(cam) = active_camera
+                && !cam.pinned_nodes.is_empty()
+            {
+                t.page_transform = base_ts;
+                t.snap_baseline_y = true;
+                ctx.skip_nodes = None;
+                for &pinned_id in &cam.pinned_nodes {
+                    ctx.paint_node(t, pinned_id)?;
+                }
+            }
             Ok(())
         };
 
-        if vp.needs_mediabox_clip {
+        if needs_mediabox_clip {
             if let Some(clip_path) =
                 rounded_rect_path(vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h, 0.0)
             {
@@ -885,6 +982,7 @@ struct RasterContext<'a> {
     dashed_paths: &'a mut DashedPathCache,
     frame: Option<&'a ValidatedFrameState>,
     text_fills: &'a IndexMap<NodeId, LaidOutTextFill>,
+    skip_nodes: Option<&'a IndexSet<NodeId>>,
 }
 
 fn rect_to_bbox(rect: Rect) -> [f32; 4] {
@@ -905,6 +1003,9 @@ impl<'a> RasterContext<'a> {
         target: &mut RenderTarget<'_>,
         node_id: NodeId,
     ) -> Result<(), F10Error> {
+        if self.skip_nodes.is_some_and(|skip| skip.contains(&node_id)) {
+            return Ok(());
+        }
         let Some(bound_node) = self.inner.doc.node(node_id) else {
             return Err(F10Error::RasterEmitFailed {
                 reason: format!("missing bound node {node_id} during rasterization"),

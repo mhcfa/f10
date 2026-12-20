@@ -721,4 +721,66 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
     expect(text).toContain("[00:59.99 - 01:00.00]");
     expect(text).not.toContain("00:60.00");
   });
+
+  it("formats zoom actions and camera timing warnings cleanly in auditVideoTimeline / formatVideoAuditText", () => {
+    const zoomTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "focus-card",
+              kind: "box",
+              astPath: "pages[0].root",
+              rect: { x: 80, y: 80, width: 320, height: 180 },
+            },
+          ],
+        },
+      ],
+    };
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        captions: { mode: "sidecar" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                id: "z0",
+                caption: "Zooming into the focus card.",
+                durationSec: 1.0,
+                pauseAfter: 0.2,
+                actions: [{ effect: "zoom", target: target.node("focus-card"), durationSec: 0.6 }],
+              },
+              {
+                id: "z1",
+                caption: "Explicit rect zoom.",
+                durationSec: 0.4,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "zoom",
+                    rect: { x: 100, y: 100, width: 300, height: 180 },
+                    durationSec: 0.8,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: zoomTargets,
+      video: { widthPx: 960, heightPx: 540, fps: 10 },
+    });
+    expect(report.hasErrors).toBe(false);
+    expect(report.scenes[0]?.beats[0]?.actions).toEqual(["zoom(focus-card)"]);
+    expect(report.scenes[0]?.beats[1]?.actions).toEqual(["zoom(rect:100,100,300x180)"]);
+    expect(report.diagnostics.some((d) => d.code === "ACTION_EXCEEDS_BEAT")).toBe(true);
+    const formatted = formatVideoAuditText(report);
+    expect(formatted).toContain("zoom(focus-card)");
+    expect(formatted).toContain("zoom(rect:100,100,300x180)");
+    expect(formatted).toContain("ACTION_EXCEEDS_BEAT");
+  });
 });

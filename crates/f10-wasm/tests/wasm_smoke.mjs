@@ -1777,6 +1777,12 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     const slideJson = readOracleUtf8("fixtures", "animation", "transition_slide.json");
     const expectedSlideRgba = readOracleBytes("fixtures", "animation", "transition_slide.rgba");
     const expectedSlidePng = readOracleBytes("fixtures", "animation", "transition_slide.png");
+    const cameraStateJson = readOracleUtf8("fixtures", "animation", "camera_state.json");
+    const expectedCameraRgba = readOracleBytes("fixtures", "animation", "camera_frame.rgba");
+    const expectedCameraPng = readOracleBytes("fixtures", "animation", "camera_frame.png");
+    const camFadeJson = readOracleUtf8("fixtures", "animation", "transition_camera_fade.json");
+    const expectedCamFadeRgba = readOracleBytes("fixtures", "animation", "transition_camera_fade.rgba");
+    const expectedCamFadePng = readOracleBytes("fixtures", "animation", "transition_camera_fade.png");
 
     using doc = defaultMod.compile(animSpec, fonts, images);
 
@@ -1840,6 +1846,55 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       expectedSlidePng,
       "transition slide PNG parity",
     );
+
+    // 3b. Vector camera zoom + pinned HUD frame & transition parity.
+    assertBytesEqual(
+      sess.renderFrame("1", cameraStateJson),
+      expectedCameraRgba,
+      "camera renderFrame RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderPng("1", cameraStateJson),
+      expectedCameraPng,
+      "camera renderPng parity",
+    );
+    assertBytesEqual(
+      sess.renderTransition("1", '"scene2"', camFadeJson),
+      expectedCamFadeRgba,
+      "camera transition fade RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderTransitionPng("1", '"scene2"', camFadeJson),
+      expectedCamFadePng,
+      "camera transition fade PNG parity",
+    );
+
+    // Full-page identity camera with no pinnedNodes matches resting frame byte-for-byte.
+    assertBytesEqual(
+      sess.renderFrame(
+        "1",
+        '{"camera":{"rect":{"x":0,"y":0,"width":640,"height":360}}}',
+      ),
+      restingDefault,
+      "identity camera resting parity",
+    );
+
+    // Camera unknown keys -> INVALID_JSON; invalid bounds / zoom > 64 / unknown/duplicate pinnedNodes -> INVALID_FRAME_STATE.
+    for (const badCameraJson of [
+      '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180,"extra":1}}}',
+      '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180},"extra":true}}',
+    ]) {
+      assertF10Error(() => sess.renderFrame("1", badCameraJson), "INVALID_JSON");
+    }
+    for (const invalidCameraState of [
+      '{"camera":{"rect":{"x":-1,"y":0,"width":320,"height":180}}}',
+      '{"camera":{"rect":{"x":0,"y":0,"width":650,"height":180}}}',
+      '{"camera":{"rect":{"x":0,"y":0,"width":5,"height":2}}}',
+      '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180},"pinnedNodes":["missing-hud"]}}',
+      '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180},"pinnedNodes":["caption-slot","caption-slot"]}}',
+    ]) {
+      assertF10Error(() => sess.renderFrame("1", invalidCameraState), "INVALID_FRAME_STATE");
+    }
 
     // 4. Error contracts on animated frames & transitions.
     assertF10Error(() => sess.renderFrame("1", "{bad"), "INVALID_JSON");

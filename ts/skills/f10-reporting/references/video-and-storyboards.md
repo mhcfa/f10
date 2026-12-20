@@ -6,6 +6,12 @@ Author audio-driven narrated MP4 briefings and `.srt`/`.vtt` sidecars from `f10`
 
 Keep layout and motion separate: author fixed-page slides as a canonical `DocumentSpec` and pair them with a declarative `StoryboardSpec` free of hardcoded timestamps. Beat audio durations drive constant-frame-rate (CFR) frame timing deterministically.
 
+### Video-First Authoring Philosophy
+
+- Share structured data, theme objects, chart builders, and formatting helpers across PDF reports, PPTX decks, and videos, but author video-first decks separately from dense written memos. Written memos optimize for scanning at reading distance; narrated slides optimize for one visual focus per beat at video resolution.
+- Give each slide generous breathing room and named structural regions (`NodeSpec.id` on cards, exhibits, charts, tables, and diagrams) so `zoom`, `revealChart`, `highlight`, and `draw` guide viewer attention progressively instead of animating print-density walls of text.
+- Place any burned-in `"slot"` caption box as a direct child of a root `layer` (never inside a clipped, translucent, or transformed container) so camera `zoom` frames stay unobstructed and pin the HUD cleanly at resting screen coordinates.
+
 ### Package Entrypoints (`"f10-engine/video"`)
 
 - In browsers or pure-JS pipelines, import from `"f10-engine/video"` (`"browser"` export -> `dist/video/index.js`). It exposes 13 browser-safe ES2023 runtime values (`storyboard`, `scene`, `beat`, `target`, `VIDEO_PRESETS`, `checkTextFills`, `TEXT_FILL_DIAGNOSTIC_CODES`, `isTextFillDiagnosticCode`, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, `isVideoAuditDiagnosticCode`, `formatVideoAuditText`, `formatSrt`, `formatVtt`) and 43 types, with zero `node:*`, DOM, or FFmpeg dependencies and lazy WASM initialization.
@@ -101,7 +107,7 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 - Pass a string for exact case-sensitive matching against `categories`, `series`, `firstCellText`, `headerText`, list item text, or bus `toAnchor`; zero matches emit `UNKNOWN_TARGET` and 2+ matches emit `AMBIGUOUS_TARGET`.
 - On `groupedTreemap`, pass `{ group, item }` for numeric tile indices; omit `group` only when the string `item` label is unique across all groups.
 
-## 4. Motion Vocabulary (6 Actions) & Transitions
+## 4. Motion Vocabulary (7 Actions) & Transitions
 
 ### Scene-Entry Visibility & Entrance Rules
 
@@ -133,6 +139,14 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 - `highlight`: Dims peer siblings to `dimOpacity` (`0.25`) while spotlighting a `chart` sub-target (preserving crisp `chrome`), `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `listItem`, `diagramConnector`, or `diagramBusBranch` (`dimOpacity?`, `until?`, `delaySec?`; fixed `0.2s` ramp-in and storyboard `defaults.releaseDurationSec`).
 - `emphasisBox`: Draws a static post-page highlight frame (`strokeColor?`, `strokeWidth?`, `padding?`, `radius?`, `until?`, `delaySec?`; fixed `0.2s` ramp-in and storyboard `defaults.releaseDurationSec`). Pass exactly one of `target` or explicit `rect` (throws `F10Error("INVALID_VALUE")` otherwise).
 
+### Camera (1)
+
+- `zoom`: Smoothly frames a single slide region in vector camera space (`target?: target.node(id)` or explicit in-page `rect?`, mutually exclusive; `paddingPt?` default `24` [set `0` for exact framing], `maxZoom?` default `3.5` in `(1, 64]`, `until?: "nextBeat" | "sceneEnd"` default `"nextBeat"`, `delaySec?` default `0`, `durationSec?` default `0.6`; releases over storyboard `defaults.releaseDurationSec` `0.25s`).
+  - Target rules: Accept strictly named node targets (`target.node(id)` with positive area) or explicit in-page `rect` (`x >= 0`, `y >= 0`, within page bounds). Non-node selectors (bars, rows, chart roles, connector labels), zero-area nodes, and out-of-page rects emit `INCOMPATIBLE_ACTION_TARGET`. Allow at most one `zoom` per beat and never target a reserved caption slot (`CONFLICTING_ACTION`).
+  - Caption-safe framing & HUD pinning: On `"slot"` scenes, `zoom` automatically frames the padded subject inside the unobstructed vertical safe band above a bottom caption slot or below a top caption slot (when at least 25% of page height remains), pins the caption slot on Pass 2 at resting screen coordinates across every zoomed frame (including silent beats and outgoing zoomed transitions), and preserves static-hold deduplication.
+  - Root-`layer` slot contract: Author pinned `"slot"` boxes as direct children of a root `layer` (every ancestor must have `clip: false`, `opacity: 1`, and no opacity, transform, or `textFill` overrides; violating ancestors fail raster validation with `INVALID_FRAME_STATE`).
+  - Piecewise continuous choreography: Consecutive `zoom` beats (`until: "nextBeat"` with `delaySec: 0`, or `until: "sceneEnd"` followed by another `zoom`) pan and zoom directly `A -> B` with zero zoom-out bounce. A delayed beat (`delaySec > 0`) during a release transitions smoothly from the mid-release pose, and zooming to a full-page rect (`zoom === 1`) eases back to the resting view.
+
 ### Spotlight `until` & Zero-Flash Cross-Fades
 
 - Set `until: "nextBeat"` (default) to release smoothly over `defaults.releaseDurationSec` (`0.25s`) at the start of the next beat, or `until: "sceneEnd"` to hold until the scene ends.
@@ -141,7 +155,7 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 ### Cross-Page Transitions
 
 - Transitions (`fade`, `slide`) consume the final beat's `pauseAfter`, so ensure `pauseAfter >= transitionDurationSec` (`0.6s >= 0.35s` by default; shorter pauses fail with `INVALID_TRANSITION_DURATION`).
-- The final scene always resolves to `cut`. On `"slot"` scenes, transition endpoints automatically apply the empty/silent slot override (`{ text: "", fit: "hug" }`, `opacity: 0`, or `{ text: "", fit: "fixed" }`).
+- The final scene always resolves to `cut`. On `"slot"` scenes, transition endpoints automatically apply the empty/silent slot override (`{ text: "", fit: "hug" }`, `opacity: 0`, or `{ text: "", fit: "fixed" }`), and scenes ending zoomed (`effect: "zoom"`, `until: "sceneEnd"`) preserve camera framing (with the pinned silent caption slot) across outgoing `fade` and `slide` transitions while final-beat `until: "nextBeat"` zooms release cleanly before the transition begins.
 
 ## 5. Voice-Over, TTS Providers, Cache & Audio Mastering
 
@@ -179,7 +193,7 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
   - `"slot"`: Drives an author-owned `box -> text` node on the slide via dynamic `TextFill` overrides AND exports `.srt`/`.vtt` sidecar cues.
   - `"none"`: Suppresses both burned-in slot overrides and sidecar cues.
 - Author a caption slot in `slides.ts` as a named `box({ id: "caption-slot", ... }, text("captionStyle", "", { align }))` whose sole child is a `text` node:
-  - The `box` owns safe-zone geometry (`width`/`height`/`padding`/`fill`/`stroke`/`radius`/`clip`/`align`/`valign`), and its child `text` owns typography (`textStyle`, `align`) validated in Pass 1–2 by `f10 check`.
+  - The `box` owns safe-zone geometry (`width`/`height`/`padding`/`fill`/`stroke`/`radius`/`clip`/`align`/`valign`), and its child `text` owns typography (`textStyle`, `align`) validated in Pass 1–2 by `f10 check`. When pairing `"slot"` captions with `effect: "zoom"`, mount the caption slot directly under a root `layer` (unclipped, opaque, untransformed ancestors) so Pass-2 HUD pinning succeeds cleanly.
   - Configure `"slot"` options on `storyboard.captions` or per-scene `scene.captions`:
     - `target` (required effectively on every `"slot"` scene): Node ID of the `box -> text` slot (`UNKNOWN_TARGET` if absent; `INCOMPATIBLE_ACTION_TARGET` if not a `box -> text` node). Both the slot ID and any named child `text` ID are marked referenced (no `UNREFERENCED_TARGET`) and reserved (storyboard actions targeting either emit `CONFLICTING_ACTION`).
     - `fit?: "fixed" | "hug"` (default `"fixed"`):

@@ -3025,6 +3025,12 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).toContain("revealRows");
     expect(videoGuide).toContain("highlight");
     expect(videoGuide).toContain("emphasisBox");
+    expect(videoGuide).toContain("7 Actions");
+    expect(videoGuide).toContain('effect: "zoom"');
+    expect(videoGuide).toContain("paddingPt");
+    expect(videoGuide).toContain("maxZoom");
+    expect(videoGuide).toContain("safe band");
+    expect(videoGuide).toContain("video-first");
     expect(videoGuide).not.toContain("nodeTarget");
     expect(videoGuide).not.toContain("focusRow");
     expect(videoGuide).not.toContain("drawConnector");
