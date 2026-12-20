@@ -30,8 +30,12 @@ import {
   keysOf,
   serializeDocumentValue,
 } from "../../validate.js";
-import { auditVideoTimeline, buildCaptionCheckRequest } from "../../video/audit.js";
-import { resolveStoryboard } from "../../video/resolver.js";
+import {
+  auditResolvedVideoTimeline,
+  buildCaptionCheckRequestFromNormalized,
+} from "../../video/audit.js";
+import { normalizeStoryboardSpec } from "../../video/builders.js";
+import { resolveNormalizedStoryboard } from "../../video/resolver.js";
 import { checkTextFills } from "../../video/runtime.js";
 import { extractCaptionCues, formatSrt, formatVtt } from "../../video/sidecar.js";
 import type {
@@ -41,12 +45,11 @@ import type {
   VideoAuditThresholds,
   VideoConfig,
 } from "../../video/spec.js";
-import { solveVideoTimeline } from "../../video/timeline.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
 import { masterNarrationAudio } from "./audio.js";
 import type { LoudnessStats, MasteredAudioResult } from "./audio.js";
-import { resolveStoryboardAudio, validateResolveAudioOptionFields } from "./cache.js";
+import { resolveNormalizedStoryboardAudio, validateResolveAudioOptionFields } from "./cache.js";
 import type {
   ResolveStoryboardAudioOptions,
   ResolvedStoryboardAudio,
@@ -65,7 +68,6 @@ import type { FfmpegMuxSession, VideoQuality } from "./mux.js";
 import { renderUnitsWithPool } from "./pool.js";
 import type { RasterPoolStats } from "./pool.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
-import type { TrimAndLevelOptions } from "./wav.js";
 
 export type VideoRenderProgressEvent =
   | { readonly phase: "preflight"; readonly status: "started" | "completed" }
@@ -100,7 +102,7 @@ export interface RenderVideoOptions {
   readonly offline?: boolean;
   readonly estimate?: boolean;
   readonly concurrency?: number;
-  readonly trim?: boolean | TrimAndLevelOptions;
+  readonly trim?: boolean;
   readonly trimPrerecorded?: boolean;
   readonly thresholds?: VideoAuditThresholds;
   readonly synthesizer?: TtsSynthesizer;
@@ -541,30 +543,35 @@ export async function renderVideoInput(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Run pure static storyboard resolution + hermetic caption slot audit BEFORE any TTS call so
-    // spatial errors, static storyboard errors, invalid video config, or hard caption overflows
-    // fail fast with VIDEO_RENDER_BLOCKED and zero paid TTS invocations.
-    const staticResolved = resolveStoryboard(storyboardInput, targets, videoConfig);
+    // Normalize and statically resolve once upfront + run hermetic caption slot audit BEFORE any
+    // TTS call so spatial errors, static storyboard errors (including duplicate beat.id), invalid
+    // video config, or hard caption overflows fail fast with VIDEO_RENDER_BLOCKED and zero TTS calls.
+    const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
+      allowDuplicateBeatIds: true,
+    });
+    const staticResolved = resolveNormalizedStoryboard(normalizedStoryboard, targets, videoConfig);
     const hasStaticErrors = staticResolved.diagnostics.some((diag) => diag.severity === "error");
-    const captionRequest = buildCaptionCheckRequest(storyboardInput, targets);
+    const captionRequest = buildCaptionCheckRequestFromNormalized(normalizedStoryboard, targets);
     const captionReport =
       captionRequest !== undefined ? checkTextFills(compiled, captionRequest) : undefined;
 
     if (compiled.hasErrors() || captionReport?.hasErrors === true || hasStaticErrors) {
-      const videoReport = auditVideoTimeline({
-        storyboard: storyboardInput,
-        targets,
+      const blockedAudit = auditResolvedVideoTimeline({
+        resolved: staticResolved,
         video: videoConfig,
         estimateMissingDurations: true,
         ...(captionReport !== undefined ? { captionReport } : {}),
         ...(thresholds !== undefined ? { thresholds } : {}),
       });
+      const blockedCues =
+        blockedAudit.timeline !== undefined ? extractCaptionCues(blockedAudit.timeline) : undefined;
       const checkResult: VideoCheckResult = {
         hasErrors: true,
         spatialSummary,
         spatialDiagnostics,
         ...(captionReport !== undefined ? { captionReport } : {}),
-        videoReport,
+        ...(blockedCues !== undefined ? { captionCues: blockedCues } : {}),
+        videoReport: blockedAudit.report,
         durationSource: "estimate",
       };
       throw new VideoError("VIDEO_RENDER_BLOCKED", buildRenderBlockedMessage(checkResult), {
@@ -591,11 +598,7 @@ export async function renderVideoInput(
         ...(audioFields.cacheDir !== undefined ? { cacheDir: audioFields.cacheDir } : {}),
         ...(rawOffline !== undefined ? { offline: rawOffline } : {}),
         ...(audioFields.concurrency !== undefined ? { concurrency: audioFields.concurrency } : {}),
-        ...(audioFields.hasTrim
-          ? {
-              trim: audioFields.trimSpec.enabled ? (audioFields.trimSpec.options ?? true) : false,
-            }
-          : {}),
+        ...(audioFields.hasTrim ? { trim: audioFields.trimEnabled } : {}),
         ...(audioFields.trimPrerecorded !== undefined
           ? { trimPrerecorded: audioFields.trimPrerecorded }
           : {}),
@@ -606,7 +609,7 @@ export async function renderVideoInput(
       };
 
       try {
-        audio = await resolveStoryboardAudio(storyboardInput, audioOpts);
+        audio = await resolveNormalizedStoryboardAudio(normalizedStoryboard, audioOpts);
       } catch (err: unknown) {
         if (isSignalAborted(callerSignal)) {
           throw createCallerAbortError(callerSignal);
@@ -615,9 +618,8 @@ export async function renderVideoInput(
       }
     }
 
-    const videoReport = auditVideoTimeline({
-      storyboard: storyboardInput,
-      targets,
+    const audited = auditResolvedVideoTimeline({
+      resolved: staticResolved,
       video: videoConfig,
       ...(audio !== undefined
         ? { beatDurations: audio.beatDurations }
@@ -626,17 +628,22 @@ export async function renderVideoInput(
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 
+    const videoReport = audited.report;
+    const timeline = audited.timeline;
+    const cues = timeline !== undefined ? extractCaptionCues(timeline) : undefined;
+
     const checkResult: VideoCheckResult = {
       hasErrors: compiled.hasErrors() || videoReport.hasErrors,
       spatialSummary,
       spatialDiagnostics,
       ...(captionReport !== undefined ? { captionReport } : {}),
+      ...(cues !== undefined ? { captionCues: cues } : {}),
       videoReport,
       ...(audio !== undefined ? { audio } : {}),
       durationSource,
     };
 
-    if (checkResult.hasErrors) {
+    if (checkResult.hasErrors || timeline === undefined) {
       throw new VideoError("VIDEO_RENDER_BLOCKED", buildRenderBlockedMessage(checkResult), {
         checkResult,
       });
@@ -644,18 +651,11 @@ export async function renderVideoInput(
 
     onRenderProgress?.({ phase: "preflight", status: "completed" });
 
-    const timeline = solveVideoTimeline({
-      storyboard: storyboardInput,
-      targets,
-      video: videoConfig,
-      ...(audio !== undefined
-        ? { beatDurations: audio.beatDurations }
-        : { estimateMissingDurations: true }),
-    });
-
-    const cues = extractCaptionCues(timeline);
-    const srtContent = resolvedSrtPath !== undefined ? formatSrt(cues, sidecarOptions) : undefined;
-    const vttContent = resolvedVttPath !== undefined ? formatVtt(cues, sidecarOptions) : undefined;
+    const finalCues = cues ?? [];
+    const srtContent =
+      resolvedSrtPath !== undefined ? formatSrt(finalCues, sidecarOptions) : undefined;
+    const vttContent =
+      resolvedVttPath !== undefined ? formatVtt(finalCues, sidecarOptions) : undefined;
 
     if (isSignalAborted(callerSignal)) {
       throw createCallerAbortError(callerSignal);
@@ -827,7 +827,7 @@ export async function renderVideoInput(
       byteLength: outInfo.size,
       ...(resolvedSrtPath !== undefined ? { srtPath: resolvedSrtPath } : {}),
       ...(resolvedVttPath !== undefined ? { vttPath: resolvedVttPath } : {}),
-      captionCueCount: cues.length,
+      captionCueCount: finalCues.length,
       video: {
         widthPx: videoConfig.widthPx,
         heightPx: videoConfig.heightPx,

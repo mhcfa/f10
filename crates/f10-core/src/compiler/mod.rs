@@ -19,11 +19,9 @@ pub use compiled::{
     TargetNodeDetail, TargetNodeKind, TextFillSlotInfo,
 };
 pub use emit::{
-    ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    ImageTransform, MarkerReveal, PptxOptions, RasterFrame, RasterOptions, RasterSession,
-    RasterSize, SlideDirection, StrokeReveal, StrokeRevealMode, TargetOverride, TextCursor,
-    TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor, TransitionKind,
-    TransitionSpec, WipeDirection,
+    EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, PptxOptions, RasterFrame,
+    RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal, TargetOverride,
+    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
 };
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 pub use text_fill::{

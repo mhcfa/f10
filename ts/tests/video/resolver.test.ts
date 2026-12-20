@@ -3,35 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { DocumentTargets, NodeTargetInfo, PageTargets } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
-import {
-  barTarget,
-  bridgeStepTarget,
-  chartRoleTarget,
-  diagramBusBranchTarget,
-  diagramConnectorLabelTarget,
-  diagramConnectorTarget,
-  donutCenterTarget,
-  groupedBarTarget,
-  listItemTarget,
-  markTarget,
-  nodeTarget,
-  rangeTarget,
-  sankeyLinkTarget,
-  sankeyNodeTarget,
-  sankeyStageTarget,
-  scene,
-  seriesTarget,
-  sliceTarget,
-  stackCategoryTarget,
-  stackedSegmentTarget,
-  storyboard,
-  tableBodyRowTarget,
-  tableColumnTarget,
-  tableHeaderRowTarget,
-  tileTarget,
-  treemapGroupTarget,
-  xyPointTarget,
-} from "../../src/video/builders.js";
+import { scene, storyboard, target } from "../../src/video/builders.js";
 import { resolveStoryboard, resolveTargetSelector } from "../../src/video/resolver.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
 import type { ActionSpec } from "../../src/video/spec.js";
@@ -589,6 +561,17 @@ function makeRichDocumentTargets(): DocumentTargets {
         ],
       },
     },
+    // Empty diagram (zero connectors -> draw incompatible)
+    {
+      id: "empty-diag",
+      kind: "diagram",
+      astPath: "empty-diag",
+      rect: RECT,
+      detail: {
+        type: "diagram",
+        connectors: [],
+      },
+    },
   ];
 
   const page: PageTargets = {
@@ -608,13 +591,13 @@ describe("target selector resolution across all 17 chart presets + tables, lists
 
   it("resolves every valid positional and name/label/anchor selector to exact canonical FrameTarget", () => {
     const cases: readonly (readonly [Parameters<typeof resolveTargetSelector>[0], unknown])[] = [
-      [nodeTarget("title"), { type: "node", id: "title" }],
+      [target.node("title"), { type: "node", id: "title" }],
       [
-        chartRoleTarget("c-timeline", "data"),
+        target.chartRole("c-timeline", "data"),
         { type: "chartRole", id: "c-timeline", role: "data" },
       ],
       [
-        barTarget("c-timeline", "Q2", "shape"),
+        target.bar("c-timeline", "Q2", "shape"),
         {
           type: "chart",
           id: "c-timeline",
@@ -623,11 +606,11 @@ describe("target selector resolution across all 17 chart presets + tables, lists
         },
       ],
       [
-        barTarget("c-hbars", "South"),
+        target.bar("c-hbars", "South"),
         { type: "chart", id: "c-hbars", target: { kind: "bar", categoryIndex: 1 } },
       ],
       [
-        groupedBarTarget("c-grouped", { category: "FY25", series: "Plan" }),
+        target.groupedBar("c-grouped", { category: "FY25", series: "Plan" }),
         {
           type: "chart",
           id: "c-grouped",
@@ -635,11 +618,11 @@ describe("target selector resolution across all 17 chart presets + tables, lists
         },
       ],
       [
-        seriesTarget("c-hgrouped", "2025"),
+        target.series("c-hgrouped", "2025"),
         { type: "chart", id: "c-hgrouped", target: { kind: "series", seriesIndex: 1 } },
       ],
       [
-        stackedSegmentTarget("c-stacked", { category: "Q2", series: "Add-on" }),
+        target.stackedSegment("c-stacked", { category: "Q2", series: "Add-on" }),
         {
           type: "chart",
           id: "c-stacked",
@@ -647,27 +630,27 @@ describe("target selector resolution across all 17 chart presets + tables, lists
         },
       ],
       [
-        stackCategoryTarget("c-hstacked", "B"),
+        target.stackCategory("c-hstacked", "B"),
         { type: "chart", id: "c-hstacked", target: { kind: "stackCategory", categoryIndex: 1 } },
       ],
       [
-        bridgeStepTarget("c-bridge", "FX"),
+        target.bridgeStep("c-bridge", "FX"),
         { type: "chart", id: "c-bridge", target: { kind: "bridgeStep", stepIndex: 2 } },
       ],
       [
-        seriesTarget("c-lines", "Upside"),
+        target.series("c-lines", "Upside"),
         { type: "chart", id: "c-lines", target: { kind: "series", seriesIndex: 1 } },
       ],
       [
-        seriesTarget("c-area", "Cloud"),
+        target.series("c-area", "Cloud"),
         { type: "chart", id: "c-area", target: { kind: "series", seriesIndex: 0 } },
       ],
       [
-        rangeTarget("c-ff", "Comps"),
+        target.range("c-ff", "Comps"),
         { type: "chart", id: "c-ff", target: { kind: "range", rangeIndex: 1 } },
       ],
       [
-        xyPointTarget("c-scatter", { series: "Peers", point: "Beta" }),
+        target.xyPoint("c-scatter", { series: "Peers", point: "Beta" }),
         {
           type: "chart",
           id: "c-scatter",
@@ -675,7 +658,7 @@ describe("target selector resolution across all 17 chart presets + tables, lists
         },
       ],
       [
-        xyPointTarget("c-bubble", { series: 0, point: "APAC" }),
+        target.xyPoint("c-bubble", { series: 0, point: "APAC" }),
         {
           type: "chart",
           id: "c-bubble",
@@ -683,47 +666,47 @@ describe("target selector resolution across all 17 chart presets + tables, lists
         },
       ],
       [
-        sliceTarget("c-pie", "Software"),
+        target.slice("c-pie", "Software"),
         { type: "chart", id: "c-pie", target: { kind: "slice", sliceIndex: 1 } },
       ],
       [
-        sliceTarget("c-donut", "Partner"),
+        target.slice("c-donut", "Partner"),
         { type: "chart", id: "c-donut", target: { kind: "slice", sliceIndex: 1 } },
       ],
       [
-        donutCenterTarget("c-donut"),
+        target.donutCenter("c-donut"),
         { type: "chart", id: "c-donut", target: { kind: "donutCenter" } },
       ],
       [
-        tileTarget("c-treemap", "Adjacent"),
+        target.tile("c-treemap", "Adjacent"),
         { type: "chart", id: "c-treemap", target: { kind: "tile", itemIndex: 1 } },
       ],
       [
-        treemapGroupTarget("c-gtreemap", "APAC"),
+        target.treemapGroup("c-gtreemap", "APAC"),
         { type: "chart", id: "c-gtreemap", target: { kind: "treemapGroup", groupIndex: 1 } },
       ],
       [
-        tileTarget("c-gtreemap", { group: "APAC", item: "Shared" }),
+        target.tile("c-gtreemap", { group: "APAC", item: "Shared" }),
         { type: "chart", id: "c-gtreemap", target: { kind: "tile", groupIndex: 1, itemIndex: 0 } },
       ],
       [
-        tileTarget("c-gtreemap", "UniqueEU"),
+        target.tile("c-gtreemap", "UniqueEU"),
         { type: "chart", id: "c-gtreemap", target: { kind: "tile", groupIndex: 0, itemIndex: 1 } },
       ],
       [
-        sankeyStageTarget("c-sankey", "Profit"),
+        target.sankeyStage("c-sankey", "Profit"),
         { type: "chart", id: "c-sankey", target: { kind: "sankeyStage", stageIndex: 1 } },
       ],
       [
-        sankeyNodeTarget("c-sankey", "rev_b"),
+        target.sankeyNode("c-sankey", "rev_b"),
         { type: "chart", id: "c-sankey", target: { kind: "sankeyNode", nodeId: "rev_b" } },
       ],
       [
-        sankeyNodeTarget("c-sankey", { label: "EBITDA" }),
+        target.sankeyNode("c-sankey", { label: "EBITDA" }),
         { type: "chart", id: "c-sankey", target: { kind: "sankeyNode", nodeId: "ebitda" } },
       ],
       [
-        sankeyLinkTarget("c-sankey", { sourceId: "rev_a", targetId: "ebitda" }),
+        target.sankeyLink("c-sankey", { sourceId: "rev_a", targetId: "ebitda" }),
         {
           type: "chart",
           id: "c-sankey",
@@ -732,58 +715,58 @@ describe("target selector resolution across all 17 chart presets + tables, lists
       ],
       // Marks (Cartesian + XY)
       [
-        markTarget("c-timeline", 0),
+        target.mark("c-timeline", 0),
         { type: "chart", id: "c-timeline", target: { kind: "mark", markIndex: 0 } },
       ],
       [
-        markTarget("c-timeline", { kind: "referenceLine", index: 1 }),
+        target.mark("c-timeline", { kind: "referenceLine", index: 1 }),
         { type: "chart", id: "c-timeline", target: { kind: "mark", markIndex: 7 } },
       ],
       [
-        markTarget("c-timeline", { kind: "growthArrow" }),
+        target.mark("c-timeline", { kind: "growthArrow" }),
         { type: "chart", id: "c-timeline", target: { kind: "mark", markIndex: 5 } },
       ],
       [
-        markTarget("c-timeline", { label: "Target", kind: "callout" }),
+        target.mark("c-timeline", { label: "Target", kind: "callout" }),
         { type: "chart", id: "c-timeline", target: { kind: "mark", markIndex: 8 } },
       ],
       [
-        markTarget("c-scatter", { kind: "callout" }),
+        target.mark("c-scatter", { kind: "callout" }),
         { type: "chart", id: "c-scatter", target: { kind: "mark", markIndex: 3 } },
       ],
       // Table, list, diagram
-      [tableHeaderRowTarget("tbl", "Metric"), { type: "tableHeaderRow", id: "tbl", index: 0 }],
-      [tableBodyRowTarget("tbl", "EBITDA"), { type: "tableBodyRow", id: "tbl", index: 1 }],
-      [tableColumnTarget("tbl", "FY26E"), { type: "tableColumn", id: "tbl", index: 1 }],
-      [listItemTarget("lst", "Child A1"), { type: "listItem", id: "lst", index: 1 }],
+      [target.tableHeaderRow("tbl", "Metric"), { type: "tableHeaderRow", id: "tbl", index: 0 }],
+      [target.tableBodyRow("tbl", "EBITDA"), { type: "tableBodyRow", id: "tbl", index: 1 }],
+      [target.tableColumn("tbl", "FY26E"), { type: "tableColumn", id: "tbl", index: 1 }],
+      [target.listItem("lst", "Child A1"), { type: "listItem", id: "lst", index: 1 }],
       [
-        diagramConnectorTarget("diag", { fromAnchor: "a", toAnchor: "b" }),
+        target.diagramConnector("diag", { fromAnchor: "a", toAnchor: "b" }),
         { type: "diagramConnector", id: "diag", index: 0 },
       ],
       [
-        diagramConnectorTarget("diag", { fromAnchor: "hub" }),
+        target.diagramConnector("diag", { fromAnchor: "hub" }),
         { type: "diagramConnector", id: "diag", index: 1 },
       ],
       [
-        diagramBusBranchTarget("diag", { fromAnchor: "hub" }, "leaf-2"),
+        target.diagramBusBranch("diag", { fromAnchor: "hub" }, "leaf-2"),
         { type: "diagramBusBranch", id: "diag", connectorIndex: 1, branchIndex: 1 },
       ],
       // Diagram connector label WITH elementId normalizes to canonical { type: "node", id }!
       [
-        diagramConnectorLabelTarget("diag", { connector: 0, label: 0 }),
+        target.diagramConnectorLabel("diag", { connector: 0, label: 0 }),
         { type: "node", id: "lbl-text" },
       ],
       [
-        diagramConnectorLabelTarget("diag", { connector: 0, label: { elementId: "lbl-text" } }),
+        target.diagramConnectorLabel("diag", { connector: 0, label: { elementId: "lbl-text" } }),
         { type: "node", id: "lbl-text" },
       ],
       // Diagram connector label WITHOUT elementId stays diagramConnectorLabel
       [
-        diagramConnectorLabelTarget("diag", { connector: 0, label: 1 }),
+        target.diagramConnectorLabel("diag", { connector: 0, label: 1 }),
         { type: "diagramConnectorLabel", id: "diag", connectorIndex: 0, labelIndex: 1 },
       ],
       [
-        diagramConnectorLabelTarget("diag", {
+        target.diagramConnectorLabel("diag", {
           connector: { fromAnchor: "hub" },
           branch: "leaf-1",
           label: 0,
@@ -809,13 +792,13 @@ describe("target selector resolution across all 17 chart presets + tables, lists
 
   it("reports UNKNOWN_TARGET and AMBIGUOUS_TARGET accurately with candidate details", () => {
     const unknownCases = [
-      nodeTarget("missing"),
-      barTarget("title", 0), // node-kind mismatch
-      donutCenterTarget("c-donut-empty"), // donut without center
-      tileTarget("c-treemap", { group: 0, item: 0 }), // group forbidden on ungrouped treemap
-      tileTarget("c-gtreemap", 0), // numeric item without group on groupedTreemap
-      diagramBusBranchTarget("diag", { fromAnchor: "a", toAnchor: "b" }, 0), // branch on edge
-      barTarget("c-timeline", 99),
+      target.node("missing"),
+      target.bar("title", 0), // node-kind mismatch
+      target.donutCenter("c-donut-empty"), // donut without center
+      target.tile("c-treemap", { group: 0, item: 0 }), // group forbidden on ungrouped treemap
+      target.tile("c-gtreemap", 0), // numeric item without group on groupedTreemap
+      target.diagramBusBranch("diag", { fromAnchor: "a", toAnchor: "b" }, 0), // branch on edge
+      target.bar("c-timeline", 99),
     ];
     for (const sel of unknownCases) {
       const res = resolveTargetSelector(sel, nodeById);
@@ -826,11 +809,11 @@ describe("target selector resolution across all 17 chart presets + tables, lists
     }
 
     const ambiguousCases = [
-      barTarget("c-timeline", "DupCat"),
-      markTarget("c-timeline", { kind: "referenceLine" }),
-      markTarget("c-timeline", { label: "Target" }),
-      tileTarget("c-gtreemap", "Shared"),
-      sankeyNodeTarget("c-sankey", { label: "Product" }),
+      target.bar("c-timeline", "DupCat"),
+      target.mark("c-timeline", { kind: "referenceLine" }),
+      target.mark("c-timeline", { label: "Target" }),
+      target.tile("c-gtreemap", "Shared"),
+      target.sankeyNode("c-sankey", { label: "Product" }),
     ];
     for (const sel of ambiguousCases) {
       const res = resolveTargetSelector(sel, nodeById);
@@ -910,38 +893,76 @@ describe("target selector resolution across all 17 chart presets + tables, lists
   });
 });
 
-describe("action-target compatibility, duplicate entrances & conflicts (Scenario 4)", () => {
+describe("action-target compatibility, unified draw, duplicate entrances & conflicts (Scenario 7)", () => {
   const docTargets = makeRichDocumentTargets();
+
+  it("resolves unified draw cleanly across rule, multiScenarioLines, stroke marks, callout, and diagram connectors", () => {
+    const drawTargets: readonly ActionSpec[] = [
+      { effect: "draw", target: target.node("divider") },
+      { effect: "draw", target: target.node("c-lines") },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "referenceLine", index: 0 }) },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "categoryLine" }) },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "growthArrow" }) },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "lineOverlay" }) },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "callout", index: 0 }) },
+      { effect: "draw", target: target.mark("c-scatter", { kind: "callout" }, "leader") },
+      { effect: "draw", target: target.node("diag") },
+    ];
+    const sb = storyboard({
+      scenes: [scene({ pageId: "p1", beats: [{ actions: drawTargets }] })],
+    });
+    const res = resolveStoryboard(sb, docTargets, VIDEO_PRESETS["1080p"]);
+    expect(res.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // Explicit series stroke and individual diagram connector / bus branch draw targets also resolve cleanly
+    const granularSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              actions: [
+                { effect: "draw", target: target.series("c-lines", 0) },
+                { effect: "draw", target: target.series("c-lines", 1, "stroke") },
+                { effect: "draw", target: target.diagramConnector("diag", 0) },
+                {
+                  effect: "draw",
+                  target: target.diagramBusBranch("diag", { fromAnchor: "hub" }, "leaf-1"),
+                },
+                // Explicit entrance on auto-faded label yields without DUPLICATE_ENTRANCE
+                { effect: "reveal", target: target.node("lbl-text") },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const granularRes = resolveStoryboard(granularSb, docTargets, VIDEO_PRESETS["1080p"]);
+    expect(granularRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+  });
 
   it("rejects every incompatible action-target pairing with INCOMPATIBLE_ACTION_TARGET", () => {
     const badActions: readonly ActionSpec[] = [
-      { effect: "growBars", target: nodeTarget("c-pie") },
-      { effect: "growBars", target: nodeTarget("c-bridge") },
-      { effect: "growBars", target: barTarget("c-timeline", 0, "shape") },
-      { effect: "growBars", target: seriesTarget("c-lines", 0) },
-      { effect: "stepBridge", target: nodeTarget("c-timeline") },
-      { effect: "typewriter", target: nodeTarget("hero-box") },
-      { effect: "typewriter", target: nodeTarget("c-timeline") },
-      {
-        effect: "typewriter",
-        target: diagramConnectorLabelTarget("diag", { connector: 1, label: 0 }),
-      }, // box label, not text
-      {
-        effect: "typewriter",
-        target: diagramConnectorLabelTarget("diag", { connector: 0, label: 1 }),
-      }, // unnamed label
-      { effect: "kenBurns", target: nodeTarget("title") },
-      { effect: "drawLine", target: markTarget("c-timeline", { kind: "band" }) },
-      { effect: "drawLine", target: markTarget("c-timeline", { kind: "pointMarker" }) },
-      { effect: "drawLine", target: nodeTarget("diag") },
-      { effect: "drawConnector", target: nodeTarget("tbl") },
-      { effect: "revealRows", target: nodeTarget("c-timeline") },
-      { effect: "focusRow", target: barTarget("c-timeline", 0) },
-      { effect: "highlight", target: nodeTarget("title") },
-      { effect: "highlight", target: chartRoleTarget("c-timeline", "data") },
+      { effect: "growBars", target: target.node("c-pie") },
+      { effect: "growBars", target: target.node("c-bridge") },
+      { effect: "growBars", target: target.bar("c-timeline", 0, "shape") },
+      { effect: "growBars", target: target.series("c-lines", 0) },
+      { effect: "stepBridge", target: target.node("c-timeline") },
+      { effect: "draw", target: target.node("title") },
+      { effect: "draw", target: target.node("hero-box") },
+      { effect: "draw", target: target.bar("c-timeline", 0) },
+      { effect: "draw", target: target.node("tbl") },
+      { effect: "draw", target: target.node("empty-diag") },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "band" }) },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "pointMarker" }) },
+      { effect: "draw", target: target.mark("c-timeline", { kind: "callout", index: 0 }, "label") },
+      { effect: "draw", target: target.series("c-lines", 0, "label") },
+      { effect: "revealRows", target: target.node("c-timeline") },
+      { effect: "highlight", target: target.node("title") },
+      { effect: "highlight", target: target.chartRole("c-timeline", "data") },
       {
         effect: "highlight",
-        target: diagramConnectorLabelTarget("diag", { connector: 0, label: 0 }),
+        target: target.diagramConnectorLabel("diag", { connector: 0, label: 0 }),
       },
     ];
 
@@ -962,31 +983,31 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
   it("detects duplicate entrances across container/leaf/alias/collection overlaps while permitting valid composite layering", () => {
     const duplicatePairs: readonly (readonly [ActionSpec, ActionSpec])[] = [
       [
-        { effect: "growBars", target: nodeTarget("c-timeline") },
-        { effect: "reveal", target: barTarget("c-timeline", 0) },
+        { effect: "growBars", target: target.node("c-timeline") },
+        { effect: "reveal", target: target.bar("c-timeline", 0) },
       ],
       [
-        { effect: "reveal", target: seriesTarget("c-grouped", 0) },
-        { effect: "reveal", target: groupedBarTarget("c-grouped", { category: 0, series: 0 }) },
+        { effect: "reveal", target: target.series("c-grouped", 0) },
+        { effect: "reveal", target: target.groupedBar("c-grouped", { category: 0, series: 0 }) },
       ],
       [
-        { effect: "reveal", target: sankeyStageTarget("c-sankey", 0) },
-        { effect: "reveal", target: sankeyNodeTarget("c-sankey", "rev_a") },
+        { effect: "reveal", target: target.sankeyStage("c-sankey", 0) },
+        { effect: "reveal", target: target.sankeyNode("c-sankey", "rev_a") },
       ],
       [
-        { effect: "reveal", target: nodeTarget("lbl-text") },
+        { effect: "reveal", target: target.node("lbl-text") },
         {
           effect: "reveal",
-          target: diagramConnectorLabelTarget("diag", { connector: 0, label: 0 }),
+          target: target.diagramConnectorLabel("diag", { connector: 0, label: 0 }),
         },
       ],
       [
-        { effect: "drawConnector", target: diagramConnectorTarget("diag", 1) },
-        { effect: "drawConnector", target: diagramBusBranchTarget("diag", 1, 0) },
+        { effect: "draw", target: target.diagramConnector("diag", 1) },
+        { effect: "draw", target: target.diagramBusBranch("diag", 1, 0) },
       ],
       [
-        { effect: "revealRows", target: nodeTarget("tbl") },
-        { effect: "reveal", target: tableColumnTarget("tbl", 0) },
+        { effect: "revealRows", target: target.node("tbl") },
+        { effect: "reveal", target: target.tableColumn("tbl", 0) },
       ],
     ];
 
@@ -1003,7 +1024,7 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
       expect(res.diagnostics.some((d) => d.code === "DUPLICATE_ENTRANCE")).toBe(true);
     }
 
-    // Valid composition: whole chart node reveal + mark drawLine + drawConnector with explicit label entrance
+    // Valid composition: whole chart node reveal + mark draw + connector draw with explicit label entrance
     const validSb = storyboard({
       scenes: [
         scene({
@@ -1011,10 +1032,10 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
           beats: [
             {
               actions: [
-                { effect: "reveal", target: nodeTarget("c-timeline") },
-                { effect: "drawLine", target: markTarget("c-timeline", { kind: "growthArrow" }) },
-                { effect: "drawConnector", target: diagramConnectorTarget("diag", 0) },
-                { effect: "typewriter", target: nodeTarget("lbl-text") },
+                { effect: "reveal", target: target.node("c-timeline") },
+                { effect: "draw", target: target.mark("c-timeline", { kind: "growthArrow" }) },
+                { effect: "draw", target: target.diagramConnector("diag", 0) },
+                { effect: "reveal", target: target.node("lbl-text") },
               ],
             },
           ],
@@ -1026,7 +1047,7 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
     expect(errors).toEqual([]);
   });
 
-  it("detects CONFLICTING_ACTION for same-beat duplicate attention and overlapping kenBurns", () => {
+  it("detects CONFLICTING_ACTION for same-beat duplicate highlight and emphasisBox attention actions", () => {
     const sb = storyboard({
       scenes: [
         scene({
@@ -1034,13 +1055,11 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
           beats: [
             {
               actions: [
-                { effect: "highlight", target: tableBodyRowTarget("tbl", 0) },
-                { effect: "focusRow", target: tableBodyRowTarget("tbl", 0) },
-                { effect: "kenBurns", target: nodeTarget("photo") },
+                { effect: "highlight", target: target.tableBodyRow("tbl", 0) },
+                { effect: "highlight", target: target.tableBodyRow("tbl", 0), dimOpacity: 0.3 },
+                { effect: "emphasisBox", target: target.node("hero-box") },
+                { effect: "emphasisBox", target: target.node("hero-box"), strokeColor: "#2563EB" },
               ],
-            },
-            {
-              actions: [{ effect: "kenBurns", target: nodeTarget("photo"), durationSec: 1 }],
             },
           ],
         }),
@@ -1061,8 +1080,8 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
             {
               pauseAfter: 1,
               actions: [
-                { effect: "growBars", target: nodeTarget("c-pie") },
-                { effect: "typewriter", target: nodeTarget("hero-box") },
+                { effect: "growBars", target: target.node("c-pie") },
+                { effect: "draw", target: target.node("hero-box") },
               ],
             },
           ],
@@ -1101,11 +1120,11 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
           beats: [
             {
               pauseAfter: 1,
-              actions: [{ effect: "growBars", target: nodeTarget("c-timeline") }],
+              actions: [{ effect: "growBars", target: target.node("c-timeline") }],
             },
             {
               pauseAfter: 1,
-              actions: [{ effect: "reveal", target: barTarget("c-timeline", 0) }],
+              actions: [{ effect: "reveal", target: target.bar("c-timeline", 0) }],
             },
           ],
         }),
@@ -1131,99 +1150,7 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
     }
   });
 
-  it("checks dynamic cross-beat bounded kenBurns intervals (overlapping -> CONFLICTING_ACTION, touching [0, 1.5) + [1.5, 2.0) -> clean)", () => {
-    // Overlapping: Beat 0 [0, 1.5) runs kenBurns [0, 2.0), Beat 1 [1.5, 3.0) runs kenBurns [1.5, 2.0)
-    const overlappingSb = storyboard({
-      scenes: [
-        scene({
-          pageId: "p1",
-          beats: [
-            {
-              durationSec: 1.0,
-              pauseAfter: 0.5,
-              actions: [{ effect: "kenBurns", target: nodeTarget("photo"), durationSec: 2.0 }],
-            },
-            {
-              durationSec: 1.0,
-              pauseAfter: 0.5,
-              actions: [{ effect: "kenBurns", target: nodeTarget("photo"), durationSec: 0.5 }],
-            },
-          ],
-        }),
-      ],
-    });
-    // Static resolver does not flag bounded cross-beat kenBurns; dynamic solver/audit MUST catch it!
-    const overlapAudit = auditVideoTimeline({
-      storyboard: overlappingSb,
-      targets: docTargets,
-      video: { widthPx: 1280, heightPx: 720, fps: 10 },
-    });
-    expect(overlapAudit.hasErrors).toBe(true);
-    expect(
-      overlapAudit.diagnostics.some(
-        (d) => d.code === "CONFLICTING_ACTION" && d.beatIndex === 1 && d.severity === "error",
-      ),
-    ).toBe(true);
-    expect(() =>
-      solveVideoTimeline({
-        storyboard: overlappingSb,
-        targets: docTargets,
-        video: { widthPx: 1280, heightPx: 720, fps: 10 },
-      }),
-    ).toThrow(F10Error);
-
-    // Touching half-open intervals [0, 1.5) + [1.5, 2.0) -> clean!
-    const touchingSb = storyboard({
-      scenes: [
-        scene({
-          pageId: "p1",
-          beats: [
-            {
-              durationSec: 1.0,
-              pauseAfter: 0.5,
-              actions: [
-                {
-                  effect: "kenBurns",
-                  target: nodeTarget("photo"),
-                  fromScale: 1.0,
-                  toScale: 1.05,
-                  durationSec: 1.5,
-                },
-              ],
-            },
-            {
-              durationSec: 1.0,
-              pauseAfter: 0.5,
-              actions: [
-                {
-                  effect: "kenBurns",
-                  target: nodeTarget("photo"),
-                  fromScale: 1.05,
-                  toScale: 1.1,
-                  durationSec: 0.5,
-                },
-              ],
-            },
-          ],
-        }),
-      ],
-    });
-    const touchingAudit = auditVideoTimeline({
-      storyboard: touchingSb,
-      targets: docTargets,
-      video: { widthPx: 1280, heightPx: 720, fps: 10 },
-    });
-    expect(touchingAudit.hasErrors).toBe(false);
-    expect(touchingAudit.diagnostics.some((d) => d.code === "CONFLICTING_ACTION")).toBe(false);
-    const tl = solveVideoTimeline({
-      storyboard: touchingSb,
-      targets: docTargets,
-      video: { widthPx: 1280, heightPx: 720, fps: 10 },
-    });
-    expect(tl.totalFrames).toBe(30);
-  });
-
-  it("validates mode: 'slot' caption targets, marks slot + childId referenced, and rejects actions on slot or child text (Scenario 6)", () => {
+  it("validates mode: 'slot' caption targets, marks slot + childId referenced, and rejects actions on slot or child text", () => {
     const slotTargets: DocumentTargets = {
       pages: [
         {
@@ -1267,9 +1194,9 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
               caption: "Hello slot",
               durationSec: 1.0,
               actions: [
-                { effect: "reveal", target: nodeTarget("hero") },
-                { effect: "reveal", target: nodeTarget("box-no-slot") },
-                { effect: "reveal", target: nodeTarget("leaf-text") },
+                { effect: "reveal", target: target.node("hero") },
+                { effect: "reveal", target: target.node("box-no-slot") },
+                { effect: "reveal", target: target.node("leaf-text") },
               ],
             },
           ],
@@ -1325,8 +1252,8 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
               caption: "Conflicting actions",
               durationSec: 1.0,
               actions: [
-                { effect: "reveal", target: nodeTarget("cap-slot") },
-                { effect: "typewriter", target: nodeTarget("cap-text") },
+                { effect: "reveal", target: target.node("cap-slot") },
+                { effect: "reveal", target: target.node("cap-text") },
               ],
             },
           ],

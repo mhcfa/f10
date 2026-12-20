@@ -1,10 +1,9 @@
 //! Native-testable pure-Rust bridge helpers for JSON options, view parsing, and bundled font loading.
 
 use f10_core::format::ValueFormatSpec;
-use f10_core::{
-    DebugPdfOptions, FrameState, MarkdownOptions, MarkdownView, PageSelector, PptxOptions,
-    RasterOptions, TextFillCheckRequest, TransitionSpec,
-};
+use f10_core::raster::{FrameState, RasterOptions, TransitionSpec};
+use f10_core::text_fill::TextFillCheckRequest;
+use f10_core::{DebugPdfOptions, MarkdownOptions, MarkdownView, PageSelector, PptxOptions};
 use serde::Serialize;
 
 use crate::error::WasmErrorPayload;
@@ -127,9 +126,10 @@ pub(crate) fn load_bundled_latin_fonts() -> Result<f10_core::FontSet, WasmErrorP
 mod tests {
     use std::num::NonZeroU32;
 
+    use f10_core::raster::{FrameState, RasterOptions, RasterSize, SlideDirection, TransitionKind};
     use f10_core::{
-        DebugPdfOptions, ErrorCode, FrameState, MarkdownOptions, MarkdownView, PageSelector,
-        PptxOptions, RasterOptions, RasterSize, SlideDirection, TransitionKind, WrapperDisplay,
+        DebugPdfOptions, ErrorCode, MarkdownOptions, MarkdownView, PageSelector, PptxOptions,
+        WrapperDisplay,
     };
     use indexmap::IndexMap;
 
@@ -493,6 +493,18 @@ mod tests {
             "null",
             r#"{"unknown":1}"#,
             r#"{"overrides":null}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"textReveal":{"cutoff":{"type":"progress","progress":0.5}}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"imageTransform":{"scale":1.1}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"clip":{"type":"wipe","direction":"leftToRight","progress":0.5}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"transform":{"rotateDeg":15}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"transform":{"anchor":{"type":"topLeft"}}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"transform":{"anchor":{"type":"point","x":0,"y":0}}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"strokeReveal":{"progress":0.5,"mode":"sequential"}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"strokeReveal":{"progress":0.5,"arrowhead":"lateFade"}}]}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"strokeReveal":{"progress":0.5,"markers":"alongStroke"}}]}"#,
+            r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"strokeColor":"#000000","scale":1.0}]}"##,
+            r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"strokeColor":"#000000","strokeStyle":"dashed"}]}"##,
+            r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"strokeColor":"#000000","fillColor":"#ffffff"}]}"##,
         ] {
             let Err(err) = parse_frame_state(Some(bad)) else {
                 panic!("expected INVALID_JSON for frame state {bad:?}");

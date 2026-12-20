@@ -7,21 +7,14 @@
 
 import type { ChartMarkKind, DocumentTargets, Rect } from "../audit.js";
 import type { Severity } from "../diagnostics.js";
-import type { StrokeStyle } from "../spec.js";
 import type {
-  ArrowheadReveal,
   ChartPart,
   ChartRole,
   FrameState,
-  MarkerReveal,
   SlideDirection,
-  StrokeRevealMode,
-  TextCursor,
   TextFillCheckReport,
   TextFillFit,
-  TextRevealUnit,
   TransitionSpec,
-  WipeDirection,
 } from "./runtime.js";
 
 // ---------------------------------------------------------------------------
@@ -50,19 +43,12 @@ export const DEFAULT_EMPHASIS_COLOR = "#0F766E";
 
 export const DEFAULT_REVEAL_DISTANCE_PT = 12;
 export const DEFAULT_REVEAL_DURATION_SEC = 0.45;
-export const DEFAULT_POP_IN_FROM_SCALE = 0.85;
-export const DEFAULT_POP_IN_OVERSHOOT = 1.04;
-export const DEFAULT_POP_IN_DURATION_SEC = 0.4;
-export const DEFAULT_WIPE_DURATION_SEC = 0.5;
-export const DEFAULT_TYPEWRITER_MIN_DURATION_SEC = 0.1;
 export const DEFAULT_GROW_BARS_STAGGER_SEC = 0.06;
 export const DEFAULT_GROW_BARS_DURATION_SEC = 0.4;
 export const DEFAULT_STEP_BRIDGE_STAGGER_SEC = 0.08;
 export const DEFAULT_STEP_BRIDGE_DURATION_SEC = 0.45;
-export const DEFAULT_DRAW_LINE_STAGGER_SEC = 0.12;
-export const DEFAULT_DRAW_LINE_DURATION_SEC = 0.65;
-export const DEFAULT_DRAW_CONNECTOR_STAGGER_SEC = 0.08;
-export const DEFAULT_DRAW_CONNECTOR_DURATION_SEC = 0.55;
+export const DEFAULT_DRAW_STAGGER_SEC = 0.1;
+export const DEFAULT_DRAW_DURATION_SEC = 0.55;
 export const DEFAULT_REVEAL_ROWS_DISTANCE_PT = 8;
 export const DEFAULT_REVEAL_ROWS_STAGGER_SEC = 0.06;
 export const DEFAULT_REVEAL_ROWS_DURATION_SEC = 0.35;
@@ -71,14 +57,6 @@ export const DEFAULT_ATTENTION_RAMP_IN_SEC = 0.2;
 export const DEFAULT_EMPHASIS_STROKE_WIDTH = 2.0;
 export const DEFAULT_EMPHASIS_PADDING = 4.0;
 export const DEFAULT_EMPHASIS_RADIUS = 4.0;
-export const DEFAULT_EMPHASIS_PULSE_AMPLITUDE = 0.02;
-export const DEFAULT_EMPHASIS_PULSE_PERIOD_SEC = 1.2;
-
-export const DEFAULT_PULSE_SCALE = 1.06;
-export const DEFAULT_PULSE_DURATION_SEC = 0.45;
-
-export const DEFAULT_KEN_BURNS_FROM_SCALE = 1.0;
-export const DEFAULT_KEN_BURNS_TO_SCALE = 1.06;
 
 export const DEFAULT_SIDECAR_MIN_CHARS_PER_LINE = 10;
 export const DEFAULT_SIDECAR_MAX_CHARS_PER_LINE = 42;
@@ -175,14 +153,11 @@ export const VIDEO_PRESETS = {
 // ---------------------------------------------------------------------------
 
 export type ChartMarkSelector =
-  | { readonly by: "markIndex"; readonly markIndex: number }
-  | { readonly by: "kindIndex"; readonly kind: ChartMarkKind; readonly index: number }
-  | { readonly by: "kind"; readonly kind: ChartMarkKind }
-  | { readonly by: "label"; readonly label: string; readonly kind?: ChartMarkKind };
+  | number
+  | { readonly kind: ChartMarkKind; readonly index?: number }
+  | { readonly label: string; readonly kind?: ChartMarkKind };
 
-export type SankeyNodeSelector =
-  | { readonly by: "id"; readonly nodeId: string }
-  | { readonly by: "label"; readonly label: string };
+export type SankeyNodeSelector = { readonly nodeId: string } | { readonly label: string };
 
 export type ChartTargetSelector =
   | { readonly kind: "bar"; readonly category: IndexOrName }
@@ -207,13 +182,11 @@ export type ChartTargetSelector =
   | { readonly kind: "mark"; readonly mark: ChartMarkSelector };
 
 export type DiagramConnectorSelector =
-  | { readonly by: "index"; readonly index: number }
-  | { readonly by: "edge"; readonly fromAnchor: string; readonly toAnchor: string }
-  | { readonly by: "bus"; readonly fromAnchor: string };
+  | number
+  | { readonly fromAnchor: string; readonly toAnchor: string }
+  | { readonly fromAnchor: string };
 
-export type DiagramLabelSelector =
-  | { readonly by: "index"; readonly index: number }
-  | { readonly by: "elementId"; readonly elementId: string };
+export type DiagramLabelSelector = number | { readonly elementId: string };
 
 export type TargetSelector =
   | { readonly type: "node"; readonly id: string }
@@ -248,7 +221,7 @@ export type TargetSelector =
     };
 
 // ---------------------------------------------------------------------------
-// Closed 14-action editorial motion vocabulary
+// Closed 7-action editorial motion vocabulary (Increment 1)
 // ---------------------------------------------------------------------------
 
 export type RevealDirection = "none" | "up" | "down" | "left" | "right";
@@ -256,35 +229,26 @@ export type GrowBarsOrder = "category" | "series";
 export type AttentionUntil = "nextBeat" | "sceneEnd";
 
 export type ActionSpec =
-  // Entrances (9)
+  // Entrances (5)
   | {
       readonly effect: "reveal";
       readonly target: TargetSelector;
       readonly from?: RevealDirection;
-      readonly distancePt?: number;
       readonly delaySec?: number;
       readonly durationSec?: number;
     }
   | {
-      readonly effect: "popIn";
+      readonly effect: "revealRows";
       readonly target: TargetSelector;
-      readonly fromScale?: number;
-      readonly overshoot?: number;
+      readonly includeHeader?: boolean;
+      readonly staggerSec?: number;
       readonly delaySec?: number;
       readonly durationSec?: number;
     }
   | {
-      readonly effect: "wipe";
+      readonly effect: "draw";
       readonly target: TargetSelector;
-      readonly direction?: WipeDirection;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
-    }
-  | {
-      readonly effect: "typewriter";
-      readonly target: TargetSelector;
-      readonly unit?: TextRevealUnit;
-      readonly cursor?: boolean | TextCursor;
+      readonly staggerSec?: number;
       readonly delaySec?: number;
       readonly durationSec?: number;
     }
@@ -303,54 +267,13 @@ export type ActionSpec =
       readonly delaySec?: number;
       readonly durationSec?: number;
     }
-  | {
-      readonly effect: "drawLine";
-      readonly target: TargetSelector;
-      readonly mode?: StrokeRevealMode;
-      readonly arrowhead?: ArrowheadReveal;
-      readonly markers?: MarkerReveal;
-      readonly staggerSec?: number;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
-    }
-  | {
-      readonly effect: "drawConnector";
-      readonly target: TargetSelector;
-      readonly mode?: StrokeRevealMode;
-      readonly arrowhead?: ArrowheadReveal;
-      readonly includeLabels?: boolean;
-      readonly staggerSec?: number;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
-    }
-  | {
-      readonly effect: "revealRows";
-      readonly target: TargetSelector;
-      readonly includeHeader?: boolean;
-      readonly groupSubtrees?: boolean;
-      readonly distancePt?: number;
-      readonly staggerSec?: number;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
-    }
-  // Attention (4)
+  // Attention (2)
   | {
       readonly effect: "highlight";
       readonly target: TargetSelector;
       readonly dimOpacity?: number;
       readonly until?: AttentionUntil;
       readonly delaySec?: number;
-      readonly rampInSec?: number;
-      readonly releaseDurationSec?: number;
-    }
-  | {
-      readonly effect: "focusRow";
-      readonly target: TargetSelector;
-      readonly dimOpacity?: number;
-      readonly until?: AttentionUntil;
-      readonly delaySec?: number;
-      readonly rampInSec?: number;
-      readonly releaseDurationSec?: number;
     }
   | {
       readonly effect: "emphasisBox";
@@ -358,37 +281,10 @@ export type ActionSpec =
       readonly rect?: Rect;
       readonly strokeColor?: string;
       readonly strokeWidth?: number;
-      readonly strokeStyle?: StrokeStyle;
-      readonly fillColor?: string;
       readonly padding?: number;
       readonly radius?: number;
-      readonly pulse?: boolean;
       readonly until?: AttentionUntil;
       readonly delaySec?: number;
-      readonly rampInSec?: number;
-      readonly releaseDurationSec?: number;
-    }
-  | {
-      readonly effect: "pulse";
-      readonly target: TargetSelector;
-      readonly scale?: number;
-      readonly rotateDeg?: number;
-      readonly count?: number;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
-    }
-  // Continuous media (1)
-  | {
-      readonly effect: "kenBurns";
-      readonly target: TargetSelector;
-      readonly fromScale?: number;
-      readonly toScale?: number;
-      readonly fromPanX?: number;
-      readonly toPanX?: number;
-      readonly fromPanY?: number;
-      readonly toPanY?: number;
-      readonly delaySec?: number;
-      readonly durationSec?: number;
     };
 
 export interface BeatSpec {

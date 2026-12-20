@@ -1,6 +1,6 @@
 //! Pass 4 `ChartScene -> tiny-skia` rasterizer with per-`NodeId` `PreShapedChartText` caching,
-//! 5-tier chart override specificity lattice, progressive multi-primitive `StrokeReveal`,
-//! `ArrowheadReveal` / `MarkerReveal`, and `EmphasisBox` chart target bounds resolution.
+//! 5-tier chart override specificity lattice, left-to-right `WipeReveal`, progressive
+//! multi-primitive `StrokeReveal`, and `EmphasisBox` chart target bounds resolution.
 
 use indexmap::IndexMap;
 use tiny_skia::{FillRule, Path, PathBuilder, Stroke, Transform};
@@ -13,17 +13,15 @@ use crate::charts::{
 use crate::compiler::bind::BoundStrokeSide;
 use crate::compiler::emit::common::stroke_dash_pattern;
 use crate::compiler::emit::frame::{
-    ArrowheadReveal, ClipOverride, MarkerReveal, StrokeReveal, StrokeRevealMode, Transform2D,
-    ValidatedChartOverrides, ValidatedTargetOverride, WipeDirection,
+    StrokeReveal, Transform2D, ValidatedChartOverrides, ValidatedTargetOverride,
 };
 use crate::compiler::emit::raster::paint::{
-    RenderTarget, build_transform_2d, circle_path, compute_wipe_rect, make_skia_stroke,
-    resolve_anchor_point, rounded_rect_path, solid_paint, transform_bbox_corners,
+    RenderTarget, build_transform_2d, circle_path, make_skia_stroke, resolve_anchor_point,
+    rounded_rect_path, solid_paint, transform_bbox_corners,
 };
 use crate::compiler::emit::raster::stroke::{
-    DashedPathCache, ParsedSubpath, append_revealed_subpath, evaluate_subpath_at,
-    late_fade_opacity, parse_path, project_point_onto_subpaths, reorient_triangle_polygon,
-    scale_rgba_alpha,
+    DashedPathCache, ParsedSubpath, append_revealed_subpath, late_fade_opacity, parse_path,
+    project_point_onto_subpaths,
 };
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, draw_shaped_glyph_run};
 use crate::error::{EmitTarget, F10Error};
@@ -70,7 +68,6 @@ struct ChartStrokeChain {
     subpath_starts: Vec<f64>,
     prim_subpath_ranges: Vec<(usize, usize)>,
     total_len: f64,
-    active_tip: Option<((f64, f64), (f64, f64))>,
     prim_cursor: usize,
 }
 
@@ -349,22 +346,18 @@ fn collect_subtree_chain_prim_counts(
 struct ResolvedChartTagOverride {
     opacity: f32,
     transforms: Vec<Transform2D>,
-    rect_clips: Vec<[f32; 4]>,
-    wipe_clips: Vec<(WipeDirection, f32)>,
+    wipe_progress: Option<f32>,
     stroke_reveal: Option<StrokeReveal>,
     has_singular_transform: bool,
-    has_empty_clip: bool,
 }
 
 impl ResolvedChartTagOverride {
     fn is_resting_identity(&self) -> bool {
         self.opacity == 1.0
             && self.transforms.is_empty()
-            && self.rect_clips.is_empty()
-            && self.wipe_clips.is_empty()
+            && self.wipe_progress.is_none()
             && self.stroke_reveal.is_none_or(|sr| sr.is_resting_identity())
             && !self.has_singular_transform
-            && !self.has_empty_clip
     }
 
     fn apply_tier(&mut self, ov: &ValidatedTargetOverride) {
@@ -378,31 +371,13 @@ impl ResolvedChartTagOverride {
                 self.transforms.push(tr);
             }
         }
-        if let Some(clip) = ov.clip {
-            match clip {
-                ClipOverride::Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                } => {
-                    if width == 0.0 || height == 0.0 {
-                        self.has_empty_clip = true;
-                    } else {
-                        self.rect_clips.push([x, y, width, height]);
-                    }
-                }
-                ClipOverride::Wipe {
-                    direction,
-                    progress,
-                } => {
-                    if progress == 0.0 {
-                        self.has_empty_clip = true;
-                    } else if progress < 1.0 {
-                        self.wipe_clips.push((direction, progress));
-                    }
-                }
-            }
+        if let Some(w) = ov.wipe
+            && w.progress < 1.0
+        {
+            self.wipe_progress = Some(match self.wipe_progress {
+                Some(existing) => existing.min(w.progress),
+                None => w.progress,
+            });
         }
         if let Some(sr) = ov.stroke_reveal {
             self.stroke_reveal = Some(sr);
@@ -539,38 +514,6 @@ fn precollect_stroke_chains(
             acc += sp.total_len;
         }
         chain.total_len = acc;
-
-        chain.active_tip = if chain.reveal.progress <= 0.0 || chain.total_len <= 0.0 {
-            None
-        } else {
-            match chain.reveal.mode {
-                StrokeRevealMode::Sequential => {
-                    let mut rem = f64::from(chain.reveal.progress) * chain.total_len;
-                    let mut tip = None;
-                    for sp in &chain.subpaths {
-                        if rem <= STUB_EPS_PT {
-                            break;
-                        }
-                        let d = rem.min(sp.total_len);
-                        if let Some(t) = evaluate_subpath_at(sp, d) {
-                            tip = Some(t);
-                        }
-                        rem = (rem - sp.total_len).max(0.0);
-                    }
-                    tip
-                }
-                StrokeRevealMode::PerSubpath => {
-                    let mut tip = None;
-                    for sp in &chain.subpaths {
-                        let d = f64::from(chain.reveal.progress) * sp.total_len;
-                        if let Some(t) = evaluate_subpath_at(sp, d) {
-                            tip = Some(t);
-                        }
-                    }
-                    tip
-                }
-            }
-        };
     }
 
     Ok(chains)
@@ -606,7 +549,6 @@ fn collect_stroke_chain_prims(
                             subpath_starts: Vec::new(),
                             prim_subpath_ranges: Vec::new(),
                             total_len: 0.0,
-                            active_tip: None,
                             prim_cursor: 0,
                         });
                         append_chain_primitives(origin, children, chain)?;
@@ -643,7 +585,7 @@ fn append_chain_primitives(
                     pb.move_to(x1, y1);
                     pb.line_to(x2, y2);
                     if let Some(path) = pb.finish() {
-                        chain.subpaths.extend(parse_path(&path).subpaths);
+                        chain.subpaths.extend(parse_path(&path)?.subpaths);
                     }
                 }
                 chain
@@ -657,7 +599,7 @@ fn append_chain_primitives(
             } => {
                 let start_idx = chain.subpaths.len();
                 if let Some(path) = build_chart_path(origin, commands)? {
-                    chain.subpaths.extend(parse_path(&path).subpaths);
+                    chain.subpaths.extend(parse_path(&path)?.subpaths);
                 }
                 chain
                     .prim_subpath_ranges
@@ -680,22 +622,11 @@ fn append_chain_primitives(
 // Active tagged primitive traversal
 // ============================================================================
 
-#[derive(Clone)]
-enum ActiveTagPaintMode {
-    StrokeChain {
-        key: (ChartTarget, ChartPart),
-    },
-    Arrowhead {
-        reveal: StrokeReveal,
-        active_tip: Option<((f64, f64), (f64, f64))>,
-    },
-}
-
 fn paint_primitives(
     target: &mut RenderTarget<'_>,
     state: &mut ChartDrawState<'_>,
     primitives: &[ChartPrimitive],
-    active_mode: Option<&ActiveTagPaintMode>,
+    active_stroke_chain: Option<&(ChartTarget, ChartPart)>,
 ) -> Result<(), F10Error> {
     let origin = state.origin;
     for primitive in primitives {
@@ -709,7 +640,7 @@ fn paint_primitives(
                 paint_chart_rect(target, origin, *rect, *radius, *fill, *stroke)?;
             }
             ChartPrimitive::Line { start, end, stroke } => {
-                if let Some(ActiveTagPaintMode::StrokeChain { key }) = active_mode {
+                if let Some(key) = active_stroke_chain {
                     paint_chart_line_revealed(target, state, key, *stroke)?;
                 } else {
                     paint_chart_line(target, origin, *start, *end, *stroke)?;
@@ -720,7 +651,7 @@ fn paint_primitives(
                 fill,
                 stroke,
             } => {
-                if let Some(ActiveTagPaintMode::StrokeChain { key }) = active_mode
+                if let Some(key) = active_stroke_chain
                     && let Some(st) = *stroke
                 {
                     if let Some(fill_rgba) = *fill
@@ -739,19 +670,7 @@ fn paint_primitives(
                 fill,
                 stroke,
             } => {
-                if let Some(ActiveTagPaintMode::Arrowhead { reveal, active_tip }) = active_mode {
-                    paint_chart_arrowhead_polygon(
-                        target,
-                        origin,
-                        points,
-                        *fill,
-                        *stroke,
-                        *reveal,
-                        *active_tip,
-                    )?;
-                } else {
-                    paint_chart_polygon(target, origin, points, *fill, *stroke)?;
-                }
+                paint_chart_polygon(target, origin, points, *fill, *stroke)?;
             }
             ChartPrimitive::Circle {
                 center,
@@ -762,7 +681,7 @@ fn paint_primitives(
                 paint_chart_circle(target, origin, *center, *radius, *fill, *stroke)?;
             }
             ChartPrimitive::ClipRect { rect, children } => {
-                paint_chart_clip_rect(target, state, *rect, children, active_mode)?;
+                paint_chart_clip_rect(target, state, *rect, children, active_stroke_chain)?;
             }
             ChartPrimitive::Text(chart_text) => {
                 let slot_idx = state.text_cursor;
@@ -779,7 +698,7 @@ fn paint_primitives(
             }
             ChartPrimitive::Tagged { tag, children } => {
                 if state.overrides.is_none() {
-                    paint_primitives(target, state, children, active_mode)?;
+                    paint_primitives(target, state, children, active_stroke_chain)?;
                 } else {
                     paint_chart_tagged(target, state, tag, children)?;
                 }
@@ -800,7 +719,7 @@ fn paint_chart_tagged(
     };
 
     let mut resolved = resolve_chart_tag_override(ov, tag);
-    let mut tag_mode: Option<ActiveTagPaintMode> = None;
+    let mut active_chain: Option<(ChartTarget, ChartPart)> = None;
 
     if let ChartTag::Target {
         target: chart_target,
@@ -812,39 +731,20 @@ fn paint_chart_tagged(
             ChartPart::Stroke | ChartPart::Connector | ChartPart::Leader => {
                 let key = (chart_target.clone(), *part);
                 if state.stroke_chains.contains_key(&key) {
-                    tag_mode = Some(ActiveTagPaintMode::StrokeChain { key });
+                    active_chain = Some(key);
                 }
             }
             ChartPart::Arrowhead => {
                 if let Some(sr) = resolve_paired_stroke_reveal(ov, chart_target) {
-                    let tip = state
-                        .stroke_chains
-                        .get(&(chart_target.clone(), ChartPart::Stroke))
-                        .and_then(|chain| chain.active_tip);
-                    tag_mode = Some(ActiveTagPaintMode::Arrowhead {
-                        reveal: sr,
-                        active_tip: tip,
-                    });
+                    resolved.opacity *= late_fade_opacity(sr.progress);
                 }
             }
             ChartPart::Marker => {
                 if let Some(sr) = resolve_paired_stroke_reveal(ov, chart_target) {
-                    match sr.markers {
-                        MarkerReveal::Explicit => {}
-                        MarkerReveal::AtEnd => {
-                            resolved.opacity *= late_fade_opacity(sr.progress);
-                        }
-                        MarkerReveal::AlongStroke => {
-                            let visible = evaluate_marker_along_stroke(
-                                state,
-                                chart_target,
-                                *anchor,
-                                sr.progress,
-                            );
-                            if !visible {
-                                resolved.opacity = 0.0;
-                            }
-                        }
+                    let visible =
+                        evaluate_marker_along_stroke(state, chart_target, *anchor, sr.progress);
+                    if !visible {
+                        resolved.opacity = 0.0;
                     }
                 }
             }
@@ -852,19 +752,20 @@ fn paint_chart_tagged(
         }
     }
 
-    if resolved.is_resting_identity() && tag_mode.is_none() {
+    if resolved.is_resting_identity() && active_chain.is_none() {
         return paint_primitives(target, state, children, None);
     }
 
     let expected_text_cursor = state.text_cursor + count_chart_texts(children);
     let mut expected_prim_cursors: IndexMap<(ChartTarget, ChartPart), usize> = IndexMap::new();
     if !state.stroke_chains.is_empty() {
-        let active_key = match &tag_mode {
-            Some(ActiveTagPaintMode::StrokeChain { key }) => Some(key),
-            Some(ActiveTagPaintMode::Arrowhead { .. }) | None => None,
-        };
         let mut counts = IndexMap::new();
-        collect_subtree_chain_prim_counts(children, active_key, &state.stroke_chains, &mut counts);
+        collect_subtree_chain_prim_counts(
+            children,
+            active_chain.as_ref(),
+            &state.stroke_chains,
+            &mut counts,
+        );
         for (key, delta) in counts {
             if let Some(chain) = state.stroke_chains.get(&key) {
                 expected_prim_cursors.insert(key, chain.prim_cursor + delta);
@@ -872,7 +773,10 @@ fn paint_chart_tagged(
         }
     }
 
-    if resolved.opacity <= 0.0 || resolved.has_singular_transform || resolved.has_empty_clip {
+    if resolved.opacity <= 0.0
+        || resolved.has_singular_transform
+        || resolved.wipe_progress.is_some_and(|p| p <= 0.0)
+    {
         state.text_cursor = expected_text_cursor;
         for (key, expected) in expected_prim_cursors {
             if let Some(chain) = state.stroke_chains.get_mut(&key) {
@@ -886,41 +790,12 @@ fn paint_chart_tagged(
     let oy = state.origin.oy as f32;
     let needs_bbox = resolved.opacity < 1.0
         || !resolved.transforms.is_empty()
-        || !resolved.wipe_clips.is_empty();
-    let wipe_bbox = if needs_bbox {
+        || resolved.wipe_progress.is_some();
+    let subtree_bbox = if needs_bbox {
         let mut cursor = state.text_cursor;
         compute_primitives_bbox(ox, oy, children, state.pre_shaped, &mut cursor)
     } else {
         None
-    };
-    let layer_bbox = if resolved.opacity < 1.0 {
-        match &tag_mode {
-            Some(ActiveTagPaintMode::Arrowhead {
-                reveal,
-                active_tip: Some((tip, tangent)),
-            }) if reveal.progress > 0.0
-                && reveal.progress < 1.0
-                && matches!(reveal.arrowhead, ArrowheadReveal::TrackTip) =>
-            {
-                let mut acc = BboxAccum::new();
-                if let Some(wb) = wipe_bbox {
-                    acc.include_bbox(wb);
-                }
-                include_track_tip_arrowhead_bounds(
-                    state.origin,
-                    children,
-                    *tip,
-                    *tangent,
-                    &mut acc,
-                )?;
-                acc.finish()
-            }
-            Some(ActiveTagPaintMode::Arrowhead { .. })
-            | Some(ActiveTagPaintMode::StrokeChain { .. })
-            | None => wipe_bbox,
-        }
-    } else {
-        wipe_bbox
     };
 
     let chart_anchor = match tag {
@@ -930,13 +805,13 @@ fn paint_chart_tagged(
 
     let draw_inner =
         |t: &mut RenderTarget<'_>, st: &mut ChartDrawState<'_>| -> Result<(), F10Error> {
-            paint_primitives(t, st, children, tag_mode.as_ref())
+            paint_primitives(t, st, children, active_chain.as_ref())
         };
 
     let apply_opacity =
         |t: &mut RenderTarget<'_>, st: &mut ChartDrawState<'_>| -> Result<(), F10Error> {
             if resolved.opacity < 1.0 {
-                let Some(bbox) = layer_bbox else {
+                let Some(bbox) = subtree_bbox else {
                     return Ok(());
                 };
                 t.with_opacity_layer(resolved.opacity, bbox, |lt| draw_inner(lt, st))
@@ -945,38 +820,41 @@ fn paint_chart_tagged(
             }
         };
 
-    let apply_wipes =
+    let apply_wipe =
         |t: &mut RenderTarget<'_>, st: &mut ChartDrawState<'_>| -> Result<(), F10Error> {
-            if resolved.wipe_clips.is_empty() {
+            let Some(progress) = resolved.wipe_progress else {
                 return apply_opacity(t, st);
-            }
-            let Some(bbox) = wipe_bbox else {
+            };
+            let Some([min_x, min_y, max_x, max_y]) = subtree_bbox else {
                 return Ok(());
             };
-            apply_nested_wipes(t, st, bbox, &resolved.wipe_clips, apply_opacity)
+            let w = max_x - min_x;
+            let h = max_y - min_y;
+            if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 || progress <= 0.0 {
+                return Ok(());
+            }
+            let clip_w = w * progress.clamp(0.0, 1.0);
+            let Some(path) = rounded_rect_path(min_x, min_y, clip_w, h, 0.0) else {
+                return Ok(());
+            };
+            let page_ts = t.page_transform();
+            t.with_clip_path(&path, FillRule::Winding, page_ts, |wt| {
+                apply_opacity(wt, st)
+            })
         };
 
-    let apply_transforms = |t: &mut RenderTarget<'_>,
-                            st: &mut ChartDrawState<'_>|
-     -> Result<(), F10Error> {
-        if resolved.transforms.is_empty() {
-            return apply_wipes(t, st);
-        }
-        let bbox = wipe_bbox.unwrap_or([ox, oy, ox, oy]);
-        let (composed, unsnap) = compose_chart_transforms(&resolved.transforms, bbox, chart_anchor);
-        t.with_page_transform(composed, unsnap, |tt| apply_wipes(tt, st))
-    };
-
-    let result = if resolved.rect_clips.is_empty() {
-        apply_transforms(target, state)
+    let result = if resolved.transforms.is_empty() {
+        apply_wipe(target, state)
     } else {
-        apply_nested_rect_clips(target, state, &resolved.rect_clips, apply_transforms)
+        let bbox = subtree_bbox.unwrap_or([ox, oy, ox, oy]);
+        let (composed, unsnap) = compose_chart_transforms(&resolved.transforms, bbox, chart_anchor);
+        target.with_page_transform(composed, unsnap, |tt| apply_wipe(tt, state))
     };
     result?;
 
     // Unconditionally restore expected cursors after `Ok(())` so early culls inside
-    // `with_opacity_layer`, `apply_nested_rect_clips`, `apply_nested_wipes`, or `page_bbox == None`
-    // can never drift subsequent `ChartPrimitive::Text` slots or stroke-chain primitives.
+    // `with_opacity_layer`, `apply_wipe`, or `subtree_bbox == None` can never drift subsequent
+    // `ChartPrimitive::Text` slots or stroke-chain primitives.
     state.text_cursor = expected_text_cursor;
     for (key, expected) in expected_prim_cursors {
         if let Some(chain) = state.stroke_chains.get_mut(&key) {
@@ -984,53 +862,6 @@ fn paint_chart_tagged(
         }
     }
     Ok(())
-}
-
-fn apply_nested_rect_clips<F>(
-    target: &mut RenderTarget<'_>,
-    state: &mut ChartDrawState<'_>,
-    rects: &[[f32; 4]],
-    cont: F,
-) -> Result<(), F10Error>
-where
-    F: FnOnce(&mut RenderTarget<'_>, &mut ChartDrawState<'_>) -> Result<(), F10Error>,
-{
-    let Some((first, rest)) = rects.split_first() else {
-        return cont(target, state);
-    };
-    let [x, y, w, h] = *first;
-    let Some(path) = rounded_rect_path(x, y, w, h, 0.0) else {
-        return Ok(());
-    };
-    let page_ts = target.page_transform();
-    target.with_clip_path(&path, FillRule::Winding, page_ts, |t| {
-        apply_nested_rect_clips(t, state, rest, cont)
-    })
-}
-
-fn apply_nested_wipes<F>(
-    target: &mut RenderTarget<'_>,
-    state: &mut ChartDrawState<'_>,
-    bbox: [f32; 4],
-    wipes: &[(WipeDirection, f32)],
-    cont: F,
-) -> Result<(), F10Error>
-where
-    F: FnOnce(&mut RenderTarget<'_>, &mut ChartDrawState<'_>) -> Result<(), F10Error>,
-{
-    let Some((first, rest)) = wipes.split_first() else {
-        return cont(target, state);
-    };
-    let Some([wx, wy, ww, wh]) = compute_wipe_rect(bbox, first.0, first.1) else {
-        return Ok(());
-    };
-    let Some(path) = rounded_rect_path(wx, wy, ww, wh, 0.0) else {
-        return Ok(());
-    };
-    let page_ts = target.page_transform();
-    target.with_clip_path(&path, FillRule::Winding, page_ts, |t| {
-        apply_nested_wipes(t, state, bbox, rest, cont)
-    })
 }
 
 fn evaluate_marker_along_stroke(
@@ -1061,18 +892,9 @@ fn evaluate_marker_along_stroke(
     let Some((sp_idx, s_on_sp)) = project_point_onto_subpaths(m_pt, &chain.subpaths) else {
         return false;
     };
-    match chain.reveal.mode {
-        StrokeRevealMode::Sequential => {
-            let s_m = chain.subpath_starts.get(sp_idx).copied().unwrap_or(0.0) + s_on_sp;
-            let d = f64::from(progress) * chain.total_len;
-            d + 1e-4 >= s_m
-        }
-        StrokeRevealMode::PerSubpath => {
-            let sp_len = chain.subpaths.get(sp_idx).map_or(0.0, |sp| sp.total_len);
-            let d_i = f64::from(progress) * sp_len;
-            d_i + 1e-4 >= s_on_sp
-        }
-    }
+    let s_m = chain.subpath_starts.get(sp_idx).copied().unwrap_or(0.0) + s_on_sp;
+    let d = f64::from(progress) * chain.total_len;
+    d + 1e-4 >= s_m
 }
 
 fn paint_chart_line_revealed(
@@ -1131,39 +953,13 @@ fn paint_chart_chain_entry_revealed(
     let page_ts = target.page_transform();
     let mut pb = PathBuilder::new();
 
-    match chain.reveal.mode {
-        StrokeRevealMode::Sequential => {
-            let total_budget = f64::from(chain.reveal.progress) * chain.total_len;
-            for sp_idx in sp_start..sp_end {
-                let sp = &chain.subpaths[sp_idx];
-                let start_s = chain.subpath_starts[sp_idx];
-                let local_d = (total_budget - start_s).clamp(0.0, sp.total_len);
-                if local_d > STUB_EPS_PT {
-                    let _ = append_revealed_subpath(
-                        sp,
-                        local_d,
-                        pattern,
-                        &page_ts,
-                        state.dashed_paths,
-                        &mut pb,
-                    );
-                }
-            }
-        }
-        StrokeRevealMode::PerSubpath => {
-            for sp in &chain.subpaths[sp_start..sp_end] {
-                let local_d = f64::from(chain.reveal.progress) * sp.total_len;
-                if local_d > STUB_EPS_PT {
-                    let _ = append_revealed_subpath(
-                        sp,
-                        local_d,
-                        pattern,
-                        &page_ts,
-                        state.dashed_paths,
-                        &mut pb,
-                    );
-                }
-            }
+    let total_budget = f64::from(chain.reveal.progress) * chain.total_len;
+    for sp_idx in sp_start..sp_end {
+        let sp = &chain.subpaths[sp_idx];
+        let start_s = chain.subpath_starts[sp_idx];
+        let local_d = (total_budget - start_s).clamp(0.0, sp.total_len);
+        if local_d > STUB_EPS_PT {
+            append_revealed_subpath(sp, local_d, pattern, &page_ts, state.dashed_paths, &mut pb)?;
         }
     }
 
@@ -1173,63 +969,6 @@ fn paint_chart_chain_entry_revealed(
         target.stroke_path_in_page(&truncated, &paint, &solid_stroke);
     }
     Ok(())
-}
-
-fn paint_chart_arrowhead_polygon(
-    target: &mut RenderTarget<'_>,
-    origin: ChartOrigin,
-    points: &[Point],
-    fill: Option<Rgba>,
-    stroke: Option<ChartStroke>,
-    reveal: StrokeReveal,
-    active_tip: Option<((f64, f64), (f64, f64))>,
-) -> Result<(), F10Error> {
-    if reveal.progress <= 0.0 || matches!(reveal.arrowhead, ArrowheadReveal::Hidden) {
-        return Ok(());
-    }
-    if reveal.progress >= 1.0 {
-        return paint_chart_polygon(target, origin, points, fill, stroke);
-    }
-
-    match reveal.arrowhead {
-        ArrowheadReveal::Hidden => Ok(()),
-        ArrowheadReveal::LateFade => {
-            let alpha = late_fade_opacity(reveal.progress);
-            if alpha <= 0.0 {
-                return Ok(());
-            }
-            let faded_fill = fill.map(|c| scale_rgba_alpha(c, alpha));
-            let faded_stroke = stroke.map(|s| ChartStroke {
-                color: scale_rgba_alpha(s.color, alpha),
-                ..s
-            });
-            paint_chart_polygon(target, origin, points, faded_fill, faded_stroke)
-        }
-        ArrowheadReveal::TrackTip => {
-            let Some((tip, tangent)) = active_tip else {
-                return Ok(());
-            };
-            let label = format!("chart arrowhead (node {})", origin.node_id);
-            if let [p0, p1, p2] = points {
-                let v0 = translate_point(origin, *p0, &label)?;
-                let v1 = translate_point(origin, *p1, &label)?;
-                let v2 = translate_point(origin, *p2, &label)?;
-                let verts = reorient_triangle_polygon([v0, v1, v2], tip, tangent)?;
-                let mut pb = PathBuilder::new();
-                pb.move_to(verts[0].0, verts[0].1);
-                pb.line_to(verts[1].0, verts[1].1);
-                pb.line_to(verts[2].0, verts[2].1);
-                pb.close();
-                if let Some(path) = pb.finish() {
-                    let skia_stroke = make_optional_chart_stroke(stroke)?;
-                    draw_filled_and_stroked_path(target, &path, fill, skia_stroke);
-                }
-                Ok(())
-            } else {
-                paint_chart_polygon(target, origin, points, fill, stroke)
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -1430,7 +1169,7 @@ fn paint_chart_clip_rect(
     state: &mut ChartDrawState<'_>,
     rect: Rect,
     children: &[ChartPrimitive],
-    active_mode: Option<&ActiveTagPaintMode>,
+    active_stroke_chain: Option<&(ChartTarget, ChartPart)>,
 ) -> Result<(), F10Error> {
     let origin = state.origin;
     let x = (origin.ox + f64::from(rect.x().get())) as f32;
@@ -1448,14 +1187,10 @@ fn paint_chart_clip_rect(
     if w <= 0.0 || h <= 0.0 {
         state.text_cursor += count_chart_texts(children);
         if !state.stroke_chains.is_empty() {
-            let active_key = match active_mode {
-                Some(ActiveTagPaintMode::StrokeChain { key }) => Some(key),
-                Some(ActiveTagPaintMode::Arrowhead { .. }) | None => None,
-            };
             let mut counts = IndexMap::new();
             collect_subtree_chain_prim_counts(
                 children,
-                active_key,
+                active_stroke_chain,
                 &state.stroke_chains,
                 &mut counts,
             );
@@ -1477,7 +1212,7 @@ fn paint_chart_clip_rect(
     };
     let page_ts = target.page_transform();
     target.with_clip_path(&clip_path, FillRule::Winding, page_ts, |t| {
-        paint_primitives(t, state, children, active_mode)
+        paint_primitives(t, state, children, active_stroke_chain)
     })
 }
 
@@ -1658,10 +1393,6 @@ impl BboxAccum {
         self.any = true;
     }
 
-    fn include_bbox(&mut self, bbox: [f32; 4]) {
-        self.include_rect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
-    }
-
     const fn finish(self) -> Option<[f32; 4]> {
         if self.any {
             Some([self.min_x, self.min_y, self.max_x, self.max_y])
@@ -1669,41 +1400,6 @@ impl BboxAccum {
             None
         }
     }
-}
-
-fn include_track_tip_arrowhead_bounds(
-    origin: ChartOrigin,
-    primitives: &[ChartPrimitive],
-    tip: (f64, f64),
-    tangent: (f64, f64),
-    acc: &mut BboxAccum,
-) -> Result<(), F10Error> {
-    let label = format!("chart arrowhead (node {})", origin.node_id);
-    for primitive in primitives {
-        match primitive {
-            ChartPrimitive::Polygon { points, stroke, .. } => {
-                if let [p0, p1, p2] = points.as_slice() {
-                    let v0 = translate_point(origin, *p0, &label)?;
-                    let v1 = translate_point(origin, *p1, &label)?;
-                    let v2 = translate_point(origin, *p2, &label)?;
-                    let verts = reorient_triangle_polygon([v0, v1, v2], tip, tangent)?;
-                    let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
-                    for (vx, vy) in verts {
-                        acc.include_rect(vx - pad, vy - pad, pad * 2.0, pad * 2.0);
-                    }
-                }
-            }
-            ChartPrimitive::ClipRect { children, .. } | ChartPrimitive::Tagged { children, .. } => {
-                include_track_tip_arrowhead_bounds(origin, children, tip, tangent, acc)?;
-            }
-            ChartPrimitive::Rect { .. }
-            | ChartPrimitive::Line { .. }
-            | ChartPrimitive::Path { .. }
-            | ChartPrimitive::Circle { .. }
-            | ChartPrimitive::Text(_) => {}
-        }
-    }
-    Ok(())
 }
 
 fn compute_primitives_bbox(
@@ -2089,7 +1785,7 @@ fn include_chart_primitives_bounds(
                     let resolved = resolve_chart_tag_override(ov, tag);
                     if resolved.opacity <= 0.0
                         || resolved.has_singular_transform
-                        || resolved.has_empty_clip
+                        || resolved.wipe_progress.is_some_and(|p| p <= 0.0)
                     {
                         continue;
                     }
@@ -2229,15 +1925,8 @@ mod tests {
             ValidatedTargetOverride {
                 opacity: Some(0.5),
                 transform: None,
-                clip: None,
-                stroke_reveal: Some(StrokeReveal {
-                    progress: 0.75,
-                    mode: StrokeRevealMode::Sequential,
-                    arrowhead: ArrowheadReveal::LateFade,
-                    markers: MarkerReveal::AtEnd,
-                }),
-                text_reveal: None,
-                image_transform: None,
+                wipe: None,
+                stroke_reveal: Some(StrokeReveal { progress: 0.75 }),
                 text_fill: None,
             },
         );

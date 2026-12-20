@@ -1,36 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { F10Error, isF10Error } from "../../src/errors.js";
-import {
-  barTarget,
-  beat,
-  bridgeStepTarget,
-  chartRoleTarget,
-  diagramBusBranchTarget,
-  diagramConnectorLabelTarget,
-  diagramConnectorTarget,
-  donutCenterTarget,
-  groupedBarTarget,
-  listItemTarget,
-  markTarget,
-  nodeTarget,
-  rangeTarget,
-  sankeyLinkTarget,
-  sankeyNodeTarget,
-  sankeyStageTarget,
-  scene,
-  seriesTarget,
-  sliceTarget,
-  stackCategoryTarget,
-  stackedSegmentTarget,
-  storyboard,
-  tableBodyRowTarget,
-  tableColumnTarget,
-  tableHeaderRowTarget,
-  tileTarget,
-  treemapGroupTarget,
-  xyPointTarget,
-} from "../../src/video/builders.js";
+import * as builders from "../../src/video/builders.js";
+import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 
 function expectInvalidValue(fn: () => unknown): F10Error {
   let caught: unknown;
@@ -47,46 +19,50 @@ function expectInvalidValue(fn: () => unknown): F10Error {
   return caught;
 }
 
-describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
-  it("constructs canonical deep-frozen TargetSelectors across all 25 target builders", () => {
+describe("storyboard DSL, frozen target namespace, and canonical selectors (Scenarios 6 & 8)", () => {
+  it("exposes a frozen 25-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
+    expect(Object.isFrozen(target)).toBe(true);
+    expect(Object.keys(target)).toHaveLength(25);
+    expect(Object.keys(builders).filter((k) => k.endsWith("Target"))).toEqual([]);
+
     const selectors = [
-      nodeTarget("hero"),
-      chartRoleTarget("rev", "data"),
-      barTarget("rev", "Q4", "shape"),
-      groupedBarTarget("grp", { category: 0, series: "North" }),
-      stackedSegmentTarget("stk", { category: "FY26", series: 1 }, "label"),
-      stackCategoryTarget("stk", 2, "stroke"),
-      bridgeStepTarget("brg", "FX"),
-      seriesTarget("lines", "Base"),
-      rangeTarget("ff", 0),
-      xyPointTarget("scat", { series: "Peers", point: "Acme" }),
-      sliceTarget("pie", "Cloud"),
-      donutCenterTarget("don", "label"),
-      tileTarget("tm", "SaaS"),
-      tileTarget("gtm", { group: "EMEA", item: 0 }),
-      treemapGroupTarget("gtm", "APAC"),
-      sankeyStageTarget("sk", 1),
-      sankeyNodeTarget("sk", "rev_id"),
-      sankeyNodeTarget("sk", { label: "Operating Profit" }),
-      sankeyLinkTarget("sk", { sourceId: "a", targetId: "b" }),
-      markTarget("rev", 0),
-      markTarget("rev", { kind: "growthArrow", index: 0 }, "stroke"),
-      markTarget("rev", { kind: "referenceLine" }),
-      markTarget("rev", { label: "Target", kind: "callout" }),
-      tableHeaderRowTarget("tbl", 0),
-      tableBodyRowTarget("tbl", "EBITDA"),
-      tableColumnTarget("tbl", "FY26E"),
-      listItemTarget("lst", 2),
-      diagramConnectorTarget("diag", 0),
-      diagramConnectorTarget("diag", { fromAnchor: "a", toAnchor: "b" }),
-      diagramConnectorTarget("diag", { fromAnchor: "hub" }),
-      diagramBusBranchTarget("diag", { fromAnchor: "hub" }, "leaf-1"),
-      diagramConnectorLabelTarget("diag", {
+      target.node("hero"),
+      target.chartRole("rev", "data"),
+      target.bar("rev", "Q4", "shape"),
+      target.groupedBar("grp", { category: 0, series: "North" }),
+      target.stackedSegment("stk", { category: "FY26", series: 1 }, "label"),
+      target.stackCategory("stk", 2, "stroke"),
+      target.bridgeStep("brg", "FX"),
+      target.series("lines", "Base"),
+      target.range("ff", 0),
+      target.xyPoint("scat", { series: "Peers", point: "Acme" }),
+      target.slice("pie", "Cloud"),
+      target.donutCenter("don", "label"),
+      target.tile("tm", "SaaS"),
+      target.tile("gtm", { group: "EMEA", item: 0 }),
+      target.treemapGroup("gtm", "APAC"),
+      target.sankeyStage("sk", 1),
+      target.sankeyNode("sk", "rev_id"),
+      target.sankeyNode("sk", { label: "Operating Profit" }),
+      target.sankeyLink("sk", { sourceId: "a", targetId: "b" }),
+      target.mark("rev", 0),
+      target.mark("rev", { kind: "growthArrow", index: 0 }, "stroke"),
+      target.mark("rev", { kind: "referenceLine" }),
+      target.mark("rev", { label: "Target", kind: "callout" }),
+      target.tableHeaderRow("tbl", 0),
+      target.tableBodyRow("tbl", "EBITDA"),
+      target.tableColumn("tbl", "FY26E"),
+      target.listItem("lst", 2),
+      target.diagramConnector("diag", 0),
+      target.diagramConnector("diag", { fromAnchor: "a", toAnchor: "b" }),
+      target.diagramConnector("diag", { fromAnchor: "hub" }),
+      target.diagramBusBranch("diag", { fromAnchor: "hub" }, "leaf-1"),
+      target.diagramConnectorLabel("diag", {
         connector: { fromAnchor: "hub" },
         branch: 0,
         label: { elementId: "lbl-1" },
       }),
-      diagramConnectorLabelTarget("diag", {
+      target.diagramConnectorLabel("diag", {
         connector: 0,
         label: 0,
       }),
@@ -97,45 +73,45 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
       expect(Object.isFrozen(sel)).toBe(true);
     }
 
-    expect(nodeTarget("hero")).toEqual({ type: "node", id: "hero" });
-    expect(markTarget("rev", { kind: "growthArrow", index: 0 }, "stroke")).toEqual({
+    expect(target.node("hero")).toEqual({ type: "node", id: "hero" });
+    expect(target.mark("rev", { kind: "growthArrow", index: 0 }, "stroke")).toEqual({
       type: "chart",
       id: "rev",
       target: {
         kind: "mark",
-        mark: { by: "kindIndex", kind: "growthArrow", index: 0 },
+        mark: { kind: "growthArrow", index: 0 },
       },
       part: "stroke",
     });
-    expect(sankeyNodeTarget("sk", "rev_id")).toEqual({
+    expect(target.sankeyNode("sk", "rev_id")).toEqual({
       type: "chart",
       id: "sk",
-      target: { kind: "sankeyNode", node: { by: "id", nodeId: "rev_id" } },
+      target: { kind: "sankeyNode", node: { nodeId: "rev_id" } },
     });
-    expect(diagramConnectorTarget("diag", { fromAnchor: "a", toAnchor: "b" })).toEqual({
+    expect(target.diagramConnector("diag", { fromAnchor: "a", toAnchor: "b" })).toEqual({
       type: "diagramConnector",
       id: "diag",
-      connector: { by: "edge", fromAnchor: "a", toAnchor: "b" },
+      connector: { fromAnchor: "a", toAnchor: "b" },
     });
-    expect(diagramConnectorTarget("diag", { fromAnchor: "hub" })).toEqual({
+    expect(target.diagramConnector("diag", { fromAnchor: "hub" })).toEqual({
       type: "diagramConnector",
       id: "diag",
-      connector: { by: "bus", fromAnchor: "hub" },
+      connector: { fromAnchor: "hub" },
     });
     expect(
-      diagramConnectorLabelTarget("diag", {
+      target.diagramConnectorLabel("diag", {
         connector: 0,
         label: { elementId: "lbl-1" },
       }),
     ).toEqual({
       type: "diagramConnectorLabel",
       id: "diag",
-      connector: { by: "index", index: 0 },
-      label: { by: "elementId", elementId: "lbl-1" },
+      connector: 0,
+      label: { elementId: "lbl-1" },
     });
   });
 
-  it("constructs canonical frozen StoryboardSpec with transition shorthands and all 14 actions", () => {
+  it("constructs canonical frozen StoryboardSpec with transition shorthands and all 7 Increment-1 actions", () => {
     const sb = storyboard({
       voice: { provider: "gemini", voiceId: "Kore", speed: 1.05, languageCode: "en-US" },
       pronunciations: { FY26E: "fiscal twenty six estimate" },
@@ -167,67 +143,26 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
               caption: "Intro\ncaption",
               pauseAfter: 0.4,
               actions: [
-                { effect: "reveal", target: nodeTarget("hero"), from: "up", distancePt: 10 },
-                { effect: "popIn", target: nodeTarget("badge"), fromScale: 0.85, overshoot: 1.04 },
-                { effect: "wipe", target: nodeTarget("panel"), direction: "leftToRight" },
-                {
-                  effect: "typewriter",
-                  target: nodeTarget("title"),
-                  unit: "word",
-                  cursor: { width: 2, color: "#0F766E", opacity: 0.9 },
-                },
-                { effect: "growBars", target: nodeTarget("bars"), order: "category" },
-                { effect: "stepBridge", target: nodeTarget("bridge"), staggerSec: 0.08 },
-                {
-                  effect: "drawLine",
-                  target: seriesTarget("lines", 0),
-                  mode: "sequential",
-                  arrowhead: "trackTip",
-                  markers: "alongStroke",
-                },
-                {
-                  effect: "drawConnector",
-                  target: nodeTarget("diag"),
-                  includeLabels: true,
-                },
-                {
-                  effect: "revealRows",
-                  target: nodeTarget("tbl"),
-                  includeHeader: false,
-                  groupSubtrees: true,
-                },
+                { effect: "reveal", target: target.node("hero"), from: "up" },
+                { effect: "revealRows", target: target.node("tbl"), includeHeader: false },
+                { effect: "draw", target: target.series("lines", 0), staggerSec: 0.12 },
+                { effect: "draw", target: target.node("diag"), durationSec: 0.6 },
+                { effect: "growBars", target: target.node("bars"), order: "category" },
+                { effect: "stepBridge", target: target.node("bridge"), staggerSec: 0.08 },
                 {
                   effect: "highlight",
-                  target: barTarget("bars", 0),
+                  target: target.bar("bars", 0),
                   dimOpacity: 0.2,
                   until: "nextBeat",
-                },
-                {
-                  effect: "focusRow",
-                  target: tableBodyRowTarget("tbl", 0),
-                  until: "sceneEnd",
                 },
                 {
                   effect: "emphasisBox",
                   rect: { x: 10, y: 20, width: 100, height: 50 },
                   strokeColor: "#0F766E",
-                  strokeStyle: "dashed",
-                  pulse: false,
-                },
-                {
-                  effect: "pulse",
-                  target: nodeTarget("badge"),
-                  scale: 1.08,
-                  rotateDeg: 2,
-                  count: 2,
-                },
-                {
-                  effect: "kenBurns",
-                  target: nodeTarget("photo"),
-                  fromScale: 1.0,
-                  toScale: 1.08,
-                  fromPanX: -4,
-                  toPanX: 4,
+                  strokeWidth: 2.5,
+                  padding: 8,
+                  radius: 4,
+                  until: "sceneEnd",
                 },
               ],
             }),
@@ -249,6 +184,255 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
     expect(sb.scenes[1]?.transition).toEqual({ type: "cut" });
   });
 
+  it("rejects every removed action and removed knob strictly with INVALID_VALUE (Scenario 6)", () => {
+    const removedActions: readonly Record<string, unknown>[] = [
+      { effect: "focusRow", target: target.tableBodyRow("tbl", 0) },
+      { effect: "typewriter", target: target.node("title") },
+      { effect: "popIn", target: target.node("badge") },
+      { effect: "pulse", target: target.node("badge") },
+      { effect: "kenBurns", target: target.node("photo") },
+      { effect: "wipe", target: target.node("panel") },
+      { effect: "drawLine", target: target.series("lines", 0) },
+      { effect: "drawConnector", target: target.node("diag") },
+    ];
+    for (const action of removedActions) {
+      expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [action] }]));
+      expectInvalidValue(() =>
+        Reflect.apply(scene, undefined, [{ pageId: "p1", beats: [{ actions: [action] }] }]),
+      );
+      expectInvalidValue(() =>
+        Reflect.apply(storyboard, undefined, [
+          { scenes: [{ pageId: "p1", beats: [{ actions: [action] }] }] },
+        ]),
+      );
+    }
+
+    const removedKnobActions: readonly Record<string, unknown>[] = [
+      { effect: "reveal", target: target.node("hero"), distancePt: 10 },
+      { effect: "revealRows", target: target.node("tbl"), distancePt: 8 },
+      { effect: "revealRows", target: target.node("lst"), groupSubtrees: true },
+      { effect: "draw", target: target.node("diag"), includeLabels: true },
+      { effect: "draw", target: target.series("lines", 0), mode: "sequential" },
+      { effect: "draw", target: target.series("lines", 0), arrowhead: "lateFade" },
+      { effect: "draw", target: target.series("lines", 0), markers: "alongStroke" },
+      { effect: "highlight", target: target.bar("bars", 0), rampInSec: 0.2 },
+      { effect: "highlight", target: target.bar("bars", 0), releaseDurationSec: 0.25 },
+      { effect: "emphasisBox", target: target.node("hero"), rampInSec: 0.2 },
+      { effect: "emphasisBox", target: target.node("hero"), releaseDurationSec: 0.25 },
+      { effect: "emphasisBox", target: target.node("hero"), pulse: false },
+      { effect: "emphasisBox", target: target.node("hero"), strokeStyle: "dashed" },
+      { effect: "emphasisBox", target: target.node("hero"), fillColor: "#0F766E" },
+    ];
+    for (const action of removedKnobActions) {
+      expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [action] }]));
+      expectInvalidValue(() =>
+        Reflect.apply(storyboard, undefined, [
+          { scenes: [{ pageId: "p1", beats: [{ actions: [action] }] }] },
+        ]),
+      );
+    }
+  });
+
+  it("rejects legacy { by } sub-selectors, bare JSON sankeyNode strings, and conflicting keys (Scenario 8)", () => {
+    const badSelectors: readonly unknown[] = [
+      // Legacy { by } wrappers
+      {
+        type: "chart",
+        id: "rev",
+        target: { kind: "mark", mark: { by: "index", index: 0 } },
+      },
+      {
+        type: "chart",
+        id: "rev",
+        target: { kind: "mark", mark: { by: "kindIndex", kind: "growthArrow", index: 0 } },
+      },
+      {
+        type: "chart",
+        id: "rev",
+        target: { kind: "mark", mark: { by: "label", label: "Target" } },
+      },
+      {
+        type: "chart",
+        id: "sk",
+        target: { kind: "sankeyNode", node: { by: "id", nodeId: "rev_id" } },
+      },
+      {
+        type: "chart",
+        id: "sk",
+        target: { kind: "sankeyNode", node: { by: "label", label: "EBITDA" } },
+      },
+      {
+        type: "diagramConnector",
+        id: "diag",
+        connector: { by: "index", index: 0 },
+      },
+      {
+        type: "diagramConnector",
+        id: "diag",
+        connector: { by: "edge", fromAnchor: "a", toAnchor: "b" },
+      },
+      {
+        type: "diagramConnector",
+        id: "diag",
+        connector: { by: "bus", fromAnchor: "hub" },
+      },
+      {
+        type: "diagramConnectorLabel",
+        id: "diag",
+        connector: 0,
+        label: { by: "index", index: 0 },
+      },
+      {
+        type: "diagramConnectorLabel",
+        id: "diag",
+        connector: 0,
+        label: { by: "elementId", elementId: "lbl-1" },
+      },
+      // Bare string in canonical JSON sankeyNode.node (only target.sankeyNode lowers strings)
+      {
+        type: "chart",
+        id: "sk",
+        target: { kind: "sankeyNode", node: "rev_id" },
+      },
+      // Conflicting keys
+      {
+        type: "chart",
+        id: "rev",
+        target: { kind: "mark", mark: { label: "Target", index: 0 } },
+      },
+      {
+        type: "chart",
+        id: "rev",
+        target: { kind: "mark", mark: { label: "Target", kind: "callout", index: 0 } },
+      },
+      {
+        type: "chart",
+        id: "sk",
+        target: { kind: "sankeyNode", node: { nodeId: "a", label: "A" } },
+      },
+      {
+        type: "diagramConnectorLabel",
+        id: "diag",
+        connector: 0,
+        label: { elementId: "lbl-1", index: 0 },
+      },
+      // Empty sub-selector objects
+      {
+        type: "chart",
+        id: "rev",
+        target: { kind: "mark", mark: {} },
+      },
+      {
+        type: "chart",
+        id: "sk",
+        target: { kind: "sankeyNode", node: {} },
+      },
+      {
+        type: "diagramConnector",
+        id: "diag",
+        connector: {},
+      },
+      {
+        type: "diagramConnectorLabel",
+        id: "diag",
+        connector: 0,
+        label: {},
+      },
+    ];
+
+    for (const badSel of badSelectors) {
+      expectInvalidValue(() =>
+        Reflect.apply(storyboard, undefined, [
+          {
+            scenes: [
+              {
+                pageId: "p1",
+                beats: [{ actions: [{ effect: "reveal", target: badSel }] }],
+              },
+            ],
+          },
+        ]),
+      );
+    }
+
+    // Valid canonical JSON sub-selectors normalize cleanly through storyboard()
+    const canonicalSb = storyboard({
+      scenes: [
+        {
+          pageId: "p1",
+          beats: [
+            {
+              actions: [
+                {
+                  effect: "reveal",
+                  target: { type: "chart", id: "rev", target: { kind: "mark", mark: 0 } },
+                },
+                {
+                  effect: "reveal",
+                  target: {
+                    type: "chart",
+                    id: "rev",
+                    target: { kind: "mark", mark: { kind: "growthArrow", index: 0 } },
+                  },
+                },
+                {
+                  effect: "reveal",
+                  target: {
+                    type: "chart",
+                    id: "rev",
+                    target: { kind: "mark", mark: { label: "Target", kind: "callout" } },
+                  },
+                },
+                {
+                  effect: "reveal",
+                  target: {
+                    type: "chart",
+                    id: "sk",
+                    target: { kind: "sankeyNode", node: { nodeId: "rev_a" } },
+                  },
+                },
+                {
+                  effect: "reveal",
+                  target: {
+                    type: "chart",
+                    id: "sk",
+                    target: { kind: "sankeyNode", node: { label: "EBITDA" } },
+                  },
+                },
+                {
+                  effect: "draw",
+                  target: {
+                    type: "diagramConnector",
+                    id: "diag",
+                    connector: { fromAnchor: "a", toAnchor: "b" },
+                  },
+                },
+                {
+                  effect: "draw",
+                  target: {
+                    type: "diagramConnector",
+                    id: "diag",
+                    connector: { fromAnchor: "hub" },
+                  },
+                },
+                {
+                  effect: "reveal",
+                  target: {
+                    type: "diagramConnectorLabel",
+                    id: "diag",
+                    connector: 0,
+                    label: { elementId: "lbl-1" },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(canonicalSb.scenes[0]?.beats[0]?.actions).toHaveLength(8);
+  });
+
   it("rejects unknown own keys, prototype-chain keys, non-finite numbers, bad indices, malformed emphasisBox, duplicate beat ids, and cycles", () => {
     // Unknown own keys (even undefined)
     expectInvalidValue(() =>
@@ -259,7 +443,7 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
     );
     expectInvalidValue(() => Reflect.apply(beat, undefined, [{ extra: true }]));
     expectInvalidValue(() =>
-      Reflect.apply(groupedBarTarget, undefined, ["c", { category: 0, series: 0, extra: 1 }]),
+      Reflect.apply(target.groupedBar, undefined, ["c", { category: 0, series: 0, extra: 1 }]),
     );
 
     // Non-finite numbers and f32 overflow
@@ -271,10 +455,10 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
     expectInvalidValue(() => storyboard({ defaults: { emphasisColor: "not-hex" }, scenes: [] }));
 
     // Negative / non-integer indices
-    expectInvalidValue(() => barTarget("rev", -1));
-    expectInvalidValue(() => barTarget("rev", 1.5));
-    expectInvalidValue(() => markTarget("rev", -1));
-    expectInvalidValue(() => diagramConnectorTarget("d", 0.25));
+    expectInvalidValue(() => target.bar("rev", -1));
+    expectInvalidValue(() => target.bar("rev", 1.5));
+    expectInvalidValue(() => target.mark("rev", -1));
+    expectInvalidValue(() => target.diagramConnector("d", 0.25));
 
     // Malformed emphasisBox (both target & rect, neither, or non-positive rect)
     expectInvalidValue(() =>
@@ -282,7 +466,7 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
         actions: [
           {
             effect: "emphasisBox",
-            target: nodeTarget("a"),
+            target: target.node("a"),
             rect: { x: 0, y: 0, width: 10, height: 10 },
           },
         ],
@@ -304,7 +488,7 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
     expectInvalidValue(() => beat({ caption: "bad\u0007bell" }));
     expectInvalidValue(() => beat({ caption: "bad\rcarriage" }));
 
-    // Strict slot-only caption validation & cross-level inheritance (Scenario 6)
+    // Strict slot-only caption validation & cross-level inheritance
     // 1. Slot-only fields rejected on mode: "sidecar", "none", or omitted storyboard mode
     for (const mode of [undefined, "sidecar", "none"] as const) {
       for (const slotField of [
@@ -358,7 +542,7 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
     });
     expect(perSceneSlotTarget.scenes[0]?.captions?.target).toBe("slot-a");
 
-    // 4. Explicit hideWhenEmpty: false paired with fit: "hug" (same level or inherited fit: "hug" into explicit scene hideWhenEmpty: false)
+    // 4. Explicit hideWhenEmpty: false paired with fit: "hug"
     expectInvalidValue(() =>
       storyboard({
         captions: { mode: "slot", target: "cap-slot", fit: "hug", hideWhenEmpty: false },
@@ -371,7 +555,7 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
         scenes: [{ pageId: "p1", captions: { hideWhenEmpty: false }, beats: [] }],
       }),
     );
-    // Scene switching to fit: "hug" under a storyboard with fit: "fixed", hideWhenEmpty: false is valid (effective hideWhenEmpty becomes true)
+    // Scene switching to fit: "hug" under a storyboard with fit: "fixed", hideWhenEmpty: false is valid
     const hugSwitchOverride = storyboard({
       captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: false },
       scenes: [

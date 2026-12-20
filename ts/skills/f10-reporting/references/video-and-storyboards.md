@@ -8,8 +8,8 @@ Keep layout and motion separate: author fixed-page slides as a canonical `Docume
 
 ### Package Entrypoints (`"f10-engine/video"`)
 
-- In browsers or pure-JS pipelines, import from `"f10-engine/video"` (`"browser"` export -> `dist/video/index.js`). It provides 49 browser-safe ES2023 runtime values and 78 types — including `RasterSession`, `openRasterSession()`, `checkTextFills()`, `TEXT_FILL_DIAGNOSTIC_CODES`, `isTextFillDiagnosticCode()`, storyboard builders, target selectors, timeline solver, sidecars, and audit — with zero `node:*`, DOM, or FFmpeg dependencies and lazy WASM initialization.
-- In Node.js (`>=22.18.0`), import from `"f10-engine/video"` (`"node"`/`"default"` export -> `dist/node/video/index.js`). It re-exports all 49 browser values with exact `Object.is` parity and all 78 types, plus `VideoError`, `createDefaultTtsSynthesizer()`, `synthesizeBeat()`, `resolveStoryboardAudio()`, `masterNarrationAudio()`, `checkVideo()`, `deriveDraftVideoConfig()`, and `renderVideo()`, without eagerly initializing WASM on import.
+- In browsers or pure-JS pipelines, import from `"f10-engine/video"` (`"browser"` export -> `dist/video/index.js`). It exposes 13 browser-safe ES2023 runtime values (`storyboard`, `scene`, `beat`, `target`, `VIDEO_PRESETS`, `checkTextFills`, `TEXT_FILL_DIAGNOSTIC_CODES`, `isTextFillDiagnosticCode`, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, `isVideoAuditDiagnosticCode`, `formatVideoAuditText`, `formatSrt`, `formatVtt`) and 43 types, with zero `node:*`, DOM, or FFmpeg dependencies and lazy WASM initialization.
+- In Node.js (`>=22.18.0`), import from `"f10-engine/video"` (`"node"`/`"default"` export -> `dist/node/video/index.js`). It re-exports all 13 browser values with exact `Object.is` parity and all 43 browser types, plus 6 Node runtime values (`checkVideo`, `renderVideo`, `VIDEO_ERROR_CODES`, `VideoError`, `isVideoError`, `isVideoErrorCode`) and 17 Node types (19 values / 60 types total), without eagerly initializing WASM on import.
 
 ### Slide-to-Storyboard Join Contract
 
@@ -36,7 +36,7 @@ Build storyboards with `storyboard(input)`, `scene(input)`, and `beat(input)`. E
 | `portrait4x5`   | `1080x1350` | `30` |
 
 ```ts
-import { barTarget, beat, markTarget, nodeTarget, scene, storyboard } from "f10-engine/video";
+import { beat, scene, storyboard, target } from "f10-engine/video";
 
 export default storyboard({
   voice: { provider: "gemini", model: "gemini-3.8-flash-tts", voiceId: "Kore" },
@@ -51,7 +51,7 @@ export default storyboard({
         beat({
           id: "rev-grow",
           caption: "FY26E ARR rises 28% YoY to $420M.",
-          actions: [{ effect: "growBars", target: nodeTarget("rev-chart") }],
+          actions: [{ effect: "growBars", target: target.node("rev-chart") }],
         }),
         beat({
           id: "rev-focus",
@@ -59,10 +59,10 @@ export default storyboard({
           say: "Fiscal year twenty-six adds ninety-two million dollars from enterprise deals.",
           actions: [
             {
-              effect: "drawLine",
-              target: markTarget("rev-chart", { kind: "growthArrow", index: 0 }),
+              effect: "draw",
+              target: target.mark("rev-chart", { kind: "growthArrow", index: 0 }),
             },
-            { effect: "highlight", target: barTarget("rev-chart", "FY26E"), until: "sceneEnd" },
+            { effect: "highlight", target: target.bar("rev-chart", "FY26E"), until: "sceneEnd" },
           ],
         }),
       ],
@@ -71,29 +71,29 @@ export default storyboard({
 });
 ```
 
-## 3. Typed Target Selectors (25 Builders)
+## 3. Typed Target Selectors (`target` Namespace, 25 Methods)
 
-Use the 25 typed selector builders instead of string heuristics. Call `compiled.targets()` (`references/diagnostics-and-cli.md`) to inspect exact page IDs, node IDs, labels, and indices before writing selectors.
+Use the frozen `target` namespace (`Object.isFrozen(target) === true`) instead of string heuristics. Call `compiled.targets()` (`references/diagnostics-and-cli.md`) to inspect exact page IDs, node IDs, labels, and indices before writing selectors.
 
 ### Node & Chart Role (2)
 
-- `nodeTarget(id)`: Targets any named node on the scene's page.
-- `chartRoleTarget(id, role)`: Targets a chart layer (`"chrome" | "data" | "mark"`).
+- `target.node(id)`: Targets any named node on the scene's page.
+- `target.chartRole(id, role)`: Targets a chart layer (`"chrome" | "data" | "mark"`).
 
 ### Chart Sub-Targets (16)
 
-Every chart builder accepts an optional trailing `part?: ChartPart` (`"shape" | "stroke" | "connector" | "marker" | "arrowhead" | "leader" | "label" | "backdrop"`):
+Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" | "stroke" | "connector" | "marker" | "arrowhead" | "leader" | "label" | "backdrop"`):
 
-- Single, grouped & stacked bars: `barTarget(id, category, part?)`, `groupedBarTarget(id, { category, series }, part?)`, `stackedSegmentTarget(id, { category, series }, part?)`, `stackCategoryTarget(id, category, part?)`, `bridgeStepTarget(id, step, part?)`.
-- Lines, areas, ranges & XY: `seriesTarget(id, series, part?)`, `rangeTarget(id, range, part?)`, `xyPointTarget(id, { series, point }, part?)`.
-- Polar & treemaps: `sliceTarget(id, slice, part?)`, `donutCenterTarget(id, part?)`, `tileTarget(id, item | { group?, item }, part?)`, `treemapGroupTarget(id, group, part?)`.
-- Sankey & marks: `sankeyStageTarget(id, stage, part?)`, `sankeyNodeTarget(id, nodeId | { nodeId } | { label }, part?)`, `sankeyLinkTarget(id, { sourceId, targetId }, part?)`, `markTarget(id, markIndex | { kind, index } | { kind } | { label, kind? }, part?)`.
+- Single, grouped & stacked bars: `target.bar(id, category, part?)`, `target.groupedBar(id, { category, series }, part?)`, `target.stackedSegment(id, { category, series }, part?)`, `target.stackCategory(id, category, part?)`, `target.bridgeStep(id, step, part?)`.
+- Lines, areas, ranges & XY: `target.series(id, series, part?)`, `target.range(id, range, part?)`, `target.xyPoint(id, { series, point }, part?)`.
+- Polar & treemaps: `target.slice(id, slice, part?)`, `target.donutCenter(id, part?)`, `target.tile(id, item | { group?, item }, part?)`, `target.treemapGroup(id, group, part?)`.
+- Sankey & marks: `target.sankeyStage(id, stage, part?)`, `target.sankeyNode(id, nodeId | { nodeId } | { label }, part?)` (bare string lowers to `{ nodeId }`; raw JSON requires `{ nodeId } | { label }`), `target.sankeyLink(id, { sourceId, targetId }, part?)`, `target.mark(id, markIndex | { kind, index? } | { label, kind? }, part?)`.
 
 ### Table, List & Diagram Selectors (7)
 
-- Tables & lists (4): `tableHeaderRowTarget(id, row)`, `tableBodyRowTarget(id, row)`, `tableColumnTarget(id, column)`, `listItemTarget(id, item)`.
-- Diagrams (3): `diagramConnectorTarget(id, connector)`, `diagramBusBranchTarget(id, connector, branch)`, `diagramConnectorLabelTarget(id, { connector, branch?, label })`.
-- Diagram selector shorthands: `connector` accepts a 0-based index, `{ fromAnchor, toAnchor }` (edge), or `{ fromAnchor }` (bus); `label` accepts a 0-based index or `{ elementId }`.
+- Tables & lists (4): `target.tableHeaderRow(id, row)`, `target.tableBodyRow(id, row)`, `target.tableColumn(id, column)`, `target.listItem(id, item)`.
+- Diagrams (3): `target.diagramConnector(id, connector)`, `target.diagramBusBranch(id, connector, branch)`, `target.diagramConnectorLabel(id, { connector, branch?, label })`.
+- Canonical sub-selectors: `DiagramConnectorSelector` accepts a 0-based `number` index, `{ fromAnchor, toAnchor }` (edge), or `{ fromAnchor }` (bus); `DiagramLabelSelector` accepts a 0-based `number` index or `{ elementId }`. Legacy `{ by }` wrappers and conflicting key combinations throw `F10Error("INVALID_VALUE")`.
 
 ### `IndexOrName` Resolution Rules
 
@@ -101,38 +101,31 @@ Every chart builder accepts an optional trailing `part?: ChartPart` (`"shape" | 
 - Pass a string for exact case-sensitive matching against `categories`, `series`, `firstCellText`, `headerText`, list item text, or bus `toAnchor`; zero matches emit `UNKNOWN_TARGET` and 2+ matches emit `AMBIGUOUS_TARGET`.
 - On `groupedTreemap`, pass `{ group, item }` for numeric tile indices; omit `group` only when the string `item` label is unique across all groups.
 
-## 4. Motion Vocabulary (14 Actions) & Transitions
+## 4. Motion Vocabulary (7 Actions) & Transitions
 
 ### Scene-Entry Visibility & Entrance Rules
 
 - Targets owned by any entrance action start hidden at scene entry until that entrance begins; untargeted nodes remain visible from frame 0.
 - Give each target at most one entrance per scene (overlapping container and leaf entrances emit `DUPLICATE_ENTRANCE`).
-- Schedule every attention action at or after its target's entrance start to avoid `ATTENTION_BEFORE_ENTRANCE`, and finish entrances and pulses before the beat end or transition start to avoid `ACTION_EXCEEDS_BEAT`.
+- Schedule every attention action at or after its target's entrance start to avoid `ATTENTION_BEFORE_ENTRANCE`, and finish entrances before the beat end or transition start to avoid `ACTION_EXCEEDS_BEAT`.
 
-### Entrances (9)
+### Entrances (5)
 
-- `reveal`: Fades and translates (`from: "none" | "up" | "down" | "left" | "right"`, `distancePt` default `12`, `durationSec` default `0.45`) on any target.
-- `popIn`: Scales with overshoot (`fromScale` `0.85`, `overshoot` `1.04`, `durationSec` `0.4`) on any target.
-- `wipe`: Directional clip reveal (`direction: "leftToRight" | "rightToLeft" | "topToBottom" | "bottomToTop"`, `durationSec` `0.5`) on any target.
-- `typewriter`: Logical BiDi-safe reveal (`unit: "char" | "word" | "line"`, `cursor?: boolean | TextCursor`) on a `text` node, `listItem`, or `diagramConnectorLabel` whose `elementId` resolves to `text`. Omit `durationSec` to auto-sync with the beat's speech duration.
-- `growBars`: Staggered bar growth (`order: "category" | "series"`, `staggerSec` `0.06`, `durationSec` `0.4`) on the 6 bar presets (`timelineBars`, `groupedBars`, `stackedTimelineBars`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`) or a bar, segment, or series sub-target without explicit `part`.
-- `stepBridge`: Staggered bridge steps (`staggerSec` `0.08`, `durationSec` `0.45`) on a `varianceBridge` node or `bridgeStep` target without explicit `part`.
-- `drawLine`: Arc-length stroke reveal (`mode`, `arrowhead`, `markers`, `staggerSec` `0.12`, `durationSec` `0.65`) on a `rule` node, `multiScenarioLines` chart or series (`part` omitted or `"stroke"`), stroke mark (`referenceLine`, `categoryLine`, `growthArrow`, `lineOverlay`; `part` omitted or `"stroke"`), or `callout` mark (`part` omitted or `"leader"`).
-- `drawConnector`: Staggered connector draw (`mode`, `arrowhead`, `includeLabels` default `true`, `staggerSec` `0.08`, `durationSec` `0.55`) on a `diagram` node with connectors, `diagramConnector`, or `diagramBusBranch`. Attached connector labels fade in automatically unless given explicit entrances.
-- `revealRows`: Staggered row entrance (`includeHeader` default `false`, `groupSubtrees` default `false`, `distancePt` `8`, `staggerSec` `0.06`, `durationSec` `0.35`) on a `table` or `list` node, table row, or `listItem`.
+- `reveal`: Fades and translates (`from?: "none" | "up" | "down" | "left" | "right"`, `delaySec?`, `durationSec?` default `0.45`; fixed `12pt` travel when `from !== "none"`) on any target.
+- `revealRows`: Staggered row entrance (`includeHeader?` default `false`, `staggerSec?` `0.06`, `delaySec?`, `durationSec?` `0.35`; fixed `8pt` travel, flat DFS item order on `list`) on a `table` or `list` node, table row, or `listItem`.
+- `draw`: Polymorphic arc-length stroke reveal (`staggerSec?` default `0.1`, `delaySec?`, `durationSec?` default `0.55`) across `rule` nodes, `multiScenarioLines` charts/series (`part` omitted or `"stroke"`), stroke marks (`referenceLine`, `categoryLine`, `growthArrow`, `lineOverlay`; `part` omitted or `"stroke"`), `callout` marks (`part` omitted or `"leader"`), and `diagram` nodes with connectors (`diagramConnector`, `diagramBusBranch`). Applies opinionated defaults (`LateFade` arrowheads, `AlongStroke` line markers, `Sequential` strokes, `PerSubpath` bus fan-out); reveals `callout` markers immediately on `p > 0` with late-faded backdrop/label; auto-fades attached diagram connector labels unless given explicit entrances.
+- `growBars`: Staggered bar growth (`order?: "category" | "series"`, `staggerSec?` `0.06`, `delaySec?`, `durationSec?` `0.4`) on the 6 bar presets (`timelineBars`, `groupedBars`, `stackedTimelineBars`, `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars`) or a bar, segment, or series sub-target without explicit `part`.
+- `stepBridge`: Staggered bridge steps (`staggerSec?` `0.08`, `delaySec?`, `durationSec?` `0.45`) on a `varianceBridge` node or `bridgeStep` target without explicit `part`.
 
-### Attention (4) & Continuous Media (1)
+### Attention (2)
 
-- `highlight`: Dims peer siblings to `dimOpacity` (`0.25`) while spotlighting a `chart` sub-target (preserving crisp `chrome`), table row or column, `listItem`, `diagramConnector`, or `diagramBusBranch`.
-- `focusRow`: Spotlights a `tableBodyRow`, `tableHeaderRow`, or `listItem` using the same dim and release envelope as `highlight`.
-- `emphasisBox`: Draws a post-page highlight frame (`strokeColor`, `strokeWidth`, `strokeStyle`, `fillColor`, `padding`, `radius`, `pulse`, `until`). Pass exactly one of `target` or explicit `rect` (throws `F10Error("INVALID_VALUE")` otherwise).
-- `pulse`: Applies a scale or rotation accent (`scale` `1.06`, `rotateDeg`, `count`, `durationSec` `0.45`) on any target.
-- `kenBurns`: Animates smooth pan and zoom (`fromScale` `1.0`, `toScale` `1.06`, `fromPanX`/`toPanX`, `fromPanY`/`toPanY`) strictly on an `image` node; omit `durationSec` to span to scene end (transition start). Never overlap two `kenBurns` windows on the same image (`CONFLICTING_ACTION`).
+- `highlight`: Dims peer siblings to `dimOpacity` (`0.25`) while spotlighting a `chart` sub-target (preserving crisp `chrome`), `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `listItem`, `diagramConnector`, or `diagramBusBranch` (`dimOpacity?`, `until?`, `delaySec?`; fixed `0.2s` ramp-in and storyboard `defaults.releaseDurationSec`).
+- `emphasisBox`: Draws a static post-page highlight frame (`strokeColor?`, `strokeWidth?`, `padding?`, `radius?`, `until?`, `delaySec?`; fixed `0.2s` ramp-in and storyboard `defaults.releaseDurationSec`). Pass exactly one of `target` or explicit `rect` (throws `F10Error("INVALID_VALUE")` otherwise).
 
 ### Spotlight `until` & Zero-Flash Cross-Fades
 
-- Set `until: "nextBeat"` (default) to release smoothly over `releaseDurationSec` (`0.25s`) at the start of the next beat, or `until: "sceneEnd"` to hold until the scene ends.
-- For consecutive `highlight` or `focusRow` spotlights on the same chart, table, list, or diagram, pair `until: "nextBeat"` on beat `N` with `delaySec: 0` on beat `N + 1`. The solver couples the incoming ramp-in to the outgoing release so peers never flash to full opacity between beats.
+- Set `until: "nextBeat"` (default) to release smoothly over `defaults.releaseDurationSec` (`0.25s`) at the start of the next beat, or `until: "sceneEnd"` to hold until the scene ends.
+- For consecutive `highlight` spotlights on the same chart, table, list, or diagram, pair `until: "nextBeat"` on beat `N` with `delaySec: 0` on beat `N + 1`. The solver couples the incoming ramp-in to the outgoing release so peers never flash to full opacity between beats.
 
 ### Cross-Page Transitions
 
@@ -163,15 +156,15 @@ Every chart builder accepts an optional trailing `part?: ChartPart` (`"shape" | 
 - Synthesized audio commits atomically to `.f10-cache/tts/` (override via `cacheDir` / `--cache-dir`) keyed by SHA-256 of provider, model, voice settings, spoken text, continuity text, and trim profile.
 - Use `--offline` (`offline: true`) in CI to fail fast on any uncached beat (`TTS_CACHE_MISS`) with zero network requests.
 - Use `--estimate` (`estimate: true`) for keyless dry runs (`150` Latin WPM / `250` CJK CPM) and silent-audio draft renders. Never combine `--offline` and `--estimate`.
-- Synthesized clips run through pure-TS breath-preserving silence trim (`-42 dBFS`, `35ms`/`50ms` pads) and capped RMS leveling (`-20 dBFS`, max `+4 dB`; opt in for `prerecorded` with `trimPrerecorded: true`).
-- During `renderVideo()`, `masterNarrationAudio()` assembles exact-length CFR audio and masters stereo 48 kHz WAV via FFmpeg pan-before-2-pass `loudnorm` to `-16 LUFS` (`-1.5 dBTP`, `11 LU`). Silent or `--estimate` runs emit exact-length silent stereo (`normalizationType: "silent"`).
+- Pass `trim?: boolean` (default `true`; non-boolean throws `F10Error("INVALID_VALUE")`) on `checkVideo()` / `renderVideo()` to enable built-in breath-preserving silence trim (`-42 dBFS`, `35ms`/`50ms` pads) and capped RMS leveling (`-20 dBFS`, max `+4 dB`; opt in for `prerecorded` with `trimPrerecorded: true`).
+- During `renderVideo()`, narration audio assembles to exact CFR duration and masters stereo 48 kHz WAV via FFmpeg pan-before-2-pass `loudnorm` to `-16 LUFS` (`-1.5 dBTP`, `11 LU`). Silent or `--estimate` runs emit exact-length silent stereo (`normalizationType: "silent"`).
 
-## 6. Author-Owned Caption Slots, Dynamic `TextFill` & `.srt`/`.vtt` Sidecars
+## 6. Author-Owned Caption Slots, `checkTextFills()` & `.srt`/`.vtt` Sidecars
 
 ### Storyboard Caption Modes (`"sidecar"` Default, `"slot"`, `"none"`)
 
 - Choose one of 3 `StoryboardCaptionMode` values on `storyboard.captions.mode` or per-scene `scene.captions.mode`:
-  - `"sidecar"` (default when `captions.mode` is omitted): Emits zero caption overrides (`FrameState` stays `{}`) while exporting `.srt`/`.vtt` sidecar cues.
+  - `"sidecar"` (default when `captions.mode` is omitted): Emits zero caption overrides while exporting `.srt`/`.vtt` sidecar cues.
   - `"slot"`: Drives an author-owned `box -> text` node on the slide via dynamic `TextFill` overrides AND exports `.srt`/`.vtt` sidecar cues.
   - `"none"`: Suppresses both burned-in slot overrides and sidecar cues.
 - Author a caption slot in `slides.ts` as a named `box({ id: "caption-slot", ... }, text("captionStyle", "", { align }))` whose sole child is a `text` node:
@@ -181,31 +174,27 @@ Every chart builder accepts an optional trailing `part?: ChartPart` (`"shape" | 
     - `fit?: "fixed" | "hug"` (default `"fixed"`):
       - `"fixed"`: Paints the `box` at its Pass 3 `outer_rect` and places text inside `inner_rect` with bit-for-bit Pass 3 parity. Use `hideWhenEmpty?: boolean` (default `false`) to hide the box (`opacity: 0`) on silent beats and transitions, or leave `false` to keep the empty bar painted.
       - `"hug"`: Treats Pass 3 `outer_rect`/`inner_rect` as the maximum safe zone; non-empty cues shrink the box surface (`fill`/`stroke`/`radius`/`clip`) to `(alloc + insets)` clamped to `outer_rect` and anchored via `(box.align, box.valign)` (covering centered Shorts pills, left-anchored lower-thirds, and dynamic-height full-width bars); empty cues (`""`) paint zero pixels on silent beats and transitions. Explicit `hideWhenEmpty: false` paired with `fit: "hug"` throws `F10Error("INVALID_VALUE")`.
-    - `maxLines?: number` (default `2` in `buildCaptionCheckRequest()`, inheriting `scene ?? storyboard ?? 2`): Advisory line-count ceiling (`CAPTION_LINE_LIMIT_EXCEEDED` warning). Physical box overflow emits hard `CAPTION_OVERFLOW` (`severity: "error"`), blocking `renderVideo()`.
+    - `maxLines?: number` (default `2`, inheriting `scene ?? storyboard ?? 2`): Advisory line-count ceiling (`CAPTION_LINE_LIMIT_EXCEEDED` warning). Physical box overflow emits hard `CAPTION_OVERFLOW` (`severity: "error"`), blocking `renderVideo()`.
   - Strict validation: Setting slot-only fields (`target`, `fit`, `hideWhenEmpty`, `maxLines`) when `mode` is `"sidecar"`, `"none"`, or omitted on `StoryboardCaptionsSpec` (or omitted on `SceneCaptionsSpec` when storyboard `mode !== "slot"`) throws `F10Error("INVALID_VALUE")`.
-- Export sidecars programmatically via `extractCaptionCues(timeline)`, `formatSrt(input, options?)`, and `formatVtt(input, options?)` (default `maxCharsPerLine: 42`, minimum `10`, Latin/CJK display-width wrapping, monotonic millisecond clamping, VTT `&`/`<`/`>` escaping), or via `--srt <path>` and `--vtt <path>` on `f10 video render`.
+- Format sidecars programmatically via `formatSrt(cues: readonly CaptionCue[], options?)` and `formatVtt(cues: readonly CaptionCue[], options?)` (consuming `checkResult.captionCues`; rejects non-array input with `F10Error("INVALID_VALUE")`; default `maxCharsPerLine: 42`, minimum `10`, Latin/CJK display-width wrapping, monotonic millisecond clamping, VTT `&`/`<`/`>` escaping), or write them atomically via `srtPath`/`vttPath` (`--srt`/`--vtt` on `f10 video render`).
 
-### Low-Level `RasterSession` & `checkTextFills()` (`"f10-engine/video"`)
+### Hermetic Slot Check (`checkTextFills()`)
 
 - `checkTextFills(compiled: CompiledDocument, request: TextFillCheckRequest): TextFillCheckReport`: Hermetically checks dynamic `TextFill` entries (`{ id?, page, target, text, maxLines? }`, top-level optional `maxLines`; `undefined` disables line-limit warnings) against `box -> text` slots using exact Pass 3 typography and `Pt` overflow rules (`TEXT_FILL_DIAGNOSTIC_CODES`: `MISSING_GLYPH` error, `OVERFLOW` error, `LINE_LIMIT_EXCEEDED` warning; guard: `isTextFillDiagnosticCode`). Works unconditionally even when `hasRasterSupport() === false`.
-- `openRasterSession(compiled: CompiledDocument, options?: RasterOptions): RasterSession`: Opens an owned pure-Rust stateful rasterizer (`tiny-skia` + `skrifa` + `resvg`) independent of `CompiledDocument` lifetime. Rejects `!hasRasterSupport()` (`RASTER_EMIT_FAILED`), invalid `RasterOptions` (`INVALID_RASTER_OPTIONS`), and Pass 3 hard errors (`EMIT_BLOCKED`).
-  - Methods: `pagePixelSize(page)`, `renderFrame(page, state?)`, `renderPng(page, state?)`, `renderTransition(fromPage, toPage, transition)`, `renderTransitionPng(fromPage, toPage, transition)`, `dispose()`, and `[Symbol.dispose]()`.
-  - `FrameState` (`{ overrides?, emphasisBoxes? }`): `TargetOverride` supports `opacity`, `transform` (`Transform2D`), `clip` (`rect` / `wipe`), `strokeReveal`, `textReveal`, `imageTransform`, and `textFill: { text, fit?: "fixed" | "hug" }`. Combining `textFill` on a `box` with a direct override on its child `text`, targeting a non-slot node, or passing forbidden control chars (anything other than `\n`) or non-finite numbers fails fast with `INVALID_FRAME_STATE`.
-  - `TransitionSpec` (`{ kind, progress, fromState?, toState? }`): Composites `fade` or `slide` (`left`/`right`/`up`/`down`) across full canvas dimensions without viewport shrinking.
 
 ## 7. Audit & Render Workflow, Diagnostics & Errors
 
 ### Node API & CLI Workflow
 
 1. Audit spatial layout, captions, audio or estimates, and CFR timeline without FFmpeg:
-   - Programmatic: `await checkVideo(documentOrCompiled, storyboard, options?)` accepts `DocumentInput | CompiledDocument` (reuses a caller-owned `CompiledDocument` without disposing it, rejecting `fonts`/`images` options in that case).
+   - Programmatic: `await checkVideo(documentOrCompiled, storyboard, options?)` accepts `DocumentInput | CompiledDocument` (reuses a caller-owned `CompiledDocument` without disposing it, rejecting `fonts`/`images` options in that case). Populates `captionCues?: readonly CaptionCue[]` directly consumable by `formatSrt()` / `formatVtt()`, and formats reports via `formatVideoAuditText(result.videoReport)`.
    - CLI: `f10 video check <slides> <storyboard> [-f text|json] [--preset <name>] [--width <px>] [--height <px>] [--fps <n>] [--cache-dir <dir>] [--offline | --estimate] [--concurrency <n>]` plus standard `--font`/`--font-dir`/`--no-bundled-fonts`/`--base-dir` flags. Accepts `-` stdin on at most one input.
    - Resolve every spatial, caption, and temporal hard error until `result.hasErrors === false` (exit `0`).
 2. Render portable BT.709 H.264/AAC CFR `.mp4` (`+faststart`) and optional atomic `.srt`/`.vtt` sidecars:
-   - Programmatic: `await renderVideo(documentInput, storyboard, options)` requires a raw `DocumentSpec` or `BuiltDocument` and rejects `CompiledDocument` with `F10Error("INVALID_VALUE")` so worker threads (`workers` default `4`, `maxInFlight` default `8`) can reconstruct identical compiled documents. Runs a pure pre-TTS static storyboard and `checkTextFills()` gate before `resolveStoryboardAudio()`, throwing `VideoError("VIDEO_RENDER_BLOCKED")` with zero TTS or FFmpeg calls on spatial, static storyboard, or caption-overflow errors.
+   - Programmatic: `await renderVideo(documentInput, storyboard, options)` requires a raw `DocumentSpec` or `BuiltDocument` and rejects `CompiledDocument` with `F10Error("INVALID_VALUE")` so worker threads (`workers` default `4`, `maxInFlight` default `8`) can reconstruct identical compiled documents. Runs a single-pass pre-TTS static storyboard and `checkTextFills()` gate before audio resolution, throwing `VideoError("VIDEO_RENDER_BLOCKED")` with zero TTS or FFmpeg calls on spatial, static storyboard, or caption-overflow errors.
    - CLI: `f10 video render <slides> <storyboard> -o <path> [--draft] [--workers <n>] [--max-in-flight <n>] [--srt <path>] [--vtt <path>] [--ffmpeg <path>] [-q|--quiet] [-f text|json]` plus all `video check` flags. Rejects `-` on `-o`, `--srt`, and `--vtt`; resolves FFmpeg via `--ffmpeg`, `F10_FFMPEG_PATH`, or `"ffmpeg"`.
-   - CLI draft previews: Pass `--draft` to automatically downscale preset dimensions via `deriveDraftVideoConfig` (`<= 720px` short edge, `<= 15fps`) and switch FFmpeg to ultrafast CRF 23.
-   - Programmatic draft previews: Call `renderVideo(..., { quality: "draft" })` to default an omitted `video` to `"720pDraft"` and switch FFmpeg to ultrafast CRF 23. When downscaling an explicit non-16:9 `VideoConfig`, pass `video: deriveDraftVideoConfig(video)`.
+   - CLI draft previews: Pass `--draft` to downscale preset dimensions (`<= 720px` short edge, `<= 15fps`) and switch FFmpeg to ultrafast CRF 23.
+   - Programmatic draft previews: Call `renderVideo(..., { quality: "draft" })` to default an omitted `video` to `"720pDraft"` and switch FFmpeg to ultrafast CRF 23 (or pass explicit `video` dimensions).
    - Final render: Omit `--draft` or use `quality: "final"` once pacing and captions pass review.
 
 ### 21 `VIDEO_AUDIT_DIAGNOSTIC_CODES` (`isVideoAuditDiagnosticCode`)

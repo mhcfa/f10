@@ -2,7 +2,7 @@
 
 /**
  * Browser-safe video & temporal rasterization runtime bridge (`RasterSession`, `openRasterSession`,
- * `checkTextFills`, `TEXT_FILL_DIAGNOSTIC_CODES`, and all 32 animation/transition/text-fill types).
+ * `checkTextFills`, `TEXT_FILL_DIAGNOSTIC_CODES`, and trimmed animation/transition/text-fill types).
  *
  * Zero `node:*`, `process`, `Buffer`, or FFmpeg dependencies; WASM initializes lazily when a
  * compiled document handle is constructed via `f10-engine`.
@@ -24,11 +24,10 @@ import {
   unwrapCompiledDocument,
 } from "../runtime.js";
 import type { CompiledDocument } from "../runtime.js";
-import type { StrokeStyle } from "../spec.js";
 import { getOwnProperty, isPlainRecord } from "../validate.js";
 
 // ---------------------------------------------------------------------------
-// Pixel size, animation, transition, and dynamic TextFill wire types (32)
+// Pixel size, animation, transition, and dynamic TextFill wire types
 // ---------------------------------------------------------------------------
 
 export interface PixelSize {
@@ -76,71 +75,22 @@ export type FrameTarget =
       readonly labelIndex: number;
     };
 
-export type TransformAnchor =
-  | { readonly type: "center" }
-  | { readonly type: "baseline" }
-  | { readonly type: "topLeft" }
-  | { readonly type: "point"; readonly x: number; readonly y: number };
+export type TransformAnchor = { readonly type: "center" } | { readonly type: "baseline" };
 
 export interface Transform2D {
   readonly translateX?: number;
   readonly translateY?: number;
   readonly scaleX?: number;
   readonly scaleY?: number;
-  readonly rotateDeg?: number;
   readonly anchor?: TransformAnchor;
 }
 
-export type WipeDirection = "leftToRight" | "rightToLeft" | "topToBottom" | "bottomToTop";
-
-export type ClipOverride =
-  | {
-      readonly type: "rect";
-      readonly x: number;
-      readonly y: number;
-      readonly width: number;
-      readonly height: number;
-    }
-  | {
-      readonly type: "wipe";
-      readonly direction: WipeDirection;
-      readonly progress: number;
-    };
-
-export type StrokeRevealMode = "sequential" | "perSubpath";
-
-export type ArrowheadReveal = "lateFade" | "trackTip" | "hidden";
-
-export type MarkerReveal = "atEnd" | "alongStroke" | "explicit";
+export interface WipeReveal {
+  readonly progress: number;
+}
 
 export interface StrokeReveal {
   readonly progress: number;
-  readonly mode?: StrokeRevealMode;
-  readonly arrowhead?: ArrowheadReveal;
-  readonly markers?: MarkerReveal;
-}
-
-export type TextRevealUnit = "char" | "word" | "line";
-
-export type TextRevealCutoff =
-  | { readonly type: "progress"; readonly progress: number; readonly unit?: TextRevealUnit }
-  | { readonly type: "byteOffset"; readonly bytes: number };
-
-export interface TextCursor {
-  readonly width?: number;
-  readonly color?: string;
-  readonly opacity?: number;
-}
-
-export interface TextReveal {
-  readonly cutoff: TextRevealCutoff;
-  readonly cursor?: TextCursor;
-}
-
-export interface ImageTransform {
-  readonly scale?: number;
-  readonly panX?: number;
-  readonly panY?: number;
 }
 
 export type TextFillFit = "fixed" | "hug";
@@ -154,10 +104,8 @@ export interface TargetOverride {
   readonly target: FrameTarget;
   readonly opacity?: number;
   readonly transform?: Transform2D;
-  readonly clip?: ClipOverride;
+  readonly wipe?: WipeReveal;
   readonly strokeReveal?: StrokeReveal;
-  readonly textReveal?: TextReveal;
-  readonly imageTransform?: ImageTransform;
   readonly textFill?: TextFill;
 }
 
@@ -175,12 +123,9 @@ export interface EmphasisBox {
   readonly region: EmphasisBoxRegion;
   readonly strokeColor: string;
   readonly strokeWidth?: number;
-  readonly strokeStyle?: StrokeStyle;
-  readonly fillColor?: string;
   readonly padding?: number;
   readonly radius?: number;
   readonly opacity?: number;
-  readonly scale?: number;
 }
 
 export interface FrameState {
@@ -470,7 +415,7 @@ let makeRasterSession = (_raw: WasmRasterSession): RasterSession => {
 
 /**
  * Owned stateful pure-Rust rasterization session independent of `CompiledDocument` lifetime.
- * Open via `openRasterSession(compiled, options?)` from `"f10-engine/video"`.
+ * Open via internal `openRasterSession(compiled, options?)` in `ts/src/video/runtime.ts`.
  */
 export class RasterSession implements Disposable {
   #raw: WasmRasterSession | null;

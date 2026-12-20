@@ -29,9 +29,9 @@ use crate::compiler::emit::common::{
     clamp_radius, collect_bound_list_items, validate_document_pages, validate_table_shape,
 };
 use crate::compiler::emit::frame::{
-    ClipOverride, FrameState, ResolvedTarget, SlideDirection, Transform2D, TransitionKind,
-    TransitionSpec, ValidatedEmphasisBox, ValidatedEmphasisRegion, ValidatedFrameState,
-    ValidatedTableOverrides, ValidatedTargetOverride, WipeDirection, validate_frame_state,
+    FrameState, ResolvedTarget, SlideDirection, Transform2D, TransitionKind, TransitionSpec,
+    ValidatedEmphasisBox, ValidatedEmphasisRegion, ValidatedFrameState, ValidatedTableOverrides,
+    ValidatedTargetOverride, validate_frame_state,
 };
 use crate::compiler::emit::raster::chart::{
     ChartEmphasisFilter, ChartRasterContext, PreShapedChartText, ensure_chart_preshaped,
@@ -50,9 +50,7 @@ use crate::compiler::emit::raster::stroke::{
     ArrowedSegmentRevealArgs, BusConnectorDrawArgs, DashedPathCache, draw_revealed_arrowed_segment,
     draw_revealed_connector_polyline, paint_bus_connector_animated, scale_rgba_alpha,
 };
-use crate::compiler::emit::raster::text::{
-    GlyphOutlineCache, ParagraphDrawRequest, paint_paragraph, paint_paragraph_with_reveal,
-};
+use crate::compiler::emit::raster::text::{GlyphOutlineCache, paint_paragraph};
 use crate::compiler::emit::{
     MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX, MAX_RASTER_SCALE, RasterFrame, RasterOptions,
     RasterSize,
@@ -572,104 +570,37 @@ fn composite_transition_inner(
                 None,
             );
         }
-        TransitionKind::Slide { direction } => match direction {
-            SlideDirection::Left => {
-                let w_i32 = width as i32;
-                let offset = (f64::from(width) * f64::from(progress)).round() as i32;
-                if offset < w_i32 {
-                    dst.draw_pixmap(
-                        -offset,
-                        0,
-                        from_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-                if offset > 0 {
-                    dst.draw_pixmap(
-                        w_i32 - offset,
-                        0,
-                        to_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
+        TransitionKind::Slide { direction } => {
+            let (axis_len, dx, dy) = match direction {
+                SlideDirection::Left => (width, -1_i32, 0_i32),
+                SlideDirection::Right => (width, 1_i32, 0_i32),
+                SlideDirection::Up => (inner_h, 0_i32, -1_i32),
+                SlideDirection::Down => (inner_h, 0_i32, 1_i32),
+            };
+            let len_i32 = axis_len as i32;
+            let offset = (f64::from(axis_len) * f64::from(progress)).round() as i32;
+            if offset < len_i32 {
+                dst.draw_pixmap(
+                    dx * offset,
+                    dy * offset,
+                    from_pm.as_ref(),
+                    &src_copy,
+                    Transform::identity(),
+                    None,
+                );
             }
-            SlideDirection::Right => {
-                let w_i32 = width as i32;
-                let offset = (f64::from(width) * f64::from(progress)).round() as i32;
-                if offset < w_i32 {
-                    dst.draw_pixmap(
-                        offset,
-                        0,
-                        from_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-                if offset > 0 {
-                    dst.draw_pixmap(
-                        offset - w_i32,
-                        0,
-                        to_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
+            if offset > 0 {
+                let to_offset = offset - len_i32;
+                dst.draw_pixmap(
+                    dx * to_offset,
+                    dy * to_offset,
+                    to_pm.as_ref(),
+                    &src_copy,
+                    Transform::identity(),
+                    None,
+                );
             }
-            SlideDirection::Up => {
-                let h_i32 = inner_h as i32;
-                let offset = (f64::from(inner_h) * f64::from(progress)).round() as i32;
-                if offset < h_i32 {
-                    dst.draw_pixmap(
-                        0,
-                        -offset,
-                        from_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-                if offset > 0 {
-                    dst.draw_pixmap(
-                        0,
-                        h_i32 - offset,
-                        to_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-            }
-            SlideDirection::Down => {
-                let h_i32 = inner_h as i32;
-                let offset = (f64::from(inner_h) * f64::from(progress)).round() as i32;
-                if offset < h_i32 {
-                    dst.draw_pixmap(
-                        0,
-                        offset,
-                        from_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-                if offset > 0 {
-                    dst.draw_pixmap(
-                        0,
-                        offset - h_i32,
-                        to_pm.as_ref(),
-                        &src_copy,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-            }
-        },
+        }
     }
 }
 
@@ -1009,10 +940,7 @@ impl<'a> RasterContext<'a> {
         };
 
         let op = ov.opacity.unwrap_or(1.0);
-        if op <= 0.0
-            || ov.transform.is_some_and(|t| t.is_singular())
-            || ov.clip.is_some_and(|c| c.is_empty())
-        {
+        if op <= 0.0 || ov.transform.is_some_and(|t| t.is_singular()) {
             return Ok(());
         }
 
@@ -1035,8 +963,7 @@ impl<'a> RasterContext<'a> {
             OverrideScope {
                 opacity: op,
                 transform: ov.transform,
-                clip: ov.clip,
-                anchor_and_wipe_bbox: rect_bbox,
+                anchor_bbox: rect_bbox,
                 layer_bbox,
             },
             |t| self.paint_non_box_inner(t, node_id, &bound_node.kind, laid_out_node, Some(&ov)),
@@ -1105,13 +1032,9 @@ impl<'a> RasterContext<'a> {
                 }),
             },
             BoundNode::Text(bound_text) => match &laid_out_node.kind {
-                LaidOutNodeKind::Text(paragraph) => self.paint_text(
-                    target,
-                    bound_text,
-                    paragraph,
-                    laid_out_node.rect,
-                    ov.and_then(|o| o.text_reveal),
-                ),
+                LaidOutNodeKind::Text(paragraph) => {
+                    self.paint_text(target, bound_text, paragraph, laid_out_node.rect)
+                }
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
@@ -1171,14 +1094,9 @@ impl<'a> RasterContext<'a> {
                 }),
             },
             BoundNode::Image(bound_image) => match &laid_out_node.kind {
-                LaidOutNodeKind::Image { draw_rect } => self.paint_image(
-                    target,
-                    node_id,
-                    bound_image,
-                    laid_out_node.rect,
-                    *draw_rect,
-                    ov.and_then(|o| o.image_transform),
-                ),
+                LaidOutNodeKind::Image { draw_rect } => {
+                    self.paint_image(target, node_id, bound_image, laid_out_node.rect, *draw_rect)
+                }
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
@@ -1251,10 +1169,7 @@ impl<'a> RasterContext<'a> {
         };
         let ov_opacity = ov.and_then(|o| o.opacity).unwrap_or(1.0);
         let opacity = box_opacity * ov_opacity;
-        if opacity <= 0.0
-            || ov.is_some_and(|o| o.transform.is_some_and(|t| t.is_singular()))
-            || ov.is_some_and(|o| o.clip.is_some_and(|c| c.is_empty()))
-        {
+        if opacity <= 0.0 || ov.is_some_and(|o| o.transform.is_some_and(|t| t.is_singular())) {
             return Ok(());
         }
 
@@ -1311,8 +1226,7 @@ impl<'a> RasterContext<'a> {
             OverrideScope {
                 opacity,
                 transform: ov.transform,
-                clip: ov.clip,
-                anchor_and_wipe_bbox: rect_bbox,
+                anchor_bbox: rect_bbox,
                 layer_bbox,
             },
             |t| self.paint_box_contents(t, box_node, surface_rect, active_fill),
@@ -1473,7 +1387,6 @@ impl<'a> RasterContext<'a> {
                                 OverrideScope::uniform(
                                     ov.opacity.unwrap_or(1.0),
                                     ov.transform,
-                                    ov.clip,
                                     bbox,
                                 ),
                                 draw_edge,
@@ -1533,8 +1446,7 @@ impl<'a> RasterContext<'a> {
                                 OverrideScope {
                                     opacity: ov.opacity.unwrap_or(1.0),
                                     transform: ov.transform,
-                                    clip: ov.clip,
-                                    anchor_and_wipe_bbox: resting_bbox,
+                                    anchor_bbox: resting_bbox,
                                     layer_bbox: local_layer_bbox,
                                 },
                                 draw_bus,
@@ -1587,18 +1499,14 @@ impl<'a> RasterContext<'a> {
         text_node: &BoundText,
         paragraph: &ShapedParagraph,
         rect: Rect,
-        text_reveal: Option<crate::compiler::emit::frame::ValidatedTextReveal>,
     ) -> Result<(), F10Error> {
-        paint_paragraph_with_reveal(
+        paint_paragraph(
             target,
+            &self.inner.fonts,
             self.glyph_cache,
-            ParagraphDrawRequest {
-                fonts: &self.inner.fonts,
-                paragraph,
-                node_x: rect.x().get(),
-                node_y: rect.y().get(),
-                text_reveal,
-            },
+            paragraph,
+            rect.x().get(),
+            rect.y().get(),
             |run_idx| {
                 text_node
                     .runs
@@ -1650,11 +1558,7 @@ impl<'a> RasterContext<'a> {
                 .and_then(|m| m.get(&item_idx))
                 .filter(|ov| !ov.is_resting_identity());
 
-            let mut paint_item_inner = |t: &mut RenderTarget<'_>,
-                                        text_reveal: Option<
-                crate::compiler::emit::frame::ValidatedTextReveal,
-            >|
-             -> Result<(), F10Error> {
+            let mut paint_item_inner = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
                 match (&bound_list.marker, &laid_out_item.marker) {
                     (
                         BoundListMarker::Disc { color, .. },
@@ -1759,16 +1663,13 @@ impl<'a> RasterContext<'a> {
                     }
                 }
 
-                paint_paragraph_with_reveal(
+                paint_paragraph(
                     t,
+                    &self.inner.fonts,
                     self.glyph_cache,
-                    ParagraphDrawRequest {
-                        fonts: &self.inner.fonts,
-                        paragraph: &laid_out_item.paragraph,
-                        node_x: node_x + laid_out_item.text_origin.x.get(),
-                        node_y: node_y + laid_out_item.text_origin.y.get(),
-                        text_reveal,
-                    },
+                    &laid_out_item.paragraph,
+                    node_x + laid_out_item.text_origin.x.get(),
+                    node_y + laid_out_item.text_origin.y.get(),
                     |run_idx| {
                         bound_item
                             .runs
@@ -1786,20 +1687,14 @@ impl<'a> RasterContext<'a> {
 
             if let Some(ov) = item_ov {
                 if let Some(bbox) = list_item_bbox(node_x, node_y, laid_out_item) {
-                    let tr_opt = ov.text_reveal;
                     with_override_scope(
                         target,
-                        OverrideScope::uniform(
-                            ov.opacity.unwrap_or(1.0),
-                            ov.transform,
-                            ov.clip,
-                            bbox,
-                        ),
-                        |t| paint_item_inner(t, tr_opt),
+                        OverrideScope::uniform(ov.opacity.unwrap_or(1.0), ov.transform, bbox),
+                        paint_item_inner,
                     )?;
                 }
             } else {
-                paint_item_inner(target, None)?;
+                paint_item_inner(target)?;
             }
         }
 
@@ -1964,9 +1859,7 @@ impl<'a> RasterContext<'a> {
             match ov {
                 None => 1.0,
                 Some(o) => {
-                    if o.transform.is_some_and(|t| t.is_singular())
-                        || o.clip.is_some_and(|c| c.is_empty())
-                    {
+                    if o.transform.is_some_and(|t| t.is_singular()) {
                         0.0
                     } else {
                         o.opacity.unwrap_or(1.0)
@@ -2051,7 +1944,7 @@ impl<'a> RasterContext<'a> {
 
             // Compute row opacity-layer bbox covering cells (expanded by any single-column
             // `TableColumn` transform), paragraphs, and owned horizontal rules, while keeping
-            // `row_rect_bbox` as `row_ov`'s resting anchor & wipe bbox.
+            // `row_rect_bbox` as `row_ov`'s resting anchor bbox.
             let mut row_bounds = SubtreeBounds::new();
             row_bounds.include_rect(
                 table_x,
@@ -2080,8 +1973,7 @@ impl<'a> RasterContext<'a> {
                 OverrideScope {
                     opacity: row_op,
                     transform: row_ov.and_then(|o| o.transform),
-                    clip: row_ov.and_then(|o| o.clip),
-                    anchor_and_wipe_bbox: row_rect_bbox,
+                    anchor_bbox: row_rect_bbox,
                     layer_bbox: row_layer_bbox,
                 },
                 |row_t| {
@@ -2297,7 +2189,6 @@ impl<'a> RasterContext<'a> {
         bound_image: &BoundImage,
         rect: Rect,
         draw_rect: Rect,
-        image_transform: Option<crate::compiler::emit::frame::ImageTransform>,
     ) -> Result<(), F10Error> {
         let Some(asset) = self.inner.doc.image(bound_image.asset_id) else {
             return Err(F10Error::RasterEmitFailed {
@@ -2346,7 +2237,6 @@ impl<'a> RasterContext<'a> {
                     fit: bound_image.fit,
                     slot_rect: [rx, ry, rw, rh],
                     draw_rect: [dx, dy, dw, dh],
-                    image_transform,
                 },
             ),
             #[cfg(feature = "svg")]
@@ -2363,7 +2253,6 @@ impl<'a> RasterContext<'a> {
                     fit: bound_image.fit,
                     slot_rect: [rx, ry, rw, rh],
                     draw_rect: [dx, dy, dw, dh],
-                    image_transform,
                 },
             ),
         }
@@ -2408,14 +2297,10 @@ impl<'a> RasterContext<'a> {
             let skia_stroke = make_skia_stroke(BoundStrokeSide {
                 weight: weight_pt,
                 color: eb.stroke_color,
-                style: eb.stroke_style,
+                style: StrokeStyle::Solid,
             })?;
 
             let draw_eb = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-                if let Some(fill) = eb.fill_color {
-                    let fill_paint = solid_paint(fill);
-                    t.fill_path_in_page(&path, &fill_paint, FillRule::Winding);
-                }
                 let stroke_paint = solid_paint(eb.stroke_color);
                 t.stroke_path_in_page(&path, &stroke_paint, &skia_stroke);
                 Ok(())
@@ -2428,27 +2313,12 @@ impl<'a> RasterContext<'a> {
                 ex + ew + half_sw,
                 ey + eh + half_sw,
             ];
-            let scale_tr = if eb.scale != 1.0 {
-                Some(Transform2D {
-                    scale_x: eb.scale,
-                    scale_y: eb.scale,
-                    ..Transform2D::default()
-                })
-            } else {
-                None
-            };
 
-            with_override_scope(
-                target,
-                OverrideScope {
-                    opacity: eb.opacity,
-                    transform: scale_tr,
-                    clip: None,
-                    anchor_and_wipe_bbox: [ex, ey, ex + ew, ey + eh],
-                    layer_bbox: stroke_bbox,
-                },
-                draw_eb,
-            )?;
+            if eb.opacity < 1.0 {
+                target.with_opacity_layer(eb.opacity, stroke_bbox, draw_eb)?;
+            } else {
+                draw_eb(target)?;
+            }
         }
         Ok(())
     }
@@ -2680,14 +2550,13 @@ where
             OverrideScope {
                 opacity: col_ov.opacity.unwrap_or(1.0),
                 transform: col_ov.transform,
-                clip: col_ov.clip,
-                anchor_and_wipe_bbox: cell.rect_bbox,
+                anchor_bbox: cell.rect_bbox,
                 layer_bbox: cell.layer_bbox,
             },
             draw,
         )
     } else {
-        // Spanning cell (`colSpan > 1`): apply max opacity across spanned columns, ignore transform/clip.
+        // Spanning cell (`colSpan > 1`): apply max opacity across spanned columns, ignore transform.
         let end = cell
             .col_start
             .saturating_add(cell.col_span)
@@ -2709,8 +2578,8 @@ where
 
 /// Returns `true` when adjacent table rows `a` and `b` share identical resolved page-space
 /// transforms (accounting for identity normalization and each row's resolved `TransformAnchor`)
-/// and compatible split-boundary clips so interior vertical `colRule` splits bridge and snap
-/// seamlessly without false matches across rows with distinct `Center` pivots.
+/// so interior vertical `colRule` splits bridge and snap seamlessly without false matches across
+/// rows with distinct `Center` pivots.
 fn table_rows_share_split_transform(
     table_ov: &ValidatedTableOverrides,
     row_a: usize,
@@ -2727,41 +2596,7 @@ fn table_rows_share_split_transform(
         let anchor = resolve_anchor_point(tr.anchor, row_bbox, None);
         build_transform_2d(tr, anchor)
     };
-    if resolved_ts(row_a, row_a_bbox) != resolved_ts(row_b, row_b_bbox) {
-        return false;
-    }
-
-    let ca = table_ov
-        .row_overrides
-        .get(&row_a)
-        .and_then(|o| o.clip)
-        .filter(|c| !c.is_identity());
-    let cb = table_ov
-        .row_overrides
-        .get(&row_b)
-        .and_then(|o| o.clip)
-        .filter(|c| !c.is_identity());
-    match (ca, cb) {
-        (None, None) => true,
-        (
-            Some(ClipOverride::Wipe {
-                direction: d1,
-                progress: p1,
-            }),
-            Some(ClipOverride::Wipe {
-                direction: d2,
-                progress: p2,
-            }),
-        ) => {
-            d1 == d2
-                && p1 == p2
-                && matches!(d1, WipeDirection::LeftToRight | WipeDirection::RightToLeft)
-        }
-        (Some(c1 @ ClipOverride::Rect { .. }), Some(c2 @ ClipOverride::Rect { .. })) => c1 == c2,
-        (Some(ClipOverride::Rect { .. }), Some(ClipOverride::Wipe { .. }) | None)
-        | (Some(ClipOverride::Wipe { .. }), Some(ClipOverride::Rect { .. }) | None)
-        | (None, Some(_)) => false,
-    }
+    resolved_ts(row_a, row_a_bbox) == resolved_ts(row_b, row_b_bbox)
 }
 
 fn scale_table_border_alpha(border: BoundTableBorder, factor: f32) -> BoundTableBorder {

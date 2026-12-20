@@ -3645,10 +3645,7 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
         },
         {
           target: { type: "node", id: "title1" },
-          textReveal: {
-            cutoff: { type: "progress", progress: 0.5, unit: "char" },
-            cursor: { width: 2, color: "#16a34a", opacity: 1 },
-          },
+          opacity: 0.75,
         },
         {
           target: { type: "node", id: "cap1" },

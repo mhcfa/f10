@@ -2,23 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import type { DocumentTargets } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
+import { auditVideoTimeline, buildCaptionCheckRequest } from "../../src/video/audit.js";
 import {
   VIDEO_AUDIT_DIAGNOSTIC_CODES,
-  auditVideoTimeline,
-  barTarget,
-  buildCaptionCheckRequest,
-  extractCaptionCues,
   formatSrt,
-  formatVideoAuditJson,
   formatVideoAuditText,
   formatVtt,
   isVideoAuditDiagnosticCode,
-  nodeTarget,
   scene,
-  solveVideoTimeline,
   storyboard,
+  target,
 } from "../../src/video/index.js";
 import type { CaptionCue, TextFillCheckReport, VideoAuditReport } from "../../src/video/index.js";
+import { extractCaptionCues } from "../../src/video/sidecar.js";
+import { solveVideoTimeline } from "../../src/video/timeline.js";
 
 const RECT = { x: 0, y: 0, width: 200, height: 100 };
 
@@ -162,7 +159,7 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
     expect(cues[1]?.index).toBe(2);
     expect(cues[1]?.id).toBe("b3-cjk");
 
-    const srt = formatSrt(timeline, { maxCharsPerLine: 26 });
+    const srt = formatSrt(cues, { maxCharsPerLine: 26 });
     expect(srt).toContain("1\n00:00:00,000 --> 00:00:02,000\n");
     expect(srt).toContain("2\n00:00:02,500 --> 00:00:04,100\n");
     expect(srt).not.toContain("Must be omitted");
@@ -173,13 +170,29 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
       expect(line.startsWith("。")).toBe(false);
     }
 
-    const vtt = formatVtt(timeline, { maxCharsPerLine: 26 });
+    const vtt = formatVtt(cues, { maxCharsPerLine: 26 });
     expect(vtt.startsWith("WEBVTT\n\n")).toBe(true);
     expect(vtt).toContain("00:00:00.000 --> 00:00:02.000");
     expect(vtt).toContain("--&gt;");
     expect(vtt).toContain("&amp;");
     expect(vtt).toContain("&lt;stronger&gt;");
     expect(vtt).not.toContain("Must be omitted");
+
+    // Non-array inputs (including SolvedVideoTimeline) are rejected strictly with F10Error("INVALID_VALUE")
+    for (const badInput of [timeline, null, undefined, {}, "not-cues"]) {
+      for (const formatter of [formatSrt, formatVtt]) {
+        let caught: unknown;
+        try {
+          Reflect.apply(formatter, undefined, [badInput]);
+        } catch (err: unknown) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(F10Error);
+        if (isF10Error(caught)) {
+          expect(caught.code).toBe("INVALID_VALUE");
+        }
+      }
+    }
   });
 
   it("handles empty cue lists, integer-ms rounding (1.9996s -> 00:00:02,000), blank internal lines, and invalid options", () => {
@@ -386,7 +399,7 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
     expect(buildCaptionCheckRequest(onlyInvalidSlot, targets)).toBeUndefined();
   });
 
-  it("distinguishes advisory warnings (hasErrors: false) from hard errors (CAPTION_OVERFLOW, CAPTION_MISSING_GLYPH) and formats text & JSON deterministically", () => {
+  it("distinguishes advisory warnings (hasErrors: false) from hard errors (CAPTION_OVERFLOW, CAPTION_MISSING_GLYPH) and formats text deterministically", () => {
     // 1. Advisory-warnings-only storyboard -> hasErrors MUST be false!
     const warnSb = storyboard({
       targetDurationSec: 5.0,
@@ -404,10 +417,10 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
               pauseAfter: 0.5,
               actions: [
                 // highlight before entrance in beat 1 -> ATTENTION_BEFORE_ENTRANCE
-                { effect: "highlight", target: barTarget("bars", 0), rampInSec: 0.2 },
+                { effect: "highlight", target: target.bar("bars", 0) },
                 // reveal exceeds beat limit -> ACTION_EXCEEDS_BEAT
-                { effect: "reveal", target: nodeTarget("hero"), durationSec: 2.0 },
-                { effect: "kenBurns", target: nodeTarget("photo"), durationSec: 1.0 },
+                { effect: "reveal", target: target.node("hero"), durationSec: 2.0 },
+                { effect: "reveal", target: target.node("photo"), durationSec: 0.4 },
               ],
             },
             {
@@ -415,7 +428,7 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
               caption: "Long hold beat",
               durationSec: 1.0,
               pauseAfter: 9.0, // > 8s static hold -> LONG_STATIC_HOLD + DURATION_BUDGET_EXCEEDED
-              actions: [{ effect: "growBars", target: nodeTarget("bars"), durationSec: 0.3 }],
+              actions: [{ effect: "growBars", target: target.node("bars"), durationSec: 0.3 }],
             },
           ],
         }),
@@ -427,8 +440,8 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
               id: "end-beat",
               pauseAfter: 0.5,
               actions: [
-                { effect: "reveal", target: nodeTarget("p2-title") },
-                { effect: "reveal", target: nodeTarget("cap-slot-p2") },
+                { effect: "reveal", target: target.node("p2-title") },
+                { effect: "reveal", target: target.node("cap-slot-p2") },
               ],
             },
           ],
@@ -489,7 +502,7 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
     // cap-slot AND its named child cap-text are marked referenced; only unused-on-p1 remains unreferenced
     expect(warnReport.unreferencedTargets).toEqual([{ pageId: "p1", nodeId: "unused-on-p1" }]);
 
-    // Verify text and JSON formatting
+    // Verify text formatting
     const text = formatVideoAuditText(warnReport);
     expect(text).toContain("Video Audit [OK] 1280x720 @ 10fps");
     expect(text).toContain("captions=slot(cap-slot)");
@@ -497,7 +510,6 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
     expect(text).toContain('beat "fast-beat"');
     expect(text).toContain("WARN [HIGH_SPEECH_PACE]");
     expect(text).toContain("WARN [LONG_STATIC_HOLD]");
-    expect(JSON.parse(formatVideoAuditJson(warnReport))).toEqual(warnReport);
 
     // 2. Hard errors: odd canvas width, finalPause < transitionDuration, CAPTION_MISSING_GLYPH, CAPTION_OVERFLOW -> hasErrors: true!
     const errSb = storyboard({
@@ -573,9 +585,10 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
   });
 
   it("handles sparse solvedScene.beats indexing and partial-failure transitionStartFrame without misattribution or bogus warnings", () => {
-    // Scenario A: Beat 0 fails with MISSING_BEAT_DURATION; Beat 1 & Beat 2 have overlapping bounded
-    // kenBurns and Beat 2 has an ACTION_EXCEEDS_BEAT reveal. Sparse lookup by beatIndex MUST report
-    // both diagnostics on Beat 2 (not shift Beat 1 -> Beat 2 and drop Beat 2).
+    // Scenario A: Beat 0 fails with MISSING_BEAT_DURATION; Beat 1 draws an emphasisBox on "hero"
+    // before its Beat 2 reveal entrance, and Beat 2 has an ACTION_EXCEEDS_BEAT reveal on "hero".
+    // Sparse lookup by beatIndex MUST report ATTENTION_BEFORE_ENTRANCE on Beat 1 and
+    // ACTION_EXCEEDS_BEAT on Beat 2 (not shift indices and drop Beat 2).
     const sparseSb = storyboard({
       scenes: [
         scene({
@@ -586,19 +599,16 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
               caption: "Spoken beat without duration",
             },
             {
-              id: "b1-kb",
+              id: "b1-emphasis-early",
               durationSec: 1.0,
               pauseAfter: 0.0,
-              actions: [{ effect: "kenBurns", target: nodeTarget("photo"), durationSec: 1.5 }],
+              actions: [{ effect: "emphasisBox", target: target.node("hero") }],
             },
             {
-              id: "b2-overlap-and-exceed",
+              id: "b2-exceed",
               durationSec: 0.5,
               pauseAfter: 0.0,
-              actions: [
-                { effect: "kenBurns", target: nodeTarget("photo"), durationSec: 0.4 },
-                { effect: "reveal", target: nodeTarget("hero"), durationSec: 1.2 },
-              ],
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 1.2 }],
             },
           ],
         }),
@@ -614,7 +624,9 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
       sparseReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION" && d.beatIndex === 0),
     ).toBe(true);
     expect(
-      sparseReport.diagnostics.some((d) => d.code === "CONFLICTING_ACTION" && d.beatIndex === 2),
+      sparseReport.diagnostics.some(
+        (d) => d.code === "ATTENTION_BEFORE_ENTRANCE" && d.beatIndex === 1 && d.target === "hero",
+      ),
     ).toBe(true);
     expect(
       sparseReport.diagnostics.some(
@@ -636,7 +648,7 @@ describe("temporal audit, TextFillCheckReport integration & text/JSON formatters
               id: "b0-short",
               durationSec: 0.2,
               pauseAfter: 0.0,
-              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.15 }],
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.15 }],
             },
             {
               id: "b1-missing-final",

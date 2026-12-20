@@ -851,6 +851,7 @@ fn emit_series_top_stroke(
     obstacle_segments: &mut Vec<Segment2D>,
 ) -> Result<(), ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
+    let y_zero = ctx.value_scale.map(0.0_f64.clamp(d_min, d_max))?;
     let mut stroke_primitives: Vec<ChartPrimitive> = Vec::new();
     let mut chain: Vec<Point> = Vec::new();
 
@@ -910,7 +911,7 @@ fn emit_series_top_stroke(
                 series_index: series_idx,
             },
             ChartPart::Stroke,
-            None,
+            Some(ChartGeometryAnchor::BaselineY(y_zero)),
         ),
         stroke_primitives,
     );

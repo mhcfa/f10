@@ -38,7 +38,8 @@ import { isVideoError } from "../../src/node/video/errors.js";
 import { renderVideo } from "../../src/node/video/render.js";
 import type { VideoRenderProgressEvent } from "../../src/node/video/render.js";
 import { encodeWavPcm16 } from "../../src/node/video/wav.js";
-import { barTarget, beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+import { beat, scene, storyboard, target } from "../../src/video/builders.js";
+import { formatSrt, formatVtt } from "../../src/video/sidecar.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "../helpers/mp4.js";
 
 const VALID_PNG_1X1 = new Uint8Array([
@@ -334,8 +335,8 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
               audioFile: "b1.wav",
               pauseAfter: 0.3,
               actions: [
-                { effect: "reveal", target: nodeTarget("headline"), durationSec: 0.3 },
-                { effect: "emphasisBox", target: nodeTarget("logoBox") },
+                { effect: "reveal", target: target.node("headline"), durationSec: 0.3 },
+                { effect: "emphasisBox", target: target.node("logoBox") },
               ],
             }),
           ],
@@ -348,14 +349,14 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
               caption: "Annual trajectory climbed to two hundred ten.",
               audioFile: "b2.wav",
               pauseAfter: 0.2,
-              actions: [{ effect: "growBars", target: nodeTarget("revChart"), durationSec: 0.4 }],
+              actions: [{ effect: "growBars", target: target.node("revChart"), durationSec: 0.4 }],
             }),
             beat({
               id: "b3",
               say: "",
               durationSec: 0.4,
               pauseAfter: 0.1,
-              actions: [{ effect: "highlight", target: barTarget("revChart", 2) }],
+              actions: [{ effect: "highlight", target: target.bar("revChart", 2) }],
             }),
           ],
         }),
@@ -391,6 +392,13 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     ).toBe(true);
     expect(result.durationSource).toBe("audio");
     expect(result.captionCueCount).toBe(2);
+    expect(result.checkResult.captionCues).toHaveLength(2);
+    expect(formatSrt(result.checkResult.captionCues ?? [])).toContain(
+      "Quarterly revenue architecture overview.",
+    );
+    expect(formatVtt(result.checkResult.captionCues ?? [])).toContain(
+      "Quarterly revenue architecture overview.",
+    );
     expect(result.quality).toBe("final");
     expect(result.workers).toBe(2);
     expect(result.maxInFlight).toBe(4);
@@ -457,7 +465,7 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
               caption: "Short check.",
               durationSec: 0.4,
               pauseAfter: 0.1,
-              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.2 }],
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.2 }],
             }),
           ],
         }),
@@ -528,7 +536,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
             beat({
               id: "b0",
               caption: "Clean caption.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -569,7 +577,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
             beat({
               id: "b0",
               caption: "季度营收增长",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -610,7 +618,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
               id: "b-overflow",
               caption:
                 "This intentionally long multi-line caption overflows the compact 220x36pt caption slot vertically across four wrapped lines.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -681,7 +689,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
             beat({
               id: "b0",
               caption: "Bad target.",
-              actions: [{ effect: "reveal", target: nodeTarget("doesNotExist") }],
+              actions: [{ effect: "reveal", target: target.node("doesNotExist") }],
             }),
           ],
         }),
@@ -719,7 +727,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
             beat({
               id: "b0",
               caption: "Invalid slot target.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -747,6 +755,52 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
     expect(ttsCalls).toBe(0);
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(badSlotOutDir)).toBe(false);
+
+    // (g) Duplicate beat.id on raw JSON -> VIDEO_RENDER_BLOCKED (INVALID_BEAT_TIMING) before TTS/FFmpeg
+    const dupBeatOutDir = join(dir, "never-created-dup-beat");
+    try {
+      await renderVideo(
+        slotDoc,
+        {
+          voice: { provider: "openai", voiceId: "alloy" },
+          scenes: [
+            {
+              pageId: "slide1",
+              beats: [
+                {
+                  id: "dup-id",
+                  caption: "First beat.",
+                  actions: [{ effect: "reveal", target: target.node("hero") }],
+                },
+                {
+                  id: "dup-id",
+                  caption: "Second beat reusing id.",
+                },
+              ],
+            },
+          ],
+        },
+        {
+          outputPath: join(dupBeatOutDir, "out.mp4"),
+          ttsOptions: forbiddenTtsOptions,
+          ffmpegPath: spyFfmpeg,
+        },
+      );
+      throw new Error("expected VIDEO_RENDER_BLOCKED");
+    } catch (err: unknown) {
+      expect(isVideoError(err)).toBe(true);
+      if (isVideoError(err)) {
+        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(
+          err.checkResult?.videoReport.diagnostics.some(
+            (d) => d.code === "INVALID_BEAT_TIMING" && d.severity === "error",
+          ),
+        ).toBe(true);
+      }
+    }
+    expect(ttsCalls).toBe(0);
+    expect(existsSync(ffmpegMarker)).toBe(false);
+    expect(existsSync(dupBeatOutDir)).toBe(false);
   });
 
   it("renders valid CFR silent-audio MP4s for both estimate: true and all-silent visual-only storyboards", async () => {
@@ -763,7 +817,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
             beat({
               id: "b0",
               caption: "Estimated narration duration.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -796,7 +850,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
               say: "",
               durationSec: 0.6,
               pauseAfter: 0.2,
-              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.3 }],
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.3 }],
             }),
           ],
         }),
@@ -831,7 +885,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
             beat({
               id: "b0",
               caption: "Hi",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -878,6 +932,17 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
         estimate: true,
       }),
     ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+
+    // Non-boolean trim (including legacy trim option object {}) rejected strictly
+    for (const badTrim of [{}, { silenceThresholdDbfs: -45 }, "true", 1]) {
+      await expect(async () => {
+        await Reflect.apply(renderVideo, undefined, [
+          doc,
+          sb,
+          { outputPath: join(dir, "out.mp4"), estimate: true, trim: badTrim },
+        ]);
+      }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    }
 
     // CompiledDocument rejected
     const compiled = compile(doc);
@@ -946,7 +1011,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
               caption: "Failure cleanup test.",
               durationSec: 1.0,
               pauseAfter: 0.2,
-              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.8 }],
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.8 }],
             }),
           ],
         }),

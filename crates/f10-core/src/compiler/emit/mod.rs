@@ -22,10 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
 pub use crate::compiler::emit::frame::{
-    ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    ImageTransform, MarkerReveal, SlideDirection, StrokeReveal, StrokeRevealMode, TargetOverride,
-    TextCursor, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor,
-    TransitionKind, TransitionSpec, WipeDirection,
+    EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, SlideDirection, StrokeReveal,
+    TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
 };
 #[cfg(feature = "pptx")]
 pub(crate) use crate::compiler::emit::pptx::ValidatedFontMap;

@@ -3,7 +3,7 @@
  * for Node TTS adapters, content-hash audio cache, WAV parsing, FFmpeg mastering/muxing,
  * raster worker pools, and blocked video renders.
  *
- * Kept strictly separate from `ts/src/errors.ts` so `CORE_ERROR_CODES` (43) and
+ * Kept strictly separate from `ts/src/errors.ts` so `CORE_ERROR_CODES` (42) and
  * `RUNTIME_ERROR_CODES` (4) stay locked 1:1 with `f10-core` and `f10-wasm`.
  */
 
@@ -55,6 +55,7 @@ function isVideoCheckResultLike(value: unknown): value is VideoCheckResult {
   const spatialDiagnostics: unknown = Reflect.get(value, "spatialDiagnostics");
   const videoReport: unknown = Reflect.get(value, "videoReport");
   const captionReport: unknown = Reflect.get(value, "captionReport");
+  const captionCues: unknown = Reflect.get(value, "captionCues");
   const audio: unknown = Reflect.get(value, "audio");
 
   if (
@@ -89,6 +90,10 @@ function isVideoCheckResultLike(value: unknown): value is VideoCheckResult {
     (!isNonArrayObject(captionReport) ||
       typeof Reflect.get(captionReport, "hasErrors") !== "boolean")
   ) {
+    return false;
+  }
+
+  if (captionCues !== undefined && !Array.isArray(captionCues)) {
     return false;
   }
 

@@ -22,7 +22,7 @@ import type { TtsProgressEvent } from "../../src/node/video/cache.js";
 import { isVideoError } from "../../src/node/video/errors.js";
 import { DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_TTS_MODEL } from "../../src/node/video/tts.js";
 import type { FetchLike } from "../../src/node/video/tts.js";
-import { DEFAULT_TRIM_OPTIONS, encodeWavPcm16 } from "../../src/node/video/wav.js";
+import { encodeWavPcm16 } from "../../src/node/video/wav.js";
 import { beat, scene, storyboard } from "../../src/video/builders.js";
 import { DEFAULT_GEMINI_TTS_MODEL } from "../../src/video/spec.js";
 
@@ -92,10 +92,23 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
         speed: 1.0,
       },
       normalizedSpokenText: "Hello world.",
-      trim: { ...DEFAULT_TRIM_OPTIONS },
+      trim: true,
     });
     expect(hDefault).toMatch(/^[0-9a-f]{64}$/);
     expect(hDefault).toBe(hExplicit);
+
+    // Non-boolean trim (including plain objects) fails fast with INVALID_VALUE
+    for (const badTrim of [{}, { thresholdDbfs: -42 }, "true", 1]) {
+      expect(() => {
+        Reflect.apply(computeTtsCacheKey, undefined, [
+          {
+            voice: { provider: "gemini", voiceId: "Kore" },
+            normalizedSpokenText: "Hello world.",
+            trim: badTrim,
+          },
+        ]);
+      }).toThrowError(F10Error);
+    }
 
     // OpenAI trailing slash & default model normalization
     const hOai1 = computeTtsCacheKey({

@@ -64,34 +64,6 @@ export interface ParseWavOptions {
   readonly allowStreamingSentinel?: boolean;
 }
 
-export interface TrimAndLevelOptions {
-  readonly thresholdDbfs?: number;
-  readonly windowMs?: number;
-  readonly hopMs?: number;
-  readonly padStartMs?: number;
-  readonly padEndMs?: number;
-  readonly fadeInMs?: number;
-  readonly fadeOutMs?: number;
-  readonly targetRmsDbfs?: number | null;
-  readonly maxGainDb?: number;
-  readonly minLevelRmsDbfs?: number;
-  readonly peakCeilingDbfs?: number;
-}
-
-export interface ResolvedTrimProfile {
-  readonly thresholdDbfs: number;
-  readonly windowMs: number;
-  readonly hopMs: number;
-  readonly padStartMs: number;
-  readonly padEndMs: number;
-  readonly fadeInMs: number;
-  readonly fadeOutMs: number;
-  readonly targetRmsDbfs: number | null;
-  readonly maxGainDb: number;
-  readonly minLevelRmsDbfs: number;
-  readonly peakCeilingDbfs: number;
-}
-
 export interface TrimAndLevelResult {
   readonly audio: WavAudio;
   readonly wavBytes: Uint8Array;
@@ -105,20 +77,6 @@ export interface TrimAndLevelResult {
 
 const PARSE_WAV_OPTION_KEYS = keysOf<ParseWavOptions>({
   allowStreamingSentinel: true,
-});
-
-const TRIM_OPTION_KEYS = keysOf<TrimAndLevelOptions>({
-  thresholdDbfs: true,
-  windowMs: true,
-  hopMs: true,
-  padStartMs: true,
-  padEndMs: true,
-  fadeInMs: true,
-  fadeOutMs: true,
-  targetRmsDbfs: true,
-  maxGainDb: true,
-  minLevelRmsDbfs: true,
-  peakCeilingDbfs: true,
 });
 
 interface ParsedWavLayout {
@@ -649,132 +607,6 @@ export function createSilenceWavPcm16(
   return out;
 }
 
-function assertFiniteOpt(
-  value: unknown,
-  fallback: number,
-  name: string,
-  check?: (v: number) => boolean,
-  requirement?: string,
-): number {
-  if (value === undefined) {
-    return fallback;
-  }
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `trim option ${name} must be a finite number (got ${formatUnknownValue(value)})`,
-    );
-  }
-  const normalized = normalizeZero(value);
-  if (check !== undefined && !check(normalized)) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `trim option ${name} (${normalized}) ${requirement ?? "is out of range"}`,
-    );
-  }
-  return normalized;
-}
-
-/**
- * Internal normalizer resolving and validating `TrimAndLevelOptions` into a canonical profile
- * with fixed key ordering and `-0 -> 0` normalization (shared by `trimAndLevelWav` and `cache.ts`).
- *
- * @internal
- */
-export function resolveTrimProfile(options?: TrimAndLevelOptions): ResolvedTrimProfile {
-  const validated = assertPlainOptions(options, "trimAndLevelWav options", TRIM_OPTION_KEYS);
-  const rawTarget =
-    validated !== undefined ? getOwnProperty(validated, "targetRmsDbfs") : undefined;
-  let targetRmsDbfs: number | null;
-  if (rawTarget === undefined) {
-    targetRmsDbfs = DEFAULT_TRIM_OPTIONS.targetRmsDbfs;
-  } else if (rawTarget === null) {
-    targetRmsDbfs = null;
-  } else {
-    targetRmsDbfs = assertFiniteOpt(
-      rawTarget,
-      DEFAULT_TRIM_OPTIONS.targetRmsDbfs,
-      "targetRmsDbfs",
-      (v) => v <= 0,
-      "must be <= 0 dBFS",
-    );
-  }
-
-  return {
-    thresholdDbfs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "thresholdDbfs") : undefined,
-      DEFAULT_TRIM_OPTIONS.thresholdDbfs,
-      "thresholdDbfs",
-      (v) => v <= 0,
-      "must be <= 0 dBFS",
-    ),
-    windowMs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "windowMs") : undefined,
-      DEFAULT_TRIM_OPTIONS.windowMs,
-      "windowMs",
-      (v) => v > 0,
-      "must be > 0 ms",
-    ),
-    hopMs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "hopMs") : undefined,
-      DEFAULT_TRIM_OPTIONS.hopMs,
-      "hopMs",
-      (v) => v > 0,
-      "must be > 0 ms",
-    ),
-    padStartMs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "padStartMs") : undefined,
-      DEFAULT_TRIM_OPTIONS.padStartMs,
-      "padStartMs",
-      (v) => v >= 0,
-      "must be >= 0 ms",
-    ),
-    padEndMs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "padEndMs") : undefined,
-      DEFAULT_TRIM_OPTIONS.padEndMs,
-      "padEndMs",
-      (v) => v >= 0,
-      "must be >= 0 ms",
-    ),
-    fadeInMs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "fadeInMs") : undefined,
-      DEFAULT_TRIM_OPTIONS.fadeInMs,
-      "fadeInMs",
-      (v) => v >= 0,
-      "must be >= 0 ms",
-    ),
-    fadeOutMs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "fadeOutMs") : undefined,
-      DEFAULT_TRIM_OPTIONS.fadeOutMs,
-      "fadeOutMs",
-      (v) => v >= 0,
-      "must be >= 0 ms",
-    ),
-    targetRmsDbfs,
-    maxGainDb: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "maxGainDb") : undefined,
-      DEFAULT_TRIM_OPTIONS.maxGainDb,
-      "maxGainDb",
-      (v) => v >= 0,
-      "must be >= 0 dB",
-    ),
-    minLevelRmsDbfs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "minLevelRmsDbfs") : undefined,
-      DEFAULT_TRIM_OPTIONS.minLevelRmsDbfs,
-      "minLevelRmsDbfs",
-      (v) => v <= 0,
-      "must be <= 0 dBFS",
-    ),
-    peakCeilingDbfs: assertFiniteOpt(
-      validated !== undefined ? getOwnProperty(validated, "peakCeilingDbfs") : undefined,
-      DEFAULT_TRIM_OPTIONS.peakCeilingDbfs,
-      "peakCeilingDbfs",
-      (v) => v <= 0,
-      "must be <= 0 dBFS",
-    ),
-  };
-}
-
 /**
  * Internal helper computing finite whole-clip RMS in dBFS (floored at `-120 dBFS` for silence).
  *
@@ -798,12 +630,10 @@ export function measureClipRmsDbfs(samples: Float32Array): number {
 
 /**
  * Performs breath-preserving silence trimming, raised-cosine micro-fades, and capped fixed-target
- * active RMS leveling on a decoded `WavAudio` clip, re-encoding the result as canonical PCM16 WAV.
+ * active RMS leveling on a decoded `WavAudio` clip using canonical `DEFAULT_TRIM_OPTIONS`,
+ * re-encoding the result as canonical PCM16 WAV.
  */
-export function trimAndLevelWav(
-  audio: WavAudio,
-  options?: TrimAndLevelOptions,
-): TrimAndLevelResult {
+export function trimAndLevelWav(audio: WavAudio): TrimAndLevelResult {
   if (typeof audio !== "object" || audio === null) {
     throw new F10Error("INVALID_VALUE", "trimAndLevelWav audio must be a WavAudio object");
   }
@@ -824,7 +654,7 @@ export function trimAndLevelWav(
     );
   }
 
-  const profile = resolveTrimProfile(options);
+  const profile = DEFAULT_TRIM_OPTIONS;
   const frameCount = audio.frameCount;
   const rawDurationSec = normalizeZero(frameCount / sampleRate);
 
@@ -938,7 +768,7 @@ export function trimAndLevelWav(
   }
 
   let appliedGainDb = 0;
-  if (profile.targetRmsDbfs !== null && activeRmsDbfs >= profile.minLevelRmsDbfs && peak > 0) {
+  if (activeRmsDbfs >= profile.minLevelRmsDbfs && peak > 0) {
     const rawDelta = profile.targetRmsDbfs - activeRmsDbfs;
     const desiredGainDb = Math.max(-profile.maxGainDb, Math.min(profile.maxGainDb, rawDelta));
     const peakDbfs = 20 * Math.log10(peak);

@@ -20,7 +20,8 @@ import {
 } from "../../src/index.js";
 import { compile } from "../../src/node/index.js";
 import { checkVideo } from "../../src/node/video/check.js";
-import { beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+import { beat, scene, storyboard, target } from "../../src/video/builders.js";
+import { formatSrt, formatVtt } from "../../src/video/sidecar.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DIST_DIR = resolve(REPO_ROOT, "dist");
@@ -109,8 +110,8 @@ afterAll(() => {
   }
 });
 
-describe('Scenario 5: "f10-engine/video" conditional subpath exports, Node trim, and browser/root isolation', () => {
-  it("resolves Node 'f10-engine/video' to dist/node/video/index.js with exact Object.is parity on all 49 browser-safe symbols, trimmed Node surface, zero internal leaks, and lazy WASM init", async () => {
+describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, and browser/root isolation', () => {
+  it("resolves Node 'f10-engine/video' to dist/node/video/index.js with exact Object.is parity on all 13 browser-safe symbols, 6 Node symbols, frozen target namespace, zero internal leaks, and lazy WASM init", async () => {
     const nodeBarrelSrc = readFileSync(resolve(REPO_ROOT, "ts/src/node/video/index.ts"), "utf8");
     expect(nodeBarrelSrc).not.toMatch(/\bexport\s+\*/);
 
@@ -123,43 +124,77 @@ describe('Scenario 5: "f10-engine/video" conditional subpath exports, Node trim,
         `import * as distBrowserVideo from ${JSON.stringify(DIST_VIDEO_BROWSER_URL)};`,
         `import * as distNodeVideo from ${JSON.stringify(DIST_VIDEO_NODE_URL)};`,
         `assert.strictEqual(pkgRoot.isInitialized(), false);`,
+        `const expectedBrowserKeys = [`,
+        `  "TEXT_FILL_DIAGNOSTIC_CODES",`,
+        `  "VIDEO_AUDIT_DIAGNOSTIC_CODES",`,
+        `  "VIDEO_PRESETS",`,
+        `  "beat",`,
+        `  "checkTextFills",`,
+        `  "formatSrt",`,
+        `  "formatVideoAuditText",`,
+        `  "formatVtt",`,
+        `  "isTextFillDiagnosticCode",`,
+        `  "isVideoAuditDiagnosticCode",`,
+        `  "scene",`,
+        `  "storyboard",`,
+        `  "target",`,
+        `];`,
+        `const expectedNodeOnlyKeys = [`,
+        `  "VIDEO_ERROR_CODES",`,
+        `  "VideoError",`,
+        `  "checkVideo",`,
+        `  "isVideoError",`,
+        `  "isVideoErrorCode",`,
+        `  "renderVideo",`,
+        `];`,
         `const browserKeys = Object.keys(distBrowserVideo).sort();`,
-        `assert.strictEqual(browserKeys.length, 49, \`expected 49 browser-safe video exports, got \${browserKeys.length}\`);`,
+        `assert.deepStrictEqual(browserKeys, expectedBrowserKeys);`,
+        `assert.strictEqual(browserKeys.length, 13, \`expected 13 browser-safe video exports, got \${browserKeys.length}\`);`,
         `const nodeKeys = Object.keys(distNodeVideo).sort();`,
         `const pkgKeys = Object.keys(pkgVideo).sort();`,
         `assert.deepStrictEqual(pkgKeys, nodeKeys);`,
-        `assert.strictEqual(nodeKeys.length, 60, \`expected 49 browser + 11 Node video exports = 60, got \${nodeKeys.length}\`);`,
+        `assert.deepStrictEqual(nodeKeys, [...expectedBrowserKeys, ...expectedNodeOnlyKeys].sort());`,
+        `assert.strictEqual(nodeKeys.length, 19, \`expected 13 browser + 6 Node video exports = 19, got \${nodeKeys.length}\`);`,
         `for (const key of browserKeys) {`,
         `  assert.strictEqual(Object.is(pkgVideo[key], distBrowserVideo[key]), true, \`Object.is mismatch for \${key}\`);`,
         `}`,
+        `assert.strictEqual(Object.isFrozen(pkgVideo.target), true);`,
+        `assert.strictEqual(Object.keys(pkgVideo.target).length, 25);`,
         `for (const expectedRuntimeExport of [`,
         `  "TEXT_FILL_DIAGNOSTIC_CODES",`,
         `  "isTextFillDiagnosticCode",`,
         `  "checkTextFills",`,
-        `  "openRasterSession",`,
-        `  "RasterSession",`,
         `]) {`,
         `  assert.strictEqual(expectedRuntimeExport in distBrowserVideo, true, \`missing browser \${expectedRuntimeExport}\`);`,
         `  assert.strictEqual(expectedRuntimeExport in pkgVideo, true, \`missing node \${expectedRuntimeExport}\`);`,
         `  assert.strictEqual(expectedRuntimeExport in pkgRoot, false, \`leaked root \${expectedRuntimeExport}\`);`,
         `}`,
-        `for (const expectedNodeExport of [`,
-        `  "VIDEO_ERROR_CODES",`,
-        `  "VideoError",`,
-        `  "isVideoErrorCode",`,
-        `  "isVideoError",`,
+        `for (const trimmedOrInternal of [`,
+        `  // Internalized browser runtime / timeline / audit / speech / flat target exports`,
+        `  "openRasterSession",`,
+        `  "RasterSession",`,
+        `  "solveVideoTimeline",`,
+        `  "auditVideoTimeline",`,
+        `  "buildCaptionCheckRequest",`,
+        `  "extractCaptionCues",`,
+        `  "formatVideoAuditJson",`,
+        `  "beatKey",`,
+        `  "estimateSpeechDurationSec",`,
+        `  "expandPronunciations",`,
+        `  "resolveBeatSpeech",`,
+        `  "resolveStoryboardSpeech",`,
+        `  "nodeTarget",`,
+        `  "barTarget",`,
+        `  "chartRoleTarget",`,
+        `  "sankeyNodeTarget",`,
+        `  "diagramConnectorTarget",`,
+        `  // Internalized Node pipeline stages`,
         `  "synthesizeBeat",`,
         `  "createDefaultTtsSynthesizer",`,
         `  "resolveStoryboardAudio",`,
         `  "masterNarrationAudio",`,
-        `  "checkVideo",`,
         `  "deriveDraftVideoConfig",`,
-        `  "renderVideo",`,
-        `]) {`,
-        `  assert.strictEqual(expectedNodeExport in pkgVideo, true, \`missing \${expectedNodeExport}\`);`,
-        `}`,
-        `for (const trimmedOrInternal of [`,
-        `  // 25 trimmed internal Node video values`,
+        `  // Internal Node video helpers`,
         `  "DEFAULT_TRIM_OPTIONS",`,
         `  "createSilenceWavPcm16",`,
         `  "encodeWavPcm16",`,
@@ -334,7 +369,7 @@ describe('Scenario 5: "f10-engine/video" conditional subpath exports, Node trim,
             beat({
               id: "b0",
               caption: "Hello world.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -351,6 +386,7 @@ describe('Scenario 5: "f10-engine/video" conditional subpath exports, Node trim,
       { estimate: true, cacheDir: "   " },
       { estimate: true, concurrency: 0 },
       { estimate: true, trim: "invalid" },
+      { estimate: true, trim: {} },
       { estimate: true, trimPrerecorded: "yes" },
       { estimate: true, synthesizer: {} },
       { estimate: true, onProgress: 123 },
@@ -384,6 +420,9 @@ describe('Scenario 5: "f10-engine/video" conditional subpath exports, Node trim,
       // Omitted captions.mode defaults to "sidecar", so captionReport is omitted.
       expect(Object.hasOwn(res, "captionReport")).toBe(false);
       expect(res.videoReport.defaultCaptionMode).toBe("sidecar");
+      expect(res.captionCues).toHaveLength(1);
+      expect(formatSrt(res.captionCues ?? [])).toContain("Hello world.");
+      expect(formatVtt(res.captionCues ?? [])).toContain("Hello world.");
       // Caller-owned CompiledDocument must still be live after checkVideo
       expect(compiled.summary().pageCount).toBe(1);
     } finally {

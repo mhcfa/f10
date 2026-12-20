@@ -1,5 +1,5 @@
 /**
- * Strict validating DSL builders and 25 typed target-selector builders for `f10` storyboards.
+ * Strict validating DSL builders and frozen `target` selector namespace for `f10` storyboards.
  *
  * Reuses `ts/src/validate.ts` strict own-key/plain-object validation and throws
  * `F10Error("INVALID_VALUE", ..., { astPath? })` on unknown own keys, prototype-chain
@@ -8,7 +8,6 @@
 
 import type { ChartMarkKind, Rect } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
-import type { StrokeStyle } from "../spec.js";
 import {
   assertAllowedKeys,
   assertArrayInput,
@@ -23,18 +22,7 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
-import type {
-  ArrowheadReveal,
-  ChartPart,
-  ChartRole,
-  MarkerReveal,
-  SlideDirection,
-  StrokeRevealMode,
-  TextCursor,
-  TextFillFit,
-  TextRevealUnit,
-  WipeDirection,
-} from "./runtime.js";
+import type { ChartPart, ChartRole, SlideDirection, TextFillFit } from "./runtime.js";
 import { DEFAULT_CAPTION_MAX_LINES, MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
 import type {
   ActionSpec,
@@ -84,29 +72,6 @@ export interface StoryboardInput {
   readonly scenes: readonly SceneInput[];
 }
 
-export type ChartMarkSelectorInput =
-  | ChartMarkSelector
-  | { readonly kind: ChartMarkKind; readonly index: number }
-  | { readonly kind: ChartMarkKind }
-  | { readonly label: string; readonly kind?: ChartMarkKind };
-
-export type SankeyNodeSelectorInput =
-  | string
-  | SankeyNodeSelector
-  | { readonly nodeId: string }
-  | { readonly label: string };
-
-export type DiagramConnectorSelectorInput =
-  | number
-  | DiagramConnectorSelector
-  | { readonly fromAnchor: string; readonly toAnchor: string }
-  | { readonly fromAnchor: string };
-
-export type DiagramLabelSelectorInput =
-  | number
-  | DiagramLabelSelector
-  | { readonly elementId: string };
-
 // ---------------------------------------------------------------------------
 // Closed enum & key sets
 // ---------------------------------------------------------------------------
@@ -120,7 +85,6 @@ const STORYBOARD_CAPTION_MODES: ReadonlySet<StoryboardCaptionMode> = new Set([
 ]);
 
 const TEXT_FILL_FITS: ReadonlySet<TextFillFit> = new Set(["fixed", "hug"]);
-const STROKE_STYLES: ReadonlySet<StrokeStyle> = new Set(["solid", "dashed", "dotted"]);
 const SLIDE_DIRECTIONS: ReadonlySet<SlideDirection> = new Set(["left", "right", "up", "down"]);
 const REVEAL_DIRECTIONS: ReadonlySet<RevealDirection> = new Set([
   "none",
@@ -129,17 +93,7 @@ const REVEAL_DIRECTIONS: ReadonlySet<RevealDirection> = new Set([
   "left",
   "right",
 ]);
-const WIPE_DIRECTIONS: ReadonlySet<WipeDirection> = new Set([
-  "leftToRight",
-  "rightToLeft",
-  "topToBottom",
-  "bottomToTop",
-]);
-const TEXT_REVEAL_UNITS: ReadonlySet<TextRevealUnit> = new Set(["char", "word", "line"]);
 const GROW_BARS_ORDERS: ReadonlySet<GrowBarsOrder> = new Set(["category", "series"]);
-const STROKE_REVEAL_MODES: ReadonlySet<StrokeRevealMode> = new Set(["sequential", "perSubpath"]);
-const ARROWHEAD_REVEALS: ReadonlySet<ArrowheadReveal> = new Set(["lateFade", "trackTip", "hidden"]);
-const MARKER_REVEALS: ReadonlySet<MarkerReveal> = new Set(["atEnd", "alongStroke", "explicit"]);
 const ATTENTION_UNTILS: ReadonlySet<AttentionUntil> = new Set(["nextBeat", "sceneEnd"]);
 const CHART_ROLES: ReadonlySet<ChartRole> = new Set(["chrome", "data", "mark"]);
 const CHART_PARTS: ReadonlySet<ChartPart> = new Set([
@@ -247,37 +201,27 @@ const TRANSITION_SLIDE_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "slide
   durationSec: true,
 });
 
-const TEXT_CURSOR_KEYS = keysOf<TextCursor>({ width: true, color: true, opacity: true });
 const RECT_KEYS = keysOf<Rect>({ x: true, y: true, width: true, height: true });
 
 const ACTION_KEYS_REVEAL = keysOf<Extract<ActionSpec, { effect: "reveal" }>>({
   effect: true,
   target: true,
   from: true,
-  distancePt: true,
   delaySec: true,
   durationSec: true,
 });
-const ACTION_KEYS_POP_IN = keysOf<Extract<ActionSpec, { effect: "popIn" }>>({
+const ACTION_KEYS_REVEAL_ROWS = keysOf<Extract<ActionSpec, { effect: "revealRows" }>>({
   effect: true,
   target: true,
-  fromScale: true,
-  overshoot: true,
+  includeHeader: true,
+  staggerSec: true,
   delaySec: true,
   durationSec: true,
 });
-const ACTION_KEYS_WIPE = keysOf<Extract<ActionSpec, { effect: "wipe" }>>({
+const ACTION_KEYS_DRAW = keysOf<Extract<ActionSpec, { effect: "draw" }>>({
   effect: true,
   target: true,
-  direction: true,
-  delaySec: true,
-  durationSec: true,
-});
-const ACTION_KEYS_TYPEWRITER = keysOf<Extract<ActionSpec, { effect: "typewriter" }>>({
-  effect: true,
-  target: true,
-  unit: true,
-  cursor: true,
+  staggerSec: true,
   delaySec: true,
   durationSec: true,
 });
@@ -296,53 +240,12 @@ const ACTION_KEYS_STEP_BRIDGE = keysOf<Extract<ActionSpec, { effect: "stepBridge
   delaySec: true,
   durationSec: true,
 });
-const ACTION_KEYS_DRAW_LINE = keysOf<Extract<ActionSpec, { effect: "drawLine" }>>({
-  effect: true,
-  target: true,
-  mode: true,
-  arrowhead: true,
-  markers: true,
-  staggerSec: true,
-  delaySec: true,
-  durationSec: true,
-});
-const ACTION_KEYS_DRAW_CONNECTOR = keysOf<Extract<ActionSpec, { effect: "drawConnector" }>>({
-  effect: true,
-  target: true,
-  mode: true,
-  arrowhead: true,
-  includeLabels: true,
-  staggerSec: true,
-  delaySec: true,
-  durationSec: true,
-});
-const ACTION_KEYS_REVEAL_ROWS = keysOf<Extract<ActionSpec, { effect: "revealRows" }>>({
-  effect: true,
-  target: true,
-  includeHeader: true,
-  groupSubtrees: true,
-  distancePt: true,
-  staggerSec: true,
-  delaySec: true,
-  durationSec: true,
-});
 const ACTION_KEYS_HIGHLIGHT = keysOf<Extract<ActionSpec, { effect: "highlight" }>>({
   effect: true,
   target: true,
   dimOpacity: true,
   until: true,
   delaySec: true,
-  rampInSec: true,
-  releaseDurationSec: true,
-});
-const ACTION_KEYS_FOCUS_ROW = keysOf<Extract<ActionSpec, { effect: "focusRow" }>>({
-  effect: true,
-  target: true,
-  dimOpacity: true,
-  until: true,
-  delaySec: true,
-  rampInSec: true,
-  releaseDurationSec: true,
 });
 const ACTION_KEYS_EMPHASIS_BOX = keysOf<Extract<ActionSpec, { effect: "emphasisBox" }>>({
   effect: true,
@@ -350,36 +253,10 @@ const ACTION_KEYS_EMPHASIS_BOX = keysOf<Extract<ActionSpec, { effect: "emphasisB
   rect: true,
   strokeColor: true,
   strokeWidth: true,
-  strokeStyle: true,
-  fillColor: true,
   padding: true,
   radius: true,
-  pulse: true,
   until: true,
   delaySec: true,
-  rampInSec: true,
-  releaseDurationSec: true,
-});
-const ACTION_KEYS_PULSE = keysOf<Extract<ActionSpec, { effect: "pulse" }>>({
-  effect: true,
-  target: true,
-  scale: true,
-  rotateDeg: true,
-  count: true,
-  delaySec: true,
-  durationSec: true,
-});
-const ACTION_KEYS_KEN_BURNS = keysOf<Extract<ActionSpec, { effect: "kenBurns" }>>({
-  effect: true,
-  target: true,
-  fromScale: true,
-  toScale: true,
-  fromPanX: true,
-  toPanX: true,
-  fromPanY: true,
-  toPanY: true,
-  delaySec: true,
-  durationSec: true,
 });
 
 const TARGET_NODE_KEYS = keysOf<Extract<TargetSelector, { type: "node" }>>({
@@ -543,93 +420,31 @@ const DIAG_LABEL_INPUT_KEYS = keysOf<
   label: true,
 });
 
-const MARK_BY_INDEX_KEYS = keysOf<Extract<ChartMarkSelector, { by: "markIndex" }>>({
-  by: true,
-  markIndex: true,
-});
-const MARK_BY_KIND_INDEX_KEYS = keysOf<Extract<ChartMarkSelector, { by: "kindIndex" }>>({
-  by: true,
+const MARK_KIND_KEYS = keysOf<{ readonly kind: ChartMarkKind; readonly index?: number }>({
   kind: true,
   index: true,
 });
-const MARK_BY_KIND_KEYS = keysOf<Extract<ChartMarkSelector, { by: "kind" }>>({
-  by: true,
-  kind: true,
-});
-const MARK_BY_LABEL_KEYS = keysOf<Extract<ChartMarkSelector, { by: "label" }>>({
-  by: true,
-  label: true,
-  kind: true,
-});
-const MARK_SHORTHAND_KIND_INDEX_KEYS = keysOf<
-  Omit<Extract<ChartMarkSelector, { by: "kindIndex" }>, "by">
->({
-  kind: true,
-  index: true,
-});
-const MARK_SHORTHAND_KIND_KEYS = keysOf<Omit<Extract<ChartMarkSelector, { by: "kind" }>, "by">>({
-  kind: true,
-});
-const MARK_SHORTHAND_LABEL_KEYS = keysOf<Omit<Extract<ChartMarkSelector, { by: "label" }>, "by">>({
+const MARK_LABEL_KEYS = keysOf<{ readonly label: string; readonly kind?: ChartMarkKind }>({
   label: true,
   kind: true,
 });
 
-const SANKEY_NODE_BY_ID_KEYS = keysOf<Extract<SankeyNodeSelector, { by: "id" }>>({
-  by: true,
+const SANKEY_NODE_ID_KEYS = keysOf<{ readonly nodeId: string }>({
   nodeId: true,
 });
-const SANKEY_NODE_BY_LABEL_KEYS = keysOf<Extract<SankeyNodeSelector, { by: "label" }>>({
-  by: true,
-  label: true,
-});
-const SANKEY_NODE_SHORTHAND_ID_KEYS = keysOf<Omit<Extract<SankeyNodeSelector, { by: "id" }>, "by">>(
-  {
-    nodeId: true,
-  },
-);
-const SANKEY_NODE_SHORTHAND_LABEL_KEYS = keysOf<
-  Omit<Extract<SankeyNodeSelector, { by: "label" }>, "by">
->({
+const SANKEY_NODE_LABEL_KEYS = keysOf<{ readonly label: string }>({
   label: true,
 });
 
-const CONN_BY_INDEX_KEYS = keysOf<Extract<DiagramConnectorSelector, { by: "index" }>>({
-  by: true,
-  index: true,
-});
-const CONN_BY_EDGE_KEYS = keysOf<Extract<DiagramConnectorSelector, { by: "edge" }>>({
-  by: true,
+const CONN_EDGE_KEYS = keysOf<{ readonly fromAnchor: string; readonly toAnchor: string }>({
   fromAnchor: true,
   toAnchor: true,
 });
-const CONN_BY_BUS_KEYS = keysOf<Extract<DiagramConnectorSelector, { by: "bus" }>>({
-  by: true,
-  fromAnchor: true,
-});
-const CONN_SHORTHAND_EDGE_KEYS = keysOf<
-  Omit<Extract<DiagramConnectorSelector, { by: "edge" }>, "by">
->({
-  fromAnchor: true,
-  toAnchor: true,
-});
-const CONN_SHORTHAND_BUS_KEYS = keysOf<
-  Omit<Extract<DiagramConnectorSelector, { by: "bus" }>, "by">
->({
+const CONN_BUS_KEYS = keysOf<{ readonly fromAnchor: string }>({
   fromAnchor: true,
 });
 
-const LABEL_BY_INDEX_KEYS = keysOf<Extract<DiagramLabelSelector, { by: "index" }>>({
-  by: true,
-  index: true,
-});
-const LABEL_BY_ELEMENT_ID_KEYS = keysOf<Extract<DiagramLabelSelector, { by: "elementId" }>>({
-  by: true,
-  elementId: true,
-});
-const LABEL_SHORTHAND_ELEMENT_ID_KEYS = keysOf<
-  Omit<Extract<DiagramLabelSelector, { by: "elementId" }>, "by">
->({
+const LABEL_ELEMENT_ID_KEYS = keysOf<{ readonly elementId: string }>({
   elementId: true,
 });
 
@@ -856,50 +671,19 @@ function normalizeSankeyNodeSelector(
   astPath: string,
   seen: Set<object>,
 ): SankeyNodeSelector {
-  if (typeof raw === "string") {
-    return { by: "id", nodeId: assertNonEmptyString(raw, astPath) };
-  }
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
-    const by = getOwnProperty(raw, "by");
-    if (by !== undefined) {
-      if (by === "id") {
-        assertAllowedKeys(raw, SANKEY_NODE_BY_ID_KEYS, "SankeyNodeSelector", astPath);
-        return {
-          by: "id",
-          nodeId: assertNonEmptyString(
-            getOwnProperty(raw, "nodeId"),
-            joinAstPath(astPath, "nodeId"),
-          ),
-        };
-      }
-      if (by === "label") {
-        assertAllowedKeys(raw, SANKEY_NODE_BY_LABEL_KEYS, "SankeyNodeSelector", astPath);
-        return {
-          by: "label",
-          label: assertNonEmptyString(getOwnProperty(raw, "label"), joinAstPath(astPath, "label"), {
-            allowWhitespaceOnly: true,
-          }),
-        };
-      }
-      fail(
-        `invalid SankeyNodeSelector.by ${formatUnknownValue(by)} (expected "id" or "label")`,
-        joinAstPath(astPath, "by"),
-      );
-    }
     const hasNodeId = Object.hasOwn(raw, "nodeId");
     const hasLabel = Object.hasOwn(raw, "label");
     if (hasNodeId && !hasLabel) {
-      assertAllowedKeys(raw, SANKEY_NODE_SHORTHAND_ID_KEYS, "SankeyNodeSelector", astPath);
+      assertAllowedKeys(raw, SANKEY_NODE_ID_KEYS, "SankeyNodeSelector", astPath);
       return {
-        by: "id",
         nodeId: assertNonEmptyString(getOwnProperty(raw, "nodeId"), joinAstPath(astPath, "nodeId")),
       };
     }
     if (hasLabel && !hasNodeId) {
-      assertAllowedKeys(raw, SANKEY_NODE_SHORTHAND_LABEL_KEYS, "SankeyNodeSelector", astPath);
+      assertAllowedKeys(raw, SANKEY_NODE_LABEL_KEYS, "SankeyNodeSelector", astPath);
       return {
-        by: "label",
         label: assertNonEmptyString(getOwnProperty(raw, "label"), joinAstPath(astPath, "label"), {
           allowWhitespaceOnly: true,
         }),
@@ -915,115 +699,50 @@ function normalizeChartMarkSelector(
   seen: Set<object>,
 ): ChartMarkSelector {
   if (typeof raw === "number") {
-    return { by: "markIndex", markIndex: assertNonNegativeInteger(raw, astPath) };
+    return assertNonNegativeInteger(raw, astPath);
   }
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
-    const by = getOwnProperty(raw, "by");
-    if (by !== undefined) {
-      if (by === "markIndex") {
-        assertAllowedKeys(raw, MARK_BY_INDEX_KEYS, "ChartMarkSelector", astPath);
-        return {
-          by: "markIndex",
-          markIndex: assertNonNegativeInteger(
-            getOwnProperty(raw, "markIndex"),
-            joinAstPath(astPath, "markIndex"),
-          ),
-        };
-      }
-      if (by === "kindIndex") {
-        assertAllowedKeys(raw, MARK_BY_KIND_INDEX_KEYS, "ChartMarkSelector", astPath);
-        return {
-          by: "kindIndex",
-          kind: assertEnumValue(
-            getOwnProperty(raw, "kind"),
-            CHART_MARK_KINDS,
-            joinAstPath(astPath, "kind"),
-          ),
-          index: assertNonNegativeInteger(
-            getOwnProperty(raw, "index"),
-            joinAstPath(astPath, "index"),
-          ),
-        };
-      }
-      if (by === "kind") {
-        assertAllowedKeys(raw, MARK_BY_KIND_KEYS, "ChartMarkSelector", astPath);
-        return {
-          by: "kind",
-          kind: assertEnumValue(
-            getOwnProperty(raw, "kind"),
-            CHART_MARK_KINDS,
-            joinAstPath(astPath, "kind"),
-          ),
-        };
-      }
-      if (by === "label") {
-        assertAllowedKeys(raw, MARK_BY_LABEL_KEYS, "ChartMarkSelector", astPath);
-        const label = assertNonEmptyString(
-          getOwnProperty(raw, "label"),
-          joinAstPath(astPath, "label"),
-          { allowWhitespaceOnly: true },
-        );
-        const rawKind = getOwnProperty(raw, "kind");
-        if (rawKind !== undefined) {
-          return {
-            by: "label",
-            label,
-            kind: assertEnumValue(rawKind, CHART_MARK_KINDS, joinAstPath(astPath, "kind")),
-          };
-        }
-        return { by: "label", label };
-      }
-      fail(`invalid ChartMarkSelector.by ${formatUnknownValue(by)}`, joinAstPath(astPath, "by"));
-    }
-
     const hasLabel = Object.hasOwn(raw, "label");
     const hasIndex = Object.hasOwn(raw, "index");
     const hasKind = Object.hasOwn(raw, "kind");
+    if (hasLabel && hasIndex) {
+      fail('ChartMarkSelector cannot specify both "label" and "index"', astPath);
+    }
     if (hasLabel) {
-      assertAllowedKeys(raw, MARK_SHORTHAND_LABEL_KEYS, "ChartMarkSelector", astPath);
+      assertAllowedKeys(raw, MARK_LABEL_KEYS, "ChartMarkSelector", astPath);
       const label = assertNonEmptyString(
         getOwnProperty(raw, "label"),
         joinAstPath(astPath, "label"),
         { allowWhitespaceOnly: true },
       );
       const rawKind = getOwnProperty(raw, "kind");
-      if (rawKind !== undefined) {
-        return {
-          by: "label",
-          label,
-          kind: assertEnumValue(rawKind, CHART_MARK_KINDS, joinAstPath(astPath, "kind")),
-        };
-      }
-      return { by: "label", label };
-    }
-    if (hasKind && hasIndex) {
-      assertAllowedKeys(raw, MARK_SHORTHAND_KIND_INDEX_KEYS, "ChartMarkSelector", astPath);
-      return {
-        by: "kindIndex",
-        kind: assertEnumValue(
-          getOwnProperty(raw, "kind"),
-          CHART_MARK_KINDS,
-          joinAstPath(astPath, "kind"),
-        ),
-        index: assertNonNegativeInteger(
-          getOwnProperty(raw, "index"),
-          joinAstPath(astPath, "index"),
-        ),
-      };
+      return rawKind !== undefined
+        ? {
+            label,
+            kind: assertEnumValue(rawKind, CHART_MARK_KINDS, joinAstPath(astPath, "kind")),
+          }
+        : { label };
     }
     if (hasKind) {
-      assertAllowedKeys(raw, MARK_SHORTHAND_KIND_KEYS, "ChartMarkSelector", astPath);
-      return {
-        by: "kind",
-        kind: assertEnumValue(
-          getOwnProperty(raw, "kind"),
-          CHART_MARK_KINDS,
-          joinAstPath(astPath, "kind"),
-        ),
-      };
+      assertAllowedKeys(raw, MARK_KIND_KEYS, "ChartMarkSelector", astPath);
+      const kind = assertEnumValue(
+        getOwnProperty(raw, "kind"),
+        CHART_MARK_KINDS,
+        joinAstPath(astPath, "kind"),
+      );
+      const rawIndex = getOwnProperty(raw, "index");
+      return rawIndex !== undefined
+        ? {
+            kind,
+            index: assertNonNegativeInteger(rawIndex, joinAstPath(astPath, "index")),
+          }
+        : { kind };
     }
-    return fail("ChartMarkSelector must specify markIndex, kind, kind+index, or label", astPath);
+    return fail(
+      "ChartMarkSelector must be a non-negative integer, { kind, index? }, or { label, kind? }",
+      astPath,
+    );
   });
 }
 
@@ -1033,58 +752,15 @@ function normalizeDiagramConnectorSelector(
   seen: Set<object>,
 ): DiagramConnectorSelector {
   if (typeof raw === "number") {
-    return { by: "index", index: assertNonNegativeInteger(raw, astPath) };
+    return assertNonNegativeInteger(raw, astPath);
   }
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
-    const by = getOwnProperty(raw, "by");
-    if (by !== undefined) {
-      if (by === "index") {
-        assertAllowedKeys(raw, CONN_BY_INDEX_KEYS, "DiagramConnectorSelector", astPath);
-        return {
-          by: "index",
-          index: assertNonNegativeInteger(
-            getOwnProperty(raw, "index"),
-            joinAstPath(astPath, "index"),
-          ),
-        };
-      }
-      if (by === "edge") {
-        assertAllowedKeys(raw, CONN_BY_EDGE_KEYS, "DiagramConnectorSelector", astPath);
-        return {
-          by: "edge",
-          fromAnchor: assertNonEmptyString(
-            getOwnProperty(raw, "fromAnchor"),
-            joinAstPath(astPath, "fromAnchor"),
-          ),
-          toAnchor: assertNonEmptyString(
-            getOwnProperty(raw, "toAnchor"),
-            joinAstPath(astPath, "toAnchor"),
-          ),
-        };
-      }
-      if (by === "bus") {
-        assertAllowedKeys(raw, CONN_BY_BUS_KEYS, "DiagramConnectorSelector", astPath);
-        return {
-          by: "bus",
-          fromAnchor: assertNonEmptyString(
-            getOwnProperty(raw, "fromAnchor"),
-            joinAstPath(astPath, "fromAnchor"),
-          ),
-        };
-      }
-      fail(
-        `invalid DiagramConnectorSelector.by ${formatUnknownValue(by)}`,
-        joinAstPath(astPath, "by"),
-      );
-    }
-
     const hasFrom = Object.hasOwn(raw, "fromAnchor");
     const hasTo = Object.hasOwn(raw, "toAnchor");
     if (hasFrom && hasTo) {
-      assertAllowedKeys(raw, CONN_SHORTHAND_EDGE_KEYS, "DiagramConnectorSelector", astPath);
+      assertAllowedKeys(raw, CONN_EDGE_KEYS, "DiagramConnectorSelector", astPath);
       return {
-        by: "edge",
         fromAnchor: assertNonEmptyString(
           getOwnProperty(raw, "fromAnchor"),
           joinAstPath(astPath, "fromAnchor"),
@@ -1096,9 +772,8 @@ function normalizeDiagramConnectorSelector(
       };
     }
     if (hasFrom) {
-      assertAllowedKeys(raw, CONN_SHORTHAND_BUS_KEYS, "DiagramConnectorSelector", astPath);
+      assertAllowedKeys(raw, CONN_BUS_KEYS, "DiagramConnectorSelector", astPath);
       return {
-        by: "bus",
         fromAnchor: assertNonEmptyString(
           getOwnProperty(raw, "fromAnchor"),
           joinAstPath(astPath, "fromAnchor"),
@@ -1106,7 +781,7 @@ function normalizeDiagramConnectorSelector(
       };
     }
     return fail(
-      "DiagramConnectorSelector must specify index, { fromAnchor, toAnchor }, or { fromAnchor }",
+      "DiagramConnectorSelector must be a non-negative integer, { fromAnchor, toAnchor }, or { fromAnchor }",
       astPath,
     );
   });
@@ -1118,37 +793,12 @@ function normalizeDiagramLabelSelector(
   seen: Set<object>,
 ): DiagramLabelSelector {
   if (typeof raw === "number") {
-    return { by: "index", index: assertNonNegativeInteger(raw, astPath) };
+    return assertNonNegativeInteger(raw, astPath);
   }
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
-    const by = getOwnProperty(raw, "by");
-    if (by !== undefined) {
-      if (by === "index") {
-        assertAllowedKeys(raw, LABEL_BY_INDEX_KEYS, "DiagramLabelSelector", astPath);
-        return {
-          by: "index",
-          index: assertNonNegativeInteger(
-            getOwnProperty(raw, "index"),
-            joinAstPath(astPath, "index"),
-          ),
-        };
-      }
-      if (by === "elementId") {
-        assertAllowedKeys(raw, LABEL_BY_ELEMENT_ID_KEYS, "DiagramLabelSelector", astPath);
-        return {
-          by: "elementId",
-          elementId: assertNonEmptyString(
-            getOwnProperty(raw, "elementId"),
-            joinAstPath(astPath, "elementId"),
-          ),
-        };
-      }
-      fail(`invalid DiagramLabelSelector.by ${formatUnknownValue(by)}`, joinAstPath(astPath, "by"));
-    }
-    assertAllowedKeys(raw, LABEL_SHORTHAND_ELEMENT_ID_KEYS, "DiagramLabelSelector", astPath);
+    assertAllowedKeys(raw, LABEL_ELEMENT_ID_KEYS, "DiagramLabelSelector", astPath);
     return {
-      by: "elementId",
       elementId: assertNonEmptyString(
         getOwnProperty(raw, "elementId"),
         joinAstPath(astPath, "elementId"),
@@ -1862,35 +1512,6 @@ function normalizeTransition(
   });
 }
 
-function normalizeTextCursor(
-  raw: unknown,
-  astPath: string,
-  seen: Set<object>,
-): boolean | TextCursor {
-  if (typeof raw === "boolean") {
-    return raw;
-  }
-  assertObjectWithKeys(raw, TEXT_CURSOR_KEYS, "TextCursor", astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const rawWidth = getOwnProperty(raw, "width");
-    const rawColor = getOwnProperty(raw, "color");
-    const rawOpacity = getOwnProperty(raw, "opacity");
-    return {
-      ...(rawWidth !== undefined
-        ? { width: assertPositiveF32(rawWidth, joinAstPath(astPath, "width")) }
-        : {}),
-      ...(rawColor !== undefined
-        ? { color: assertHexColor(rawColor, joinAstPath(astPath, "color")) }
-        : {}),
-      ...(rawOpacity !== undefined
-        ? {
-            opacity: assertRangeF32(rawOpacity, 0, 1, {}, joinAstPath(astPath, "opacity")),
-          }
-        : {}),
-    };
-  });
-}
-
 function normalizePositiveRect(raw: unknown, astPath: string, seen: Set<object>): Rect {
   assertObjectWithKeys(raw, RECT_KEYS, "Rect", astPath);
   return withCycleGuard(raw, astPath, seen, () => {
@@ -1940,94 +1561,54 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           rawFrom !== undefined
             ? assertEnumValue(rawFrom, REVEAL_DIRECTIONS, joinAstPath(astPath, "from"))
             : undefined;
-        const distancePt = optNonNeg("distancePt");
         const delaySec = optNonNeg("delaySec");
         const durationSec = optPos("durationSec");
         return {
           effect: "reveal",
           target,
           ...(from !== undefined ? { from } : {}),
-          ...(distancePt !== undefined ? { distancePt } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
           ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }
-      case "popIn": {
-        assertAllowedKeys(raw, ACTION_KEYS_POP_IN, "ActionSpec", astPath);
+      case "revealRows": {
+        assertAllowedKeys(raw, ACTION_KEYS_REVEAL_ROWS, "ActionSpec", astPath);
         const target = normalizeTargetSelector(
           getOwnProperty(raw, "target"),
           joinAstPath(astPath, "target"),
           seen,
         );
-        const fromScale = optPos("fromScale");
-        const rawOvershoot = getOwnProperty(raw, "overshoot");
-        let overshoot: number | undefined;
-        if (rawOvershoot !== undefined) {
-          overshoot = assertFiniteF32(rawOvershoot, joinAstPath(astPath, "overshoot"));
-          if (overshoot < 1) {
-            fail(
-              `popIn.overshoot must be >= 1, got ${String(overshoot)}`,
-              joinAstPath(astPath, "overshoot"),
-            );
-          }
-        }
+        const rawIncludeHeader = getOwnProperty(raw, "includeHeader");
+        const includeHeader =
+          rawIncludeHeader !== undefined
+            ? assertBoolean(rawIncludeHeader, joinAstPath(astPath, "includeHeader"))
+            : undefined;
+        const staggerSec = optNonNeg("staggerSec");
         const delaySec = optNonNeg("delaySec");
         const durationSec = optPos("durationSec");
         return {
-          effect: "popIn",
+          effect: "revealRows",
           target,
-          ...(fromScale !== undefined ? { fromScale } : {}),
-          ...(overshoot !== undefined ? { overshoot } : {}),
+          ...(includeHeader !== undefined ? { includeHeader } : {}),
+          ...(staggerSec !== undefined ? { staggerSec } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
           ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }
-      case "wipe": {
-        assertAllowedKeys(raw, ACTION_KEYS_WIPE, "ActionSpec", astPath);
+      case "draw": {
+        assertAllowedKeys(raw, ACTION_KEYS_DRAW, "ActionSpec", astPath);
         const target = normalizeTargetSelector(
           getOwnProperty(raw, "target"),
           joinAstPath(astPath, "target"),
           seen,
         );
-        const rawDir = getOwnProperty(raw, "direction");
-        const direction =
-          rawDir !== undefined
-            ? assertEnumValue(rawDir, WIPE_DIRECTIONS, joinAstPath(astPath, "direction"))
-            : undefined;
+        const staggerSec = optNonNeg("staggerSec");
         const delaySec = optNonNeg("delaySec");
         const durationSec = optPos("durationSec");
         return {
-          effect: "wipe",
+          effect: "draw",
           target,
-          ...(direction !== undefined ? { direction } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
-        };
-      }
-      case "typewriter": {
-        assertAllowedKeys(raw, ACTION_KEYS_TYPEWRITER, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const rawUnit = getOwnProperty(raw, "unit");
-        const unit =
-          rawUnit !== undefined
-            ? assertEnumValue(rawUnit, TEXT_REVEAL_UNITS, joinAstPath(astPath, "unit"))
-            : undefined;
-        const rawCursor = getOwnProperty(raw, "cursor");
-        const cursor =
-          rawCursor !== undefined
-            ? normalizeTextCursor(rawCursor, joinAstPath(astPath, "cursor"), seen)
-            : undefined;
-        const delaySec = optNonNeg("delaySec");
-        const durationSec = optPos("durationSec");
-        return {
-          effect: "typewriter",
-          target,
-          ...(unit !== undefined ? { unit } : {}),
-          ...(cursor !== undefined ? { cursor } : {}),
+          ...(staggerSec !== undefined ? { staggerSec } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
           ...(durationSec !== undefined ? { durationSec } : {}),
         };
@@ -2074,110 +1655,6 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }
-      case "drawLine": {
-        assertAllowedKeys(raw, ACTION_KEYS_DRAW_LINE, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const rawMode = getOwnProperty(raw, "mode");
-        const mode =
-          rawMode !== undefined
-            ? assertEnumValue(rawMode, STROKE_REVEAL_MODES, joinAstPath(astPath, "mode"))
-            : undefined;
-        const rawArrow = getOwnProperty(raw, "arrowhead");
-        const arrowhead =
-          rawArrow !== undefined
-            ? assertEnumValue(rawArrow, ARROWHEAD_REVEALS, joinAstPath(astPath, "arrowhead"))
-            : undefined;
-        const rawMarkers = getOwnProperty(raw, "markers");
-        const markers =
-          rawMarkers !== undefined
-            ? assertEnumValue(rawMarkers, MARKER_REVEALS, joinAstPath(astPath, "markers"))
-            : undefined;
-        const staggerSec = optNonNeg("staggerSec");
-        const delaySec = optNonNeg("delaySec");
-        const durationSec = optPos("durationSec");
-        return {
-          effect: "drawLine",
-          target,
-          ...(mode !== undefined ? { mode } : {}),
-          ...(arrowhead !== undefined ? { arrowhead } : {}),
-          ...(markers !== undefined ? { markers } : {}),
-          ...(staggerSec !== undefined ? { staggerSec } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
-        };
-      }
-      case "drawConnector": {
-        assertAllowedKeys(raw, ACTION_KEYS_DRAW_CONNECTOR, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const rawMode = getOwnProperty(raw, "mode");
-        const mode =
-          rawMode !== undefined
-            ? assertEnumValue(rawMode, STROKE_REVEAL_MODES, joinAstPath(astPath, "mode"))
-            : undefined;
-        const rawArrow = getOwnProperty(raw, "arrowhead");
-        const arrowhead =
-          rawArrow !== undefined
-            ? assertEnumValue(rawArrow, ARROWHEAD_REVEALS, joinAstPath(astPath, "arrowhead"))
-            : undefined;
-        const rawIncludeLabels = getOwnProperty(raw, "includeLabels");
-        const includeLabels =
-          rawIncludeLabels !== undefined
-            ? assertBoolean(rawIncludeLabels, joinAstPath(astPath, "includeLabels"))
-            : undefined;
-        const staggerSec = optNonNeg("staggerSec");
-        const delaySec = optNonNeg("delaySec");
-        const durationSec = optPos("durationSec");
-        return {
-          effect: "drawConnector",
-          target,
-          ...(mode !== undefined ? { mode } : {}),
-          ...(arrowhead !== undefined ? { arrowhead } : {}),
-          ...(includeLabels !== undefined ? { includeLabels } : {}),
-          ...(staggerSec !== undefined ? { staggerSec } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
-        };
-      }
-      case "revealRows": {
-        assertAllowedKeys(raw, ACTION_KEYS_REVEAL_ROWS, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const rawIncludeHeader = getOwnProperty(raw, "includeHeader");
-        const includeHeader =
-          rawIncludeHeader !== undefined
-            ? assertBoolean(rawIncludeHeader, joinAstPath(astPath, "includeHeader"))
-            : undefined;
-        const rawGroupSubtrees = getOwnProperty(raw, "groupSubtrees");
-        const groupSubtrees =
-          rawGroupSubtrees !== undefined
-            ? assertBoolean(rawGroupSubtrees, joinAstPath(astPath, "groupSubtrees"))
-            : undefined;
-        const distancePt = optNonNeg("distancePt");
-        const staggerSec = optNonNeg("staggerSec");
-        const delaySec = optNonNeg("delaySec");
-        const durationSec = optPos("durationSec");
-        return {
-          effect: "revealRows",
-          target,
-          ...(includeHeader !== undefined ? { includeHeader } : {}),
-          ...(groupSubtrees !== undefined ? { groupSubtrees } : {}),
-          ...(distancePt !== undefined ? { distancePt } : {}),
-          ...(staggerSec !== undefined ? { staggerSec } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
-        };
-      }
       case "highlight": {
         assertAllowedKeys(raw, ACTION_KEYS_HIGHLIGHT, "ActionSpec", astPath);
         const target = normalizeTargetSelector(
@@ -2188,38 +1665,12 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const dimOpacity = optDim();
         const until = optUntil();
         const delaySec = optNonNeg("delaySec");
-        const rampInSec = optNonNeg("rampInSec");
-        const releaseDurationSec = optPos("releaseDurationSec");
         return {
           effect: "highlight",
           target,
           ...(dimOpacity !== undefined ? { dimOpacity } : {}),
           ...(until !== undefined ? { until } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(rampInSec !== undefined ? { rampInSec } : {}),
-          ...(releaseDurationSec !== undefined ? { releaseDurationSec } : {}),
-        };
-      }
-      case "focusRow": {
-        assertAllowedKeys(raw, ACTION_KEYS_FOCUS_ROW, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const dimOpacity = optDim();
-        const until = optUntil();
-        const delaySec = optNonNeg("delaySec");
-        const rampInSec = optNonNeg("rampInSec");
-        const releaseDurationSec = optPos("releaseDurationSec");
-        return {
-          effect: "focusRow",
-          target,
-          ...(dimOpacity !== undefined ? { dimOpacity } : {}),
-          ...(until !== undefined ? { until } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(rampInSec !== undefined ? { rampInSec } : {}),
-          ...(releaseDurationSec !== undefined ? { releaseDurationSec } : {}),
         };
       }
       case "emphasisBox": {
@@ -2243,104 +1694,20 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
             ? assertHexColor(rawStrokeColor, joinAstPath(astPath, "strokeColor"))
             : undefined;
         const strokeWidth = optPos("strokeWidth");
-        const rawStrokeStyle = getOwnProperty(raw, "strokeStyle");
-        const strokeStyle =
-          rawStrokeStyle !== undefined
-            ? assertEnumValue(rawStrokeStyle, STROKE_STYLES, joinAstPath(astPath, "strokeStyle"))
-            : undefined;
-        const rawFillColor = getOwnProperty(raw, "fillColor");
-        const fillColor =
-          rawFillColor !== undefined
-            ? assertHexColor(rawFillColor, joinAstPath(astPath, "fillColor"))
-            : undefined;
         const padding = optNonNeg("padding");
         const radius = optNonNeg("radius");
-        const rawPulse = getOwnProperty(raw, "pulse");
-        const pulse =
-          rawPulse !== undefined
-            ? assertBoolean(rawPulse, joinAstPath(astPath, "pulse"))
-            : undefined;
         const until = optUntil();
         const delaySec = optNonNeg("delaySec");
-        const rampInSec = optNonNeg("rampInSec");
-        const releaseDurationSec = optPos("releaseDurationSec");
         return {
           effect: "emphasisBox",
           ...(target !== undefined ? { target } : {}),
           ...(rect !== undefined ? { rect } : {}),
           ...(strokeColor !== undefined ? { strokeColor } : {}),
           ...(strokeWidth !== undefined ? { strokeWidth } : {}),
-          ...(strokeStyle !== undefined ? { strokeStyle } : {}),
-          ...(fillColor !== undefined ? { fillColor } : {}),
           ...(padding !== undefined ? { padding } : {}),
           ...(radius !== undefined ? { radius } : {}),
-          ...(pulse !== undefined ? { pulse } : {}),
           ...(until !== undefined ? { until } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(rampInSec !== undefined ? { rampInSec } : {}),
-          ...(releaseDurationSec !== undefined ? { releaseDurationSec } : {}),
-        };
-      }
-      case "pulse": {
-        assertAllowedKeys(raw, ACTION_KEYS_PULSE, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const scale = optPos("scale");
-        const rawRotate = getOwnProperty(raw, "rotateDeg");
-        const rotateDeg =
-          rawRotate !== undefined
-            ? assertFiniteF32(rawRotate, joinAstPath(astPath, "rotateDeg"))
-            : undefined;
-        const rawCount = getOwnProperty(raw, "count");
-        const count =
-          rawCount !== undefined
-            ? assertPositiveInteger(rawCount, joinAstPath(astPath, "count"))
-            : undefined;
-        const delaySec = optNonNeg("delaySec");
-        const durationSec = optPos("durationSec");
-        return {
-          effect: "pulse",
-          target,
-          ...(scale !== undefined ? { scale } : {}),
-          ...(rotateDeg !== undefined ? { rotateDeg } : {}),
-          ...(count !== undefined ? { count } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
-        };
-      }
-      case "kenBurns": {
-        assertAllowedKeys(raw, ACTION_KEYS_KEN_BURNS, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
-        const fromScale = optPos("fromScale");
-        const toScale = optPos("toScale");
-        const optF32 = (key: string): number | undefined => {
-          const v = getOwnProperty(raw, key);
-          return v !== undefined ? assertFiniteF32(v, joinAstPath(astPath, key)) : undefined;
-        };
-        const fromPanX = optF32("fromPanX");
-        const toPanX = optF32("toPanX");
-        const fromPanY = optF32("fromPanY");
-        const toPanY = optF32("toPanY");
-        const delaySec = optNonNeg("delaySec");
-        const durationSec = optPos("durationSec");
-        return {
-          effect: "kenBurns",
-          target,
-          ...(fromScale !== undefined ? { fromScale } : {}),
-          ...(toScale !== undefined ? { toScale } : {}),
-          ...(fromPanX !== undefined ? { fromPanX } : {}),
-          ...(toPanX !== undefined ? { toPanX } : {}),
-          ...(fromPanY !== undefined ? { fromPanY } : {}),
-          ...(toPanY !== undefined ? { toPanY } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }
       default:
@@ -2543,7 +1910,7 @@ export function beat(input: BeatInput): BeatSpec {
 }
 
 // ---------------------------------------------------------------------------
-// 25 typed target-selector builders (zero string heuristics)
+// Frozen `target` selector namespace (25 typed builders, zero string heuristics)
 // ---------------------------------------------------------------------------
 
 function makeChartTarget(
@@ -2562,49 +1929,49 @@ function makeChartTarget(
   );
 }
 
-export function nodeTarget(id: string): TargetSelector {
-  return deepFreeze({ type: "node", id: assertNonEmptyString(id, "nodeTarget.id") });
+function node(id: string): TargetSelector {
+  return deepFreeze({ type: "node", id: assertNonEmptyString(id, "target.node.id") });
 }
 
-export function chartRoleTarget(id: string, role: ChartRole): TargetSelector {
+function chartRole(id: string, role: ChartRole): TargetSelector {
   return deepFreeze({
     type: "chartRole",
-    id: assertNonEmptyString(id, "chartRoleTarget.id"),
-    role: assertEnumValue(role, CHART_ROLES, "chartRoleTarget.role"),
+    id: assertNonEmptyString(id, "target.chartRole.id"),
+    role: assertEnumValue(role, CHART_ROLES, "target.chartRole.role"),
   });
 }
 
-export function barTarget(id: string, category: IndexOrName, part?: ChartPart): TargetSelector {
+function bar(id: string, category: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "bar", category: assertIndexOrName(category, "barTarget.category") },
+    { kind: "bar", category: assertIndexOrName(category, "target.bar.category") },
     part,
-    "barTarget",
+    "target.bar",
   );
 }
 
-export function groupedBarTarget(
+function groupedBar(
   id: string,
   selector: { readonly category: IndexOrName; readonly series: IndexOrName },
   part?: ChartPart,
 ): TargetSelector {
-  assertObjectWithKeys(selector, GROUPED_BAR_INPUT_KEYS, "groupedBarTarget", "groupedBarTarget");
+  assertObjectWithKeys(selector, GROUPED_BAR_INPUT_KEYS, "target.groupedBar", "target.groupedBar");
   return makeChartTarget(
     id,
     {
       kind: "groupedBar",
       category: assertIndexOrName(
         getOwnProperty(selector, "category"),
-        "groupedBarTarget.category",
+        "target.groupedBar.category",
       ),
-      series: assertIndexOrName(getOwnProperty(selector, "series"), "groupedBarTarget.series"),
+      series: assertIndexOrName(getOwnProperty(selector, "series"), "target.groupedBar.series"),
     },
     part,
-    "groupedBarTarget",
+    "target.groupedBar",
   );
 }
 
-export function stackedSegmentTarget(
+function stackedSegment(
   id: string,
   selector: { readonly category: IndexOrName; readonly series: IndexOrName },
   part?: ChartPart,
@@ -2612,8 +1979,8 @@ export function stackedSegmentTarget(
   assertObjectWithKeys(
     selector,
     STACKED_SEGMENT_INPUT_KEYS,
-    "stackedSegmentTarget",
-    "stackedSegmentTarget",
+    "target.stackedSegment",
+    "target.stackedSegment",
   );
   return makeChartTarget(
     id,
@@ -2621,90 +1988,86 @@ export function stackedSegmentTarget(
       kind: "stackedSegment",
       category: assertIndexOrName(
         getOwnProperty(selector, "category"),
-        "stackedSegmentTarget.category",
+        "target.stackedSegment.category",
       ),
-      series: assertIndexOrName(getOwnProperty(selector, "series"), "stackedSegmentTarget.series"),
+      series: assertIndexOrName(getOwnProperty(selector, "series"), "target.stackedSegment.series"),
     },
     part,
-    "stackedSegmentTarget",
+    "target.stackedSegment",
   );
 }
 
-export function stackCategoryTarget(
-  id: string,
-  category: IndexOrName,
-  part?: ChartPart,
-): TargetSelector {
+function stackCategory(id: string, category: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
     {
       kind: "stackCategory",
-      category: assertIndexOrName(category, "stackCategoryTarget.category"),
+      category: assertIndexOrName(category, "target.stackCategory.category"),
     },
     part,
-    "stackCategoryTarget",
+    "target.stackCategory",
   );
 }
 
-export function bridgeStepTarget(id: string, step: IndexOrName, part?: ChartPart): TargetSelector {
+function bridgeStep(id: string, step: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "bridgeStep", step: assertIndexOrName(step, "bridgeStepTarget.step") },
+    { kind: "bridgeStep", step: assertIndexOrName(step, "target.bridgeStep.step") },
     part,
-    "bridgeStepTarget",
+    "target.bridgeStep",
   );
 }
 
-export function seriesTarget(id: string, series: IndexOrName, part?: ChartPart): TargetSelector {
+function series(id: string, seriesRef: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "series", series: assertIndexOrName(series, "seriesTarget.series") },
+    { kind: "series", series: assertIndexOrName(seriesRef, "target.series.series") },
     part,
-    "seriesTarget",
+    "target.series",
   );
 }
 
-export function rangeTarget(id: string, range: IndexOrName, part?: ChartPart): TargetSelector {
+function range(id: string, rangeRef: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "range", range: assertIndexOrName(range, "rangeTarget.range") },
+    { kind: "range", range: assertIndexOrName(rangeRef, "target.range.range") },
     part,
-    "rangeTarget",
+    "target.range",
   );
 }
 
-export function xyPointTarget(
+function xyPoint(
   id: string,
   selector: { readonly series: IndexOrName; readonly point: IndexOrName },
   part?: ChartPart,
 ): TargetSelector {
-  assertObjectWithKeys(selector, XY_POINT_INPUT_KEYS, "xyPointTarget", "xyPointTarget");
+  assertObjectWithKeys(selector, XY_POINT_INPUT_KEYS, "target.xyPoint", "target.xyPoint");
   return makeChartTarget(
     id,
     {
       kind: "xyPoint",
-      series: assertIndexOrName(getOwnProperty(selector, "series"), "xyPointTarget.series"),
-      point: assertIndexOrName(getOwnProperty(selector, "point"), "xyPointTarget.point"),
+      series: assertIndexOrName(getOwnProperty(selector, "series"), "target.xyPoint.series"),
+      point: assertIndexOrName(getOwnProperty(selector, "point"), "target.xyPoint.point"),
     },
     part,
-    "xyPointTarget",
+    "target.xyPoint",
   );
 }
 
-export function sliceTarget(id: string, slice: IndexOrName, part?: ChartPart): TargetSelector {
+function slice(id: string, sliceRef: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "slice", slice: assertIndexOrName(slice, "sliceTarget.slice") },
+    { kind: "slice", slice: assertIndexOrName(sliceRef, "target.slice.slice") },
     part,
-    "sliceTarget",
+    "target.slice",
   );
 }
 
-export function donutCenterTarget(id: string, part?: ChartPart): TargetSelector {
-  return makeChartTarget(id, { kind: "donutCenter" }, part, "donutCenterTarget");
+function donutCenter(id: string, part?: ChartPart): TargetSelector {
+  return makeChartTarget(id, { kind: "donutCenter" }, part, "target.donutCenter");
 }
 
-export function tileTarget(
+function tile(
   id: string,
   selector: IndexOrName | { readonly group?: IndexOrName; readonly item: IndexOrName },
   part?: ChartPart,
@@ -2712,192 +2075,173 @@ export function tileTarget(
   if (typeof selector === "number" || typeof selector === "string") {
     return makeChartTarget(
       id,
-      { kind: "tile", item: assertIndexOrName(selector, "tileTarget.item") },
+      { kind: "tile", item: assertIndexOrName(selector, "target.tile.item") },
       part,
-      "tileTarget",
+      "target.tile",
     );
   }
-  assertObjectWithKeys(selector, TILE_INPUT_KEYS, "tileTarget", "tileTarget");
+  assertObjectWithKeys(selector, TILE_INPUT_KEYS, "target.tile", "target.tile");
   const rawGroup = getOwnProperty(selector, "group");
-  const item = assertIndexOrName(getOwnProperty(selector, "item"), "tileTarget.item");
+  const item = assertIndexOrName(getOwnProperty(selector, "item"), "target.tile.item");
   return makeChartTarget(
     id,
     rawGroup !== undefined
-      ? { kind: "tile", group: assertIndexOrName(rawGroup, "tileTarget.group"), item }
+      ? { kind: "tile", group: assertIndexOrName(rawGroup, "target.tile.group"), item }
       : { kind: "tile", item },
     part,
-    "tileTarget",
+    "target.tile",
   );
 }
 
-export function treemapGroupTarget(
-  id: string,
-  group: IndexOrName,
-  part?: ChartPart,
-): TargetSelector {
+function treemapGroup(id: string, group: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "treemapGroup", group: assertIndexOrName(group, "treemapGroupTarget.group") },
+    { kind: "treemapGroup", group: assertIndexOrName(group, "target.treemapGroup.group") },
     part,
-    "treemapGroupTarget",
+    "target.treemapGroup",
   );
 }
 
-export function sankeyStageTarget(
-  id: string,
-  stage: IndexOrName,
-  part?: ChartPart,
-): TargetSelector {
+function sankeyStage(id: string, stage: IndexOrName, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "sankeyStage", stage: assertIndexOrName(stage, "sankeyStageTarget.stage") },
+    { kind: "sankeyStage", stage: assertIndexOrName(stage, "target.sankeyStage.stage") },
     part,
-    "sankeyStageTarget",
+    "target.sankeyStage",
   );
 }
 
-export function sankeyNodeTarget(
+function sankeyNode(
   id: string,
-  node: SankeyNodeSelectorInput,
+  nodeRef: string | SankeyNodeSelector,
   part?: ChartPart,
 ): TargetSelector {
-  return makeChartTarget(
-    id,
-    {
-      kind: "sankeyNode",
-      node: normalizeSankeyNodeSelector(node, "sankeyNodeTarget.node", new Set()),
-    },
-    part,
-    "sankeyNodeTarget",
-  );
+  const normalized: SankeyNodeSelector =
+    typeof nodeRef === "string"
+      ? { nodeId: assertNonEmptyString(nodeRef, "target.sankeyNode.node") }
+      : normalizeSankeyNodeSelector(nodeRef, "target.sankeyNode.node", new Set());
+  return makeChartTarget(id, { kind: "sankeyNode", node: normalized }, part, "target.sankeyNode");
 }
 
-export function sankeyLinkTarget(
+function sankeyLink(
   id: string,
   selector: { readonly sourceId: string; readonly targetId: string },
   part?: ChartPart,
 ): TargetSelector {
-  assertObjectWithKeys(selector, SANKEY_LINK_INPUT_KEYS, "sankeyLinkTarget", "sankeyLinkTarget");
+  assertObjectWithKeys(selector, SANKEY_LINK_INPUT_KEYS, "target.sankeyLink", "target.sankeyLink");
   return makeChartTarget(
     id,
     {
       kind: "sankeyLink",
       sourceId: assertNonEmptyString(
         getOwnProperty(selector, "sourceId"),
-        "sankeyLinkTarget.sourceId",
+        "target.sankeyLink.sourceId",
       ),
       targetId: assertNonEmptyString(
         getOwnProperty(selector, "targetId"),
-        "sankeyLinkTarget.targetId",
+        "target.sankeyLink.targetId",
       ),
     },
     part,
-    "sankeyLinkTarget",
+    "target.sankeyLink",
   );
 }
 
-export function markTarget(
-  id: string,
-  selector: number | ChartMarkSelectorInput,
-  part?: ChartPart,
-): TargetSelector {
+function mark(id: string, selector: ChartMarkSelector, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
-    { kind: "mark", mark: normalizeChartMarkSelector(selector, "markTarget.mark", new Set()) },
+    { kind: "mark", mark: normalizeChartMarkSelector(selector, "target.mark.mark", new Set()) },
     part,
-    "markTarget",
+    "target.mark",
   );
 }
 
-export function tableHeaderRowTarget(id: string, row: IndexOrName): TargetSelector {
+function tableHeaderRow(id: string, row: IndexOrName): TargetSelector {
   return deepFreeze({
     type: "tableHeaderRow",
-    id: assertNonEmptyString(id, "tableHeaderRowTarget.id"),
-    row: assertIndexOrName(row, "tableHeaderRowTarget.row"),
+    id: assertNonEmptyString(id, "target.tableHeaderRow.id"),
+    row: assertIndexOrName(row, "target.tableHeaderRow.row"),
   });
 }
 
-export function tableBodyRowTarget(id: string, row: IndexOrName): TargetSelector {
+function tableBodyRow(id: string, row: IndexOrName): TargetSelector {
   return deepFreeze({
     type: "tableBodyRow",
-    id: assertNonEmptyString(id, "tableBodyRowTarget.id"),
-    row: assertIndexOrName(row, "tableBodyRowTarget.row"),
+    id: assertNonEmptyString(id, "target.tableBodyRow.id"),
+    row: assertIndexOrName(row, "target.tableBodyRow.row"),
   });
 }
 
-export function tableColumnTarget(id: string, column: IndexOrName): TargetSelector {
+function tableColumn(id: string, column: IndexOrName): TargetSelector {
   return deepFreeze({
     type: "tableColumn",
-    id: assertNonEmptyString(id, "tableColumnTarget.id"),
-    column: assertIndexOrName(column, "tableColumnTarget.column"),
+    id: assertNonEmptyString(id, "target.tableColumn.id"),
+    column: assertIndexOrName(column, "target.tableColumn.column"),
   });
 }
 
-export function listItemTarget(id: string, item: IndexOrName): TargetSelector {
+function listItem(id: string, item: IndexOrName): TargetSelector {
   return deepFreeze({
     type: "listItem",
-    id: assertNonEmptyString(id, "listItemTarget.id"),
-    item: assertIndexOrName(item, "listItemTarget.item"),
+    id: assertNonEmptyString(id, "target.listItem.id"),
+    item: assertIndexOrName(item, "target.listItem.item"),
   });
 }
 
-export function diagramConnectorTarget(
-  id: string,
-  connector: DiagramConnectorSelectorInput,
-): TargetSelector {
+function diagramConnector(id: string, connector: DiagramConnectorSelector): TargetSelector {
   return deepFreeze({
     type: "diagramConnector",
-    id: assertNonEmptyString(id, "diagramConnectorTarget.id"),
+    id: assertNonEmptyString(id, "target.diagramConnector.id"),
     connector: normalizeDiagramConnectorSelector(
       connector,
-      "diagramConnectorTarget.connector",
+      "target.diagramConnector.connector",
       new Set(),
     ),
   });
 }
 
-export function diagramBusBranchTarget(
+function diagramBusBranch(
   id: string,
-  connector: DiagramConnectorSelectorInput,
+  connector: DiagramConnectorSelector,
   branch: IndexOrName,
 ): TargetSelector {
   return deepFreeze({
     type: "diagramBusBranch",
-    id: assertNonEmptyString(id, "diagramBusBranchTarget.id"),
+    id: assertNonEmptyString(id, "target.diagramBusBranch.id"),
     connector: normalizeDiagramConnectorSelector(
       connector,
-      "diagramBusBranchTarget.connector",
+      "target.diagramBusBranch.connector",
       new Set(),
     ),
-    branch: assertIndexOrName(branch, "diagramBusBranchTarget.branch"),
+    branch: assertIndexOrName(branch, "target.diagramBusBranch.branch"),
   });
 }
 
-export function diagramConnectorLabelTarget(
+function diagramConnectorLabel(
   id: string,
   selector: {
-    readonly connector: DiagramConnectorSelectorInput;
+    readonly connector: DiagramConnectorSelector;
     readonly branch?: IndexOrName;
-    readonly label: DiagramLabelSelectorInput;
+    readonly label: DiagramLabelSelector;
   },
 ): TargetSelector {
-  const validId = assertNonEmptyString(id, "diagramConnectorLabelTarget.id");
+  const validId = assertNonEmptyString(id, "target.diagramConnectorLabel.id");
   assertObjectWithKeys(
     selector,
     DIAG_LABEL_INPUT_KEYS,
-    "diagramConnectorLabelTarget",
-    "diagramConnectorLabelTarget",
+    "target.diagramConnectorLabel",
+    "target.diagramConnectorLabel",
   );
   const seen = new Set<object>();
   const connector = normalizeDiagramConnectorSelector(
     getOwnProperty(selector, "connector"),
-    "diagramConnectorLabelTarget.connector",
+    "target.diagramConnectorLabel.connector",
     seen,
   );
   const rawBranch = getOwnProperty(selector, "branch");
   const label = normalizeDiagramLabelSelector(
     getOwnProperty(selector, "label"),
-    "diagramConnectorLabelTarget.label",
+    "target.diagramConnectorLabel.label",
     seen,
   );
   return deepFreeze(
@@ -2906,7 +2250,7 @@ export function diagramConnectorLabelTarget(
           type: "diagramConnectorLabel",
           id: validId,
           connector,
-          branch: assertIndexOrName(rawBranch, "diagramConnectorLabelTarget.branch"),
+          branch: assertIndexOrName(rawBranch, "target.diagramConnectorLabel.branch"),
           label,
         }
       : {
@@ -2917,3 +2261,32 @@ export function diagramConnectorLabelTarget(
         },
   );
 }
+
+/** Frozen namespace of all 25 typed target-selector builders (zero string heuristics). */
+export const target = Object.freeze({
+  node,
+  chartRole,
+  bar,
+  groupedBar,
+  stackedSegment,
+  stackCategory,
+  bridgeStep,
+  series,
+  range,
+  xyPoint,
+  slice,
+  donutCenter,
+  tile,
+  treemapGroup,
+  sankeyStage,
+  sankeyNode,
+  sankeyLink,
+  mark,
+  tableHeaderRow,
+  tableBodyRow,
+  tableColumn,
+  listItem,
+  diagramConnector,
+  diagramBusBranch,
+  diagramConnectorLabel,
+});

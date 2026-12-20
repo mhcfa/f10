@@ -1,36 +1,15 @@
 /**
  * Browser-safe ES2023 TypeScript barrel for `f10` structured video authoring,
- * target resolution, CFR timeline solving, sidecar captions, temporal auditing,
- * dynamic `TextFill` checking, and stateful `RasterSession` animation/transition rendering.
+ * caption verification, audit formatting, and sidecar caption export.
  *
  * Zero `node:*`, DOM, network, or FFmpeg dependencies; WASM initializes lazily.
  */
 
-export {
-  RasterSession,
-  TEXT_FILL_DIAGNOSTIC_CODES,
-  checkTextFills,
-  isTextFillDiagnosticCode,
-  openRasterSession,
-} from "./runtime.js";
+export { TEXT_FILL_DIAGNOSTIC_CODES, checkTextFills, isTextFillDiagnosticCode } from "./runtime.js";
 export type {
-  ArrowheadReveal,
   ChartPart,
   ChartRole,
-  ClipOverride,
-  EmphasisBox,
-  EmphasisBoxRegion,
-  FrameState,
-  FrameTarget,
-  ImageTransform,
-  MarkerReveal,
-  PixelSize,
   SlideDirection,
-  StrokeReveal,
-  StrokeRevealMode,
-  TargetOverride,
-  TextCursor,
-  TextFill,
   TextFillCheckEntry,
   TextFillCheckEntryResult,
   TextFillCheckReport,
@@ -38,43 +17,26 @@ export type {
   TextFillDiagnostic,
   TextFillDiagnosticCode,
   TextFillFit,
-  TextReveal,
-  TextRevealCutoff,
-  TextRevealUnit,
-  Transform2D,
-  TransformAnchor,
-  TransitionKind,
-  TransitionSpec,
-  WipeDirection,
 } from "./runtime.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, VIDEO_PRESETS, isVideoAuditDiagnosticCode } from "./spec.js";
 export type {
   ActionSpec,
   AttentionUntil,
-  AuditVideoTimelineInput,
-  BeatDurationInput,
   BeatSpec,
   CaptionCue,
   ChartMarkSelector,
   ChartTargetSelector,
   DiagramConnectorSelector,
   DiagramLabelSelector,
-  FrameRun,
   GrowBarsOrder,
   IndexOrName,
-  RenderUnit,
-  ResolvedBeatSpeech,
   RevealDirection,
   SankeyNodeSelector,
   SceneCaptionsSpec,
   SceneSpec,
   SceneTransitionSpec,
   SidecarFormatOptions,
-  SolveVideoTimelineInput,
-  SolvedBeat,
-  SolvedScene,
-  SolvedVideoTimeline,
   StoryboardCaptionMode,
   StoryboardCaptionsSpec,
   StoryboardDefaultsSpec,
@@ -90,62 +52,9 @@ export type {
   VoiceSpec,
 } from "./spec.js";
 
-export {
-  beatKey,
-  estimateSpeechDurationSec,
-  expandPronunciations,
-  resolveBeatSpeech,
-  resolveStoryboardSpeech,
-} from "./pronunciation.js";
+export { beat, scene, storyboard, target } from "./builders.js";
+export type { BeatInput, SceneInput, SceneTransitionInput, StoryboardInput } from "./builders.js";
 
-export {
-  barTarget,
-  beat,
-  bridgeStepTarget,
-  chartRoleTarget,
-  diagramBusBranchTarget,
-  diagramConnectorLabelTarget,
-  diagramConnectorTarget,
-  donutCenterTarget,
-  groupedBarTarget,
-  listItemTarget,
-  markTarget,
-  nodeTarget,
-  rangeTarget,
-  sankeyLinkTarget,
-  sankeyNodeTarget,
-  sankeyStageTarget,
-  scene,
-  seriesTarget,
-  sliceTarget,
-  stackCategoryTarget,
-  stackedSegmentTarget,
-  storyboard,
-  tableBodyRowTarget,
-  tableColumnTarget,
-  tableHeaderRowTarget,
-  tileTarget,
-  treemapGroupTarget,
-  xyPointTarget,
-} from "./builders.js";
-export type {
-  BeatInput,
-  ChartMarkSelectorInput,
-  DiagramConnectorSelectorInput,
-  DiagramLabelSelectorInput,
-  SankeyNodeSelectorInput,
-  SceneInput,
-  SceneTransitionInput,
-  StoryboardInput,
-} from "./builders.js";
+export { formatSrt, formatVtt } from "./sidecar.js";
 
-export { solveVideoTimeline } from "./timeline.js";
-
-export { extractCaptionCues, formatSrt, formatVtt } from "./sidecar.js";
-
-export {
-  auditVideoTimeline,
-  buildCaptionCheckRequest,
-  formatVideoAuditJson,
-  formatVideoAuditText,
-} from "./audit.js";
+export { formatVideoAuditText } from "./audit.js";

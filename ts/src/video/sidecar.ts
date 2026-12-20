@@ -252,10 +252,16 @@ function formatTimestampMs(totalMs: number, decimalSep: "," | "."): string {
   return `${hh}:${mm}:${ss}${decimalSep}${mmm}`;
 }
 
-function isTimelineInput(
-  input: SolvedVideoTimeline | readonly CaptionCue[],
-): input is SolvedVideoTimeline {
-  return !Array.isArray(input);
+function assertCaptionCueArray(
+  cues: readonly CaptionCue[],
+  fnName: "formatSrt" | "formatVtt",
+): void {
+  if (!Array.isArray(cues)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `${fnName} expects an array of CaptionCue entries, got ${formatUnknownValue(cues)}`,
+    );
+  }
 }
 
 /**
@@ -295,15 +301,12 @@ export function extractCaptionCues(timeline: SolvedVideoTimeline): readonly Capt
 }
 
 /**
- * Formats cues (or a `SolvedVideoTimeline`) into deterministic SubRip (`.srt`) text.
+ * Formats an array of `CaptionCue` entries into deterministic SubRip (`.srt`) text.
  * Returns `""` when zero cues exist.
  */
-export function formatSrt(
-  input: SolvedVideoTimeline | readonly CaptionCue[],
-  options?: SidecarFormatOptions,
-): string {
+export function formatSrt(cues: readonly CaptionCue[], options?: SidecarFormatOptions): string {
   const maxCols = validateSidecarOptions(options);
-  const cues = isTimelineInput(input) ? extractCaptionCues(input) : input;
+  assertCaptionCueArray(cues, "formatSrt");
 
   const blocks: string[] = [];
   let prevEndMs = 0;
@@ -339,15 +342,12 @@ export function formatSrt(
 }
 
 /**
- * Formats cues (or a `SolvedVideoTimeline`) into deterministic WebVTT (`.vtt`) text
+ * Formats an array of `CaptionCue` entries into deterministic WebVTT (`.vtt`) text
  * with `&`/`<`/`>` escaping (preventing `-->` injection). Returns `"WEBVTT\n"` when zero cues exist.
  */
-export function formatVtt(
-  input: SolvedVideoTimeline | readonly CaptionCue[],
-  options?: SidecarFormatOptions,
-): string {
+export function formatVtt(cues: readonly CaptionCue[], options?: SidecarFormatOptions): string {
   const maxCols = validateSidecarOptions(options);
-  const cues = isTimelineInput(input) ? extractCaptionCues(input) : input;
+  assertCaptionCueArray(cues, "formatVtt");
 
   const blocks: string[] = [];
   let prevEndMs = 0;

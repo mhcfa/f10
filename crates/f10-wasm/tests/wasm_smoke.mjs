@@ -1844,6 +1844,40 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     // 4. Error contracts on animated frames & transitions.
     assertF10Error(() => sess.renderFrame("1", "{bad"), "INVALID_JSON");
     assertF10Error(() => sess.renderFrame("1", '{"unknown":1}'), "INVALID_JSON");
+    // Removed Increment-1 FrameState fields must fail fast with INVALID_JSON over WASM.
+    for (const removedFieldJson of [
+      '{"overrides":[{"target":{"type":"node","id":"headline"},"textReveal":{"cutoff":{"type":"progress","progress":0.5}}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"headline"},"imageTransform":{"scale":1.1}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"headline"},"clip":{"type":"wipe","direction":"leftToRight","progress":0.5}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"headline"},"transform":{"rotateDeg":15}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"headline"},"transform":{"anchor":{"type":"topLeft"}}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"headline"},"transform":{"anchor":{"type":"point","x":0,"y":0}}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"sep"},"strokeReveal":{"progress":0.5,"mode":"sequential"}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"sep"},"strokeReveal":{"progress":0.5,"arrowhead":"lateFade"}}]}',
+      '{"overrides":[{"target":{"type":"node","id":"sep"},"strokeReveal":{"progress":0.5,"markers":"alongStroke"}}]}',
+      '{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"strokeColor":"#dc2626","scale":1.0}]}',
+      '{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"strokeColor":"#dc2626","strokeStyle":"dashed"}]}',
+      '{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"strokeColor":"#dc2626","fillColor":"#ffffff"}]}',
+    ]) {
+      assertF10Error(() => sess.renderFrame("1", removedFieldJson), "INVALID_JSON");
+    }
+    // Chart-only wipe is rejected on non-chart targets (including Node targeting a chart).
+    assertF10Error(
+      () =>
+        sess.renderFrame(
+          "1",
+          '{"overrides":[{"target":{"type":"node","id":"headline"},"wipe":{"progress":0.5}}]}',
+        ),
+      "INVALID_FRAME_STATE",
+    );
+    assertF10Error(
+      () =>
+        sess.renderFrame(
+          "1",
+          '{"overrides":[{"target":{"type":"node","id":"rev-chart"},"wipe":{"progress":0.5}}]}',
+        ),
+      "INVALID_FRAME_STATE",
+    );
     assertF10Error(
       () =>
         sess.renderFrame(

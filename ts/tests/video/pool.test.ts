@@ -29,7 +29,7 @@ import { VideoError, isVideoError } from "../../src/node/video/errors.js";
 import { renderUnitsWithPool } from "../../src/node/video/pool.js";
 import { compileSpecJson, snapshotFontSet, snapshotImageAssets } from "../../src/runtime.js";
 import { serializeDocumentValue } from "../../src/validate.js";
-import { beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { openRasterSession } from "../../src/video/runtime.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline.js";
@@ -141,7 +141,7 @@ function buildTwoSceneAnimatedFixture() {
             caption: "Opening metrics.",
             durationSec: 0.4,
             pauseAfter: 0.3,
-            actions: [{ effect: "reveal", target: nodeTarget("title1"), durationSec: 0.25 }],
+            actions: [{ effect: "reveal", target: target.node("title1"), durationSec: 0.25 }],
           }),
         ],
       }),
@@ -153,7 +153,7 @@ function buildTwoSceneAnimatedFixture() {
             caption: "Second quarter momentum.",
             durationSec: 0.4,
             pauseAfter: 0.1,
-            actions: [{ effect: "reveal", target: nodeTarget("body2"), durationSec: 0.25 }],
+            actions: [{ effect: "reveal", target: target.node("body2"), durationSec: 0.25 }],
           }),
         ],
       }),

@@ -14,7 +14,6 @@ import type {
   DiagramConnectorTargetInfo,
   DiagramTargets,
   DocumentTargets,
-  ListTargets,
   NodeTargetInfo,
   PageTargets,
   TableTargets,
@@ -93,7 +92,7 @@ const GROUPED_OR_STACKED_BAR_PRESETS: ReadonlySet<ChartPreset> = new Set([
 ]);
 const XY_PRESETS: ReadonlySet<ChartPreset> = new Set(["scatter", "bubble"]);
 const POLAR_PRESETS: ReadonlySet<ChartPreset> = new Set(["pie", "donut"]);
-const DRAW_LINE_STROKE_MARKS: ReadonlySet<ChartMarkKind> = new Set([
+const DRAW_STROKE_MARKS: ReadonlySet<ChartMarkKind> = new Set([
   "referenceLine",
   "categoryLine",
   "growthArrow",
@@ -185,31 +184,22 @@ function formatIndexOrName(v: IndexOrName): string {
 }
 
 function describeMarkSelector(m: ChartMarkSelector): string {
-  switch (m.by) {
-    case "markIndex":
-      return `mark[${m.markIndex}]`;
-    case "kindIndex":
-      return `mark(${m.kind}[${m.index}])`;
-    case "kind":
-      return `mark(${m.kind})`;
-    case "label":
-      return m.kind !== undefined
-        ? `mark(${m.kind}, ${JSON.stringify(m.label)})`
-        : `mark(${JSON.stringify(m.label)})`;
-    default:
-      return assertExhaustive(m, "ChartMarkSelector");
+  if (typeof m === "number") {
+    return `mark[${m}]`;
   }
+  if ("label" in m) {
+    return m.kind !== undefined
+      ? `mark(${m.kind}, ${JSON.stringify(m.label)})`
+      : `mark(${JSON.stringify(m.label)})`;
+  }
+  return m.index !== undefined ? `mark(${m.kind}[${m.index}])` : `mark(${m.kind})`;
 }
 
 function describeSankeyNodeSelector(n: SankeyNodeSelector): string {
-  switch (n.by) {
-    case "id":
-      return `node(${JSON.stringify(n.nodeId)})`;
-    case "label":
-      return `node(label=${JSON.stringify(n.label)})`;
-    default:
-      return assertExhaustive(n, "SankeyNodeSelector");
+  if ("nodeId" in n) {
+    return `node(${JSON.stringify(n.nodeId)})`;
   }
+  return `node(label=${JSON.stringify(n.label)})`;
 }
 
 function describeChartTargetSelector(t: ChartTargetSelector): string {
@@ -254,27 +244,20 @@ function describeChartTargetSelector(t: ChartTargetSelector): string {
 }
 
 function describeDiagramConnectorSelector(c: DiagramConnectorSelector): string {
-  switch (c.by) {
-    case "index":
-      return `conn[${c.index}]`;
-    case "edge":
-      return `edge(${c.fromAnchor}->${c.toAnchor})`;
-    case "bus":
-      return `bus(${c.fromAnchor})`;
-    default:
-      return assertExhaustive(c, "DiagramConnectorSelector");
+  if (typeof c === "number") {
+    return `conn[${c}]`;
   }
+  if ("toAnchor" in c) {
+    return `edge(${c.fromAnchor}->${c.toAnchor})`;
+  }
+  return `bus(${c.fromAnchor})`;
 }
 
 function describeDiagramLabelSelector(l: DiagramLabelSelector): string {
-  switch (l.by) {
-    case "index":
-      return `label[${l.index}]`;
-    case "elementId":
-      return `label(#${l.elementId})`;
-    default:
-      return assertExhaustive(l, "DiagramLabelSelector");
+  if (typeof l === "number") {
+    return `label[${l}]`;
   }
+  return `label(#${l.elementId})`;
 }
 
 export function describeTargetSelector(selector: TargetSelector): string {
@@ -365,10 +348,10 @@ export interface ResolvedActionEntry {
   readonly action: ActionSpec;
   readonly targetDescription: string;
   readonly resolvedTarget?: ResolvedTargetResult;
-  /** Populated for the 9 entrance actions: canonical targets entered by this action. */
+  /** Populated for the 5 entrance actions: canonical targets entered by this action. */
   readonly entranceItems: readonly EntranceOwnershipEntry[];
   /**
-   * Populated for `drawConnector` (`includeLabels !== false`): attached label targets
+   * Populated for `draw` on diagram targets: attached label targets
    * paired with their parent stagger slot, filtered later to exclude labels with explicit entrances.
    */
   readonly autoConnectorLabels: readonly {
@@ -464,6 +447,23 @@ export function validateVideoConfig(video: VideoConfig): readonly VideoAuditDiag
 // Core selector resolution against PageTargets
 // ---------------------------------------------------------------------------
 
+type UniqueMatchResult<T> = { readonly ok: true; readonly match: T } | TargetResolutionFailure;
+
+function resolveUniqueMatch<T>(
+  matches: readonly T[],
+  unknownMessage: string,
+  ambiguousMessage: (matches: readonly T[]) => string,
+): UniqueMatchResult<T> {
+  const first = matches[0];
+  if (matches.length === 0 || first === undefined) {
+    return { ok: false, code: "UNKNOWN_TARGET", message: unknownMessage };
+  }
+  if (matches.length > 1) {
+    return { ok: false, code: "AMBIGUOUS_TARGET", message: ambiguousMessage(matches) };
+  }
+  return { ok: true, match: first };
+}
+
 type IndexResolution = { readonly ok: true; readonly index: number } | TargetResolutionFailure;
 
 function resolveIndexOrName(
@@ -488,29 +488,13 @@ function resolveIndexOrName(
       matches.push(i);
     }
   }
-  if (matches.length === 0) {
-    return {
-      ok: false,
-      code: "UNKNOWN_TARGET",
-      message: `unknown ${noun} ${JSON.stringify(query)} on "${ownerId}"`,
-    };
-  }
-  if (matches.length > 1) {
-    return {
-      ok: false,
-      code: "AMBIGUOUS_TARGET",
-      message: `ambiguous ${noun} ${JSON.stringify(query)} on "${ownerId}" matches indices [${matches.join(", ")}]`,
-    };
-  }
-  const matchedIndex = matches[0];
-  if (matchedIndex === undefined) {
-    return {
-      ok: false,
-      code: "UNKNOWN_TARGET",
-      message: `unknown ${noun} ${JSON.stringify(query)} on "${ownerId}"`,
-    };
-  }
-  return { ok: true, index: matchedIndex };
+  const unique = resolveUniqueMatch(
+    matches,
+    `unknown ${noun} ${JSON.stringify(query)} on "${ownerId}"`,
+    (m) =>
+      `ambiguous ${noun} ${JSON.stringify(query)} on "${ownerId}" matches indices [${m.join(", ")}]`,
+  );
+  return unique.ok ? { ok: true, index: unique.match } : unique;
 }
 
 function resolveChartSelector(
@@ -668,30 +652,20 @@ function resolveChartSelector(
         }
         return makeOk({ kind: "xyPoint", seriesIndex: ser.index, pointIndex: found.pointIndex });
       }
-      const matched = points.filter((p) => p.label === sel.point);
-      if (matched.length === 0) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown xyPoint ${JSON.stringify(sel.point)} in series ${ser.index} of chart "${id}"`,
-        };
+      const unique = resolveUniqueMatch(
+        points.filter((p) => p.label === sel.point),
+        `unknown xyPoint ${JSON.stringify(sel.point)} in series ${ser.index} of chart "${id}"`,
+        (m) =>
+          `ambiguous xyPoint ${JSON.stringify(sel.point)} in series ${ser.index} of chart "${id}" matches point indices [${m.map((p) => p.pointIndex).join(", ")}]`,
+      );
+      if (!unique.ok) {
+        return unique;
       }
-      if (matched.length > 1) {
-        return {
-          ok: false,
-          code: "AMBIGUOUS_TARGET",
-          message: `ambiguous xyPoint ${JSON.stringify(sel.point)} in series ${ser.index} of chart "${id}" matches point indices [${matched.map((p) => p.pointIndex).join(", ")}]`,
-        };
-      }
-      const only = matched[0];
-      if (only === undefined) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown xyPoint ${JSON.stringify(sel.point)} in series ${ser.index} of chart "${id}"`,
-        };
-      }
-      return makeOk({ kind: "xyPoint", seriesIndex: ser.index, pointIndex: only.pointIndex });
+      return makeOk({
+        kind: "xyPoint",
+        seriesIndex: ser.index,
+        pointIndex: unique.match.pointIndex,
+      });
     }
     case "slice": {
       if (!POLAR_PRESETS.has(chart.preset)) {
@@ -766,30 +740,20 @@ function resolveChartSelector(
             }
             return makeOk({ kind: "tile", groupIndex: grp.index, itemIndex: found.itemIndex });
           }
-          const matched = groupTiles.filter((t) => t.label === sel.item);
-          if (matched.length === 0) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `unknown tile ${JSON.stringify(sel.item)} in group ${grp.index} of groupedTreemap "${id}"`,
-            };
+          const unique = resolveUniqueMatch(
+            groupTiles.filter((t) => t.label === sel.item),
+            `unknown tile ${JSON.stringify(sel.item)} in group ${grp.index} of groupedTreemap "${id}"`,
+            (m) =>
+              `ambiguous tile ${JSON.stringify(sel.item)} in group ${grp.index} of groupedTreemap "${id}" matches indices [${m.map((t) => t.itemIndex).join(", ")}]`,
+          );
+          if (!unique.ok) {
+            return unique;
           }
-          if (matched.length > 1) {
-            return {
-              ok: false,
-              code: "AMBIGUOUS_TARGET",
-              message: `ambiguous tile ${JSON.stringify(sel.item)} in group ${grp.index} of groupedTreemap "${id}" matches indices [${matched.map((t) => t.itemIndex).join(", ")}]`,
-            };
-          }
-          const only = matched[0];
-          if (only === undefined) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `unknown tile ${JSON.stringify(sel.item)} in group ${grp.index} of groupedTreemap "${id}"`,
-            };
-          }
-          return makeOk({ kind: "tile", groupIndex: grp.index, itemIndex: only.itemIndex });
+          return makeOk({
+            kind: "tile",
+            groupIndex: grp.index,
+            itemIndex: unique.match.itemIndex,
+          });
         }
 
         // group omitted on groupedTreemap: numeric item is rejected, unique string item allowed
@@ -813,32 +777,20 @@ function resolveChartSelector(
             });
           }
         }
-        if (matched.length === 0) {
-          return {
-            ok: false,
-            code: "UNKNOWN_TARGET",
-            message: `unknown tile ${JSON.stringify(sel.item)} on groupedTreemap "${id}"`,
-          };
+        const unique = resolveUniqueMatch(
+          matched,
+          `unknown tile ${JSON.stringify(sel.item)} on groupedTreemap "${id}"`,
+          (m) =>
+            `ambiguous tile ${JSON.stringify(sel.item)} on groupedTreemap "${id}" matches [${m.map((x) => `group=${x.groupIndex},item=${x.itemIndex}`).join("; ")}]`,
+        );
+        if (!unique.ok) {
+          return unique;
         }
-        if (matched.length > 1) {
-          const candidates = matched
-            .map((m) => `group=${m.groupIndex},item=${m.itemIndex}`)
-            .join("; ");
-          return {
-            ok: false,
-            code: "AMBIGUOUS_TARGET",
-            message: `ambiguous tile ${JSON.stringify(sel.item)} on groupedTreemap "${id}" matches [${candidates}]`,
-          };
-        }
-        const only = matched[0];
-        if (only === undefined) {
-          return {
-            ok: false,
-            code: "UNKNOWN_TARGET",
-            message: `unknown tile ${JSON.stringify(sel.item)} on groupedTreemap "${id}"`,
-          };
-        }
-        return makeOk({ kind: "tile", groupIndex: only.groupIndex, itemIndex: only.itemIndex });
+        return makeOk({
+          kind: "tile",
+          groupIndex: unique.match.groupIndex,
+          itemIndex: unique.match.itemIndex,
+        });
       }
       return {
         ok: false,
@@ -880,30 +832,16 @@ function resolveChartSelector(
         }
         return makeOk({ kind: "sankeyStage", stageIndex: found.stageIndex });
       }
-      const matched = stages.filter((s) => s.label === sel.stage);
-      if (matched.length === 0) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown sankeyStage ${JSON.stringify(sel.stage)} on "${id}"`,
-        };
+      const unique = resolveUniqueMatch(
+        stages.filter((s) => s.label === sel.stage),
+        `unknown sankeyStage ${JSON.stringify(sel.stage)} on "${id}"`,
+        (m) =>
+          `ambiguous sankeyStage ${JSON.stringify(sel.stage)} on "${id}" matches stages [${m.map((s) => s.stageIndex).join(", ")}]`,
+      );
+      if (!unique.ok) {
+        return unique;
       }
-      if (matched.length > 1) {
-        return {
-          ok: false,
-          code: "AMBIGUOUS_TARGET",
-          message: `ambiguous sankeyStage ${JSON.stringify(sel.stage)} on "${id}" matches stages [${matched.map((s) => s.stageIndex).join(", ")}]`,
-        };
-      }
-      const only = matched[0];
-      if (only === undefined) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown sankeyStage ${JSON.stringify(sel.stage)} on "${id}"`,
-        };
-      }
-      return makeOk({ kind: "sankeyStage", stageIndex: only.stageIndex });
+      return makeOk({ kind: "sankeyStage", stageIndex: unique.match.stageIndex });
     }
     case "sankeyNode": {
       if (chart.preset !== "sankey") {
@@ -923,7 +861,7 @@ function resolveChartSelector(
         }
       }
       const nodeSel = sel.node;
-      if (nodeSel.by === "id") {
+      if ("nodeId" in nodeSel) {
         const found = nodes.find((n) => n.nodeId === nodeSel.nodeId);
         if (found === undefined) {
           return {
@@ -934,30 +872,16 @@ function resolveChartSelector(
         }
         return makeOk({ kind: "sankeyNode", nodeId: found.nodeId });
       }
-      const matched = nodes.filter((n) => n.label === nodeSel.label);
-      if (matched.length === 0) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown sankeyNode label ${JSON.stringify(nodeSel.label)} on "${id}"`,
-        };
+      const unique = resolveUniqueMatch(
+        nodes.filter((n) => n.label === nodeSel.label),
+        `unknown sankeyNode label ${JSON.stringify(nodeSel.label)} on "${id}"`,
+        (m) =>
+          `ambiguous sankeyNode label ${JSON.stringify(nodeSel.label)} on "${id}" matches nodeIds [${m.map((n) => JSON.stringify(n.nodeId)).join(", ")}]`,
+      );
+      if (!unique.ok) {
+        return unique;
       }
-      if (matched.length > 1) {
-        return {
-          ok: false,
-          code: "AMBIGUOUS_TARGET",
-          message: `ambiguous sankeyNode label ${JSON.stringify(nodeSel.label)} on "${id}" matches nodeIds [${matched.map((n) => JSON.stringify(n.nodeId)).join(", ")}]`,
-        };
-      }
-      const only = matched[0];
-      if (only === undefined) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown sankeyNode label ${JSON.stringify(nodeSel.label)} on "${id}"`,
-        };
-      }
-      return makeOk({ kind: "sankeyNode", nodeId: only.nodeId });
+      return makeOk({ kind: "sankeyNode", nodeId: unique.match.nodeId });
     }
     case "sankeyLink": {
       if (chart.preset !== "sankey") {
@@ -967,112 +891,71 @@ function resolveChartSelector(
           message: `sankeyLink target is not valid for chart "${id}" (preset "${chart.preset}")`,
         };
       }
-      const matched = chart.targets.filter(
-        (entry) =>
-          entry.target.kind === "sankeyLink" &&
-          entry.target.sourceId === sel.sourceId &&
-          entry.target.targetId === sel.targetId,
+      const unique = resolveUniqueMatch(
+        chart.targets.filter(
+          (entry) =>
+            entry.target.kind === "sankeyLink" &&
+            entry.target.sourceId === sel.sourceId &&
+            entry.target.targetId === sel.targetId,
+        ),
+        `unknown sankeyLink ${JSON.stringify(sel.sourceId)} -> ${JSON.stringify(sel.targetId)} on "${id}"`,
+        () =>
+          `ambiguous sankeyLink ${JSON.stringify(sel.sourceId)} -> ${JSON.stringify(sel.targetId)} on "${id}"`,
       );
-      if (matched.length === 0) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown sankeyLink ${JSON.stringify(sel.sourceId)} -> ${JSON.stringify(sel.targetId)} on "${id}"`,
-        };
-      }
-      if (matched.length > 1) {
-        return {
-          ok: false,
-          code: "AMBIGUOUS_TARGET",
-          message: `ambiguous sankeyLink ${JSON.stringify(sel.sourceId)} -> ${JSON.stringify(sel.targetId)} on "${id}"`,
-        };
+      if (!unique.ok) {
+        return unique;
       }
       return makeOk({ kind: "sankeyLink", sourceId: sel.sourceId, targetId: sel.targetId });
     }
     case "mark": {
       const mSel = sel.mark;
-      switch (mSel.by) {
-        case "markIndex": {
-          const found = chart.marks.find((m) => m.markIndex === mSel.markIndex);
-          if (found === undefined) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `markIndex ${mSel.markIndex} out of bounds on chart "${id}" (${chart.marks.length} marks)`,
-            };
-          }
-          return makeOk({ kind: "mark", markIndex: found.markIndex }, found.kind);
+      if (typeof mSel === "number") {
+        const found = chart.marks.find((m) => m.markIndex === mSel);
+        if (found === undefined) {
+          return {
+            ok: false,
+            code: "UNKNOWN_TARGET",
+            message: `markIndex ${mSel} out of bounds on chart "${id}" (${chart.marks.length} marks)`,
+          };
         }
-        case "kindIndex": {
-          const byKind = chart.marks.filter((m) => m.kind === mSel.kind);
-          const found = byKind[mSel.index];
-          if (found === undefined) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `mark (${mSel.kind}[${mSel.index}]) out of bounds on chart "${id}" (${byKind.length} of kind "${mSel.kind}")`,
-            };
-          }
-          return makeOk({ kind: "mark", markIndex: found.markIndex }, found.kind);
-        }
-        case "kind": {
-          const byKind = chart.marks.filter((m) => m.kind === mSel.kind);
-          if (byKind.length === 0) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `no mark of kind "${mSel.kind}" found on chart "${id}"`,
-            };
-          }
-          if (byKind.length > 1) {
-            return {
-              ok: false,
-              code: "AMBIGUOUS_TARGET",
-              message: `ambiguous mark kind "${mSel.kind}" on chart "${id}" matches markIndices [${byKind.map((m) => m.markIndex).join(", ")}]`,
-            };
-          }
-          const only = byKind[0];
-          if (only === undefined) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `no mark of kind "${mSel.kind}" found on chart "${id}"`,
-            };
-          }
-          return makeOk({ kind: "mark", markIndex: only.markIndex }, only.kind);
-        }
-        case "label": {
-          const matched = chart.marks.filter(
-            (m) => m.label === mSel.label && (mSel.kind === undefined || m.kind === mSel.kind),
-          );
-          if (matched.length === 0) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `unknown mark label ${JSON.stringify(mSel.label)} on chart "${id}"`,
-            };
-          }
-          if (matched.length > 1) {
-            const candidates = matched.map((m) => `${m.kind}#${m.markIndex}`).join(", ");
-            return {
-              ok: false,
-              code: "AMBIGUOUS_TARGET",
-              message: `ambiguous mark label ${JSON.stringify(mSel.label)} on chart "${id}" matches [${candidates}]`,
-            };
-          }
-          const only = matched[0];
-          if (only === undefined) {
-            return {
-              ok: false,
-              code: "UNKNOWN_TARGET",
-              message: `unknown mark label ${JSON.stringify(mSel.label)} on chart "${id}"`,
-            };
-          }
-          return makeOk({ kind: "mark", markIndex: only.markIndex }, only.kind);
-        }
-        default:
-          return assertExhaustive(mSel, "ChartMarkSelector");
+        return makeOk({ kind: "mark", markIndex: found.markIndex }, found.kind);
       }
+      if ("label" in mSel) {
+        const unique = resolveUniqueMatch(
+          chart.marks.filter(
+            (m) => m.label === mSel.label && (mSel.kind === undefined || m.kind === mSel.kind),
+          ),
+          `unknown mark label ${JSON.stringify(mSel.label)} on chart "${id}"`,
+          (m) =>
+            `ambiguous mark label ${JSON.stringify(mSel.label)} on chart "${id}" matches [${m.map((x) => `${x.kind}#${x.markIndex}`).join(", ")}]`,
+        );
+        if (!unique.ok) {
+          return unique;
+        }
+        return makeOk({ kind: "mark", markIndex: unique.match.markIndex }, unique.match.kind);
+      }
+      const byKind = chart.marks.filter((m) => m.kind === mSel.kind);
+      if (mSel.index !== undefined) {
+        const found = byKind[mSel.index];
+        if (found === undefined) {
+          return {
+            ok: false,
+            code: "UNKNOWN_TARGET",
+            message: `mark (${mSel.kind}[${mSel.index}]) out of bounds on chart "${id}" (${byKind.length} of kind "${mSel.kind}")`,
+          };
+        }
+        return makeOk({ kind: "mark", markIndex: found.markIndex }, found.kind);
+      }
+      const unique = resolveUniqueMatch(
+        byKind,
+        `no mark of kind "${mSel.kind}" found on chart "${id}"`,
+        (m) =>
+          `ambiguous mark kind "${mSel.kind}" on chart "${id}" matches markIndices [${m.map((x) => x.markIndex).join(", ")}]`,
+      );
+      if (!unique.ok) {
+        return unique;
+      }
+      return makeOk({ kind: "mark", markIndex: unique.match.markIndex }, unique.match.kind);
     }
     default:
       return assertExhaustive(sel, "ChartTargetSelector");
@@ -1088,80 +971,38 @@ function resolveDiagramConnector(
   selector: DiagramConnectorSelector,
   ownerId: string,
 ): ConnectorResolution {
-  switch (selector.by) {
-    case "index": {
-      const found = diagram.connectors.find((c) => c.index === selector.index);
-      if (found === undefined) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `diagram connector index ${selector.index} out of bounds on "${ownerId}" (${diagram.connectors.length} connectors)`,
-        };
-      }
-      return { ok: true, connector: found };
+  if (typeof selector === "number") {
+    const found = diagram.connectors.find((c) => c.index === selector);
+    if (found === undefined) {
+      return {
+        ok: false,
+        code: "UNKNOWN_TARGET",
+        message: `diagram connector index ${selector} out of bounds on "${ownerId}" (${diagram.connectors.length} connectors)`,
+      };
     }
-    case "edge": {
-      const matched = diagram.connectors.filter(
+    return { ok: true, connector: found };
+  }
+  if ("toAnchor" in selector) {
+    const unique = resolveUniqueMatch(
+      diagram.connectors.filter(
         (c) =>
           c.kind === "edge" &&
           c.fromAnchor === selector.fromAnchor &&
           c.toAnchor === selector.toAnchor,
-      );
-      if (matched.length === 0) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown edge connector (${selector.fromAnchor} -> ${selector.toAnchor}) on diagram "${ownerId}"`,
-        };
-      }
-      if (matched.length > 1) {
-        return {
-          ok: false,
-          code: "AMBIGUOUS_TARGET",
-          message: `ambiguous edge connector (${selector.fromAnchor} -> ${selector.toAnchor}) on diagram "${ownerId}" matches indices [${matched.map((c) => c.index).join(", ")}]`,
-        };
-      }
-      const only = matched[0];
-      if (only === undefined) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown edge connector (${selector.fromAnchor} -> ${selector.toAnchor}) on diagram "${ownerId}"`,
-        };
-      }
-      return { ok: true, connector: only };
-    }
-    case "bus": {
-      const matched = diagram.connectors.filter(
-        (c) => c.kind === "bus" && c.fromAnchor === selector.fromAnchor,
-      );
-      if (matched.length === 0) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown bus connector (${selector.fromAnchor}) on diagram "${ownerId}"`,
-        };
-      }
-      if (matched.length > 1) {
-        return {
-          ok: false,
-          code: "AMBIGUOUS_TARGET",
-          message: `ambiguous bus connector (${selector.fromAnchor}) on diagram "${ownerId}" matches indices [${matched.map((c) => c.index).join(", ")}]`,
-        };
-      }
-      const only = matched[0];
-      if (only === undefined) {
-        return {
-          ok: false,
-          code: "UNKNOWN_TARGET",
-          message: `unknown bus connector (${selector.fromAnchor}) on diagram "${ownerId}"`,
-        };
-      }
-      return { ok: true, connector: only };
-    }
-    default:
-      return assertExhaustive(selector, "DiagramConnectorSelector");
+      ),
+      `unknown edge connector (${selector.fromAnchor} -> ${selector.toAnchor}) on diagram "${ownerId}"`,
+      (m) =>
+        `ambiguous edge connector (${selector.fromAnchor} -> ${selector.toAnchor}) on diagram "${ownerId}" matches indices [${m.map((c) => c.index).join(", ")}]`,
+    );
+    return unique.ok ? { ok: true, connector: unique.match } : unique;
   }
+  const unique = resolveUniqueMatch(
+    diagram.connectors.filter((c) => c.kind === "bus" && c.fromAnchor === selector.fromAnchor),
+    `unknown bus connector (${selector.fromAnchor}) on diagram "${ownerId}"`,
+    (m) =>
+      `ambiguous bus connector (${selector.fromAnchor}) on diagram "${ownerId}" matches indices [${m.map((c) => c.index).join(", ")}]`,
+  );
+  return unique.ok ? { ok: true, connector: unique.match } : unique;
 }
 
 export function resolveTargetSelector(
@@ -1415,13 +1256,13 @@ export function resolveTargetSelector(
 
       let labelInfo: DiagramConnectorLabelTargetInfo | undefined;
       const labelSel = selector.label;
-      if (labelSel.by === "index") {
-        labelInfo = labels.find((l) => l.index === labelSel.index);
+      if (typeof labelSel === "number") {
+        labelInfo = labels.find((l) => l.index === labelSel);
         if (labelInfo === undefined) {
           return {
             ok: false,
             code: "UNKNOWN_TARGET",
-            message: `diagram connector label index ${labelSel.index} out of bounds on "${ownerNode.id}"`,
+            message: `diagram connector label index ${labelSel} out of bounds on "${ownerNode.id}"`,
           };
         }
       } else {
@@ -1515,22 +1356,6 @@ function makeLabelFrameTarget(
       };
 }
 
-function collectListSubtreeIndices(list: ListTargets, startIndex: number): readonly number[] {
-  const root = list.items[startIndex];
-  if (root === undefined) {
-    return [];
-  }
-  const indices: number[] = [root.index];
-  for (let i = startIndex + 1; i < list.items.length; i += 1) {
-    const item = list.items[i];
-    if (item === undefined || item.depth <= root.depth) {
-      break;
-    }
-    indices.push(item.index);
-  }
-  return indices;
-}
-
 interface ActionCompatibilityResult {
   readonly ok: true;
   readonly entranceItems: readonly EntranceOwnershipEntry[];
@@ -1617,37 +1442,7 @@ function checkAndExpandAction(
 
   switch (action.effect) {
     case "reveal":
-    case "popIn":
-    case "wipe":
       return singleEntrance();
-
-    case "pulse":
-      return {
-        ok: true,
-        entranceItems: [],
-        autoConnectorLabels: emptyAuto,
-        ownsStackedCategories: false,
-      };
-
-    case "typewriter": {
-      if (resolved.selectorType === "node" && owner.kind === "text") {
-        return singleEntrance();
-      }
-      if (resolved.selectorType === "listItem") {
-        return singleEntrance();
-      }
-      if (
-        resolved.selectorType === "diagramConnectorLabel" &&
-        resolved.aliasNode !== undefined &&
-        resolved.aliasNode.kind === "text"
-      ) {
-        return singleEntrance();
-      }
-      return {
-        ok: false,
-        message: `typewriter requires a "text" node, listItem, or diagramConnectorLabel whose elementId resolves to "text"`,
-      };
-    }
 
     case "growBars": {
       if (owner.kind !== "chart" || owner.detail?.type !== "chart") {
@@ -1853,7 +1648,31 @@ function checkAndExpandAction(
       };
     }
 
-    case "drawLine": {
+    case "draw": {
+      const autoLabels: {
+        readonly frameTarget: FrameTarget;
+        readonly targetKey: string;
+        readonly labelElementId?: string;
+        readonly staggerSlot: number;
+      }[] = [];
+
+      const pushDiagramLabels = (
+        connIdx: number,
+        branchIdx: number | undefined,
+        labels: readonly DiagramConnectorLabelTargetInfo[],
+        slot: number,
+      ): void => {
+        for (const lbl of labels) {
+          const lft = makeLabelFrameTarget(owner.id, connIdx, branchIdx, lbl);
+          autoLabels.push({
+            frameTarget: lft,
+            targetKey: frameTargetKey(lft),
+            ...(lbl.elementId !== undefined ? { labelElementId: lbl.elementId } : {}),
+            staggerSlot: slot,
+          });
+        }
+      };
+
       if (ft.type === "node") {
         if (owner.kind === "rule") {
           return singleEntrance();
@@ -1866,7 +1685,7 @@ function checkAndExpandAction(
           if (owner.detail.series.length === 0) {
             return {
               ok: false,
-              message: `drawLine chart "${owner.id}" has no series`,
+              message: `draw chart "${owner.id}" has no series`,
             };
           }
           const items: EntranceOwnershipEntry[] = [];
@@ -1890,11 +1709,51 @@ function checkAndExpandAction(
             ownsStackedCategories: false,
           };
         }
+        if (owner.kind === "diagram" && owner.detail?.type === "diagram") {
+          const diagram = owner.detail;
+          if (diagram.connectors.length === 0) {
+            return {
+              ok: false,
+              message: `draw requires diagram "${owner.id}" to have at least 1 connector`,
+            };
+          }
+          const items: EntranceOwnershipEntry[] = [];
+          for (let i = 0; i < diagram.connectors.length; i += 1) {
+            const conn = diagram.connectors[i];
+            if (conn === undefined) {
+              continue;
+            }
+            const target: FrameTarget = {
+              type: "diagramConnector",
+              id: owner.id,
+              index: conn.index,
+            };
+            items.push({
+              frameTarget: target,
+              targetKey: frameTargetKey(target),
+              ownerNodeId: owner.id,
+              staggerSlot: i,
+            });
+            pushDiagramLabels(conn.index, undefined, conn.labels, i);
+            if (conn.kind === "bus") {
+              for (const br of conn.branches) {
+                pushDiagramLabels(conn.index, br.index, br.labels, i);
+              }
+            }
+          }
+          return {
+            ok: true,
+            entranceItems: items,
+            autoConnectorLabels: autoLabels,
+            ownsStackedCategories: false,
+          };
+        }
         return {
           ok: false,
-          message: `drawLine on a node requires "rule" or "multiScenarioLines" chart (got "${owner.kind}")`,
+          message: `draw on a node requires "rule", "multiScenarioLines" chart, or "diagram" (got "${owner.kind}")`,
         };
       }
+
       if (ft.type === "chart" && owner.detail?.type === "chart") {
         if (
           ft.target.kind === "series" &&
@@ -1905,7 +1764,7 @@ function checkAndExpandAction(
         }
         if (ft.target.kind === "mark" && resolved.chartMarkKind !== undefined) {
           if (
-            DRAW_LINE_STROKE_MARKS.has(resolved.chartMarkKind) &&
+            DRAW_STROKE_MARKS.has(resolved.chartMarkKind) &&
             (ft.part === undefined || ft.part === "stroke")
           ) {
             return singleEntrance();
@@ -1918,93 +1777,13 @@ function checkAndExpandAction(
           }
         }
       }
-      return {
-        ok: false,
-        message: `drawLine does not support target "${describeTargetSelector(action.target)}"`,
-      };
-    }
-
-    case "drawConnector": {
-      if (owner.kind !== "diagram" || owner.detail?.type !== "diagram") {
-        return {
-          ok: false,
-          message: `drawConnector requires a diagram node, diagramConnector, or diagramBusBranch target (got "${owner.kind}")`,
-        };
-      }
-      const diagram = owner.detail;
-      const includeLabels = action.includeLabels ?? true;
-      const autoLabels: {
-        readonly frameTarget: FrameTarget;
-        readonly targetKey: string;
-        readonly labelElementId?: string;
-        readonly staggerSlot: number;
-      }[] = [];
-
-      const pushLabels = (
-        connIdx: number,
-        branchIdx: number | undefined,
-        labels: readonly DiagramConnectorLabelTargetInfo[],
-        slot: number,
-      ): void => {
-        if (!includeLabels) {
-          return;
-        }
-        for (const lbl of labels) {
-          const lft = makeLabelFrameTarget(owner.id, connIdx, branchIdx, lbl);
-          autoLabels.push({
-            frameTarget: lft,
-            targetKey: frameTargetKey(lft),
-            ...(lbl.elementId !== undefined ? { labelElementId: lbl.elementId } : {}),
-            staggerSlot: slot,
-          });
-        }
-      };
-
-      if (ft.type === "node") {
-        if (diagram.connectors.length === 0) {
-          return {
-            ok: false,
-            message: `drawConnector requires diagram "${owner.id}" to have at least 1 connector`,
-          };
-        }
-        const items: EntranceOwnershipEntry[] = [];
-        for (let i = 0; i < diagram.connectors.length; i += 1) {
-          const conn = diagram.connectors[i];
-          if (conn === undefined) {
-            continue;
-          }
-          const target: FrameTarget = {
-            type: "diagramConnector",
-            id: owner.id,
-            index: conn.index,
-          };
-          items.push({
-            frameTarget: target,
-            targetKey: frameTargetKey(target),
-            ownerNodeId: owner.id,
-            staggerSlot: i,
-          });
-          pushLabels(conn.index, undefined, conn.labels, i);
-          if (conn.kind === "bus") {
-            for (const br of conn.branches) {
-              pushLabels(conn.index, br.index, br.labels, i);
-            }
-          }
-        }
-        return {
-          ok: true,
-          entranceItems: items,
-          autoConnectorLabels: autoLabels,
-          ownsStackedCategories: false,
-        };
-      }
 
       if (ft.type === "diagramConnector" && resolved.diagramConnector !== undefined) {
         const conn = resolved.diagramConnector;
-        pushLabels(conn.index, undefined, conn.labels, 0);
+        pushDiagramLabels(conn.index, undefined, conn.labels, 0);
         if (conn.kind === "bus") {
           for (const br of conn.branches) {
-            pushLabels(conn.index, br.index, br.labels, 0);
+            pushDiagramLabels(conn.index, br.index, br.labels, 0);
           }
         }
         return {
@@ -2029,7 +1808,7 @@ function checkAndExpandAction(
       ) {
         const branch = resolved.diagramConnector.branches.find((b) => b.index === ft.branchIndex);
         if (branch !== undefined) {
-          pushLabels(resolved.diagramConnector.index, branch.index, branch.labels, 0);
+          pushDiagramLabels(resolved.diagramConnector.index, branch.index, branch.labels, 0);
         }
         return {
           ok: true,
@@ -2048,7 +1827,7 @@ function checkAndExpandAction(
 
       return {
         ok: false,
-        message: `drawConnector does not support target "${describeTargetSelector(action.target)}"`,
+        message: `draw does not support target "${describeTargetSelector(action.target)}"`,
       };
     }
 
@@ -2110,43 +1889,22 @@ function checkAndExpandAction(
             };
           }
           const items: EntranceOwnershipEntry[] = [];
-          if (action.groupSubtrees === true) {
-            const rootDepth = list.items[0]?.depth ?? 0;
-            let slot = -1;
-            for (const it of list.items) {
-              if (it.depth <= rootDepth) {
-                slot += 1;
-              }
-              const target: FrameTarget = {
-                type: "listItem",
-                id: owner.id,
-                index: it.index,
-              };
-              items.push({
-                frameTarget: target,
-                targetKey: frameTargetKey(target),
-                ownerNodeId: owner.id,
-                staggerSlot: Math.max(0, slot),
-              });
+          for (let i = 0; i < list.items.length; i += 1) {
+            const it = list.items[i];
+            if (it === undefined) {
+              continue;
             }
-          } else {
-            for (let i = 0; i < list.items.length; i += 1) {
-              const it = list.items[i];
-              if (it === undefined) {
-                continue;
-              }
-              const target: FrameTarget = {
-                type: "listItem",
-                id: owner.id,
-                index: it.index,
-              };
-              items.push({
-                frameTarget: target,
-                targetKey: frameTargetKey(target),
-                ownerNodeId: owner.id,
-                staggerSlot: i,
-              });
-            }
+            const target: FrameTarget = {
+              type: "listItem",
+              id: owner.id,
+              index: it.index,
+            };
+            items.push({
+              frameTarget: target,
+              targetKey: frameTargetKey(target),
+              ownerNodeId: owner.id,
+              staggerSlot: i,
+            });
           }
           return {
             ok: true,
@@ -2160,28 +1918,7 @@ function checkAndExpandAction(
           message: `revealRows on a node requires "table" or "list" (got "${owner.kind}")`,
         };
       }
-      if (ft.type === "tableHeaderRow" || ft.type === "tableBodyRow") {
-        return singleEntrance();
-      }
-      if (ft.type === "listItem") {
-        if (action.groupSubtrees === true && owner.detail?.type === "list") {
-          const indices = collectListSubtreeIndices(owner.detail, ft.index);
-          const items: EntranceOwnershipEntry[] = indices.map((idx) => {
-            const target: FrameTarget = { type: "listItem", id: owner.id, index: idx };
-            return {
-              frameTarget: target,
-              targetKey: frameTargetKey(target),
-              ownerNodeId: owner.id,
-              staggerSlot: 0,
-            };
-          });
-          return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: emptyAuto,
-            ownsStackedCategories: false,
-          };
-        }
+      if (ft.type === "tableHeaderRow" || ft.type === "tableBodyRow" || ft.type === "listItem") {
         return singleEntrance();
       }
       return {
@@ -2213,39 +1950,6 @@ function checkAndExpandAction(
       };
     }
 
-    case "focusRow": {
-      if (
-        resolved.selectorType === "tableBodyRow" ||
-        resolved.selectorType === "tableHeaderRow" ||
-        resolved.selectorType === "listItem"
-      ) {
-        return {
-          ok: true,
-          entranceItems: [],
-          autoConnectorLabels: emptyAuto,
-          ownsStackedCategories: false,
-        };
-      }
-      return {
-        ok: false,
-        message: `focusRow requires a tableBodyRow, tableHeaderRow, or listItem target (got "${resolved.selectorType}")`,
-      };
-    }
-
-    case "kenBurns": {
-      if (resolved.selectorType === "node" && owner.kind === "image") {
-        return {
-          ok: true,
-          entranceItems: [],
-          autoConnectorLabels: emptyAuto,
-          ownsStackedCategories: false,
-        };
-      }
-      return {
-        ok: false,
-        message: `kenBurns requires an "image" node target (got "${resolved.selectorType}" on "${owner.kind}")`,
-      };
-    }
     default:
       return assertExhaustive(action, "ActionSpec");
   }
@@ -2370,27 +2074,11 @@ function attentionConflictKey(
   resolved: ResolvedTargetResult | undefined,
 ): string | undefined {
   switch (action.effect) {
-    case "highlight":
-    case "focusRow": {
+    case "highlight": {
       if (resolved === undefined) {
         return undefined;
       }
-      const key = frameTargetKey(resolved.frameTarget);
-      // highlight and focusRow conflict on the same table row or list item within one beat
-      if (
-        resolved.frameTarget.type === "tableBodyRow" ||
-        resolved.frameTarget.type === "tableHeaderRow" ||
-        resolved.frameTarget.type === "listItem"
-      ) {
-        return `rowSpotlight:${key}`;
-      }
-      return `${action.effect}:${key}`;
-    }
-    case "pulse": {
-      if (resolved === undefined) {
-        return undefined;
-      }
-      return `pulse:${frameTargetKey(resolved.frameTarget)}`;
+      return `highlight:${frameTargetKey(resolved.frameTarget)}`;
     }
     case "emphasisBox": {
       if (resolved !== undefined) {
@@ -2403,30 +2091,26 @@ function attentionConflictKey(
       return undefined;
     }
     case "reveal":
-    case "popIn":
-    case "wipe":
-    case "typewriter":
+    case "revealRows":
+    case "draw":
     case "growBars":
     case "stepBridge":
-    case "drawLine":
-    case "drawConnector":
-    case "revealRows":
-    case "kenBurns":
       return undefined;
     default:
       return assertExhaustive(action, "ActionSpec");
   }
 }
 
-export function resolveStoryboard(
-  rawStoryboard: StoryboardSpec,
+/**
+ * Resolves an already-normalized `StoryboardSpec` against `DocumentTargets` and `VideoConfig`.
+ *
+ * @internal
+ */
+export function resolveNormalizedStoryboard(
+  storyboard: StoryboardSpec,
   targets: DocumentTargets,
   video: VideoConfig,
 ): ResolvedStoryboardResult {
-  // Validate raw unbuilt StoryboardSpec upfront while preserving collected audit errors
-  // (EMPTY_STORYBOARD, EMPTY_SCENE, duplicate beat.id -> INVALID_BEAT_TIMING, etc.).
-  const storyboard = normalizeStoryboardSpec(rawStoryboard, { allowDuplicateBeatIds: true });
-
   const diagnostics: VideoAuditDiagnostic[] = [];
   const videoDiags = validateVideoConfig(video);
   diagnostics.push(...videoDiags);
@@ -2545,12 +2229,6 @@ export function resolveStoryboard(
         }
       }
     }
-
-    // Track kenBurns per image node for static conflict checks (same beat or after unbounded)
-    const kenBurnsByImage = new Map<
-      string,
-      { readonly beatIndex: number; readonly unbounded: boolean }[]
-    >();
 
     for (let beatIndex = 0; beatIndex < scene.beats.length; beatIndex += 1) {
       const beat = scene.beats[beatIndex];
@@ -2673,7 +2351,7 @@ export function resolveStoryboard(
           continue;
         }
 
-        // Count named connector labels auto-entered by drawConnector as referenced
+        // Count named connector labels auto-entered by draw as referenced
         if (refNodes !== undefined) {
           for (const autoLbl of compat.autoConnectorLabels) {
             if (autoLbl.labelElementId !== undefined) {
@@ -2738,29 +2416,6 @@ export function resolveStoryboard(
           beatAttentionKeys.add(conflictKey);
         }
 
-        // Static kenBurns overlap detection (same beat or after unbounded kenBurns)
-        if (action.effect === "kenBurns" && resolvedTarget !== undefined) {
-          const imgId = resolvedTarget.ownerNode.id;
-          const prevList = kenBurnsByImage.get(imgId) ?? [];
-          const staticConflict = prevList.some(
-            (prev) => prev.beatIndex === beatIndex || prev.unbounded,
-          );
-          if (staticConflict) {
-            diagnostics.push({
-              code: "CONFLICTING_ACTION",
-              severity: "error",
-              sceneIndex,
-              beatIndex,
-              pageId: scene.pageId,
-              target: targetDesc,
-              message: `overlapping kenBurns actions on image "${imgId}" in scene ${sceneIndex}`,
-            });
-            continue;
-          }
-          prevList.push({ beatIndex, unbounded: action.durationSec === undefined });
-          kenBurnsByImage.set(imgId, prevList);
-        }
-
         if (!hasDuplicateEntrance) {
           sceneActions.push({
             sceneIndex,
@@ -2817,4 +2472,15 @@ export function resolveStoryboard(
     diagnostics,
     videoValid: videoDiags.length === 0,
   };
+}
+
+export function resolveStoryboard(
+  rawStoryboard: StoryboardSpec,
+  targets: DocumentTargets,
+  video: VideoConfig,
+): ResolvedStoryboardResult {
+  // Validate raw unbuilt StoryboardSpec upfront while preserving collected audit errors
+  // (EMPTY_STORYBOARD, EMPTY_SCENE, duplicate beat.id -> INVALID_BEAT_TIMING, etc.).
+  const storyboard = normalizeStoryboardSpec(rawStoryboard, { allowDuplicateBeatIds: true });
+  return resolveNormalizedStoryboard(storyboard, targets, video);
 }

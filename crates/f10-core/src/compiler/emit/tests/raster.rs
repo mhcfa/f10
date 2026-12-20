@@ -36,9 +36,9 @@ fn p1() -> PageSelector {
 
 #[cfg(feature = "raster")]
 fn assert_opaque_rgba_and_png_roundtrip(
-    session: &mut crate::RasterSession,
+    session: &mut crate::raster::RasterSession,
     selector: &PageSelector,
-) -> (crate::RasterFrame, Vec<u8>) {
+) -> (crate::raster::RasterFrame, Vec<u8>) {
     let expected_size = session.page_pixel_size(selector).unwrap();
     let frame = session.render_frame(selector, None).unwrap();
     assert_eq!((frame.width(), frame.height()), expected_size);
@@ -73,7 +73,7 @@ fn assert_opaque_rgba_and_png_roundtrip(
 }
 
 #[cfg(feature = "raster")]
-fn px(frame: &crate::RasterFrame, x: u32, y: u32) -> [u8; 4] {
+fn px(frame: &crate::raster::RasterFrame, x: u32, y: u32) -> [u8; 4] {
     let off = ((y * frame.width() + x) * 4) as usize;
     let d = frame.pixels();
     [d[off], d[off + 1], d[off + 2], d[off + 3]]

@@ -7,7 +7,6 @@ use crate::charts::{ChartPart, ChartRole, ChartTarget};
 use crate::compiler::text_fill::TextFill;
 #[cfg(any(feature = "raster", test))]
 use crate::compiler::text_fill::{resolve_bound_text_fill_slot, validate_text_fill_text};
-use crate::spec::StrokeStyle;
 
 #[cfg(any(feature = "raster", test))]
 use indexmap::IndexMap;
@@ -27,10 +26,6 @@ use crate::spec::{Rgba, parse_hex_rgba};
 
 const fn default_one() -> f32 {
     1.0
-}
-
-const fn default_cursor_width() -> f32 {
-    1.5
 }
 
 const fn default_emphasis_stroke_width() -> f32 {
@@ -98,14 +93,12 @@ pub enum FrameTarget {
     },
 }
 
-/// Origin point around which `Transform2D` scale and rotation pivot.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Origin point around which `Transform2D` scale pivots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum TransformAnchor {
     Center {},
     Baseline {},
-    TopLeft {},
-    Point { x: f32, y: f32 },
 }
 
 impl Default for TransformAnchor {
@@ -114,7 +107,7 @@ impl Default for TransformAnchor {
     }
 }
 
-/// Page-space 2D affine override composed as `T(tx + ax, ty + ay) * R(rotate_deg) * S(sx, sy) * T(-ax, -ay)`.
+/// Axis-aligned page-space 2D affine override composed as `T(tx + ax, ty + ay) * S(sx, sy) * T(-ax, -ay)`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Transform2D {
@@ -127,8 +120,6 @@ pub struct Transform2D {
     #[serde(default = "default_one")]
     pub scale_y: f32,
     #[serde(default)]
-    pub rotate_deg: f32,
-    #[serde(default)]
     pub anchor: TransformAnchor,
 }
 
@@ -139,7 +130,6 @@ impl Default for Transform2D {
             translate_y: 0.0,
             scale_x: 1.0,
             scale_y: 1.0,
-            rotate_deg: 0.0,
             anchor: TransformAnchor::Center {},
         }
     }
@@ -153,7 +143,6 @@ impl Transform2D {
             && self.translate_y == 0.0
             && self.scale_x == 1.0
             && self.scale_y == 1.0
-            && self.rotate_deg == 0.0
     }
 
     /// Returns `true` when this transform scales to zero area along either axis.
@@ -165,184 +154,36 @@ impl Transform2D {
     /// Returns `true` when this transform disables resting baseline-Y pixel snapping.
     #[cfg(feature = "raster")]
     pub(crate) fn unsnaps_baseline_y(&self) -> bool {
-        self.translate_y != 0.0
-            || self.scale_x != 1.0
-            || self.scale_y != 1.0
-            || self.rotate_deg != 0.0
+        self.translate_y != 0.0 || self.scale_x != 1.0 || self.scale_y != 1.0
     }
 }
 
-/// Directional reveal sweep for `ClipOverride::Wipe`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WipeDirection {
-    LeftToRight,
-    RightToLeft,
-    TopToBottom,
-    BottomToTop,
-}
-
-/// Paint-time rectangular clip mask override (`Rect` in page `pt` or element-local `Wipe`).
+/// Chart-only left-to-right clip reveal (`0.0..=1.0`, valid on `ChartRole` and `Chart` targets only).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum ClipOverride {
-    Rect {
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-    },
-    Wipe {
-        direction: WipeDirection,
-        progress: f32,
-    },
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WipeReveal {
+    pub progress: f32,
 }
 
 #[cfg(any(feature = "raster", test))]
-impl ClipOverride {
+impl WipeReveal {
     pub(crate) fn is_identity(&self) -> bool {
-        matches!(self, Self::Wipe { progress, .. } if *progress == 1.0)
-    }
-
-    #[cfg(feature = "raster")]
-    pub(crate) fn is_empty(&self) -> bool {
-        match *self {
-            Self::Rect { width, height, .. } => width == 0.0 || height == 0.0,
-            Self::Wipe { progress, .. } => progress == 0.0,
-        }
+        self.progress == 1.0
     }
 }
 
-/// Arc-length allocation strategy across multi-subpath strokes and bus connectors.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum StrokeRevealMode {
-    #[default]
-    Sequential,
-    PerSubpath,
-}
-
-/// Arrowhead visibility and orientation behavior during `StrokeReveal`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ArrowheadReveal {
-    #[default]
-    LateFade,
-    TrackTip,
-    Hidden,
-}
-
-/// Data-point marker visibility behavior during chart `StrokeReveal`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MarkerReveal {
-    #[default]
-    AtEnd,
-    AlongStroke,
-    Explicit,
-}
-
-/// Progressive geometric arc-length reveal override for rules, diagram connectors, and chart strokes.
+/// Progressive geometric arc-length reveal (`0.0..=1.0`) with fixed opinionated defaults:
+/// `LateFade` arrowheads, `AlongStroke` line markers, `Sequential` strokes, `PerSubpath` bus fan-out.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StrokeReveal {
     pub progress: f32,
-    #[serde(default)]
-    pub mode: StrokeRevealMode,
-    #[serde(default)]
-    pub arrowhead: ArrowheadReveal,
-    #[serde(default)]
-    pub markers: MarkerReveal,
 }
 
 #[cfg(any(feature = "raster", test))]
 impl StrokeReveal {
     pub(crate) fn is_resting_identity(&self) -> bool {
-        self.progress == 1.0 && !matches!(self.arrowhead, ArrowheadReveal::Hidden)
-    }
-}
-
-/// Logical granularity for `TextRevealCutoff::Progress`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TextRevealUnit {
-    #[default]
-    Char,
-    Word,
-    Line,
-}
-
-/// Logical UTF-8 cutoff specification for RTL/BiDi-safe typewriter text reveal.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum TextRevealCutoff {
-    Progress {
-        progress: f32,
-        #[serde(default)]
-        unit: TextRevealUnit,
-    },
-    ByteOffset {
-        bytes: usize,
-    },
-}
-
-/// Optional typing cursor rendered at the active revealed cluster's leading edge.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TextCursor {
-    #[serde(default = "default_cursor_width")]
-    pub width: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default = "default_one")]
-    pub opacity: f32,
-}
-
-impl Default for TextCursor {
-    fn default() -> Self {
-        Self {
-            width: default_cursor_width(),
-            color: None,
-            opacity: 1.0,
-        }
-    }
-}
-
-/// Progressive logical typewriter reveal override for `text`, `list` items, and text connector labels.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TextReveal {
-    pub cutoff: TextRevealCutoff,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<TextCursor>,
-}
-
-/// Slot-clipped Ken Burns zoom and pan transform for `image` leaves.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ImageTransform {
-    #[serde(default = "default_one")]
-    pub scale: f32,
-    #[serde(default)]
-    pub pan_x: f32,
-    #[serde(default)]
-    pub pan_y: f32,
-}
-
-impl Default for ImageTransform {
-    fn default() -> Self {
-        Self {
-            scale: 1.0,
-            pan_x: 0.0,
-            pan_y: 0.0,
-        }
-    }
-}
-
-#[cfg(any(feature = "raster", test))]
-impl ImageTransform {
-    pub(crate) fn is_identity(&self) -> bool {
-        self.scale == 1.0 && self.pan_x == 0.0 && self.pan_y == 0.0
+        self.progress == 1.0
     }
 }
 
@@ -356,13 +197,9 @@ pub struct TargetOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Transform2D>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip: Option<ClipOverride>,
+    pub wipe: Option<WipeReveal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_reveal: Option<StrokeReveal>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_reveal: Option<TextReveal>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_transform: Option<ImageTransform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_fill: Option<TextFill>,
 }
@@ -390,18 +227,12 @@ pub struct EmphasisBox {
     pub stroke_color: String,
     #[serde(default = "default_emphasis_stroke_width")]
     pub stroke_width: f32,
-    #[serde(default)]
-    pub stroke_style: StrokeStyle,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill_color: Option<String>,
     #[serde(default = "default_emphasis_padding")]
     pub padding: f32,
     #[serde(default = "default_emphasis_radius")]
     pub radius: f32,
     #[serde(default = "default_one")]
     pub opacity: f32,
-    #[serde(default = "default_one")]
-    pub scale: f32,
 }
 
 /// Complete per-frame animation state passed to `RasterSession::render_frame` / `render_png`.
@@ -453,48 +284,25 @@ pub(crate) use validated::validate_frame_state;
 #[cfg(feature = "raster")]
 pub(crate) use validated::{
     ResolvedTarget, ValidatedChartOverrides, ValidatedEmphasisBox, ValidatedEmphasisRegion,
-    ValidatedFrameState, ValidatedTableOverrides, ValidatedTargetOverride, ValidatedTextCursor,
-    ValidatedTextReveal,
+    ValidatedFrameState, ValidatedTableOverrides, ValidatedTargetOverride,
 };
 
 #[cfg(any(feature = "raster", test))]
 mod validated {
     use super::{
         BoundConnector, BoundDocument, BoundListItem, BoundNode, BoundTableRowKind, ChartPart,
-        ChartRenderSpec, ChartRole, ChartTarget, ClipOverride, EmphasisBox, EmphasisBoxRegion,
-        F10Error, FrameState, FrameTarget, ImageTransform, IndexMap, NodeId, Rgba, StrokeReveal,
-        StrokeStyle, TargetOverride, TextFill, TextReveal, TextRevealCutoff, Transform2D,
-        TransformAnchor, parse_hex_rgba, resolve_bound_text_fill_slot, validate_text_fill_text,
+        ChartRenderSpec, ChartRole, ChartTarget, EmphasisBox, EmphasisBoxRegion, F10Error,
+        FrameState, FrameTarget, IndexMap, NodeId, Rgba, StrokeReveal, TargetOverride, TextFill,
+        Transform2D, WipeReveal, parse_hex_rgba, resolve_bound_text_fill_slot,
+        validate_text_fill_text,
     };
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub(crate) struct ValidatedTextCursor {
-        pub width: f32,
-        pub color: Option<Rgba>,
-        pub opacity: f32,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub(crate) struct ValidatedTextReveal {
-        pub cutoff: TextRevealCutoff,
-        pub cursor: Option<ValidatedTextCursor>,
-    }
-
-    impl ValidatedTextReveal {
-        pub(crate) fn is_resting_identity(&self) -> bool {
-            self.cursor.is_none()
-                && matches!(self.cutoff, TextRevealCutoff::Progress { progress, .. } if progress == 1.0)
-        }
-    }
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub(crate) struct ValidatedTargetOverride {
         pub opacity: Option<f32>,
         pub transform: Option<Transform2D>,
-        pub clip: Option<ClipOverride>,
+        pub wipe: Option<WipeReveal>,
         pub stroke_reveal: Option<StrokeReveal>,
-        pub text_reveal: Option<ValidatedTextReveal>,
-        pub image_transform: Option<ImageTransform>,
         pub text_fill: Option<TextFill>,
     }
 
@@ -503,10 +311,8 @@ mod validated {
         pub(crate) fn is_resting_identity(&self) -> bool {
             self.opacity.is_none_or(|op| op == 1.0)
                 && self.transform.is_none_or(|t| t.is_identity())
-                && self.clip.is_none_or(|c| c.is_identity())
+                && self.wipe.is_none_or(|w| w.is_identity())
                 && self.stroke_reveal.is_none_or(|sr| sr.is_resting_identity())
-                && self.text_reveal.is_none_or(|tr| tr.is_resting_identity())
-                && self.image_transform.is_none_or(|it| it.is_identity())
                 && self.text_fill.is_none()
         }
     }
@@ -588,12 +394,9 @@ mod validated {
         pub region: ValidatedEmphasisRegion,
         pub stroke_color: Rgba,
         pub stroke_width: f32,
-        pub stroke_style: StrokeStyle,
-        pub fill_color: Option<Rgba>,
         pub padding: f32,
         pub radius: f32,
         pub opacity: f32,
-        pub scale: f32,
     }
 
     #[derive(Debug, Clone, Default)]
@@ -823,9 +626,8 @@ mod validated {
 
     #[derive(Clone, Copy)]
     struct TargetFieldCompatibility {
+        allow_wipe: bool,
         allow_stroke_reveal: bool,
-        allow_text_reveal: bool,
-        allow_image_transform: bool,
         allow_text_fill: bool,
     }
 
@@ -834,22 +636,17 @@ mod validated {
         compat: TargetFieldCompatibility,
         ov_idx: usize,
     ) -> Result<(), F10Error> {
+        if ov.wipe.is_some() && !compat.allow_wipe {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "overrides[{ov_idx}].wipe is supported only for chart and chartRole targets"
+                ),
+            });
+        }
         if ov.stroke_reveal.is_some() && !compat.allow_stroke_reveal {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
                     "overrides[{ov_idx}].strokeReveal is not supported for this target"
-                ),
-            });
-        }
-        if ov.text_reveal.is_some() && !compat.allow_text_reveal {
-            return Err(F10Error::InvalidFrameState {
-                reason: format!("overrides[{ov_idx}].textReveal is not supported for this target"),
-            });
-        }
-        if ov.image_transform.is_some() && !compat.allow_image_transform {
-            return Err(F10Error::InvalidFrameState {
-                reason: format!(
-                    "overrides[{ov_idx}].imageTransform is not supported for this target"
                 ),
             });
         }
@@ -886,8 +683,20 @@ mod validated {
             None => None,
         };
 
-        let clip = match ov.clip {
-            Some(c) => Some(validate_clip(c, ov_idx)?),
+        let wipe = match ov.wipe {
+            Some(w) => {
+                if !w.progress.is_finite() || !(0.0..=1.0).contains(&w.progress) {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "overrides[{ov_idx}].wipe.progress ({}) must be finite and within [0.0, 1.0]",
+                            w.progress
+                        ),
+                    });
+                }
+                Some(WipeReveal {
+                    progress: normalize_f32_zero(w.progress),
+                })
+            }
             None => None,
         };
 
@@ -903,41 +712,6 @@ mod validated {
                 }
                 Some(StrokeReveal {
                     progress: normalize_f32_zero(sr.progress),
-                    mode: sr.mode,
-                    arrowhead: sr.arrowhead,
-                    markers: sr.markers,
-                })
-            }
-            None => None,
-        };
-
-        let text_reveal = match &ov.text_reveal {
-            Some(tr) => Some(validate_text_reveal(tr, ov_idx)?),
-            None => None,
-        };
-
-        let image_transform = match ov.image_transform {
-            Some(it) => {
-                if !it.scale.is_finite() || it.scale <= 0.0 {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].imageTransform.scale ({}) must be finite and > 0.0",
-                            it.scale
-                        ),
-                    });
-                }
-                if !it.pan_x.is_finite() || !it.pan_y.is_finite() {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].imageTransform pan ({}, {}) must be finite",
-                            it.pan_x, it.pan_y
-                        ),
-                    });
-                }
-                Some(ImageTransform {
-                    scale: normalize_f32_zero(it.scale),
-                    pan_x: normalize_f32_zero(it.pan_x),
-                    pan_y: normalize_f32_zero(it.pan_y),
                 })
             }
             None => None,
@@ -954,10 +728,8 @@ mod validated {
         Ok(ValidatedTargetOverride {
             opacity,
             transform,
-            clip,
+            wipe,
             stroke_reveal,
-            text_reveal,
-            image_transform,
             text_fill,
         })
     }
@@ -979,148 +751,13 @@ mod validated {
                 ),
             });
         }
-        if !t.rotate_deg.is_finite() {
-            return Err(F10Error::InvalidFrameState {
-                reason: format!(
-                    "overrides[{ov_idx}].transform.rotateDeg ({}) must be finite",
-                    t.rotate_deg
-                ),
-            });
-        }
-        let anchor = match t.anchor {
-            TransformAnchor::Center {} => TransformAnchor::Center {},
-            TransformAnchor::Baseline {} => TransformAnchor::Baseline {},
-            TransformAnchor::TopLeft {} => TransformAnchor::TopLeft {},
-            TransformAnchor::Point { x, y } => {
-                if !x.is_finite() || !y.is_finite() {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].transform.anchor point ({x}, {y}) must be finite"
-                        ),
-                    });
-                }
-                TransformAnchor::Point {
-                    x: normalize_f32_zero(x),
-                    y: normalize_f32_zero(y),
-                }
-            }
-        };
         Ok(Transform2D {
             translate_x: normalize_f32_zero(t.translate_x),
             translate_y: normalize_f32_zero(t.translate_y),
             scale_x: normalize_f32_zero(t.scale_x),
             scale_y: normalize_f32_zero(t.scale_y),
-            rotate_deg: normalize_f32_zero(t.rotate_deg),
-            anchor,
+            anchor: t.anchor,
         })
-    }
-
-    fn validate_clip(c: ClipOverride, ov_idx: usize) -> Result<ClipOverride, F10Error> {
-        match c {
-            ClipOverride::Rect {
-                x,
-                y,
-                width,
-                height,
-            } => {
-                if !x.is_finite()
-                    || !y.is_finite()
-                    || !width.is_finite()
-                    || !height.is_finite()
-                    || width < 0.0
-                    || height < 0.0
-                {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].clip rect ({x}, {y}, {width}x{height}) must be finite with width/height >= 0"
-                        ),
-                    });
-                }
-                Ok(ClipOverride::Rect {
-                    x: normalize_f32_zero(x),
-                    y: normalize_f32_zero(y),
-                    width: normalize_f32_zero(width),
-                    height: normalize_f32_zero(height),
-                })
-            }
-            ClipOverride::Wipe {
-                direction,
-                progress,
-            } => {
-                if !progress.is_finite() || !(0.0..=1.0).contains(&progress) {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].clip wipe progress ({progress}) must be finite and within [0.0, 1.0]"
-                        ),
-                    });
-                }
-                Ok(ClipOverride::Wipe {
-                    direction,
-                    progress: normalize_f32_zero(progress),
-                })
-            }
-        }
-    }
-
-    fn validate_text_reveal(
-        tr: &TextReveal,
-        ov_idx: usize,
-    ) -> Result<ValidatedTextReveal, F10Error> {
-        let cutoff = match tr.cutoff {
-            TextRevealCutoff::Progress { progress, unit } => {
-                if !progress.is_finite() || !(0.0..=1.0).contains(&progress) {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].textReveal.cutoff.progress ({progress}) must be finite and within [0.0, 1.0]"
-                        ),
-                    });
-                }
-                TextRevealCutoff::Progress {
-                    progress: normalize_f32_zero(progress),
-                    unit,
-                }
-            }
-            TextRevealCutoff::ByteOffset { bytes } => TextRevealCutoff::ByteOffset { bytes },
-        };
-
-        let cursor = match &tr.cursor {
-            Some(cur) => {
-                if !cur.width.is_finite() || cur.width <= 0.0 {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].textReveal.cursor.width ({}) must be finite and > 0.0",
-                            cur.width
-                        ),
-                    });
-                }
-                if !cur.opacity.is_finite() || !(0.0..=1.0).contains(&cur.opacity) {
-                    return Err(F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].textReveal.cursor.opacity ({}) must be finite and within [0.0, 1.0]",
-                            cur.opacity
-                        ),
-                    });
-                }
-                let color = match &cur.color {
-                Some(raw) => Some(parse_hex_rgba(raw).ok_or_else(|| {
-                    F10Error::InvalidFrameState {
-                        reason: format!(
-                            "overrides[{ov_idx}].textReveal.cursor.color `{raw}` is not a valid #RRGGBB or #RRGGBBAA hex color"
-                        ),
-                    }
-                })?),
-                None => None,
-            };
-                Some(ValidatedTextCursor {
-                    width: normalize_f32_zero(cur.width),
-                    color,
-                    opacity: normalize_f32_zero(cur.opacity),
-                })
-            }
-            None => None,
-        };
-
-        Ok(ValidatedTextReveal { cutoff, cursor })
     }
 
     fn validate_emphasis_box(
@@ -1163,13 +800,13 @@ mod validated {
         };
 
         let stroke_color = parse_hex_rgba(&eb.stroke_color).ok_or_else(|| {
-        F10Error::InvalidFrameState {
-            reason: format!(
-                "emphasisBoxes[{eb_idx}].strokeColor `{}` is not a valid #RRGGBB or #RRGGBBAA hex color",
-                eb.stroke_color
-            ),
-        }
-    })?;
+            F10Error::InvalidFrameState {
+                reason: format!(
+                    "emphasisBoxes[{eb_idx}].strokeColor `{}` is not a valid #RRGGBB or #RRGGBBAA hex color",
+                    eb.stroke_color
+                ),
+            }
+        })?;
         if !eb.stroke_width.is_finite() || eb.stroke_width <= 0.0 {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
@@ -1178,14 +815,6 @@ mod validated {
                 ),
             });
         }
-        let fill_color = match &eb.fill_color {
-        Some(raw) => Some(parse_hex_rgba(raw).ok_or_else(|| F10Error::InvalidFrameState {
-            reason: format!(
-                "emphasisBoxes[{eb_idx}].fillColor `{raw}` is not a valid #RRGGBB or #RRGGBBAA hex color"
-            ),
-        })?),
-        None => None,
-    };
         if !eb.padding.is_finite() || eb.padding < 0.0 {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
@@ -1210,25 +839,14 @@ mod validated {
                 ),
             });
         }
-        if !eb.scale.is_finite() || eb.scale <= 0.0 {
-            return Err(F10Error::InvalidFrameState {
-                reason: format!(
-                    "emphasisBoxes[{eb_idx}].scale ({}) must be finite and > 0.0",
-                    eb.scale
-                ),
-            });
-        }
 
         Ok(ValidatedEmphasisBox {
             region,
             stroke_color,
             stroke_width: normalize_f32_zero(eb.stroke_width),
-            stroke_style: eb.stroke_style,
-            fill_color,
             padding: normalize_f32_zero(eb.padding),
             radius: normalize_f32_zero(eb.radius),
             opacity: normalize_f32_zero(eb.opacity),
-            scale: normalize_f32_zero(eb.scale),
         })
     }
 
@@ -1262,9 +880,8 @@ mod validated {
         match target {
             FrameTarget::Node { .. } => {
                 let compat = TargetFieldCompatibility {
+                    allow_wipe: false,
                     allow_stroke_reveal: matches!(bound_node.kind, BoundNode::Rule(_)),
-                    allow_text_reveal: matches!(bound_node.kind, BoundNode::Text(_)),
-                    allow_image_transform: matches!(bound_node.kind, BoundNode::Image(_)),
                     allow_text_fill: resolve_bound_text_fill_slot(doc, node_id).is_some(),
                 };
                 Ok((ResolvedTarget::Node(node_id), compat))
@@ -1284,9 +901,8 @@ mod validated {
                         role: *role,
                     },
                     TargetFieldCompatibility {
+                        allow_wipe: true,
                         allow_stroke_reveal: false,
-                        allow_text_reveal: false,
-                        allow_image_transform: false,
                         allow_text_fill: false,
                     },
                 ))
@@ -1316,9 +932,8 @@ mod validated {
                         part: *part,
                     },
                     TargetFieldCompatibility {
+                        allow_wipe: true,
                         allow_stroke_reveal,
-                        allow_text_reveal: false,
-                        allow_image_transform: false,
                         allow_text_fill: false,
                     },
                 ))
@@ -1350,9 +965,8 @@ mod validated {
                         raw_row_index,
                     },
                     TargetFieldCompatibility {
+                        allow_wipe: false,
                         allow_stroke_reveal: false,
-                        allow_text_reveal: false,
-                        allow_image_transform: false,
                         allow_text_fill: false,
                     },
                 ))
@@ -1384,9 +998,8 @@ mod validated {
                         raw_row_index,
                     },
                     TargetFieldCompatibility {
+                        allow_wipe: false,
                         allow_stroke_reveal: false,
-                        allow_text_reveal: false,
-                        allow_image_transform: false,
                         allow_text_fill: false,
                     },
                 ))
@@ -1414,9 +1027,8 @@ mod validated {
                         col_index: *index,
                     },
                     TargetFieldCompatibility {
+                        allow_wipe: false,
                         allow_stroke_reveal: false,
-                        allow_text_reveal: false,
-                        allow_image_transform: false,
                         allow_text_fill: false,
                     },
                 ))
@@ -1444,9 +1056,8 @@ mod validated {
                         item_index: *index,
                     },
                     TargetFieldCompatibility {
+                        allow_wipe: false,
                         allow_stroke_reveal: false,
-                        allow_text_reveal: true,
-                        allow_image_transform: false,
                         allow_text_fill: false,
                     },
                 ))
@@ -1474,9 +1085,8 @@ mod validated {
                         connector_index: *index,
                     },
                     TargetFieldCompatibility {
+                        allow_wipe: false,
                         allow_stroke_reveal: true,
-                        allow_text_reveal: false,
-                        allow_image_transform: false,
                         allow_text_fill: false,
                     },
                 ))
@@ -1523,9 +1133,8 @@ mod validated {
                                 branch_index: *branch_index,
                             },
                             TargetFieldCompatibility {
+                                allow_wipe: false,
                                 allow_stroke_reveal: true,
-                                allow_text_reveal: false,
-                                allow_image_transform: false,
                                 allow_text_fill: false,
                             },
                         ))
@@ -1603,17 +1212,16 @@ mod validated {
                 },
             };
 
-                let Some(label_node) = doc.node(label_node_id) else {
+                if doc.node(label_node_id).is_none() {
                     return Err(F10Error::InvalidFrameState {
                         reason: format!(
                             "missing label node {label_node_id} on diagram `{elem_id}` connector {connector_index}"
                         ),
                     });
-                };
+                }
                 let compat = TargetFieldCompatibility {
+                    allow_wipe: false,
                     allow_stroke_reveal: false,
-                    allow_text_reveal: matches!(label_node.kind, BoundNode::Text(_)),
-                    allow_image_transform: matches!(label_node.kind, BoundNode::Image(_)),
                     allow_text_fill: false,
                 };
                 // Lowers directly to the resolved label root `NodeId` so duplicate detection with
@@ -2117,15 +1725,13 @@ mod tests {
     use crate::charts::{ChartPart, ChartRole, ChartTarget};
     use crate::compile;
     use crate::compiler::emit::frame::{
-        ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-        ImageTransform, MarkerReveal, SlideDirection, StrokeReveal, StrokeRevealMode,
-        TargetOverride, TextCursor, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D,
-        TransformAnchor, TransitionKind, TransitionSpec, WipeDirection, validate_frame_state,
+        EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, SlideDirection, StrokeReveal,
+        TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
+        validate_frame_state,
     };
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
     use crate::images::ImageAssets;
-    use crate::spec::StrokeStyle;
 
     fn bundled_fonts() -> FontSet {
         let mut fonts = FontSet::new();
@@ -2136,14 +1742,11 @@ mod tests {
     }
 
     #[test]
-    fn frame_state_and_transition_dtos_round_trip_and_enforce_deny_unknown_fields() {
-        // Manual Defaults must never produce 0.0 scales or 0.0 widths.
+    fn frame_state_and_transition_dtos_round_trip_and_reject_removed_fields() {
+        // Manual Defaults must never produce 0.0 scales.
         assert_eq!(Transform2D::default().scale_x, 1.0);
         assert_eq!(Transform2D::default().scale_y, 1.0);
         assert_eq!(Transform2D::default().anchor, TransformAnchor::Center {});
-        assert_eq!(ImageTransform::default().scale, 1.0);
-        assert_eq!(TextCursor::default().width, 1.5);
-        assert_eq!(TextCursor::default().opacity, 1.0);
 
         // Verify camelCase serialization of all FrameTarget variants including multi-word fields.
         let targets = [
@@ -2226,8 +1829,9 @@ mod tests {
         // Full FrameState and TransitionSpec round-trip
         let state = FrameState {
             overrides: vec![TargetOverride {
-                target: FrameTarget::Node {
-                    id: "n1".to_owned(),
+                target: FrameTarget::ChartRole {
+                    id: "rev".to_owned(),
+                    role: ChartRole::Data,
                 },
                 opacity: Some(0.5),
                 transform: Some(Transform2D {
@@ -2235,35 +1839,10 @@ mod tests {
                     translate_y: -2.0,
                     scale_x: 1.1,
                     scale_y: 0.9,
-                    rotate_deg: 5.0,
                     anchor: TransformAnchor::Baseline {},
                 }),
-                clip: Some(ClipOverride::Wipe {
-                    direction: WipeDirection::LeftToRight,
-                    progress: 0.6,
-                }),
-                stroke_reveal: Some(StrokeReveal {
-                    progress: 0.75,
-                    mode: StrokeRevealMode::PerSubpath,
-                    arrowhead: ArrowheadReveal::TrackTip,
-                    markers: MarkerReveal::AlongStroke,
-                }),
-                text_reveal: Some(TextReveal {
-                    cutoff: TextRevealCutoff::Progress {
-                        progress: 0.5,
-                        unit: TextRevealUnit::Word,
-                    },
-                    cursor: Some(TextCursor {
-                        width: 2.0,
-                        color: Some("#2563EB".to_owned()),
-                        opacity: 0.9,
-                    }),
-                }),
-                image_transform: Some(ImageTransform {
-                    scale: 1.06,
-                    pan_x: 3.0,
-                    pan_y: -1.5,
-                }),
+                wipe: Some(WipeReveal { progress: 0.6 }),
+                stroke_reveal: Some(StrokeReveal { progress: 0.75 }),
                 text_fill: Some(crate::compiler::text_fill::TextFill {
                     text: "Line 1\nLine 2".to_owned(),
                     fit: crate::compiler::text_fill::TextFillFit::Hug,
@@ -2278,12 +1857,9 @@ mod tests {
                 },
                 stroke_color: "#2563EB".to_owned(),
                 stroke_width: 2.0,
-                stroke_style: StrokeStyle::Dashed,
-                fill_color: Some("#2563EB22".to_owned()),
                 padding: 4.0,
                 radius: 6.0,
                 opacity: 0.9,
-                scale: 1.02,
             }],
         };
         let state_json = serde_json::to_string(&state).unwrap();
@@ -2302,7 +1878,7 @@ mod tests {
         let tr_rt: TransitionSpec = serde_json::from_str(&tr_json).unwrap();
         assert_eq!(tr_rt, tr);
 
-        // `deny_unknown_fields` on empty struct `{}` variants and `ChartTarget::DonutCenter {}`.
+        // `deny_unknown_fields` on empty struct `{}` variants and removed fields (Scenario 1).
         assert!(
             serde_json::from_value::<ChartTarget>(json!({ "kind": "donutCenter", "extra": 1 }))
                 .is_err()
@@ -2316,22 +1892,114 @@ mod tests {
                 .is_err()
         );
         assert!(
-            serde_json::from_value::<TransformAnchor>(json!({ "type": "topLeft", "extra": 1 }))
-                .is_err()
-        );
-        assert!(
             serde_json::from_value::<TransitionKind>(json!({ "type": "fade", "extra": 1 }))
                 .is_err()
         );
         assert!(serde_json::from_value::<FrameState>(json!({ "extra": 1 })).is_err());
         assert!(serde_json::from_value::<Transform2D>(json!({ "extra": 1 })).is_err());
+
+        let removed_frame_states = [
+            // Removed `textReveal`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "headline" },
+                    "textReveal": { "cutoff": { "type": "progress", "progress": 0.5 } }
+                }]
+            }),
+            // Removed `imageTransform`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "photo" },
+                    "imageTransform": { "scale": 1.1, "panX": 0.0, "panY": 0.0 }
+                }]
+            }),
+            // Removed `clip`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "headline" },
+                    "clip": { "type": "wipe", "direction": "leftToRight", "progress": 0.5 }
+                }]
+            }),
+            // Removed `transform.rotateDeg`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "headline" },
+                    "transform": { "rotateDeg": 15.0 }
+                }]
+            }),
+            // Removed `transform.anchor: { type: "topLeft" }`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "headline" },
+                    "transform": { "anchor": { "type": "topLeft" } }
+                }]
+            }),
+            // Removed `transform.anchor: { type: "point" }`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "headline" },
+                    "transform": { "anchor": { "type": "point", "x": 10.0, "y": 20.0 } }
+                }]
+            }),
+            // Removed `strokeReveal.mode`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "divider" },
+                    "strokeReveal": { "progress": 0.5, "mode": "sequential" }
+                }]
+            }),
+            // Removed `strokeReveal.arrowhead`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "divider" },
+                    "strokeReveal": { "progress": 0.5, "arrowhead": "lateFade" }
+                }]
+            }),
+            // Removed `strokeReveal.markers`
+            json!({
+                "overrides": [{
+                    "target": { "type": "node", "id": "divider" },
+                    "strokeReveal": { "progress": 0.5, "markers": "alongStroke" }
+                }]
+            }),
+            // Removed `emphasisBox.scale`
+            json!({
+                "emphasisBoxes": [{
+                    "region": { "type": "rect", "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
+                    "strokeColor": "#2563EB",
+                    "scale": 1.05
+                }]
+            }),
+            // Removed `emphasisBox.strokeStyle`
+            json!({
+                "emphasisBoxes": [{
+                    "region": { "type": "rect", "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
+                    "strokeColor": "#2563EB",
+                    "strokeStyle": "dashed"
+                }]
+            }),
+            // Removed `emphasisBox.fillColor`
+            json!({
+                "emphasisBoxes": [{
+                    "region": { "type": "rect", "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
+                    "strokeColor": "#2563EB",
+                    "fillColor": "#2563EB22"
+                }]
+            }),
+        ];
+        for (idx, bad_json) in removed_frame_states.iter().enumerate() {
+            assert!(
+                serde_json::from_value::<FrameState>(bad_json.clone()).is_err(),
+                "expected serde_json error for removed FrameState field case {idx}: {bad_json}"
+            );
+        }
     }
 
     #[test]
     fn validate_frame_state_enforces_targets_compatibility_duplicates_and_ranges() {
         let fonts = bundled_fonts();
         let spec = json!({
-            "defaultPageSize": { "width": 600.0, "height": 400.0 },
+            "defaultPageSize": { "width": 600.0, "height": 500.0 },
             "themes": {
                 "light": {
                     "colors": { "ink": "#111827", "bg": "#ffffff", "accent": "#2563eb", "border": "#d1d5db" },
@@ -2391,6 +2059,17 @@ mod tests {
                         },
                         {
                             "node": {
+                                "type": "list",
+                                "id": "bullets",
+                                "textStyle": "body",
+                                "marker": { "type": "disc", "size": 4.0 },
+                                "indent": 12.0,
+                                "subIndent": 12.0,
+                                "items": [{ "runs": [{ "type": "text", "text": "Item 1" }] }]
+                            }
+                        },
+                        {
+                            "node": {
                                 "type": "rule",
                                 "id": "divider",
                                 "direction": "horizontal",
@@ -2413,11 +2092,29 @@ mod tests {
                                 "type": "diagram",
                                 "id": "diag",
                                 "child": {
-                                    "type": "row",
-                                    "gap": 40.0,
+                                    "type": "stack",
+                                    "gap": 24.0,
                                     "children": [
-                                        { "node": { "type": "box", "width": 40.0, "height": 20.0, "anchor": "a" } },
-                                        { "node": { "type": "box", "width": 40.0, "height": 20.0, "anchor": "b" } }
+                                        {
+                                            "node": {
+                                                "type": "row",
+                                                "gap": 40.0,
+                                                "children": [
+                                                    { "size": { "type": "auto" }, "node": { "type": "box", "width": 40.0, "height": 20.0, "anchor": "a" } },
+                                                    { "size": { "type": "auto" }, "node": { "type": "box", "width": 40.0, "height": 20.0, "anchor": "b" } }
+                                                ]
+                                            }
+                                        },
+                                        {
+                                            "node": {
+                                                "type": "row",
+                                                "gap": 40.0,
+                                                "children": [
+                                                    { "size": { "type": "auto" }, "node": { "type": "box", "width": 40.0, "height": 20.0, "anchor": "c" } },
+                                                    { "size": { "type": "auto" }, "node": { "type": "box", "width": 40.0, "height": 20.0, "anchor": "d" } }
+                                                ]
+                                            }
+                                        }
                                     ]
                                 },
                                 "connectors": [
@@ -2434,6 +2131,15 @@ mod tests {
                                                 "runs": [{ "type": "text", "text": "flow" }]
                                             }
                                         }]
+                                    },
+                                    {
+                                        "type": "bus",
+                                        "from": { "anchor": "a", "side": "bottom" },
+                                        "branches": [
+                                            { "to": { "anchor": "c", "side": "top" } },
+                                            { "to": { "anchor": "d", "side": "top" } }
+                                        ],
+                                        "stroke": { "weight": 1.0, "color": "ink" }
                                     }
                                 ]
                             }
@@ -2441,6 +2147,7 @@ mod tests {
                         {
                             "node": {
                                 "type": "box",
+                                "id": "chart-box",
                                 "width": 200.0,
                                 "height": 120.0,
                                 "child": {
@@ -2467,41 +2174,22 @@ mod tests {
             target,
             opacity: Some(0.5),
             transform: None,
-            clip: None,
+            wipe: None,
             stroke_reveal: None,
-            text_reveal: None,
-            image_transform: None,
             text_fill: None,
         };
 
-        // Valid overrides pass
+        // Valid overrides pass (including ChartRole & Chart wipe, plus -0.0 normalization)
         let valid = FrameState {
             overrides: vec![
-                TargetOverride {
-                    target: FrameTarget::Node {
-                        id: "headline".to_owned(),
-                    },
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::Progress {
-                            progress: 0.5,
-                            unit: TextRevealUnit::Char,
-                        },
-                        cursor: None,
-                    }),
-                    ..mk_ov(FrameTarget::Node {
-                        id: "headline".to_owned(),
-                    })
-                },
+                mk_ov(FrameTarget::Node {
+                    id: "headline".to_owned(),
+                }),
                 TargetOverride {
                     target: FrameTarget::Node {
                         id: "divider".to_owned(),
                     },
-                    stroke_reveal: Some(StrokeReveal {
-                        progress: 0.5,
-                        mode: StrokeRevealMode::Sequential,
-                        arrowhead: ArrowheadReveal::LateFade,
-                        markers: MarkerReveal::AtEnd,
-                    }),
+                    stroke_reveal: Some(StrokeReveal { progress: -0.0 }),
                     ..mk_ov(FrameTarget::Node {
                         id: "divider".to_owned(),
                     })
@@ -2518,9 +2206,18 @@ mod tests {
                     id: "tbl".to_owned(),
                     index: 0,
                 }),
+                mk_ov(FrameTarget::ListItem {
+                    id: "bullets".to_owned(),
+                    index: 0,
+                }),
                 mk_ov(FrameTarget::DiagramConnector {
                     id: "diag".to_owned(),
                     index: 0,
+                }),
+                mk_ov(FrameTarget::DiagramBusBranch {
+                    id: "diag".to_owned(),
+                    connector_index: 1,
+                    branch_index: 0,
                 }),
                 mk_ov(FrameTarget::DiagramConnectorLabel {
                     id: "diag".to_owned(),
@@ -2528,15 +2225,56 @@ mod tests {
                     branch_index: None,
                     label_index: 0,
                 }),
-                mk_ov(FrameTarget::Chart {
-                    id: "donut-no-center".to_owned(),
-                    target: ChartTarget::Slice { slice_index: 1 },
-                    part: Some(ChartPart::Shape),
-                }),
+                TargetOverride {
+                    wipe: Some(WipeReveal { progress: -0.0 }),
+                    ..mk_ov(FrameTarget::ChartRole {
+                        id: "donut-no-center".to_owned(),
+                        role: ChartRole::Data,
+                    })
+                },
+                TargetOverride {
+                    wipe: Some(WipeReveal { progress: 0.5 }),
+                    ..mk_ov(FrameTarget::Chart {
+                        id: "donut-no-center".to_owned(),
+                        target: ChartTarget::Slice { slice_index: 1 },
+                        part: Some(ChartPart::Shape),
+                    })
+                },
             ],
             emphasis_boxes: vec![],
         };
-        assert!(validate_frame_state(doc, 0, &valid).is_ok());
+        let validated = validate_frame_state(doc, 0, &valid).unwrap();
+        // Verify -0.0 normalization on WipeReveal and StrokeReveal
+        let chart_ov = validated
+            .chart_overrides
+            .values()
+            .next()
+            .expect("chart override");
+        let role_wipe = chart_ov.role_overrides[1]
+            .as_ref()
+            .unwrap()
+            .wipe
+            .unwrap()
+            .progress;
+        assert_eq!(role_wipe.to_bits(), 0.0_f32.to_bits());
+        let divider_id = doc.pages[0].node_by_element_id["divider"];
+        assert_eq!(
+            validated.node_overrides[&divider_id]
+                .stroke_reveal
+                .unwrap()
+                .progress
+                .to_bits(),
+            0.0_f32.to_bits()
+        );
+
+        let mk_wipe_ov = |target: FrameTarget| TargetOverride {
+            target,
+            opacity: None,
+            transform: None,
+            wipe: Some(WipeReveal { progress: 0.5 }),
+            stroke_reveal: None,
+            text_fill: None,
+        };
 
         let invalid_states = vec![
             // Unknown element_id
@@ -2605,15 +2343,94 @@ mod tests {
                 ],
                 ..FrameState::default()
             },
-            // Incompatible text_reveal on Rule
+            // Wipe rejected on all 8 non-chart targets (including chart Node)
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::Node {
+                    id: "headline".to_owned(),
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::Node {
+                    id: "chart-box".to_owned(),
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::Node {
+                    id: "donut-no-center".to_owned(),
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::TableHeaderRow {
+                    id: "tbl".to_owned(),
+                    index: 0,
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::TableBodyRow {
+                    id: "tbl".to_owned(),
+                    index: 0,
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::TableColumn {
+                    id: "tbl".to_owned(),
+                    index: 0,
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::ListItem {
+                    id: "bullets".to_owned(),
+                    index: 0,
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::DiagramConnector {
+                    id: "diag".to_owned(),
+                    index: 0,
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::DiagramBusBranch {
+                    id: "diag".to_owned(),
+                    connector_index: 1,
+                    branch_index: 0,
+                })],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![mk_wipe_ov(FrameTarget::DiagramConnectorLabel {
+                    id: "diag".to_owned(),
+                    connector_index: 0,
+                    branch_index: None,
+                    label_index: 0,
+                })],
+                ..FrameState::default()
+            },
+            // Out-of-range / NaN wipe progress
             FrameState {
                 overrides: vec![TargetOverride {
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::ByteOffset { bytes: 1 },
-                        cursor: None,
-                    }),
-                    ..mk_ov(FrameTarget::Node {
-                        id: "divider".to_owned(),
+                    wipe: Some(WipeReveal { progress: 1.1 }),
+                    ..mk_ov(FrameTarget::ChartRole {
+                        id: "donut-no-center".to_owned(),
+                        role: ChartRole::Data,
+                    })
+                }],
+                ..FrameState::default()
+            },
+            FrameState {
+                overrides: vec![TargetOverride {
+                    wipe: Some(WipeReveal { progress: f32::NAN }),
+                    ..mk_ov(FrameTarget::ChartRole {
+                        id: "donut-no-center".to_owned(),
+                        role: ChartRole::Data,
                     })
                 }],
                 ..FrameState::default()
@@ -2621,12 +2438,7 @@ mod tests {
             // Incompatible stroke_reveal on Chart(Shape)
             FrameState {
                 overrides: vec![TargetOverride {
-                    stroke_reveal: Some(StrokeReveal {
-                        progress: 0.5,
-                        mode: StrokeRevealMode::Sequential,
-                        arrowhead: ArrowheadReveal::LateFade,
-                        markers: MarkerReveal::AtEnd,
-                    }),
+                    stroke_reveal: Some(StrokeReveal { progress: 0.5 }),
                     ..mk_ov(FrameTarget::Chart {
                         id: "donut-no-center".to_owned(),
                         target: ChartTarget::Slice { slice_index: 0 },
@@ -2656,12 +2468,9 @@ mod tests {
                     },
                     stroke_color: "#2563EB".to_owned(),
                     stroke_width: 2.0,
-                    stroke_style: StrokeStyle::Solid,
-                    fill_color: None,
                     padding: 4.0,
                     radius: 4.0,
                     opacity: 1.0,
-                    scale: 1.0,
                 }],
                 ..FrameState::default()
             },

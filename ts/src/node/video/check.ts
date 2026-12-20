@@ -14,10 +14,17 @@ import { F10Error } from "../../errors.js";
 import { CompiledDocument, compileWithFileResolver } from "../../runtime.js";
 import type { CompileOptions, FontSet, ImageAssets } from "../../runtime.js";
 import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
-import { auditVideoTimeline, buildCaptionCheckRequest } from "../../video/audit.js";
+import {
+  auditResolvedVideoTimeline,
+  buildCaptionCheckRequestFromNormalized,
+} from "../../video/audit.js";
+import { normalizeStoryboardSpec } from "../../video/builders.js";
+import { resolveNormalizedStoryboard } from "../../video/resolver.js";
 import { checkTextFills } from "../../video/runtime.js";
 import type { TextFillCheckReport } from "../../video/runtime.js";
+import { extractCaptionCues } from "../../video/sidecar.js";
 import type {
+  CaptionCue,
   StoryboardSpec,
   VIDEO_PRESETS,
   VideoAuditReport,
@@ -26,7 +33,7 @@ import type {
 } from "../../video/spec.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
-import { resolveStoryboardAudio, validateResolveAudioOptionFields } from "./cache.js";
+import { resolveNormalizedStoryboardAudio, validateResolveAudioOptionFields } from "./cache.js";
 import type {
   ResolveStoryboardAudioOptions,
   ResolvedStoryboardAudio,
@@ -34,7 +41,6 @@ import type {
 } from "./cache.js";
 import { resolveVideoOption, validateThresholdsOption } from "./config.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
-import type { TrimAndLevelOptions } from "./wav.js";
 
 export interface CheckVideoOptions {
   readonly video?: VideoConfig | keyof typeof VIDEO_PRESETS;
@@ -45,7 +51,7 @@ export interface CheckVideoOptions {
   readonly offline?: boolean;
   readonly estimate?: boolean;
   readonly concurrency?: number;
-  readonly trim?: boolean | TrimAndLevelOptions;
+  readonly trim?: boolean;
   readonly trimPrerecorded?: boolean;
   readonly thresholds?: VideoAuditThresholds;
   readonly synthesizer?: TtsSynthesizer;
@@ -59,6 +65,7 @@ export interface VideoCheckResult {
   readonly spatialSummary: DocumentSummary;
   readonly spatialDiagnostics: readonly Diagnostic[];
   readonly captionReport?: TextFillCheckReport;
+  readonly captionCues?: readonly CaptionCue[];
   readonly videoReport: VideoAuditReport;
   readonly audio?: ResolvedStoryboardAudio;
   readonly durationSource: "audio" | "estimate";
@@ -164,9 +171,12 @@ export async function checkVideo(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Run unconditional hermetic caption slot check BEFORE audio resolution so malformed
-    // storyboards or invalid TextFill payloads fail fast without triggering TTS calls.
-    const captionRequest = buildCaptionCheckRequest(storyboardInput, targets);
+    // Normalize once upfront; run unconditional hermetic caption slot check BEFORE audio
+    // resolution so malformed storyboards or invalid TextFill payloads fail fast without TTS calls.
+    const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
+      allowDuplicateBeatIds: true,
+    });
+    const captionRequest = buildCaptionCheckRequestFromNormalized(normalizedStoryboard, targets);
     const captionReport =
       captionRequest !== undefined ? checkTextFills(compiled, captionRequest) : undefined;
 
@@ -185,11 +195,7 @@ export async function checkVideo(
         ...(audioFields.cacheDir !== undefined ? { cacheDir: audioFields.cacheDir } : {}),
         ...(rawOffline !== undefined ? { offline: rawOffline } : {}),
         ...(audioFields.concurrency !== undefined ? { concurrency: audioFields.concurrency } : {}),
-        ...(audioFields.hasTrim
-          ? {
-              trim: audioFields.trimSpec.enabled ? (audioFields.trimSpec.options ?? true) : false,
-            }
-          : {}),
+        ...(audioFields.hasTrim ? { trim: audioFields.trimEnabled } : {}),
         ...(audioFields.trimPrerecorded !== undefined
           ? { trimPrerecorded: audioFields.trimPrerecorded }
           : {}),
@@ -199,12 +205,12 @@ export async function checkVideo(
         ...(combinedSignal !== undefined ? { signal: combinedSignal } : {}),
       };
 
-      audio = await resolveStoryboardAudio(storyboardInput, audioOpts);
+      audio = await resolveNormalizedStoryboardAudio(normalizedStoryboard, audioOpts);
     }
 
-    const videoReport = auditVideoTimeline({
-      storyboard: storyboardInput,
-      targets,
+    const resolved = resolveNormalizedStoryboard(normalizedStoryboard, targets, videoConfig);
+    const audited = auditResolvedVideoTimeline({
+      resolved,
       video: videoConfig,
       ...(audio !== undefined
         ? { beatDurations: audio.beatDurations }
@@ -213,6 +219,9 @@ export async function checkVideo(
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 
+    const videoReport = audited.report;
+    const captionCues =
+      audited.timeline !== undefined ? extractCaptionCues(audited.timeline) : undefined;
     const hasErrors = compiled.hasErrors() || videoReport.hasErrors;
 
     return {
@@ -220,6 +229,7 @@ export async function checkVideo(
       spatialSummary,
       spatialDiagnostics,
       ...(captionReport !== undefined ? { captionReport } : {}),
+      ...(captionCues !== undefined ? { captionCues } : {}),
       videoReport,
       ...(audio !== undefined ? { audio } : {}),
       durationSource,

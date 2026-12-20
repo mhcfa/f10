@@ -8,25 +8,7 @@ import type {
 } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
 import { auditVideoTimeline, buildCaptionCheckRequest } from "../../src/video/audit.js";
-import {
-  barTarget,
-  chartRoleTarget,
-  diagramBusBranchTarget,
-  diagramConnectorTarget,
-  groupedBarTarget,
-  markTarget,
-  nodeTarget,
-  sankeyNodeTarget,
-  sankeyStageTarget,
-  scene,
-  seriesTarget,
-  stackCategoryTarget,
-  stackedSegmentTarget,
-  storyboard,
-  tableBodyRowTarget,
-  tileTarget,
-  treemapGroupTarget,
-} from "../../src/video/builders.js";
+import { scene, storyboard, target } from "../../src/video/builders.js";
 import { easeInOutCubic, easeOutCubic, lateFade, lerp } from "../../src/video/easing.js";
 import { chartTargetKey, frameTargetKey } from "../../src/video/resolver.js";
 import type { ChartPart, ChartRole, FrameState } from "../../src/video/runtime.js";
@@ -457,16 +439,16 @@ function delayedEntranceFactorAt(t: number): number {
   return easeOutCubic((t - 0.2) / 0.8);
 }
 
-function stackedSeriesGrowEntranceAt(t: number, target: ChartTarget, part: ChartPart): number {
+function stackedSeriesGrowEntranceAt(t: number, chartTarget: ChartTarget, part: ChartPart): number {
   const s1Start = 0.6;
   const s1End = 1.4;
   const finalFade =
     t < s1Start ? 0 : t >= s1End ? 1 : lateFade((t - s1Start) / (s1End - s1Start), 0.6, 1.0);
-  if (target.kind === "stackCategory") {
+  if (chartTarget.kind === "stackCategory") {
     return part === "stroke" || part === "label" || part === "backdrop" ? finalFade : 1;
   }
-  if (target.kind === "stackedSegment") {
-    if (target.seriesIndex === 1 && t < s1Start) {
+  if (chartTarget.kind === "stackedSegment") {
+    if (chartTarget.seriesIndex === 1 && t < s1Start) {
       return 0;
     }
     if (part === "stroke" || part === "label" || part === "backdrop") {
@@ -477,12 +459,23 @@ function stackedSeriesGrowEntranceAt(t: number, target: ChartTarget, part: Chart
   return 1;
 }
 
-describe("scene-entry visibility, 14-action FrameState emission & resting identity (Scenario 5)", () => {
+function makeDelayedLeafReveal(sel: ReturnType<typeof target.groupedBar>) {
+  return {
+    effect: "reveal",
+    target: sel,
+    from: "none",
+    delaySec: 0.2,
+    durationSec: 0.8,
+  } as const;
+}
+
+describe("scene-entry visibility, 7-action FrameState emission, unified draw & resting identity (Scenario 7)", () => {
   const targets = makeTimelineTargets();
 
-  it("hides entrance targets at scene entry, emits exact vertical/horizontal growBars, merges concurrent actions without duplicates, and hits exact {} at rest", () => {
+  it("hides entrance targets at scene entry, emits exact vertical/horizontal growBars, unified draw, flat revealRows, and hits exact {} at rest", () => {
     const sb = storyboard({
       captions: { mode: "none" },
+      defaults: { releaseDurationSec: 0.1 },
       scenes: [
         scene({
           pageId: "p1",
@@ -492,86 +485,85 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
               durationSec: 1.0,
               pauseAfter: 0.5,
               actions: [
-                { effect: "reveal", target: nodeTarget("hero"), delaySec: 0.2, durationSec: 0.4 },
-                { effect: "pulse", target: nodeTarget("hero"), delaySec: 0.2, durationSec: 0.4 },
-                { effect: "popIn", target: nodeTarget("badge"), delaySec: 0.1, durationSec: 0.4 },
-                { effect: "wipe", target: nodeTarget("panel"), delaySec: 0.1, durationSec: 0.4 },
+                { effect: "reveal", target: target.node("hero"), delaySec: 0.2, durationSec: 0.4 },
                 {
-                  effect: "typewriter",
-                  target: nodeTarget("title"),
-                  cursor: true,
+                  effect: "reveal",
+                  target: target.node("badge"),
+                  from: "none",
                   delaySec: 0.1,
-                  durationSec: 0.5,
+                  durationSec: 0.4,
                 },
                 {
                   effect: "growBars",
-                  target: nodeTarget("vbars"),
+                  target: target.node("vbars"),
                   delaySec: 0.1,
                   durationSec: 0.4,
                   staggerSec: 0.05,
                 },
                 {
                   effect: "growBars",
-                  target: nodeTarget("hbars"),
+                  target: target.node("hbars"),
                   delaySec: 0.1,
                   durationSec: 0.4,
                   staggerSec: 0.05,
                 },
                 {
                   effect: "stepBridge",
-                  target: nodeTarget("bridge"),
+                  target: target.node("bridge"),
                   delaySec: 0.1,
                   durationSec: 0.4,
                   staggerSec: 0.05,
                 },
                 {
-                  effect: "drawLine",
-                  target: nodeTarget("lines"),
+                  effect: "draw",
+                  target: target.node("rule"),
+                  delaySec: 0.1,
+                  durationSec: 0.4,
+                },
+                {
+                  effect: "draw",
+                  target: target.node("lines"),
                   delaySec: 0.1,
                   durationSec: 0.4,
                   staggerSec: 0.05,
                 },
                 {
-                  effect: "drawLine",
-                  target: markTarget("vbars", 0),
-                  arrowhead: "hidden",
+                  effect: "draw",
+                  target: target.mark("vbars", 0),
                   delaySec: 0.1,
                   durationSec: 0.4,
                 },
                 {
-                  effect: "drawLine",
-                  target: markTarget("vbars", 1),
+                  effect: "draw",
+                  target: target.mark("vbars", 1),
                   delaySec: 0.1,
                   durationSec: 0.4,
                 },
                 {
-                  effect: "drawConnector",
-                  target: nodeTarget("diag"),
+                  effect: "draw",
+                  target: target.node("diag"),
                   delaySec: 0.1,
                   durationSec: 0.4,
                   staggerSec: 0.05,
                 },
                 {
                   effect: "revealRows",
-                  target: nodeTarget("tbl"),
+                  target: target.node("tbl"),
                   delaySec: 0.1,
                   durationSec: 0.3,
                   staggerSec: 0.05,
                 },
                 {
                   effect: "revealRows",
-                  target: nodeTarget("lst"),
-                  groupSubtrees: true,
+                  target: target.node("lst"),
                   delaySec: 0.1,
                   durationSec: 0.3,
                   staggerSec: 0.05,
                 },
                 {
                   effect: "emphasisBox",
-                  target: nodeTarget("untargeted"),
+                  target: target.node("untargeted"),
                   delaySec: 0.2,
-                  rampInSec: 0.1,
-                  releaseDurationSec: 0.1,
                 },
               ],
             },
@@ -600,13 +592,14 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
       const map0 = new Map((f0.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
       expect(map0.get(frameTargetKey({ type: "node", id: "hero" }))?.opacity).toBe(0);
       expect(map0.get(frameTargetKey({ type: "node", id: "badge" }))?.opacity).toBe(0);
-      expect(map0.get(frameTargetKey({ type: "node", id: "title" }))?.opacity).toBe(0);
+      expect(map0.get(frameTargetKey({ type: "node", id: "rule" }))?.opacity).toBe(0);
       expect(map0.get(frameTargetKey({ type: "node", id: "lbl-edge" }))?.opacity).toBe(0);
       expect(map0.get(frameTargetKey({ type: "node", id: "untargeted" }))).toBeUndefined();
       expect(f0.state.emphasisBoxes).toBeUndefined();
     }
 
-    // Mid-entrance frame (t = 0.25s = frame 5): verify vertical scaleY vs horizontal scaleX, baseline anchor, label lateFade, and merged reveal+pulse on hero
+    // Mid-entrance frame (t = 0.25s = frame 5): verify vertical scaleY vs horizontal scaleX, baseline anchor,
+    // label lateFade, flat list revealRows, and minimal { progress } StrokeReveal on draw targets
     const f5 = timeline.stateAt(5);
     expect(f5.type).toBe("frame");
     if (f5.type === "frame") {
@@ -648,18 +641,13 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
       expect(hbar0Shape?.transform?.scaleY).toBeUndefined();
       expect(hbar0Shape?.transform?.anchor).toEqual({ type: "baseline" });
 
-      // Hero merges reveal (opacity + translateY) and pulse (scaleX/scaleY) into ONE override
+      // Hero reveal uses fixed internal 12pt translateY
       const heroOv = map5.get(frameTargetKey({ type: "node", id: "hero" }));
       expect(heroOv?.opacity).toBeGreaterThan(0);
       expect(heroOv?.transform?.translateY).toBeGreaterThan(0);
-      expect(heroOv?.transform?.scaleX).toBeGreaterThan(1);
+      expect(heroOv?.transform?.translateY).toBeLessThan(12);
 
-      // Typewriter active with cursor
-      const titleOv = map5.get(frameTargetKey({ type: "node", id: "title" }));
-      expect(titleOv?.textReveal?.cutoff.type).toBe("progress");
-      expect(titleOv?.textReveal?.cursor).toEqual({});
-
-      // Callout drawLine emits strokeReveal on leader
+      // Callout draw emits { progress } strokeReveal on leader, reveals marker on p > 0, holds label/backdrop at 0 before 0.85
       const calloutLeader = map5.get(
         frameTargetKey({
           type: "chart",
@@ -669,15 +657,49 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
         }),
       );
       expect(calloutLeader?.strokeReveal).toBeDefined();
+      expect(Object.keys(calloutLeader?.strokeReveal ?? {})).toEqual(["progress"]);
+      expect(
+        map5.get(
+          frameTargetKey({
+            type: "chart",
+            id: "vbars",
+            target: { kind: "mark", markIndex: 1 },
+            part: "marker",
+          }),
+        ),
+      ).toBeUndefined();
+      expect(
+        map5.get(
+          frameTargetKey({
+            type: "chart",
+            id: "vbars",
+            target: { kind: "mark", markIndex: 1 },
+            part: "label",
+          }),
+        )?.opacity,
+      ).toBe(0);
 
-      // Bus connector defaults to perSubpath while edge defaults to sequential
+      // Diagram edge, bus, rule, and growthArrow all emit minimal { progress } StrokeReveal only
       const edgeOv = map5.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 0 }));
       const busOv = map5.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 1 }));
-      expect(edgeOv?.strokeReveal?.mode).toBe("sequential");
-      expect(busOv?.strokeReveal?.mode).toBe("perSubpath");
+      const ruleOv = map5.get(frameTargetKey({ type: "node", id: "rule" }));
+      expect(Object.keys(edgeOv?.strokeReveal ?? {})).toEqual(["progress"]);
+      expect(Object.keys(busOv?.strokeReveal ?? {})).toEqual(["progress"]);
+      expect(Object.keys(ruleOv?.strokeReveal ?? {})).toEqual(["progress"]);
+      expect(edgeOv?.strokeReveal?.progress).toBeGreaterThan(0);
+      expect(busOv?.strokeReveal?.progress).toBeGreaterThan(0);
+
+      // List revealRows is flat DFS per-item (item 0 started at 0.1s, item 1 at 0.15s, item 2 at 0.2s)
+      const list0 = map5.get(frameTargetKey({ type: "listItem", id: "lst", index: 0 }))?.opacity;
+      const list1 = map5.get(frameTargetKey({ type: "listItem", id: "lst", index: 1 }))?.opacity;
+      const list2 = map5.get(frameTargetKey({ type: "listItem", id: "lst", index: 2 }))?.opacity;
+      expect(list0).toBeGreaterThan(list1 ?? 0);
+      expect(list1).toBeGreaterThan(list2 ?? 0);
+      expect(list2).toBeGreaterThan(0);
     }
 
     // Late entrance frame (t = 0.45s = frame 9): bar 0 label late-fading in (u = 0.875 in [0.6, 1.0])
+    // and callout label / diagram auto-label late-fading in (p = easeOutCubic(0.875) > 0.85)
     const f9 = timeline.stateAt(9);
     expect(f9.type).toBe("frame");
     if (f9.type === "frame") {
@@ -692,6 +714,21 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
       );
       expect(vbar0Label?.opacity).toBeGreaterThan(0);
       expect(vbar0Label?.opacity).toBeLessThan(1);
+
+      const calloutLabel = map9.get(
+        frameTargetKey({
+          type: "chart",
+          id: "vbars",
+          target: { kind: "mark", markIndex: 1 },
+          part: "label",
+        }),
+      );
+      expect(calloutLabel?.opacity).toBeGreaterThan(0);
+      expect(calloutLabel?.opacity).toBeLessThan(1);
+
+      const edgeLbl = map9.get(frameTargetKey({ type: "node", id: "lbl-edge" }));
+      expect(edgeLbl?.opacity).toBeGreaterThan(0);
+      expect(edgeLbl?.opacity).toBeLessThan(1);
     }
 
     // Resting frame in beat 1 after emphasisBox release (t = 2.0s = frame 40): exact `{}`!
@@ -702,7 +739,92 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
     }
   });
 
-  it("holds stacked-bar StackCategory separators/totals until final series under growBars order: series, and interpolates kenBurns continuously", () => {
+  it("uses unified draw defaults (0.1s stagger, 0.55s duration) and yields diagram auto-label fade to explicit entrances", () => {
+    const sb = storyboard({
+      captions: { mode: "none" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              durationSec: 2.0,
+              pauseAfter: 0,
+              actions: [
+                // Omit staggerSec and durationSec -> defaults 0.1s stagger, 0.55s duration
+                { effect: "draw", target: target.node("diag") },
+                // Explicit entrance on lbl-edge delayed to 1.0s -> draw must yield cleanly
+                {
+                  effect: "reveal",
+                  target: target.node("lbl-edge"),
+                  from: "none",
+                  delaySec: 1.0,
+                  durationSec: 0.4,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 20 },
+    });
+
+    // At t = 0.05s (frame 1): edge 0 started at t = 0 (progress > 0), bus 1 hasn't started yet (stagger = 0.1s)
+    const f1 = tl.stateAt(1);
+    expect(f1.type).toBe("frame");
+    if (f1.type === "frame") {
+      const m = new Map((f1.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(
+        m.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 0 }))?.strokeReveal
+          ?.progress,
+      ).toBeGreaterThan(0);
+      expect(
+        m.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 1 }))?.opacity,
+      ).toBe(0);
+    }
+
+    // At t = 0.5s (frame 10): edge 0 still drawing (duration = 0.55s); bus 1 drawing (started 0.1s, ends 0.65s)
+    const f10 = tl.stateAt(10);
+    expect(f10.type).toBe("frame");
+    if (f10.type === "frame") {
+      const m = new Map((f10.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const edgeP = m.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 0 }))
+        ?.strokeReveal?.progress;
+      expect(edgeP).toBeGreaterThan(0);
+      expect(edgeP).toBeLessThan(1);
+    }
+
+    // At t = 0.7s (frame 14): both connectors finished (0.65s), yet explicit-entrance lbl-edge MUST STILL BE 0 (starts at 1.0s)!
+    const f14 = tl.stateAt(14);
+    expect(f14.type).toBe("frame");
+    if (f14.type === "frame") {
+      const m = new Map((f14.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(
+        m.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 0 })),
+      ).toBeUndefined();
+      expect(
+        m.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 1 })),
+      ).toBeUndefined();
+      expect(m.get(frameTargetKey({ type: "node", id: "lbl-edge" }))?.opacity).toBe(0);
+    }
+
+    // At t = 1.2s (frame 24): lbl-edge mid-reveal (u = 0.5)
+    const f24 = tl.stateAt(24);
+    expect(f24.type).toBe("frame");
+    if (f24.type === "frame") {
+      const m = new Map((f24.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m.get(frameTargetKey({ type: "node", id: "lbl-edge" }))?.opacity).toBeCloseTo(
+        easeOutCubic(0.5),
+        12,
+      );
+    }
+  });
+
+  it("holds stacked-bar StackCategory separators/totals until final series under growBars order: series", () => {
     const sb = storyboard({
       captions: { mode: "none" },
       scenes: [
@@ -715,20 +837,10 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
               actions: [
                 {
                   effect: "growBars",
-                  target: nodeTarget("sbars"),
+                  target: target.node("sbars"),
                   order: "series",
                   staggerSec: 0.5,
                   durationSec: 0.5,
-                },
-                {
-                  effect: "kenBurns",
-                  target: nodeTarget("photo"),
-                  fromScale: 1.0,
-                  toScale: 1.1,
-                  fromPanX: -5,
-                  toPanX: 5,
-                  delaySec: 0.5,
-                  durationSec: 1.0,
                 },
               ],
             },
@@ -768,37 +880,13 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
           }),
         )?.opacity,
       ).toBe(0);
-      // kenBurns holds fromScale/fromPanX before tStart (0.5s)
-      expect(m.get(frameTargetKey({ type: "node", id: "photo" }))?.imageTransform).toEqual({
-        scale: 1,
-        panX: -5,
-        panY: 0,
-      });
     }
 
-    // At t = 1.0s (frame 10): kenBurns midpoint (scale 1.05, panX 0); stacked bars finished
-    const f10 = timeline.stateAt(10);
-    expect(f10.type).toBe("frame");
-    if (f10.type === "frame") {
-      const m = new Map((f10.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(
-        m.get(frameTargetKey({ type: "node", id: "photo" }))?.imageTransform?.scale,
-      ).toBeCloseTo(1.05, 12);
-      expect(
-        m.get(frameTargetKey({ type: "node", id: "photo" }))?.imageTransform?.panX,
-      ).toBeCloseTo(0, 12);
-    }
-
-    // At t = 1.8s (frame 18): kenBurns holds toScale/toPanX after tEnd (1.5s)
-    const f18 = timeline.stateAt(18);
-    expect(f18.type).toBe("frame");
-    if (f18.type === "frame") {
-      const m = new Map((f18.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m.get(frameTargetKey({ type: "node", id: "photo" }))?.imageTransform).toEqual({
-        scale: 1.1,
-        panX: 5,
-        panY: 0,
-      });
+    // At t = 1.2s (frame 12): stacked bars finished -> resting exact `{}`
+    const f12 = timeline.stateAt(12);
+    expect(f12.type).toBe("frame");
+    if (f12.type === "frame") {
+      expect(f12.state).toEqual({});
     }
   });
 });
@@ -806,9 +894,10 @@ describe("scene-entry visibility, 14-action FrameState emission & resting identi
 describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6)", () => {
   const targets = makeTimelineTargets();
 
-  it("cross-fades consecutive chart highlights and table focusRows without flashing siblings toward 1.0, keeping un-entered siblings at 0 and headers/chrome at 1", () => {
+  it("cross-fades consecutive chart and table row highlights without flashing siblings toward 1.0, keeping un-entered siblings at 0 and headers/chrome at 1", () => {
     const sb = storyboard({
       captions: { mode: "none" },
+      defaults: { releaseDurationSec: 0.25 },
       scenes: [
         scene({
           pageId: "p1",
@@ -820,19 +909,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 0),
+                  target: target.bar("vbars", 0),
                   dimOpacity: 0.25,
                   until: "nextBeat",
-                  rampInSec: 0.2,
-                  releaseDurationSec: 0.25,
                 },
                 {
-                  effect: "focusRow",
-                  target: tableBodyRowTarget("tbl", 0),
+                  effect: "highlight",
+                  target: target.tableBodyRow("tbl", 0),
                   dimOpacity: 0.25,
                   until: "nextBeat",
-                  rampInSec: 0.2,
-                  releaseDurationSec: 0.25,
                 },
               ],
             },
@@ -843,19 +928,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 3),
+                  target: target.bar("vbars", 3),
                   dimOpacity: 0.25,
                   until: "nextBeat",
-                  rampInSec: 0.2,
-                  releaseDurationSec: 0.25,
                 },
                 {
-                  effect: "focusRow",
-                  target: tableBodyRowTarget("tbl", 2),
+                  effect: "highlight",
+                  target: target.tableBodyRow("tbl", 2),
                   dimOpacity: 0.25,
                   until: "nextBeat",
-                  rampInSec: 0.2,
-                  releaseDurationSec: 0.25,
                 },
                 // Keep bar 2 un-entered until beat 2!
               ],
@@ -864,7 +945,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               id: "b2",
               durationSec: 0.5,
               pauseAfter: 0.5,
-              actions: [{ effect: "reveal", target: barTarget("vbars", 2), durationSec: 0.2 }],
+              actions: [{ effect: "reveal", target: target.bar("vbars", 2), durationSec: 0.2 }],
             },
           ],
         }),
@@ -940,6 +1021,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
   it("keeps shared leaves at 1.0 during Series <-> GroupedBar cross-fade and preserves parent bus opacity during diagramBusBranch highlight", () => {
     const sb = storyboard({
       captions: { mode: "none" },
+      defaults: { releaseDurationSec: 0.2 },
       scenes: [
         scene({
           pageId: "p1",
@@ -950,13 +1032,12 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: seriesTarget("gbars", 0),
+                  target: target.series("gbars", 0),
                   dimOpacity: 0.2,
-                  releaseDurationSec: 0.2,
                 },
                 {
                   effect: "highlight",
-                  target: diagramBusBranchTarget("diag", 1, 0),
+                  target: target.diagramBusBranch("diag", 1, 0),
                   dimOpacity: 0.2,
                   until: "sceneEnd",
                 },
@@ -968,9 +1049,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                  target: target.groupedBar("gbars", { category: 0, series: 0 }),
                   dimOpacity: 0.2,
-                  releaseDurationSec: 0.2,
                 },
               ],
             },
@@ -1040,7 +1120,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
             {
               durationSec: 1,
               pauseAfter: 0.5,
-              actions: [{ effect: "highlight", target: diagramConnectorTarget("diag", 0) }],
+              actions: [{ effect: "highlight", target: target.diagramConnector("diag", 0) }],
             },
           ],
         }),
@@ -1057,6 +1137,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
   it("never dips spotlighted targets below 1.0 during ramp-in/release (single or same-beat dual highlight) and smoothly interpolates differing dimOpacity", () => {
     const sb = storyboard({
       captions: { mode: "none" },
+      defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
           pageId: "p1",
@@ -1067,17 +1148,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 0),
+                  target: target.bar("vbars", 0),
                   dimOpacity: 0.2,
-                  rampInSec: 0.4,
-                  releaseDurationSec: 0.4,
                 },
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 1),
+                  target: target.bar("vbars", 1),
                   dimOpacity: 0.2,
-                  rampInSec: 0.4,
-                  releaseDurationSec: 0.4,
                 },
               ],
             },
@@ -1087,10 +1164,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 3),
+                  target: target.bar("vbars", 3),
                   dimOpacity: 0.4,
-                  rampInSec: 0.4,
-                  releaseDurationSec: 0.4,
                 },
               ],
             },
@@ -1105,11 +1180,11 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       video: { widthPx: 1280, heightPx: 720, fps: 20 },
     });
 
-    // Mid-ramp-in of beat 0 (t = 0.2s = frame 4): BOTH Bar 0 and Bar 1 MUST stay strictly 1.0 while siblings dim to 0.6
-    const f4 = tl.stateAt(4);
-    expect(f4.type).toBe("frame");
-    if (f4.type === "frame") {
-      const m = new Map((f4.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    // Mid-ramp-in of beat 0 (fixed 0.2s ramp-in -> midpoint t = 0.1s = frame 2): BOTH Bar 0 and Bar 1 MUST stay strictly 1.0 while siblings dim to 0.6
+    const f2 = tl.stateAt(2);
+    expect(f2.type).toBe("frame");
+    if (f2.type === "frame") {
+      const m = new Map((f2.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
       expect(
         m.get(frameTargetKey({ type: "chartRole", id: "vbars", role: "data" }))?.opacity,
       ).toBeCloseTo(0.6, 12);
@@ -1151,10 +1226,11 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     }
   });
 
-  it("modulates chart reveal/popIn by active highlight without flashing above dimOpacity, popping spotlighted descendants, or double-multiplying", () => {
-    // 1. reveal(bar 1) & popIn(bar 2) during highlight(bar 0) + cross-fading reveal(bar 3) during highlight(bar 3)
+  it("modulates chart reveal by active highlight without flashing above dimOpacity, popping spotlighted descendants, or double-multiplying", () => {
+    // 1. reveal(bar 1) during highlight(bar 0) + cross-fading reveal(bar 3) during highlight(bar 3)
     const sb = storyboard({
       captions: { mode: "none" },
+      defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
           pageId: "p1",
@@ -1165,22 +1241,14 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 0),
+                  target: target.bar("vbars", 0),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
-                  releaseDurationSec: 0.4,
                   until: "nextBeat",
                 },
                 {
                   effect: "reveal",
-                  target: barTarget("vbars", 1),
+                  target: target.bar("vbars", 1),
                   from: "none",
-                  delaySec: 0.2,
-                  durationSec: 0.6,
-                },
-                {
-                  effect: "popIn",
-                  target: barTarget("vbars", 2),
                   delaySec: 0.2,
                   durationSec: 0.6,
                 },
@@ -1192,15 +1260,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 3),
+                  target: target.bar("vbars", 3),
                   dimOpacity: 0.25,
-                  rampInSec: 0.4,
-                  releaseDurationSec: 0.2,
                   until: "sceneEnd",
                 },
                 {
                   effect: "reveal",
-                  target: barTarget("vbars", 3),
+                  target: target.bar("vbars", 3),
                   from: "none",
                   delaySec: 0,
                   durationSec: 0.4,
@@ -1219,7 +1285,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     });
 
     // At t = 0.5s (frame 5): u = (0.5 - 0.2) / 0.6 = 0.5, e = easeOutCubic(0.5) = 0.875.
-    // Non-spotlighted bar 1 (reveal) and bar 2 (popIn) MUST be e * 0.25 = 0.21875 (never > 0.25!).
+    // Non-spotlighted bar 1 (reveal) MUST be e * 0.25 = 0.21875 (never > 0.25!).
     const f5 = tl.stateAt(5);
     expect(f5.type).toBe("frame");
     if (f5.type === "frame") {
@@ -1229,11 +1295,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       expect(
         m.get(
           frameTargetKey({ type: "chart", id: "vbars", target: { kind: "bar", categoryIndex: 1 } }),
-        )?.opacity,
-      ).toBeCloseTo(expectedOp, 12);
-      expect(
-        m.get(
-          frameTargetKey({ type: "chart", id: "vbars", target: { kind: "bar", categoryIndex: 2 } }),
         )?.opacity,
       ).toBeCloseTo(expectedOp, 12);
     }
@@ -1267,15 +1328,14 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "reveal",
-                  target: seriesTarget("gbars", 0),
+                  target: target.series("gbars", 0),
                   from: "none",
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                  target: target.groupedBar("gbars", { category: 0, series: 0 }),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1290,7 +1350,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       video: { widthPx: 1280, heightPx: 720, fps: 10 },
     });
 
-    // At t = 0.2s (frame 2): u = 0.25, e = easeOutCubic(0.25) = 0.578125
+    // At t = 0.2s (frame 2): u = 0.25, e = easeOutCubic(0.25) = 0.578125; highlight ramp-in complete (w = 1)
     const fg2 = tlGrouped.stateAt(2);
     expect(fg2.type).toBe("frame");
     if (fg2.type === "frame") {
@@ -1333,17 +1393,16 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "growBars",
-                  target: nodeTarget("sbars"),
+                  target: target.node("sbars"),
                   order: "series",
                   staggerSec: 1.0,
                   durationSec: 0.5,
                 },
                 {
                   effect: "highlight",
-                  target: stackCategoryTarget("sbars", 0),
+                  target: target.stackCategory("sbars", 0),
                   dimOpacity: 0.25,
                   delaySec: 0.5,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1359,13 +1418,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       video: { widthPx: 1280, heightPx: 720, fps: 10 },
     });
 
-    // At t = 0.6s (frame 6): Series 0 finished, Series 1 is un-entered (< 1.0s), stackCategory 0 is highlighted (1.0).
+    // At t = 0.8s (frame 8): Series 0 finished, Series 1 is un-entered (< 1.0s), stackCategory 0 is highlighted (1.0).
     // Tier 4 stackedSegment(0, 1) MUST be explicitly emitted with opacity: 0 to dominate Tier 2 stackCategory(0)!
-    const f6 = tl.stateAt(6);
-    expect(f6.type).toBe("frame");
-    if (f6.type === "frame") {
-      assertNoDuplicateOverrideTargets(f6.state);
-      const m = new Map((f6.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const f8 = tl.stateAt(8);
+    expect(f8.type).toBe("frame");
+    if (f8.type === "frame") {
+      assertNoDuplicateOverrideTargets(f8.state);
+      const m = new Map((f8.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
       expect(
         m.get(
           frameTargetKey({
@@ -1429,6 +1488,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // Tier 5 label/backdrop overrides block premature label leak at u < 0.6 and smoothly fade over [0.6, 1.0].
     const sbCase1 = storyboard({
       captions: { mode: "none" },
+      defaults: { releaseDurationSec: 0.2 },
       scenes: [
         scene({
           pageId: "p1",
@@ -1439,17 +1499,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "growBars",
-                  target: nodeTarget("gbars"),
+                  target: target.node("gbars"),
                   order: "series",
                   durationSec: 0.8,
                   staggerSec: 0.2,
                 },
                 {
                   effect: "highlight",
-                  target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                  target: target.groupedBar("gbars", { category: 0, series: 0 }),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
-                  releaseDurationSec: 0.2,
                   until: "nextBeat",
                 },
               ],
@@ -1561,16 +1619,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "reveal",
-                  target: seriesTarget("gbars", 0, "shape"),
+                  target: target.series("gbars", 0, "shape"),
                   from: "none",
                   delaySec: 0.5,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                  target: target.groupedBar("gbars", { category: 0, series: 0 }),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1652,16 +1709,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "reveal",
-                  target: stackCategoryTarget("sbars", 1),
+                  target: target.stackCategory("sbars", 1),
                   from: "none",
                   delaySec: 0.2,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: seriesTarget("sbars", 0),
+                  target: target.series("sbars", 0),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1741,16 +1797,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "reveal",
-                  target: stackCategoryTarget("sbars", 1),
+                  target: target.stackCategory("sbars", 1),
                   from: "none",
                   delaySec: 0.5,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: seriesTarget("sbars", 0, "shape"),
+                  target: target.series("sbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1800,16 +1855,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               actions: [
                 {
                   effect: "reveal",
-                  target: seriesTarget("sbars", 1, "shape"),
+                  target: target.series("sbars", 1, "shape"),
                   from: "none",
                   delaySec: 0.5,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: stackCategoryTarget("sbars", 0, "shape"),
+                  target: target.stackCategory("sbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -2069,6 +2123,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
     const video = { widthPx: 1280, heightPx: 720, fps: 10 };
     const dim = 0.25;
+    const dimAt = (t: number): number => (t < 0.2 ? lerp(1, dim, easeInOutCubic(t / 0.2)) : dim);
 
     const assertChartMatrix = (
       sb: StoryboardSpec,
@@ -2093,17 +2148,17 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
         });
         const chromeExpected = expectedChromeFn !== undefined ? expectedChromeFn(frame, t) : 1;
         expect(Math.abs(chromeActual - chromeExpected)).toBeLessThan(1e-5);
-        for (const target of targetsToCheck) {
+        for (const chartTarget of targetsToCheck) {
           for (const part of ALL_CHART_PARTS) {
             const actual = rustResolveChartOpacity(unit.state, chartId, chart, {
               kind: "target",
-              target,
+              target: chartTarget,
               part,
             });
-            const expected = expectedFn(frame, t, target, part);
+            const expected = expectedFn(frame, t, chartTarget, part);
             expect(
               Math.abs(actual - expected),
-              `frame=${frame} (t=${t}) chart=${chartId} target=${chartTargetKey(target)} part=${part}: actual=${actual} expected=${expected}`,
+              `frame=${frame} (t=${t}) chart=${chartId} target=${chartTargetKey(chartTarget)} part=${part}: actual=${actual} expected=${expected}`,
             ).toBeLessThan(1e-5);
           }
         }
@@ -2117,6 +2172,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -2127,10 +2183,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: seriesTarget("sbars", 0, "shape"),
+                    target: target.series("sbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -2141,9 +2195,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: stackCategoryTarget("sbars", 0, "shape"),
+                    target: target.stackCategory("sbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -2156,15 +2209,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
         if (part !== "shape") {
           return dim;
         }
-        const inSeries0 = target.kind === "stackedSegment" && target.seriesIndex === 0;
+        const inSeries0 = ct.kind === "stackedSegment" && ct.seriesIndex === 0;
         const inCat0 =
-          (target.kind === "stackCategory" && target.categoryIndex === 0) ||
-          (target.kind === "stackedSegment" && target.categoryIndex === 0);
+          (ct.kind === "stackCategory" && ct.categoryIndex === 0) ||
+          (ct.kind === "stackedSegment" && ct.categoryIndex === 0);
         const share = (inSeries0 ? wOut : 0) + (inCat0 ? wIn : 0);
         return lerp(dim, 1, share);
       },
@@ -2174,6 +2227,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -2184,10 +2238,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: seriesTarget("gbars", 0),
+                    target: target.series("gbars", 0),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -2198,9 +2250,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: seriesTarget("gbars", 0, "shape"),
+                    target: target.series("gbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -2213,9 +2264,9 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       gbarsChart,
       gbarLeaves,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
-        if (target.kind !== "groupedBar" || target.seriesIndex !== 0) {
+        if (ct.kind !== "groupedBar" || ct.seriesIndex !== 0) {
           return dim;
         }
         const share = wOut + (part === "shape" ? wIn : 0);
@@ -2227,6 +2278,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -2237,10 +2289,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: seriesTarget("gbars", 0, "shape"),
+                    target: target.series("gbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -2251,9 +2301,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                    target: target.groupedBar("gbars", { category: 0, series: 0 }),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -2266,13 +2315,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       gbarsChart,
       gbarLeaves,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
-        if (target.kind !== "groupedBar") {
+        if (ct.kind !== "groupedBar") {
           return dim;
         }
-        const inBeat0 = target.seriesIndex === 0 && part === "shape";
-        const inBeat1 = target.categoryIndex === 0 && target.seriesIndex === 0;
+        const inBeat0 = ct.seriesIndex === 0 && part === "shape";
+        const inBeat1 = ct.categoryIndex === 0 && ct.seriesIndex === 0;
         return lerp(dim, 1, (inBeat0 ? wOut : 0) + (inBeat1 ? wIn : 0));
       },
     );
@@ -2281,6 +2330,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -2291,10 +2341,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: seriesTarget("sbars", 0),
+                    target: target.series("sbars", 0),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -2305,9 +2353,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: stackCategoryTarget("sbars", 0, "shape"),
+                    target: target.stackCategory("sbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -2320,13 +2367,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
-        const inBeat0 = target.kind === "stackedSegment" && target.seriesIndex === 0;
+        const inBeat0 = ct.kind === "stackedSegment" && ct.seriesIndex === 0;
         const inBeat1 =
           part === "shape" &&
-          ((target.kind === "stackCategory" && target.categoryIndex === 0) ||
-            (target.kind === "stackedSegment" && target.categoryIndex === 0));
+          ((ct.kind === "stackCategory" && ct.categoryIndex === 0) ||
+            (ct.kind === "stackedSegment" && ct.categoryIndex === 0));
         return lerp(dim, 1, (inBeat0 ? wOut : 0) + (inBeat1 ? wIn : 0));
       },
     );
@@ -2335,6 +2382,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -2345,10 +2393,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: seriesTarget("gbars", 0, "shape"),
+                    target: target.series("gbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -2359,9 +2405,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: groupedBarTarget("gbars", { category: 0, series: 0 }, "label"),
+                    target: target.groupedBar("gbars", { category: 0, series: 0 }, "label"),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -2374,248 +2419,217 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       gbarsChart,
       gbarLeaves,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
-        if (target.kind !== "groupedBar") {
+        if (ct.kind !== "groupedBar") {
           return dim;
         }
-        const inBeat0 = target.seriesIndex === 0 && part === "shape";
-        const inBeat1 = target.categoryIndex === 0 && target.seriesIndex === 0 && part === "label";
+        const inBeat0 = ct.seriesIndex === 0 && part === "shape";
+        const inBeat1 = ct.categoryIndex === 0 && ct.seriesIndex === 0 && part === "label";
         return lerp(dim, 1, (inBeat0 ? wOut : 0) + (inBeat1 ? wIn : 0));
       },
     );
 
-    // --- 2. Blocker 2: Leaf whole-target reveal/popIn during container part-scoped highlight ---
-    const entranceFrames = [1, 4, 6, 9, 15]; // delay 0.2, dur 0.8 => unentered, u=0.25, u=0.5, u=0.875, done
+    // --- 2. Blocker 2: Leaf whole-target reveal during container part-scoped highlight ---
+    const entranceFrames = [1, 4, 6, 9, 15]; // delay 0.2, dur 0.8 => unentered (mid-ramp-in), u=0.25, u=0.5, u=0.875, done
 
-    for (const effect of ["reveal", "popIn"] as const) {
-      const makeLeafEntrance = (target: ReturnType<typeof groupedBarTarget>) =>
-        effect === "reveal"
-          ? ({
-              effect: "reveal",
-              target,
-              from: "none",
-              delaySec: 0.2,
-              durationSec: 0.8,
-            } as const)
-          : ({
-              effect: "popIn",
-              target,
-              delaySec: 0.2,
-              durationSec: 0.8,
-            } as const);
+    // 2a. groupedBar(0, 0) + highlight(series(0), "shape")
+    assertChartMatrix(
+      storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 2.0,
+                pauseAfter: 0,
+                actions: [
+                  makeDelayedLeafReveal(target.groupedBar("gbars", { category: 0, series: 0 })),
+                  {
+                    effect: "highlight",
+                    target: target.series("gbars", 0, "shape"),
+                    dimOpacity: dim,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      "gbars",
+      gbarsChart,
+      gbarLeaves,
+      entranceFrames,
+      (_frame, t, ct, part) => {
+        const isLeaf00 = ct.kind === "groupedBar" && ct.categoryIndex === 0 && ct.seriesIndex === 0;
+        const ent = isLeaf00 ? delayedEntranceFactorAt(t) : 1;
+        const att =
+          ct.kind === "groupedBar" && ct.seriesIndex === 0 && part === "shape" ? 1 : dimAt(t);
+        return ent * att;
+      },
+    );
 
-      // 2a. groupedBar(0, 0) + highlight(series(0), "shape")
-      assertChartMatrix(
-        storyboard({
-          captions: { mode: "none" },
-          scenes: [
-            scene({
-              pageId: "p1",
-              beats: [
-                {
-                  durationSec: 2.0,
-                  pauseAfter: 0,
-                  actions: [
-                    makeLeafEntrance(groupedBarTarget("gbars", { category: 0, series: 0 })),
-                    {
-                      effect: "highlight",
-                      target: seriesTarget("gbars", 0, "shape"),
-                      dimOpacity: dim,
-                      rampInSec: 0,
-                      until: "sceneEnd",
-                    },
-                  ],
-                },
-              ],
-            }),
-          ],
-        }),
-        "gbars",
-        gbarsChart,
-        gbarLeaves,
-        entranceFrames,
-        (_frame, t, target, part) => {
-          const isLeaf00 =
-            target.kind === "groupedBar" && target.categoryIndex === 0 && target.seriesIndex === 0;
-          const ent = isLeaf00 ? delayedEntranceFactorAt(t) : 1;
-          const att =
-            target.kind === "groupedBar" && target.seriesIndex === 0 && part === "shape" ? 1 : dim;
-          return ent * att;
-        },
-      );
+    // 2b. stackedSegment(0, 0) + highlight(series(0), "shape")
+    assertChartMatrix(
+      storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 2.0,
+                pauseAfter: 0,
+                actions: [
+                  makeDelayedLeafReveal(target.stackedSegment("sbars", { category: 0, series: 0 })),
+                  {
+                    effect: "highlight",
+                    target: target.series("sbars", 0, "shape"),
+                    dimOpacity: dim,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      "sbars",
+      sbarsChart,
+      sbarAllTargets,
+      entranceFrames,
+      (_frame, t, ct, part) => {
+        const isSeg00 =
+          ct.kind === "stackedSegment" && ct.categoryIndex === 0 && ct.seriesIndex === 0;
+        const ent = isSeg00 ? delayedEntranceFactorAt(t) : 1;
+        const att =
+          ct.kind === "stackedSegment" && ct.seriesIndex === 0 && part === "shape" ? 1 : dimAt(t);
+        return ent * att;
+      },
+    );
 
-      // 2b. stackedSegment(0, 0) + highlight(series(0), "shape")
-      assertChartMatrix(
-        storyboard({
-          captions: { mode: "none" },
-          scenes: [
-            scene({
-              pageId: "p1",
-              beats: [
-                {
-                  durationSec: 2.0,
-                  pauseAfter: 0,
-                  actions: [
-                    makeLeafEntrance(stackedSegmentTarget("sbars", { category: 0, series: 0 })),
-                    {
-                      effect: "highlight",
-                      target: seriesTarget("sbars", 0, "shape"),
-                      dimOpacity: dim,
-                      rampInSec: 0,
-                      until: "sceneEnd",
-                    },
-                  ],
-                },
-              ],
-            }),
-          ],
-        }),
-        "sbars",
-        sbarsChart,
-        sbarAllTargets,
-        entranceFrames,
-        (_frame, t, target, part) => {
-          const isSeg00 =
-            target.kind === "stackedSegment" &&
-            target.categoryIndex === 0 &&
-            target.seriesIndex === 0;
-          const ent = isSeg00 ? delayedEntranceFactorAt(t) : 1;
-          const att =
-            target.kind === "stackedSegment" && target.seriesIndex === 0 && part === "shape"
-              ? 1
-              : dim;
-          return ent * att;
-        },
-      );
+    // 2c. stackedSegment(0, 0) + highlight(stackCategory(0), "shape")
+    assertChartMatrix(
+      storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 2.0,
+                pauseAfter: 0,
+                actions: [
+                  makeDelayedLeafReveal(target.stackedSegment("sbars", { category: 0, series: 0 })),
+                  {
+                    effect: "highlight",
+                    target: target.stackCategory("sbars", 0, "shape"),
+                    dimOpacity: dim,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      "sbars",
+      sbarsChart,
+      sbarAllTargets,
+      entranceFrames,
+      (_frame, t, ct, part) => {
+        const isSeg00 =
+          ct.kind === "stackedSegment" && ct.categoryIndex === 0 && ct.seriesIndex === 0;
+        const ent = isSeg00 ? delayedEntranceFactorAt(t) : 1;
+        const inCat0 =
+          (ct.kind === "stackCategory" && ct.categoryIndex === 0) ||
+          (ct.kind === "stackedSegment" && ct.categoryIndex === 0);
+        const att = inCat0 && part === "shape" ? 1 : dimAt(t);
+        return ent * att;
+      },
+    );
 
-      // 2c. stackedSegment(0, 0) + highlight(stackCategory(0), "shape")
-      assertChartMatrix(
-        storyboard({
-          captions: { mode: "none" },
-          scenes: [
-            scene({
-              pageId: "p1",
-              beats: [
-                {
-                  durationSec: 2.0,
-                  pauseAfter: 0,
-                  actions: [
-                    makeLeafEntrance(stackedSegmentTarget("sbars", { category: 0, series: 0 })),
-                    {
-                      effect: "highlight",
-                      target: stackCategoryTarget("sbars", 0, "shape"),
-                      dimOpacity: dim,
-                      rampInSec: 0,
-                      until: "sceneEnd",
-                    },
-                  ],
-                },
-              ],
-            }),
-          ],
-        }),
-        "sbars",
-        sbarsChart,
-        sbarAllTargets,
-        entranceFrames,
-        (_frame, t, target, part) => {
-          const isSeg00 =
-            target.kind === "stackedSegment" &&
-            target.categoryIndex === 0 &&
-            target.seriesIndex === 0;
-          const ent = isSeg00 ? delayedEntranceFactorAt(t) : 1;
-          const inCat0 =
-            (target.kind === "stackCategory" && target.categoryIndex === 0) ||
-            (target.kind === "stackedSegment" && target.categoryIndex === 0);
-          const att = inCat0 && part === "shape" ? 1 : dim;
-          return ent * att;
-        },
-      );
+    // 2d. tile(0, 0) + highlight(treemapGroup(0), "shape")
+    assertChartMatrix(
+      storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 2.0,
+                pauseAfter: 0,
+                actions: [
+                  makeDelayedLeafReveal(target.tile("tmap", { group: 0, item: 0 })),
+                  {
+                    effect: "highlight",
+                    target: target.treemapGroup("tmap", 0, "shape"),
+                    dimOpacity: dim,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      "tmap",
+      treemapChart,
+      treemapAllTargets,
+      entranceFrames,
+      (_frame, t, ct, part) => {
+        const isTile00 = ct.kind === "tile" && ct.groupIndex === 0 && ct.itemIndex === 0;
+        const ent = isTile00 ? delayedEntranceFactorAt(t) : 1;
+        const inGroup0 =
+          (ct.kind === "treemapGroup" && ct.groupIndex === 0) ||
+          (ct.kind === "tile" && ct.groupIndex === 0);
+        const att = inGroup0 && part === "shape" ? 1 : dimAt(t);
+        return ent * att;
+      },
+    );
 
-      // 2d. tile(0, 0) + highlight(treemapGroup(0), "shape")
-      assertChartMatrix(
-        storyboard({
-          captions: { mode: "none" },
-          scenes: [
-            scene({
-              pageId: "p1",
-              beats: [
-                {
-                  durationSec: 2.0,
-                  pauseAfter: 0,
-                  actions: [
-                    makeLeafEntrance(tileTarget("tmap", { group: 0, item: 0 })),
-                    {
-                      effect: "highlight",
-                      target: treemapGroupTarget("tmap", 0, "shape"),
-                      dimOpacity: dim,
-                      rampInSec: 0,
-                      until: "sceneEnd",
-                    },
-                  ],
-                },
-              ],
-            }),
-          ],
-        }),
-        "tmap",
-        treemapChart,
-        treemapAllTargets,
-        entranceFrames,
-        (_frame, t, target, part) => {
-          const isTile00 =
-            target.kind === "tile" && target.groupIndex === 0 && target.itemIndex === 0;
-          const ent = isTile00 ? delayedEntranceFactorAt(t) : 1;
-          const inGroup0 =
-            (target.kind === "treemapGroup" && target.groupIndex === 0) ||
-            (target.kind === "tile" && target.groupIndex === 0);
-          const att = inGroup0 && part === "shape" ? 1 : dim;
-          return ent * att;
-        },
-      );
-
-      // 2e. sankeyNode("n0") + highlight(sankeyStage(0), "shape")
-      assertChartMatrix(
-        storyboard({
-          captions: { mode: "none" },
-          scenes: [
-            scene({
-              pageId: "p1",
-              beats: [
-                {
-                  durationSec: 2.0,
-                  pauseAfter: 0,
-                  actions: [
-                    makeLeafEntrance(sankeyNodeTarget("snk", "n0")),
-                    {
-                      effect: "highlight",
-                      target: sankeyStageTarget("snk", 0, "shape"),
-                      dimOpacity: dim,
-                      rampInSec: 0,
-                      until: "sceneEnd",
-                    },
-                  ],
-                },
-              ],
-            }),
-          ],
-        }),
-        "snk",
-        sankeyChart,
-        sankeyAllTargets,
-        entranceFrames,
-        (_frame, t, target, part) => {
-          const isN0 = target.kind === "sankeyNode" && target.nodeId === "n0";
-          const ent = isN0 ? delayedEntranceFactorAt(t) : 1;
-          const inStage0 =
-            (target.kind === "sankeyStage" && target.stageIndex === 0) ||
-            (target.kind === "sankeyNode" && (target.nodeId === "n0" || target.nodeId === "n1"));
-          const att = inStage0 && part === "shape" ? 1 : dim;
-          return ent * att;
-        },
-      );
-    }
+    // 2e. sankeyNode("n0") + highlight(sankeyStage(0), "shape")
+    assertChartMatrix(
+      storyboard({
+        captions: { mode: "none" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 2.0,
+                pauseAfter: 0,
+                actions: [
+                  makeDelayedLeafReveal(target.sankeyNode("snk", "n0")),
+                  {
+                    effect: "highlight",
+                    target: target.sankeyStage("snk", 0, "shape"),
+                    dimOpacity: dim,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      "snk",
+      sankeyChart,
+      sankeyAllTargets,
+      entranceFrames,
+      (_frame, t, ct, part) => {
+        const isN0 = ct.kind === "sankeyNode" && ct.nodeId === "n0";
+        const ent = isN0 ? delayedEntranceFactorAt(t) : 1;
+        const inStage0 =
+          (ct.kind === "sankeyStage" && ct.stageIndex === 0) ||
+          (ct.kind === "sankeyNode" && (ct.nodeId === "n0" || ct.nodeId === "n1"));
+        const att = inStage0 && part === "shape" ? 1 : dimAt(t);
+        return ent * att;
+      },
+    );
 
     // --- 3. Blocker 3: growBars(order: "series") on stackedTimelineBars + highlight(stackCategory(0)) & highlight(stackedSegment(0, 1)) ---
     // Series 0: [0.0, 0.8), Series 1: [0.6, 1.4). At t = 1.2s (frame 12), u_1 = 0.75, lateFade = 0.375 (NOT 0.375^2 = 0.140625!).
@@ -2635,16 +2649,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "growBars",
-                    target: nodeTarget("sbars"),
+                    target: target.node("sbars"),
                     order: "series",
                     staggerSec: 0.6,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: stackCategoryTarget("sbars", 0),
+                    target: target.stackCategory("sbars", 0),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -2657,11 +2670,11 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       stackedGrowFrames,
-      (_frame, t, target, part) => {
-        const ent = stackedSeriesGrowEntranceAt(t, target, part);
+      (_frame, t, ct, part) => {
+        const ent = stackedSeriesGrowEntranceAt(t, ct, part);
         const att =
-          (target.kind === "stackCategory" && target.categoryIndex === 0) ||
-          (target.kind === "stackedSegment" && target.categoryIndex === 0)
+          (ct.kind === "stackCategory" && ct.categoryIndex === 0) ||
+          (ct.kind === "stackedSegment" && ct.categoryIndex === 0)
             ? 1
             : dim;
         return ent * att;
@@ -2682,16 +2695,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "growBars",
-                    target: nodeTarget("sbars"),
+                    target: target.node("sbars"),
                     order: "series",
                     staggerSec: 0.6,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: stackedSegmentTarget("sbars", { category: 0, series: 1 }),
+                    target: target.stackedSegment("sbars", { category: 0, series: 1 }),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -2704,12 +2716,10 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       stackedGrowFrames,
-      (_frame, t, target, part) => {
-        const ent = stackedSeriesGrowEntranceAt(t, target, part);
+      (_frame, t, ct, part) => {
+        const ent = stackedSeriesGrowEntranceAt(t, ct, part);
         const att =
-          target.kind === "stackedSegment" && target.categoryIndex === 0 && target.seriesIndex === 1
-            ? 1
-            : dim;
+          ct.kind === "stackedSegment" && ct.categoryIndex === 0 && ct.seriesIndex === 1 ? 1 : dim;
         return ent * att;
       },
     );
@@ -2729,16 +2739,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "reveal",
-                    target: chartRoleTarget("vbars", "data"),
+                    target: target.chartRole("vbars", "data"),
                     from: "none",
                     delaySec: 0.2,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: barTarget("vbars", 0),
+                    target: target.bar("vbars", 0),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -2754,9 +2763,9 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
         { kind: "bar", categoryIndex: 1 },
       ],
       entranceFrames,
-      (_frame, t, target) => {
+      (_frame, t, ct) => {
         const ent = delayedEntranceFactorAt(t);
-        const att = target.kind === "bar" && target.categoryIndex === 0 ? 1 : dim;
+        const att = ct.kind === "bar" && ct.categoryIndex === 0 ? 1 : dimAt(t);
         return ent * att;
       },
     );
@@ -2775,16 +2784,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "reveal",
-                    target: seriesTarget("gbars", 0, "shape"),
+                    target: target.series("gbars", 0, "shape"),
                     from: "none",
                     delaySec: 0.2,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                    target: target.groupedBar("gbars", { category: 0, series: 0 }),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -2797,15 +2805,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       gbarsChart,
       gbarLeaves,
       entranceFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const ent =
-          target.kind === "groupedBar" && target.seriesIndex === 0 && part === "shape"
+          ct.kind === "groupedBar" && ct.seriesIndex === 0 && part === "shape"
             ? delayedEntranceFactorAt(t)
             : 1;
         const att =
-          target.kind === "groupedBar" && target.categoryIndex === 0 && target.seriesIndex === 0
-            ? 1
-            : dim;
+          ct.kind === "groupedBar" && ct.categoryIndex === 0 && ct.seriesIndex === 0 ? 1 : dimAt(t);
         return ent * att;
       },
     );
@@ -2824,16 +2830,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "reveal",
-                    target: stackCategoryTarget("sbars", 1),
+                    target: target.stackCategory("sbars", 1),
                     from: "none",
                     delaySec: 0.2,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: seriesTarget("sbars", 0),
+                    target: target.series("sbars", 0),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -2846,12 +2851,12 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       entranceFrames,
-      (_frame, t, target) => {
+      (_frame, t, ct) => {
         const inCat1 =
-          (target.kind === "stackCategory" && target.categoryIndex === 1) ||
-          (target.kind === "stackedSegment" && target.categoryIndex === 1);
+          (ct.kind === "stackCategory" && ct.categoryIndex === 1) ||
+          (ct.kind === "stackedSegment" && ct.categoryIndex === 1);
         const ent = inCat1 ? delayedEntranceFactorAt(t) : 1;
-        const att = target.kind === "stackedSegment" && target.seriesIndex === 0 ? 1 : dim;
+        const att = ct.kind === "stackedSegment" && ct.seriesIndex === 0 ? 1 : dimAt(t);
         return ent * att;
       },
     );
@@ -2870,16 +2875,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "reveal",
-                    target: seriesTarget("sbars", 1, "shape"),
+                    target: target.series("sbars", 1, "shape"),
                     from: "none",
                     delaySec: 0.2,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: stackCategoryTarget("sbars", 0, "shape"),
+                    target: target.stackCategory("sbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -2892,15 +2896,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       entranceFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const ent =
-          target.kind === "stackedSegment" && target.seriesIndex === 1 && part === "shape"
+          ct.kind === "stackedSegment" && ct.seriesIndex === 1 && part === "shape"
             ? delayedEntranceFactorAt(t)
             : 1;
         const inCat0 =
-          (target.kind === "stackCategory" && target.categoryIndex === 0) ||
-          (target.kind === "stackedSegment" && target.categoryIndex === 0);
-        const att = inCat0 && part === "shape" ? 1 : dim;
+          (ct.kind === "stackCategory" && ct.categoryIndex === 0) ||
+          (ct.kind === "stackedSegment" && ct.categoryIndex === 0);
+        const att = inCat0 && part === "shape" ? 1 : dimAt(t);
         return ent * att;
       },
     );
@@ -2919,16 +2923,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "growBars",
-                    target: nodeTarget("gbars"),
+                    target: target.node("gbars"),
                     order: "series",
                     staggerSec: 0.6,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                    target: target.groupedBar("gbars", { category: 0, series: 0 }),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -2941,11 +2944,11 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       gbarsChart,
       gbarLeaves,
       stackedGrowFrames,
-      (_frame, t, target, part) => {
-        if (target.kind !== "groupedBar") {
+      (_frame, t, ct, part) => {
+        if (ct.kind !== "groupedBar") {
           return dim;
         }
-        const start = target.seriesIndex * 0.6;
+        const start = ct.seriesIndex * 0.6;
         const end = start + 0.8;
         let ent = 1;
         if (t < start) {
@@ -2953,7 +2956,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
         } else if (t < end && (part === "label" || part === "backdrop")) {
           ent = lateFade((t - start) / 0.8, 0.6, 1.0);
         }
-        const att = target.categoryIndex === 0 && target.seriesIndex === 0 ? 1 : dim;
+        const att = ct.categoryIndex === 0 && ct.seriesIndex === 0 ? 1 : dim;
         return ent * att;
       },
     );
@@ -2962,6 +2965,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -2972,10 +2976,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: stackCategoryTarget("sbars", 0),
+                    target: target.stackCategory("sbars", 0),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -2986,9 +2988,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: seriesTarget("sbars", 0, "shape"),
+                    target: target.series("sbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -3001,13 +3002,12 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
         const inBeat0 =
-          (target.kind === "stackCategory" && target.categoryIndex === 0) ||
-          (target.kind === "stackedSegment" && target.categoryIndex === 0);
-        const inBeat1 =
-          part === "shape" && target.kind === "stackedSegment" && target.seriesIndex === 0;
+          (ct.kind === "stackCategory" && ct.categoryIndex === 0) ||
+          (ct.kind === "stackedSegment" && ct.categoryIndex === 0);
+        const inBeat1 = part === "shape" && ct.kind === "stackedSegment" && ct.seriesIndex === 0;
         return lerp(dim, 1, (inBeat0 ? wOut : 0) + (inBeat1 ? wIn : 0));
       },
     );
@@ -3015,6 +3015,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -3025,10 +3026,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: treemapGroupTarget("tmap", 0, "shape"),
+                    target: target.treemapGroup("tmap", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -3039,9 +3038,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: tileTarget("tmap", { group: 0, item: 0 }),
+                    target: target.tile("tmap", { group: 0, item: 0 }),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -3054,13 +3052,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       treemapChart,
       treemapAllTargets,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
         const inBeat0 =
           part === "shape" &&
-          ((target.kind === "treemapGroup" && target.groupIndex === 0) ||
-            (target.kind === "tile" && target.groupIndex === 0));
-        const inBeat1 = target.kind === "tile" && target.groupIndex === 0 && target.itemIndex === 0;
+          ((ct.kind === "treemapGroup" && ct.groupIndex === 0) ||
+            (ct.kind === "tile" && ct.groupIndex === 0));
+        const inBeat1 = ct.kind === "tile" && ct.groupIndex === 0 && ct.itemIndex === 0;
         return lerp(dim, 1, (inBeat0 ? wOut : 0) + (inBeat1 ? wIn : 0));
       },
     );
@@ -3068,6 +3066,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     assertChartMatrix(
       storyboard({
         captions: { mode: "none" },
+        defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
             pageId: "p1",
@@ -3078,10 +3077,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: sankeyStageTarget("snk", 0, "shape"),
+                    target: target.sankeyStage("snk", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0,
-                    releaseDurationSec: 0.4,
                     until: "nextBeat",
                   },
                 ],
@@ -3092,9 +3089,8 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "highlight",
-                    target: sankeyNodeTarget("snk", "n0"),
+                    target: target.sankeyNode("snk", "n0"),
                     dimOpacity: dim,
-                    rampInSec: 0.4,
                     until: "sceneEnd",
                   },
                 ],
@@ -3107,13 +3103,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sankeyChart,
       sankeyAllTargets,
       crossFadeFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const { wOut, wIn } = crossFadeWeightsAt(t);
         const inBeat0 =
           part === "shape" &&
-          ((target.kind === "sankeyStage" && target.stageIndex === 0) ||
-            (target.kind === "sankeyNode" && (target.nodeId === "n0" || target.nodeId === "n1")));
-        const inBeat1 = target.kind === "sankeyNode" && target.nodeId === "n0";
+          ((ct.kind === "sankeyStage" && ct.stageIndex === 0) ||
+            (ct.kind === "sankeyNode" && (ct.nodeId === "n0" || ct.nodeId === "n1")));
+        const inBeat1 = ct.kind === "sankeyNode" && ct.nodeId === "n0";
         return lerp(dim, 1, (inBeat0 ? wOut : 0) + (inBeat1 ? wIn : 0));
       },
     );
@@ -3132,16 +3128,15 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
                 actions: [
                   {
                     effect: "reveal",
-                    target: stackCategoryTarget("sbars", 1),
+                    target: target.stackCategory("sbars", 1),
                     from: "none",
                     delaySec: 0.2,
                     durationSec: 0.8,
                   },
                   {
                     effect: "highlight",
-                    target: seriesTarget("sbars", 0, "shape"),
+                    target: target.series("sbars", 0, "shape"),
                     dimOpacity: dim,
-                    rampInSec: 0,
                     until: "sceneEnd",
                   },
                 ],
@@ -3154,15 +3149,13 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       sbarsChart,
       sbarAllTargets,
       entranceFrames,
-      (_frame, t, target, part) => {
+      (_frame, t, ct, part) => {
         const inCat1 =
-          (target.kind === "stackCategory" && target.categoryIndex === 1) ||
-          (target.kind === "stackedSegment" && target.categoryIndex === 1);
+          (ct.kind === "stackCategory" && ct.categoryIndex === 1) ||
+          (ct.kind === "stackedSegment" && ct.categoryIndex === 1);
         const ent = inCat1 ? delayedEntranceFactorAt(t) : 1;
         const att =
-          target.kind === "stackedSegment" && target.seriesIndex === 0 && part === "shape"
-            ? 1
-            : dim;
+          ct.kind === "stackedSegment" && ct.seriesIndex === 0 && part === "shape" ? 1 : dimAt(t);
         return ent * att;
       },
     );
@@ -3183,7 +3176,7 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
               id: "s0b0",
               caption: "First beat",
               pauseAfter: 0.35,
-              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.3 }],
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.3 }],
             },
             { id: "s0b1", caption: "Second beat", pauseAfter: 0.6 },
           ],
@@ -3466,7 +3459,7 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
                 actions: [
                   {
                     effect: "emphasisBox",
-                    target: nodeTarget("hero"),
+                    target: target.node("hero"),
                     strokeColor: "not-a-hex-color",
                   },
                 ],
@@ -3486,7 +3479,7 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
                 actions: [
                   {
                     effect: "emphasisBox",
-                    target: nodeTarget("hero"),
+                    target: target.node("hero"),
                     strokeWidth: 0,
                   },
                 ],
@@ -3505,7 +3498,7 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
                 actions: [
                   {
                     effect: "emphasisBox",
-                    target: nodeTarget("hero"),
+                    target: target.node("hero"),
                     strokeWidth: 1e-46,
                   },
                 ],
@@ -3583,7 +3576,7 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
               id: "dup-id",
               durationSec: 0,
               pauseAfter: 0,
-              actions: [{ effect: "growBars", target: nodeTarget("title") }],
+              actions: [{ effect: "growBars", target: target.node("title") }],
             },
             {
               id: "dup-id",

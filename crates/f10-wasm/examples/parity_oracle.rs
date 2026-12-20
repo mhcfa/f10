@@ -8,9 +8,10 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use f10_core::text_fill::{TextFillCheckEntry, TextFillCheckRequest};
 use f10_core::{
     DebugPdfOptions, DiagnosticCode, ErrorCode, FontSet, ImageAssets, MarkdownOptions,
-    MarkdownView, PageSelector, TextFillCheckEntry, TextFillCheckRequest, compile,
+    MarkdownView, PageSelector, compile,
 };
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
@@ -20,13 +21,15 @@ use f10_core::PptxOptions;
 #[cfg(feature = "svg")]
 use f10_core::WrapperDisplay;
 #[cfg(feature = "raster")]
-use f10_core::{
-    ArrowheadReveal, ChartPart, ChartRole, ChartTarget, CompiledDocument, EmphasisBox,
-    EmphasisBoxRegion, FrameState, FrameTarget, MarkerReveal, RasterOptions, RasterSize,
-    SlideDirection, StrokeReveal, StrokeRevealMode, StrokeStyle, TargetOverride, TextCursor,
-    TextFill, TextFillFit, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D,
-    TransformAnchor, TransitionKind, TransitionSpec,
+use f10_core::raster::{
+    EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterOptions, RasterSize,
+    SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeReveal,
 };
+#[cfg(feature = "raster")]
+use f10_core::text_fill::{TextFill, TextFillFit};
+#[cfg(feature = "raster")]
+use f10_core::{ChartPart, ChartRole, ChartTarget, CompiledDocument};
 #[cfg(feature = "pptx")]
 use indexmap::IndexMap;
 
@@ -501,22 +504,13 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     target: FrameTarget::Node {
                         id: "headline".to_owned(),
                     },
-                    opacity: None,
-                    transform: None,
-                    clip: None,
-                    stroke_reveal: None,
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::Progress {
-                            progress: 0.65,
-                            unit: TextRevealUnit::Char,
-                        },
-                        cursor: Some(TextCursor {
-                            width: 1.5,
-                            color: Some("#2563eb".to_owned()),
-                            opacity: 1.0,
-                        }),
+                    opacity: Some(0.85),
+                    transform: Some(Transform2D {
+                        translate_y: -4.0,
+                        ..Default::default()
                     }),
-                    image_transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
                     text_fill: None,
                 },
                 TargetOverride {
@@ -525,15 +519,8 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     },
                     opacity: None,
                     transform: None,
-                    clip: None,
-                    stroke_reveal: Some(StrokeReveal {
-                        progress: 0.6,
-                        mode: StrokeRevealMode::Sequential,
-                        arrowhead: ArrowheadReveal::TrackTip,
-                        markers: MarkerReveal::AtEnd,
-                    }),
-                    text_reveal: None,
-                    image_transform: None,
+                    wipe: None,
+                    stroke_reveal: Some(StrokeReveal { progress: 0.6 }),
                     text_fill: None,
                 },
                 TargetOverride {
@@ -543,10 +530,8 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     },
                     opacity: Some(0.3),
                     transform: None,
-                    clip: None,
+                    wipe: Some(WipeReveal { progress: 0.85 }),
                     stroke_reveal: None,
-                    text_reveal: None,
-                    image_transform: None,
                     text_fill: None,
                 },
                 TargetOverride {
@@ -561,10 +546,8 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                         anchor: TransformAnchor::Baseline {},
                         ..Default::default()
                     }),
-                    clip: None,
+                    wipe: None,
                     stroke_reveal: None,
-                    text_reveal: None,
-                    image_transform: None,
                     text_fill: None,
                 },
                 TargetOverride {
@@ -573,10 +556,8 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     },
                     opacity: None,
                     transform: None,
-                    clip: None,
+                    wipe: None,
                     stroke_reveal: None,
-                    text_reveal: None,
-                    image_transform: None,
                     text_fill: Some(TextFill {
                         text: "Q4 reached record highs.".to_owned(),
                         fit: TextFillFit::Hug,
@@ -593,12 +574,9 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                 },
                 stroke_color: "#dc2626".to_owned(),
                 stroke_width: 2.0,
-                stroke_style: StrokeStyle::Solid,
-                fill_color: None,
                 padding: 4.0,
                 radius: 4.0,
                 opacity: 1.0,
-                scale: 1.0,
             }],
         };
         let state_json = serde_json::to_string(&frame_state)?;
@@ -626,10 +604,8 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     },
                     opacity: Some(0.8),
                     transform: None,
-                    clip: None,
+                    wipe: None,
                     stroke_reveal: None,
-                    text_reveal: None,
-                    image_transform: None,
                     text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),
@@ -641,10 +617,8 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     },
                     opacity: Some(0.9),
                     transform: None,
-                    clip: None,
+                    wipe: None,
                     stroke_reveal: None,
-                    text_reveal: None,
-                    image_transform: None,
                     text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),

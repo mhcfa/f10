@@ -399,7 +399,7 @@ impl CompiledDocument {
 /// Owned stateful pure-Rust rasterization session independent of `CompiledDocument` lifetime.
 #[wasm_bindgen]
 pub struct RasterSession {
-    inner: f10_core::RasterSession,
+    inner: f10_core::raster::RasterSession,
     last_width: u32,
     last_height: u32,
 }
@@ -709,7 +709,8 @@ mod tests {
         let Ok(wasm_tf) = wasm_doc.check_text_fills(tf_req_json) else {
             panic!("wasm check_text_fills() should succeed");
         };
-        let Ok(parsed_tf_req) = serde_json::from_str::<f10_core::TextFillCheckRequest>(tf_req_json)
+        let Ok(parsed_tf_req) =
+            serde_json::from_str::<f10_core::text_fill::TextFillCheckRequest>(tf_req_json)
         else {
             panic!("text fill request should parse");
         };
@@ -725,7 +726,8 @@ mod tests {
         {
             use std::num::NonZeroU32;
 
-            use f10_core::{FrameState, PageSelector, RasterOptions, RasterSize, TransitionSpec};
+            use f10_core::PageSelector;
+            use f10_core::raster::{FrameState, RasterOptions, RasterSize, TransitionSpec};
 
             let Ok(mut wasm_sess) = wasm_doc.raster_session(None) else {
                 panic!("wasm raster_session(None) should succeed");

@@ -1,14 +1,15 @@
 /**
  * Pure temporal video audit (`auditVideoTimeline`), `TextFillCheckRequest` seam for
- * `checkTextFills()`, and token-efficient text/JSON audit formatters.
+ * `checkTextFills()`, and token-efficient text audit formatter.
  */
 
 import type { DocumentTargets, PageTargets } from "../audit.js";
 import { F10Error } from "../errors.js";
 import { normalizeStoryboardSpec, resolveSceneCaptionConfig } from "./builders.js";
 import { beatKey, countSpeechUnits, resolveBeatSpeech } from "./pronunciation.js";
-import { describeAction } from "./resolver.js";
-import type { TextFillCheckEntry, TextFillCheckRequest } from "./runtime.js";
+import { describeAction, resolveStoryboard } from "./resolver.js";
+import type { ResolvedStoryboardResult } from "./resolver.js";
+import type { TextFillCheckEntry, TextFillCheckReport, TextFillCheckRequest } from "./runtime.js";
 import {
   DEFAULT_CAPTION_MAX_LINES,
   DEFAULT_MAX_CJK_CHARS_PER_MIN,
@@ -19,29 +20,29 @@ import {
 } from "./spec.js";
 import type {
   AuditVideoTimelineInput,
+  BeatDurationInput,
+  SolvedVideoTimeline,
   StoryboardSpec,
   VideoAuditBeatEntry,
   VideoAuditDiagnostic,
   VideoAuditReport,
   VideoAuditSceneEntry,
+  VideoAuditThresholds,
+  VideoConfig,
 } from "./spec.js";
-import { analyzeVideoTimeline } from "./timeline.js";
+import { analyzeResolvedVideoTimeline } from "./timeline.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, isVideoAuditDiagnosticCode };
 
 /**
- * Builds the `TextFillCheckRequest` payload for `checkTextFills()` covering every beat with
- * non-empty `captionText` on a `"slot"` scene whose target resolves to a valid `box -> text`
- * slot in `targets`.
+ * Builds the `TextFillCheckRequest` payload from an already-normalized `StoryboardSpec`.
  *
- * Invalid pages or non-slot targets are skipped cleanly here (reported by `resolveStoryboard()`).
- * Returns `undefined` when zero valid `"slot"` caption entries exist.
+ * @internal
  */
-export function buildCaptionCheckRequest(
-  rawStoryboard: StoryboardSpec,
+export function buildCaptionCheckRequestFromNormalized(
+  storyboard: StoryboardSpec,
   targets: DocumentTargets,
 ): TextFillCheckRequest | undefined {
-  const storyboard = normalizeStoryboardSpec(rawStoryboard, { allowDuplicateBeatIds: true });
   const pageById = new Map<string, PageTargets>();
   for (const page of targets.pages) {
     if (page.pageId !== undefined) {
@@ -100,12 +101,52 @@ export function buildCaptionCheckRequest(
 }
 
 /**
- * Audits a storyboard against `DocumentTargets`, `VideoConfig`, optional `TextFillCheckReport`,
- * and temporal pacing/budget thresholds, collecting all errors and warnings into a plain
- * JSON-serializable `VideoAuditReport`.
+ * Builds the `TextFillCheckRequest` payload for `checkTextFills()` covering every beat with
+ * non-empty `captionText` on a `"slot"` scene whose target resolves to a valid `box -> text`
+ * slot in `targets`.
+ *
+ * Invalid pages or non-slot targets are skipped cleanly here (reported by `resolveStoryboard()`).
+ * Returns `undefined` when zero valid `"slot"` caption entries exist.
  */
-export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditReport {
-  const analyzed = analyzeVideoTimeline(input);
+export function buildCaptionCheckRequest(
+  rawStoryboard: StoryboardSpec,
+  targets: DocumentTargets,
+): TextFillCheckRequest | undefined {
+  const storyboard = normalizeStoryboardSpec(rawStoryboard, { allowDuplicateBeatIds: true });
+  return buildCaptionCheckRequestFromNormalized(storyboard, targets);
+}
+
+export interface AuditResolvedVideoTimelineInput {
+  readonly resolved: ResolvedStoryboardResult;
+  readonly video: VideoConfig;
+  readonly beatDurations?: BeatDurationInput;
+  readonly estimateMissingDurations?: boolean;
+  readonly captionReport?: TextFillCheckReport;
+  readonly thresholds?: VideoAuditThresholds;
+}
+
+export interface AuditedVideoTimeline {
+  readonly report: VideoAuditReport;
+  readonly timeline?: SolvedVideoTimeline;
+}
+
+/**
+ * Audits an already-resolved storyboard in a single timeline analysis pass, returning both
+ * the `VideoAuditReport` and the solved `SolvedVideoTimeline` (when error-free).
+ *
+ * @internal
+ */
+export function auditResolvedVideoTimeline(
+  input: AuditResolvedVideoTimelineInput,
+): AuditedVideoTimeline {
+  const analyzed = analyzeResolvedVideoTimeline({
+    resolved: input.resolved,
+    video: input.video,
+    ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
+    ...(input.estimateMissingDurations !== undefined
+      ? { estimateMissingDurations: input.estimateMissingDurations }
+      : {}),
+  });
   const storyboard = analyzed.resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...analyzed.diagnostics];
 
@@ -316,7 +357,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     }
   }
 
-  return {
+  const report: VideoAuditReport = {
     hasErrors: errorCount > 0,
     errorCount,
     warningCount,
@@ -340,10 +381,34 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     unreferencedTargets: analyzed.resolved.unreferencedTargets,
     diagnostics,
   };
+
+  return {
+    report,
+    ...(tl !== undefined ? { timeline: tl } : {}),
+  };
+}
+
+/**
+ * Audits a storyboard against `DocumentTargets`, `VideoConfig`, optional `TextFillCheckReport`,
+ * and temporal pacing/budget thresholds, collecting all errors and warnings into a plain
+ * JSON-serializable `VideoAuditReport`.
+ */
+export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditReport {
+  const resolved = resolveStoryboard(input.storyboard, input.targets, input.video);
+  return auditResolvedVideoTimeline({
+    resolved,
+    video: input.video,
+    ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
+    ...(input.estimateMissingDurations !== undefined
+      ? { estimateMissingDurations: input.estimateMissingDurations }
+      : {}),
+    ...(input.captionReport !== undefined ? { captionReport: input.captionReport } : {}),
+    ...(input.thresholds !== undefined ? { thresholds: input.thresholds } : {}),
+  }).report;
 }
 
 // ---------------------------------------------------------------------------
-// Token-efficient text & JSON formatters for Increment 5's `f10 video check`
+// Token-efficient text formatter for `f10 video check`
 // ---------------------------------------------------------------------------
 
 function formatClock(sec: number): string {
@@ -443,9 +508,4 @@ export function formatVideoAuditText(report: VideoAuditReport): string {
   }
 
   return `${lines.join("\n")}\n`;
-}
-
-/** Formats a `VideoAuditReport` as deterministic pretty-printed JSON. */
-export function formatVideoAuditJson(report: VideoAuditReport): string {
-  return JSON.stringify(report, null, 2);
 }

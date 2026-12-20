@@ -67,7 +67,7 @@ import {
 } from "../src/node/index.js";
 import type { SaveDebugPdfOptions, SavePngOptions, SavePptxOptions } from "../src/node/index.js";
 import { resolveOutputPath } from "../src/node/output.js";
-import { openRasterSession } from "../src/video/index.js";
+import { openRasterSession } from "../src/video/runtime.js";
 import { parseZip } from "./helpers/zip.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

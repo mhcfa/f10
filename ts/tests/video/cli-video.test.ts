@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +37,7 @@ import type {
 import { VideoError } from "../../src/node/video/errors.js";
 import type { FetchLike } from "../../src/node/video/tts.js";
 import { encodeWavPcm16 } from "../../src/node/video/wav.js";
-import { beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "../helpers/mp4.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -284,7 +285,7 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
             beat({
               id: "b0",
               caption: "Welcome to our quarterly update.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -400,7 +401,7 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
               id: "b0",
               caption: "Pre-recorded clip.",
               audioFile: "prerec.wav",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
             beat({ id: "b1", caption: "Synthesized narration beat." }),
           ],
@@ -497,7 +498,7 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
             beat({
               id: "b0",
               caption: "季度营收增长",
-              actions: [{ effect: "reveal", target: nodeTarget("missingNode") }],
+              actions: [{ effect: "reveal", target: target.node("missingNode") }],
             }),
           ],
         }),
@@ -527,7 +528,7 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
             beat({
               id: "b0",
               caption: "Valid caption.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -604,7 +605,7 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
                 beat({
                   id: "b0",
                   caption: "Zero ffmpeg required.",
-                  actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+                  actions: [{ effect: "reveal", target: target.node("hero") }],
                 }),
               ],
             }),
@@ -911,7 +912,7 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
               caption: "Separate directory narration.",
               audioFile: "clip.wav",
               pauseAfter: 0.2,
-              actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.3 }],
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.3 }],
             }),
           ],
         }),
@@ -1012,7 +1013,7 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
             beat({
               id: "b0",
               caption: "Clean beat.",
-              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+              actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
@@ -1158,7 +1159,7 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
                   caption: "Subprocess render verified.",
                   durationSec: 0.4,
                   pauseAfter: 0.1,
-                  actions: [{ effect: "reveal", target: nodeTarget("hero"), durationSec: 0.2 }],
+                  actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.2 }],
                 }),
               ],
             }),
@@ -1231,4 +1232,508 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
     expect(probe.audio.sampleRate).toBe(48_000);
     expect(probe.audio.channels).toBe(2);
   }, 20_000);
+
+  it("Scenario 11: executes multi-scene .ts fixture via dist/node/bin.js (video check + video render --estimate --draft --srt --vtt) with target.*, all surviving actions, slot captions, pronunciations + say, transitions, +faststart, and BT.709/CFR/AAC parity", async () => {
+    const dir = makeTempDir("f10-cli-multi-scene-e2e-");
+    const nodeModulesDir = join(dir, "node_modules");
+    mkdirSync(nodeModulesDir, { recursive: true });
+    symlinkSync(REPO_ROOT, join(nodeModulesDir, "f10-engine"), "dir");
+
+    const slidesTs = `
+import {
+  box,
+  bus,
+  busBranch,
+  chart,
+  diagram,
+  discMarker,
+  document,
+  edge,
+  flex,
+  fr,
+  growthArrow,
+  hRule,
+  list,
+  listItem,
+  page,
+  port,
+  row,
+  stack,
+  table,
+  tableCell,
+  tableColumn,
+  tableHeaderRow,
+  tableRow,
+  text,
+  theme,
+  timelineBars,
+} from "f10-engine";
+
+const briefingTheme = theme({
+  colors: {
+    bg: "#FFFFFF",
+    surface: "#F3F4F6",
+    ink: "#111827",
+    muted: "#6B7280",
+    border: "#D1D5DB",
+    accent: "#0F766E",
+    accent2: "#2563EB",
+    neg: "#DC2626",
+  },
+  fonts: { sans: ["Instrument Sans"] },
+  textStyles: {
+    title: { fontRole: "sans", size: 22, weight: 700, leading: 26, color: "ink" },
+    body: { fontRole: "sans", size: 12, weight: 400, leading: 16, color: "ink" },
+    small: { fontRole: "sans", size: 10, weight: 500, leading: 13, color: "muted" },
+    caption: { fontRole: "sans", size: 12, weight: 500, leading: 16, color: "bg" },
+  },
+  tableStyles: {
+    clean: {
+      headerTextStyle: "small",
+      textStyle: "body",
+      headerFill: "surface",
+      cellPadding: 8,
+    },
+  },
+  chart: {
+    fontRole: "sans",
+    series: ["accent", "accent2"],
+    actualColor: "accent",
+    forecastColor: "accent2",
+    positiveColor: "accent",
+    negativeColor: "neg",
+    mutedBarColor: "muted",
+    axisColor: "ink",
+    gridColor: "border",
+    labelColor: "ink",
+    mutedLabelColor: "muted",
+    forecastZoneFill: "surface",
+    legendCardFill: "bg",
+    legendCardBorder: "border",
+    calloutFill: "surface",
+    referenceLineColor: "muted",
+    markerHaloColor: "bg",
+    compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+    minPlotSize: { width: 80, height: 50 },
+    typography: {
+      regular: { tickSize: 9, axisLabelSize: 10, valueSize: 9, legendSize: 9 },
+      compact: { tickSize: 7.5, axisLabelSize: 8, valueSize: 7.5, legendSize: 8 },
+    },
+  },
+});
+
+const captionSlot = () =>
+  box(
+    {
+      id: "caption-slot",
+      width: 896,
+      height: 44,
+      fill: "ink",
+      padding: [6, 14],
+      radius: 4,
+      align: "stretch",
+      valign: "center",
+    },
+    text("caption", "", { align: "center" }),
+  );
+
+export default document({
+  defaultTheme: "briefing",
+  defaultPageSize: { width: 960, height: 540 },
+  themes: { briefing: briefingTheme },
+  pages: [
+    page(
+      { id: "revenue", fill: "bg" },
+      box(
+        { padding: 32 },
+        stack({ gap: 14 }, [
+          text("title", "FY26E ARR Trajectory", { id: "rev-title" }),
+          hRule({ id: "rev-rule", color: "border", weight: 1.5 }),
+          flex(
+            1,
+            box(
+              { padding: 12, fill: "surface", radius: 6 },
+              chart(
+                timelineBars({
+                  categories: ["FY24", "FY25", "FY26E"],
+                  values: [220, 328, 420],
+                  marks: [
+                    growthArrow({
+                      startIndex: 1,
+                      startValue: 328,
+                      endIndex: 2,
+                      endValue: 420,
+                      label: "+28% YoY",
+                    }),
+                  ],
+                }),
+                { id: "rev-chart" },
+              ),
+            ),
+          ),
+          captionSlot(),
+        ]),
+      ),
+    ),
+    page(
+      { id: "ops", fill: "bg" },
+      box(
+        { padding: 32 },
+        stack({ gap: 14 }, [
+          text("title", "Unit Economics & Delivery Flow", { id: "ops-title" }),
+          flex(
+            1,
+            row({ gap: 24 }, [
+              flex(
+                1,
+                stack({ gap: 14 }, [
+                  table({
+                    id: "ops-table",
+                    tableStyle: "clean",
+                    columns: [tableColumn(fr(2)), tableColumn(fr(1), { align: "end" })],
+                    headers: [tableHeaderRow(["Metric", "FY26E"])],
+                    rows: [
+                      tableRow([tableCell("Revenue"), tableCell("$420M")]),
+                      tableRow([tableCell("NRR"), tableCell("118%")]),
+                      tableRow([tableCell("EBITDA"), tableCell("$112M")], { kind: "total" }),
+                    ],
+                  }),
+                  list(
+                    {
+                      id: "ops-list",
+                      textStyle: "body",
+                      marker: discMarker(4),
+                      indent: 14,
+                      subIndent: 14,
+                      itemGap: 6,
+                    },
+                    [
+                      listItem("Enterprise net retention reached 118%"),
+                      listItem("Single compiler powers PDF, PPTX, and MP4"),
+                    ],
+                  ),
+                ]),
+              ),
+              flex(
+                1,
+                diagram(
+                  {
+                    id: "ops-diag",
+                    connectors: [
+                      edge({
+                        from: port("src", "bottom"),
+                        to: port("hub", "top"),
+                        stroke: { weight: 1.5, color: "accent" },
+                        endArrow: "triangle",
+                      }),
+                      bus({
+                        from: port("hub", "bottom"),
+                        stroke: { weight: 1.5, color: "accent2" },
+                        endArrow: "triangle",
+                        branches: [busBranch(port("pdf", "top")), busBranch(port("mp4", "top"))],
+                      }),
+                    ],
+                  },
+                  box(
+                    { padding: 20, fill: "surface", radius: 6 },
+                    stack({ gap: 40, align: "center" }, [
+                      box(
+                        {
+                          anchor: "src",
+                          padding: [8, 16],
+                          fill: "bg",
+                          stroke: { weight: 1, color: "border" },
+                          radius: 4,
+                        },
+                        text("body", "TypeScript Deck"),
+                      ),
+                      box(
+                        {
+                          anchor: "hub",
+                          padding: [8, 16],
+                          fill: "bg",
+                          stroke: { weight: 1, color: "border" },
+                          radius: 4,
+                        },
+                        text("body", "f10 Core"),
+                      ),
+                      row({ gap: 36 }, [
+                        box(
+                          {
+                            anchor: "pdf",
+                            padding: [8, 16],
+                            fill: "bg",
+                            stroke: { weight: 1, color: "border" },
+                            radius: 4,
+                          },
+                          text("body", "PDF / PPTX"),
+                        ),
+                        box(
+                          {
+                            anchor: "mp4",
+                            padding: [8, 16],
+                            fill: "bg",
+                            stroke: { weight: 1, color: "border" },
+                            radius: 4,
+                          },
+                          text("body", "MP4 Video"),
+                        ),
+                      ]),
+                    ]),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+          captionSlot(),
+        ]),
+      ),
+    ),
+    page(
+      { id: "closing", fill: "bg" },
+      box(
+        { padding: 32 },
+        stack({ gap: 18 }, [
+          flex(
+            1,
+            box(
+              {
+                id: "closing-card",
+                padding: 28,
+                fill: "surface",
+                radius: 6,
+                valign: "center",
+              },
+              text("title", "Deterministic Multi-Format Delivery"),
+            ),
+          ),
+          captionSlot(),
+        ]),
+      ),
+    ),
+  ],
+});
+`;
+
+    const storyboardTs = `
+import { beat, scene, storyboard, target } from "f10-engine/video";
+
+export default storyboard({
+  voice: { provider: "gemini", voiceId: "Kore" },
+  pronunciations: {
+    FY26E: "fiscal year twenty-six estimate",
+    ARR: "annual recurring revenue",
+    YoY: "year over year",
+    NRR: "net revenue retention",
+  },
+  captions: { mode: "slot", target: "caption-slot", fit: "fixed", maxLines: 2 },
+  scenes: [
+    scene({
+      pageId: "revenue",
+      transition: { type: "fade", durationSec: 0.35 },
+      beats: [
+        beat({
+          id: "rev-intro",
+          caption: "FY26E ARR climbed 28% YoY to $420M.",
+          actions: [
+            { effect: "reveal", target: target.node("rev-title") },
+            { effect: "draw", target: target.node("rev-rule") },
+            { effect: "growBars", target: target.node("rev-chart") },
+          ],
+        }),
+        beat({
+          id: "rev-focus",
+          caption: "FY26E adds $92M ARR (+28% YoY) on enterprise deals.",
+          say: "Fiscal year twenty-six adds ninety-two million dollars in annual recurring revenue from enterprise deals.",
+          actions: [
+            { effect: "draw", target: target.mark("rev-chart", { kind: "growthArrow", index: 0 }) },
+            { effect: "highlight", target: target.bar("rev-chart", "FY26E"), until: "sceneEnd" },
+          ],
+        }),
+      ],
+    }),
+    scene({
+      pageId: "ops",
+      transition: { type: "slide", direction: "left", durationSec: 0.35 },
+      beats: [
+        beat({
+          id: "ops-intro",
+          caption: "NRR reached 118% across enterprise deployments.",
+          actions: [
+            { effect: "reveal", target: target.node("ops-title") },
+            { effect: "revealRows", target: target.node("ops-table") },
+            { effect: "revealRows", target: target.node("ops-list") },
+            { effect: "draw", target: target.node("ops-diag") },
+          ],
+        }),
+        beat({
+          id: "ops-focus",
+          caption: "EBITDA hit $112M with unified MP4 delivery.",
+          actions: [
+            { effect: "highlight", target: target.tableBodyRow("ops-table", "EBITDA") },
+            {
+              effect: "highlight",
+              target: target.diagramBusBranch("ops-diag", { fromAnchor: "hub" }, "mp4"),
+            },
+            { effect: "emphasisBox", target: target.node("ops-table") },
+          ],
+        }),
+      ],
+    }),
+    scene({
+      pageId: "closing",
+      transition: "cut",
+      beats: [
+        beat({
+          id: "close-summary",
+          caption: "One deterministic TypeScript deck drives every output.",
+          actions: [
+            { effect: "reveal", target: target.node("closing-card") },
+            {
+              effect: "emphasisBox",
+              rect: { x: 40, y: 80, width: 320, height: 60 },
+              until: "sceneEnd",
+            },
+          ],
+        }),
+      ],
+    }),
+  ],
+});
+`;
+
+    writeFileSync(join(dir, "slides.ts"), slidesTs, "utf8");
+    writeFileSync(join(dir, "storyboard.ts"), storyboardTs, "utf8");
+
+    const envNoKeys: Record<string, string | undefined> = { ...process.env };
+    delete envNoKeys.GEMINI_API_KEY;
+    delete envNoKeys.ELEVENLABS_API_KEY;
+    delete envNoKeys.OPENAI_API_KEY;
+
+    const runBin = (argv: readonly string[]): Promise<CaptureResult> =>
+      new Promise<CaptureResult>((resolveRun, rejectRun) => {
+        const child = spawn(process.execPath, [DIST_BIN_PATH, ...argv], {
+          cwd: dir,
+          env: envNoKeys,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (c: string) => {
+          stdout += c;
+        });
+        child.stderr.on("data", (c: string) => {
+          stderr += c;
+        });
+        child.once("error", rejectRun);
+        child.once("close", (code) => {
+          resolveRun({ exitCode: code ?? -1, stdout, stderr });
+        });
+      });
+
+    // 1. f10 video check --estimate via built dist/node/bin.js
+    const checkProc = await runBin([
+      "video",
+      "check",
+      "slides.ts",
+      "storyboard.ts",
+      "--estimate",
+      "-f",
+      "json",
+    ]);
+    expect(checkProc.exitCode, checkProc.stderr).toBe(0);
+    expect(checkProc.stderr).toBe("");
+    const checkJson = parseJsonOutput(checkProc.stdout);
+    expect(checkJson.hasErrors).toBe(false);
+    expect(checkJson.durationSource).toBe("estimate");
+    expect(checkJson.spatial.summary.errorCount).toBe(0);
+    expect(checkJson.spatial.summary.warningCount).toBe(0);
+    expect(checkJson.video.errorCount).toBe(0);
+    expect(checkJson.video.warningCount).toBe(0);
+    expect(checkJson.video.unreferencedTargets).toEqual([]);
+    expect(checkJson.video.scenes).toHaveLength(3);
+    expect(checkJson.video.scenes[0]?.transition).toEqual({ type: "fade", durationSec: 0.35 });
+    expect(checkJson.video.scenes[1]?.transition).toEqual({
+      type: "slide",
+      direction: "left",
+      durationSec: 0.35,
+    });
+    expect(checkJson.video.scenes[2]?.transition).toEqual({ type: "cut" });
+    for (const sc of checkJson.video.scenes) {
+      expect(sc.captionMode).toBe("slot");
+      expect(sc.captionTarget).toBe("caption-slot");
+    }
+
+    // Pronunciations expanded into spokenText while keeping compact captionText
+    const revIntro = checkJson.video.scenes[0]?.beats[0];
+    expect(revIntro?.captionText).toContain("FY26E ARR");
+    expect(revIntro?.spokenText).toContain("fiscal year twenty-six estimate");
+    expect(revIntro?.spokenText).toContain("annual recurring revenue");
+    expect(revIntro?.spokenText).toContain("year over year");
+    const opsIntro = checkJson.video.scenes[1]?.beats[0];
+    expect(opsIntro?.captionText).toContain("NRR");
+    expect(opsIntro?.spokenText).toContain("net revenue retention");
+    // Verbatim `say` override skips pronunciations
+    const revFocus = checkJson.video.scenes[0]?.beats[1];
+    expect(revFocus?.captionText).toBe("FY26E adds $92M ARR (+28% YoY) on enterprise deals.");
+    expect(revFocus?.spokenText).toBe(
+      "Fiscal year twenty-six adds ninety-two million dollars in annual recurring revenue from enterprise deals.",
+    );
+
+    // 2. f10 video render --estimate --draft --srt --vtt via built dist/node/bin.js
+    const renderProc = await runBin([
+      "video",
+      "render",
+      "slides.ts",
+      "storyboard.ts",
+      "--estimate",
+      "--draft",
+      "-o",
+      "out/briefing.mp4",
+      "--srt",
+      "out/briefing.srt",
+      "--vtt",
+      "out/briefing.vtt",
+      "-f",
+      "json",
+      "-q",
+    ]);
+    expect(renderProc.exitCode, renderProc.stderr).toBe(0);
+    expect(renderProc.stderr).toBe("");
+    const renderJson = parseRenderJsonOutput(renderProc.stdout);
+    expect(renderJson.quality).toBe("draft");
+    expect(renderJson.video).toEqual({ widthPx: 1280, heightPx: 720, fps: 15 });
+    expect(renderJson.warningCount).toBe(0);
+    expect(renderJson.durationSource).toBe("estimate");
+    expect(renderJson.captionCueCount).toBe(5);
+    expect(renderJson.totalFrames).toBeGreaterThan(0);
+
+    assertFaststartMoovBeforeMdat(renderJson.outputPath);
+    const probe = await probeMp4(renderJson.outputPath);
+    expect(probe.video.codecName).toBe("h264");
+    expect(probe.video.pixFmt).toBe("yuv420p");
+    expect(probe.video.width).toBe(1280);
+    expect(probe.video.height).toBe(720);
+    expect(probe.video.rFrameRate).toBe("15/1");
+    expect(probe.video.avgFrameRate).toBe("15/1");
+    expect(probe.video.nbReadFrames).toBe(renderJson.totalFrames);
+    expect(probe.video.colorPrimaries).toBe("bt709");
+    expect(probe.video.colorTransfer).toBe("bt709");
+    expect(probe.video.colorSpace).toBe("bt709");
+    expect(probe.video.colorRange).toBe("tv");
+    expect(probe.audio.codecName).toBe("aac");
+    expect(probe.audio.sampleRate).toBe(48_000);
+    expect(probe.audio.channels).toBe(2);
+
+    const srtText = readFileSync(join(dir, "out/briefing.srt"), "utf8");
+    const vttText = readFileSync(join(dir, "out/briefing.vtt"), "utf8");
+    expect(vttText.startsWith("WEBVTT\n\n")).toBe(true);
+    expect(srtText.match(/-->/g) ?? []).toHaveLength(5);
+    expect(vttText.match(/-->/g) ?? []).toHaveLength(5);
+    expect(srtText).toContain("FY26E adds $92M ARR (+28% YoY) on\nenterprise deals.");
+    expect(vttText).toContain("rev-intro\n00:00:00.000 -->");
+    expect(vttText).toContain("FY26E adds $92M ARR (+28% YoY) on\nenterprise deals.");
+  }, 60_000);
 });

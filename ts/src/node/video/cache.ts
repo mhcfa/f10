@@ -35,14 +35,13 @@ import {
 } from "./tts.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
 import {
+  DEFAULT_TRIM_OPTIONS,
   encodeWavPcm16,
   measureClipRmsDbfs,
   parseWav,
   parseWavHeader,
-  resolveTrimProfile,
   trimAndLevelWav,
 } from "./wav.js";
-import type { ResolvedTrimProfile, TrimAndLevelOptions } from "./wav.js";
 
 export const TTS_CACHE_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_TTS_CACHE_SUBDIR = ".f10-cache/tts";
@@ -55,7 +54,7 @@ export interface TtsCacheKeyInput {
   readonly normalizedSpokenText: string;
   readonly previousText?: string;
   readonly nextText?: string;
-  readonly trim?: boolean | TrimAndLevelOptions;
+  readonly trim?: boolean;
 }
 
 export interface TtsCacheMetadata {
@@ -108,7 +107,7 @@ export interface ResolveStoryboardAudioOptions {
   readonly cacheDir?: string;
   readonly offline?: boolean;
   readonly concurrency?: number;
-  readonly trim?: boolean | TrimAndLevelOptions;
+  readonly trim?: boolean;
   readonly trimPrerecorded?: boolean;
   readonly synthesizer?: TtsSynthesizer;
   readonly ttsOptions?: TtsSynthesizeOptions;
@@ -190,26 +189,16 @@ function resolveProviderModel(voice: SynthesisVoiceSpec): string {
   }
 }
 
-function normalizeTrimInput(rawTrim: unknown):
-  | { readonly enabled: false; readonly profile: null }
-  | {
-      readonly enabled: true;
-      readonly profile: ResolvedTrimProfile;
-      readonly options?: TrimAndLevelOptions;
-    } {
-  if (rawTrim === false) {
-    return { enabled: false, profile: null };
-  }
+function normalizeTrimInput(rawTrim: unknown): boolean {
   if (rawTrim === undefined || rawTrim === true) {
-    return { enabled: true, profile: resolveTrimProfile(undefined) };
+    return true;
   }
-  if (isPlainRecord(rawTrim)) {
-    const profile = resolveTrimProfile(rawTrim);
-    return { enabled: true, profile, options: profile };
+  if (rawTrim === false) {
+    return false;
   }
   throw new F10Error(
     "INVALID_VALUE",
-    `trim option must be a boolean or TrimAndLevelOptions object (got ${formatUnknownValue(rawTrim)})`,
+    `trim option must be a boolean (got ${formatUnknownValue(rawTrim)})`,
   );
 }
 
@@ -249,7 +238,7 @@ export function computeTtsCacheKey(input: TtsCacheKeyInput): string {
     throw new F10Error("INVALID_VALUE", "computeTtsCacheKey nextText must be a string");
   }
 
-  const trimSpec = normalizeTrimInput(getOwnProperty(input, "trim"));
+  const trimEnabled = normalizeTrimInput(getOwnProperty(input, "trim"));
   const model = resolveProviderModel(voice);
   const speed = normalizeZero(voice.speed ?? DEFAULT_VOICE_SPEED);
 
@@ -300,7 +289,7 @@ export function computeTtsCacheKey(input: TtsCacheKeyInput): string {
     baseUrl,
     normalizedSpokenText: rawText,
     contextHash,
-    trimProfile: trimSpec.profile,
+    trimProfile: trimEnabled ? DEFAULT_TRIM_OPTIONS : null,
   };
 
   return sha256Hex(JSON.stringify(canonicalPayload));
@@ -593,17 +582,9 @@ function isProgressCallback(value: unknown): value is (event: TtsProgressEvent) 
   return typeof value === "function";
 }
 
-type NormalizedTrimInput =
-  | { readonly enabled: false; readonly profile: null }
-  | {
-      readonly enabled: true;
-      readonly profile: ResolvedTrimProfile;
-      readonly options?: TrimAndLevelOptions;
-    };
-
 /**
- * Validated fields shared between `resolveStoryboardAudio` and `checkVideo` so all audio options
- * are checked upfront regardless of `estimate`.
+ * Validated fields shared between `resolveStoryboardAudio`, `checkVideo`, and `renderVideo` so
+ * all audio options are checked upfront regardless of `estimate`.
  *
  * @internal
  */
@@ -613,7 +594,7 @@ export interface ValidatedResolveAudioOptionFields {
   readonly offline?: boolean;
   readonly concurrency?: number;
   readonly hasTrim: boolean;
-  readonly trimSpec: NormalizedTrimInput;
+  readonly trimEnabled: boolean;
   readonly trimPrerecorded?: boolean;
   readonly synthesizer?: TtsSynthesizer;
   readonly hasTtsOptions: boolean;
@@ -665,7 +646,7 @@ export function validateResolveAudioOptionFields(
   }
 
   const rawTrim = record !== undefined ? getOwnProperty(record, "trim") : undefined;
-  const trimSpec = normalizeTrimInput(rawTrim);
+  const trimEnabled = normalizeTrimInput(rawTrim);
 
   const rawTrimPrerecorded =
     record !== undefined ? getOwnProperty(record, "trimPrerecorded") : undefined;
@@ -700,7 +681,7 @@ export function validateResolveAudioOptionFields(
     ...(rawOffline !== undefined ? { offline: rawOffline } : {}),
     ...(rawConcurrency !== undefined ? { concurrency: rawConcurrency } : {}),
     hasTrim: rawTrim !== undefined,
-    trimSpec,
+    trimEnabled,
     ...(rawTrimPrerecorded !== undefined ? { trimPrerecorded: rawTrimPrerecorded } : {}),
     ...(rawSynthesizer !== undefined ? { synthesizer: rawSynthesizer } : {}),
     hasTtsOptions: rawTtsOptions !== undefined,
@@ -710,31 +691,16 @@ export function validateResolveAudioOptionFields(
   };
 }
 
-/**
- * Resolves, caches, trims/levels, and loads audio for every voiced beat in a `StoryboardSpec`.
- *
- * - Pre-recorded beats (`beat.audioFile` / `provider: "prerecorded"`) read fresh from disk.
- * - Synthesized beats resolve via `.f10-cache/tts/<sha256>.{wav,json}` with atomic commits,
- *   bounded cold-fill concurrency, and in-flight deduplication across identical spoken beats.
- * - Under `offline: true`, any uncached TTS beat fails fast with `VideoError("TTS_CACHE_MISS")`.
- */
-export async function resolveStoryboardAudio(
-  storyboard: StoryboardSpec,
-  options?: ResolveStoryboardAudioOptions,
+async function resolveNormalizedStoryboardAudioWithFields(
+  normalized: StoryboardSpec,
+  fields: ValidatedResolveAudioOptionFields,
 ): Promise<ResolvedStoryboardAudio> {
-  const validatedOpts = assertPlainOptions(
-    options,
-    "resolveStoryboardAudio options",
-    RESOLVE_OPTIONS_KEYS,
-  );
-  const fields = validateResolveAudioOptionFields(validatedOpts, "resolveStoryboardAudio");
-
   const baseDirOpt = fields.baseDir;
   const rawCacheDir = fields.cacheDir;
   const offline = fields.offline ?? false;
   const concurrency = fields.concurrency ?? DEFAULT_TTS_CONCURRENCY;
   const hasTrim = fields.hasTrim;
-  const trimSpec = fields.trimSpec;
+  const trimEnabled = fields.trimEnabled;
   const trimPrerecorded = fields.trimPrerecorded ?? false;
   const rawSynthesizer = fields.synthesizer;
   const validatedTtsOptions = fields.ttsOptions;
@@ -746,7 +712,6 @@ export async function resolveStoryboardAudio(
       ? AbortSignal.any([rawSignal, validatedTtsOptions.signal])
       : (rawSignal ?? validatedTtsOptions.signal);
 
-  const normalized = normalizeStoryboardSpec(storyboard);
   const effectiveBaseDir = resolve(baseDirOpt ?? process.cwd());
   const effectiveCacheDir =
     rawCacheDir !== undefined
@@ -856,7 +821,7 @@ export async function resolveStoryboardAudio(
         normalizedSpokenText: speech.spokenText,
         ...(previousText !== undefined ? { previousText } : {}),
         ...(nextText !== undefined ? { nextText } : {}),
-        ...(hasTrim ? { trim: trimSpec.enabled ? (trimSpec.options ?? true) : false } : {}),
+        ...(hasTrim ? { trim: trimEnabled } : {}),
       });
 
       tasks.push({
@@ -975,7 +940,7 @@ export async function resolveStoryboardAudio(
       let appliedGainDb: number;
 
       if (trimPrerecorded) {
-        const trimmed = trimAndLevelWav(parsed, trimSpec.enabled ? trimSpec.options : undefined);
+        const trimmed = trimAndLevelWav(parsed);
         wavBytes = trimmed.wavBytes;
         durationSec = trimmed.durationSec;
         rawDurationSec = trimmed.rawDurationSec;
@@ -1112,8 +1077,8 @@ export async function resolveStoryboardAudio(
           let trimmedLeadSec: number;
           let trimmedTrailSec: number;
 
-          if (trimSpec.enabled) {
-            const trimmed = trimAndLevelWav(decoded, trimSpec.options);
+          if (trimEnabled) {
+            const trimmed = trimAndLevelWav(decoded);
             finalWavBytes = trimmed.wavBytes;
             durationSec = trimmed.durationSec;
             rawDurationSec = trimmed.rawDurationSec;
@@ -1262,4 +1227,45 @@ export async function resolveStoryboardAudio(
       prerecorded,
     },
   };
+}
+
+/**
+ * Resolves audio for an already-normalized `StoryboardSpec` (retaining `seenBeatKeys` uniqueness
+ * enforcement for `checkVideo({ estimate: false })`).
+ *
+ * @internal
+ */
+export async function resolveNormalizedStoryboardAudio(
+  normalized: StoryboardSpec,
+  options?: ResolveStoryboardAudioOptions,
+): Promise<ResolvedStoryboardAudio> {
+  const validatedOpts = assertPlainOptions(
+    options,
+    "resolveStoryboardAudio options",
+    RESOLVE_OPTIONS_KEYS,
+  );
+  const fields = validateResolveAudioOptionFields(validatedOpts, "resolveStoryboardAudio");
+  return resolveNormalizedStoryboardAudioWithFields(normalized, fields);
+}
+
+/**
+ * Resolves, caches, trims/levels, and loads audio for every voiced beat in a `StoryboardSpec`.
+ *
+ * - Pre-recorded beats (`beat.audioFile` / `provider: "prerecorded"`) read fresh from disk.
+ * - Synthesized beats resolve via `.f10-cache/tts/<sha256>.{wav,json}` with atomic commits,
+ *   bounded cold-fill concurrency, and in-flight deduplication across identical spoken beats.
+ * - Under `offline: true`, any uncached TTS beat fails fast with `VideoError("TTS_CACHE_MISS")`.
+ */
+export async function resolveStoryboardAudio(
+  storyboard: StoryboardSpec,
+  options?: ResolveStoryboardAudioOptions,
+): Promise<ResolvedStoryboardAudio> {
+  const validatedOpts = assertPlainOptions(
+    options,
+    "resolveStoryboardAudio options",
+    RESOLVE_OPTIONS_KEYS,
+  );
+  const fields = validateResolveAudioOptionFields(validatedOpts, "resolveStoryboardAudio");
+  const normalized = normalizeStoryboardSpec(storyboard);
+  return resolveNormalizedStoryboardAudioWithFields(normalized, fields);
 }

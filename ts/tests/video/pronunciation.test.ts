@@ -7,9 +7,7 @@ import {
   easeOutCubic,
   lateFade,
   lerp,
-  linear,
   normalizeZero,
-  popOvershootScale,
 } from "../../src/video/easing.js";
 import {
   beatKey,
@@ -31,7 +29,6 @@ describe("video easing math", () => {
     expect(clamp01(Number.NaN)).toBe(0);
     expect(clamp01(10)).toBe(1);
     expect(clamp01(Number.POSITIVE_INFINITY)).toBe(1);
-    expect(linear(0.25)).toBe(0.25);
     expect(lerp(10, 20, 0)).toBe(10);
     expect(lerp(10, 20, 1)).toBe(20);
     expect(lerp(10, 20, 0.5)).toBe(15);
@@ -39,7 +36,7 @@ describe("video easing math", () => {
   });
 
   it("satisfies exact endpoints, monotonicity, and symmetry for easeOutCubic and easeInOutCubic", () => {
-    for (const fn of [linear, easeOutCubic, easeInOutCubic]) {
+    for (const fn of [easeOutCubic, easeInOutCubic]) {
       expect(Object.is(fn(0), 0)).toBe(true);
       expect(Object.is(fn(-0), 0)).toBe(true);
       expect(fn(1)).toBe(1);
@@ -62,31 +59,6 @@ describe("video easing math", () => {
       expect(Math.abs(sum - 1)).toBeLessThanOrEqual(1e-12);
     }
     expect(easeInOutCubic(0.5)).toBe(0.5);
-  });
-
-  it("evaluates popOvershootScale smoothly with C1 peak at u = 0.68 and monotonic fallback at overshoot = 1", () => {
-    expect(popOvershootScale(0, 0.85, 1.04)).toBe(0.85);
-    expect(popOvershootScale(0.68, 0.85, 1.04)).toBeCloseTo(1.04, 12);
-    expect(popOvershootScale(1, 0.85, 1.04)).toBe(1);
-
-    // Zero slope on both sides of u = 0.68
-    const eps = 1e-4;
-    const leftSlope =
-      (popOvershootScale(0.68, 0.85, 1.04) - popOvershootScale(0.68 - eps, 0.85, 1.04)) / eps;
-    const rightSlope =
-      (popOvershootScale(0.68 + eps, 0.85, 1.04) - popOvershootScale(0.68, 0.85, 1.04)) / eps;
-    expect(Math.abs(leftSlope)).toBeLessThan(1e-3);
-    expect(Math.abs(rightSlope)).toBeLessThan(1e-3);
-
-    // Monotonic easeOutCubic when overshoot === 1.0
-    let prev = 0.85;
-    for (let i = 0; i <= 100; i += 1) {
-      const u = i / 100;
-      const v = popOvershootScale(u, 0.85, 1.0);
-      expect(v).toBeGreaterThanOrEqual(prev - 1e-12);
-      expect(v).toBeLessThanOrEqual(1);
-      prev = v;
-    }
   });
 
   it("evaluates lateFade cleanly across boundaries and custom windows", () => {

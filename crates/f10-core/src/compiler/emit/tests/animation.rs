@@ -1,5 +1,5 @@
-//! Integration tests for Increment 3 animated `FrameState` overrides, progressive stroke reveal,
-//! RTL/BiDi-safe typewriter, table vertical-rule Y-band clipping, cross-page `render_transition`,
+//! Integration tests for animated `FrameState` overrides, chart-only `WipeReveal`,
+//! progressive stroke reveal, table vertical-rule Y-band clipping, cross-page `render_transition`,
 //! and dynamic `TextFill` slots + unconditional `check_text_fills`.
 
 use std::num::NonZeroU32;
@@ -16,13 +16,11 @@ use crate::compile;
 use crate::compiler::emit::RasterOptions;
 #[cfg(feature = "raster")]
 use crate::compiler::emit::frame::{
-    ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    ImageTransform, MarkerReveal, SlideDirection, StrokeReveal, StrokeRevealMode, TargetOverride,
-    TextCursor, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor,
-    TransitionKind, TransitionSpec, WipeDirection,
+    EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, SlideDirection, StrokeReveal,
+    TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
 };
 #[cfg(feature = "raster")]
-use crate::compiler::emit::{RasterOptions, RasterSize};
+use crate::compiler::emit::{RasterFrame, RasterOptions, RasterSize};
 use crate::compiler::inspect::PageSelector;
 #[cfg(feature = "raster")]
 use crate::compiler::text_fill::{TextFill, TextFillFit};
@@ -33,7 +31,7 @@ use crate::diagnostic::Severity;
 use crate::error::ErrorCode;
 use crate::images::ImageAssets;
 #[cfg(feature = "raster")]
-use crate::{ChartPart, ChartRole, ChartTarget, RasterFrame, StrokeStyle};
+use crate::{ChartPart, ChartRole, ChartTarget};
 
 #[cfg(feature = "raster")]
 use crate::test_support::image_fixtures::{JpegColorMode, TiffByteOrder, make_asymmetric_jpeg};
@@ -53,22 +51,15 @@ fn ov(target: FrameTarget) -> TargetOverride {
         target,
         opacity: None,
         transform: None,
-        clip: None,
+        wipe: None,
         stroke_reveal: None,
-        text_reveal: None,
-        image_transform: None,
         text_fill: None,
     }
 }
 
 #[cfg(feature = "raster")]
 const fn stroke_rev(progress: f32) -> StrokeReveal {
-    StrokeReveal {
-        progress,
-        mode: StrokeRevealMode::Sequential,
-        arrowhead: ArrowheadReveal::LateFade,
-        markers: MarkerReveal::AtEnd,
-    }
+    StrokeReveal { progress }
 }
 
 #[cfg(feature = "raster")]
@@ -93,20 +84,6 @@ fn assert_all_opaque(frame: &RasterFrame) {
             .all(|p| p[3] == 255),
         "every rendered pixel must have alpha == 255"
     );
-}
-
-#[cfg(feature = "raster")]
-fn count_non_white_in_rect(frame: &RasterFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
-    let mut count = 0_usize;
-    for y in y0.min(frame.height())..y1.min(frame.height()) {
-        for x in x0.min(frame.width())..x1.min(frame.width()) {
-            let p = px(frame, x, y);
-            if p[0] < 250 || p[1] < 250 || p[2] < 250 {
-                count += 1;
-            }
-        }
-    }
-    count
 }
 
 #[cfg(feature = "raster")]
@@ -480,10 +457,6 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             TargetOverride {
                 opacity: Some(1.0),
                 transform: Some(Transform2D::default()),
-                clip: Some(ClipOverride::Wipe {
-                    direction: WipeDirection::LeftToRight,
-                    progress: 1.0,
-                }),
                 ..ov(FrameTarget::Node {
                     id: "hero-box".to_owned(),
                 })
@@ -491,13 +464,6 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             TargetOverride {
                 opacity: Some(1.0),
                 transform: Some(Transform2D::default()),
-                text_reveal: Some(TextReveal {
-                    cutoff: TextRevealCutoff::Progress {
-                        unit: TextRevealUnit::Char,
-                        progress: 1.0,
-                    },
-                    cursor: None,
-                }),
                 ..ov(FrameTarget::Node {
                     id: "hero-text".to_owned(),
                 })
@@ -505,13 +471,6 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             TargetOverride {
                 opacity: Some(1.0),
                 transform: Some(Transform2D::default()),
-                text_reveal: Some(TextReveal {
-                    cutoff: TextRevealCutoff::Progress {
-                        unit: TextRevealUnit::Word,
-                        progress: 1.0,
-                    },
-                    cursor: None,
-                }),
                 ..ov(FrameTarget::ListItem {
                     id: "bullets".to_owned(),
                     index: 0,
@@ -519,14 +478,12 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             },
             TargetOverride {
                 opacity: Some(1.0),
-                image_transform: Some(ImageTransform::default()),
                 ..ov(FrameTarget::Node {
                     id: "raster-img".to_owned(),
                 })
             },
             TargetOverride {
                 opacity: Some(1.0),
-                image_transform: Some(ImageTransform::default()),
                 ..ov(FrameTarget::Node {
                     id: "vec-img".to_owned(),
                 })
@@ -549,6 +506,7 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             TargetOverride {
                 opacity: Some(1.0),
                 transform: Some(Transform2D::default()),
+                wipe: Some(WipeReveal { progress: 1.0 }),
                 ..ov(FrameTarget::ChartRole {
                     id: "bar-chart".to_owned(),
                     role: ChartRole::Data,
@@ -556,6 +514,7 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             },
             TargetOverride {
                 opacity: Some(1.0),
+                wipe: Some(WipeReveal { progress: 1.0 }),
                 stroke_reveal: Some(stroke_rev(1.0)),
                 ..ov(FrameTarget::Chart {
                     id: "bar-chart".to_owned(),
@@ -1053,9 +1012,8 @@ fn inc3_scenario_3_affine_transforms_baseline_bar_growth_and_unsnapped_text_cach
             },
             TargetOverride {
                 transform: Some(Transform2D {
-                    scale_x: 1.04,
-                    scale_y: 1.04,
-                    rotate_deg: 3.0,
+                    scale_x: 1.08,
+                    scale_y: 1.08,
                     anchor: TransformAnchor::Center {},
                     ..Default::default()
                 }),
@@ -1105,7 +1063,7 @@ fn inc3_scenario_3_affine_transforms_baseline_bar_growth_and_unsnapped_text_cach
     );
     assert!(
         !rect_pixels_equal(&resting, &anim_frame, 10, 165, 135, 235),
-        "rot-card must rotate and scale around Center"
+        "rot-card must scale around Center"
     );
 
     // Sub-pixel `translate_y: 0.0, 0.25, 0.50, 0.75, 1.00` on `motion-text` moves smoothly,
@@ -1160,38 +1118,19 @@ fn inc3_scenario_3_affine_transforms_baseline_bar_growth_and_unsnapped_text_cach
 }
 
 // ============================================================================
-// Scenario 4: Directional wipes, `kenBurns`, and `EmphasisBox` overlays
+// Scenario 4: Chart-only `WipeReveal`, `stackedArea` Baseline anchor parity & `EmphasisBox`
 // ============================================================================
 
 #[cfg(feature = "raster")]
 #[test]
-fn inc3_scenario_4_directional_wipes_ken_burns_and_emphasis_box_overlays() {
+fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box_overlays() {
     let fonts = default_latin_fonts();
-    let mut images = ImageAssets::new();
-    images.insert(
-        "exif6",
-        make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Little, 6),
-    );
-    #[cfg(feature = "svg")]
-    {
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" viewBox="0 0 80 40">
-            <rect x="0" y="0" width="40" height="40" fill="#dc2626"/>
-            <rect x="40" y="0" width="40" height="40" fill="#2563eb"/>
-            <circle cx="40" cy="20" r="10" fill="#facc15"/>
-        </svg>"##;
-        images.insert("svg_art", svg.as_slice());
-    }
-
-    let svg_node = if cfg!(feature = "svg") {
-        json!({ "type": "image", "id": "kb-svg", "key": "svg_art", "fit": "contain" })
-    } else {
-        json!({ "type": "image", "id": "kb-svg", "key": "exif6", "fit": "contain" })
-    };
+    let images = ImageAssets::new();
 
     let area_box = json!({
         "type": "box",
-        "width": 110.0,
-        "height": 80.0,
+        "width": 200.0,
+        "height": 120.0,
         "child": {
             "type": "chart",
             "id": "area",
@@ -1199,8 +1138,28 @@ fn inc3_scenario_4_directional_wipes_ken_burns_and_emphasis_box_overlays() {
                 "type": "stackedArea",
                 "categories": ["T1", "T2", "T3"],
                 "series": [
-                    { "name": "S1", "values": [20.0, 35.0, 45.0] },
-                    { "name": "S2", "values": [15.0, 20.0, 25.0] }
+                    { "name": "S1", "values": [40.0, 60.0, 80.0], "color": "#2563eb" },
+                    { "name": "S2", "values": [20.0, 25.0, 30.0], "color": "#10b981" }
+                ]
+            }
+        }
+    });
+
+    let sankey_box = json!({
+        "type": "box",
+        "width": 200.0,
+        "height": 120.0,
+        "child": {
+            "type": "chart",
+            "id": "flow",
+            "spec": {
+                "type": "sankey",
+                "stages": [
+                    { "label": "In", "nodes": [{ "id": "in1", "label": "In1" }] },
+                    { "label": "Out", "nodes": [{ "id": "out1", "label": "Out1" }] }
+                ],
+                "links": [
+                    { "source": "in1", "target": "out1", "value": 100.0 }
                 ]
             }
         }
@@ -1241,36 +1200,29 @@ fn inc3_scenario_4_directional_wipes_ken_burns_and_emphasis_box_overlays() {
                                 "type": "row",
                                 "gap": 16.0,
                                 "children": [
+                                    { "node": area_box },
+                                    { "node": sankey_box }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "row",
+                                "gap": 16.0,
+                                "children": [
                                     {
                                         "node": {
                                             "type": "box",
-                                            "id": "wipe-box",
+                                            "id": "focus-card",
                                             "width": 100.0,
                                             "height": 80.0,
                                             "fill": { "type": "solid", "color": "#2563eb" }
                                         }
                                     },
-                                    {
-                                        "node": {
-                                            "type": "box",
-                                            "width": 80.0,
-                                            "height": 80.0,
-                                            "child": { "type": "image", "id": "kb-jpg", "key": "exif6", "fit": "cover" }
-                                        }
-                                    },
-                                    {
-                                        "node": {
-                                            "type": "box",
-                                            "width": 80.0,
-                                            "height": 80.0,
-                                            "child": svg_node
-                                        }
-                                    },
-                                    { "node": area_box }
+                                    { "node": nolabel_box }
                                 ]
                             }
-                        },
-                        { "node": nolabel_box }
+                        }
                     ]
                 }
             }
@@ -1285,141 +1237,255 @@ fn inc3_scenario_4_directional_wipes_ken_burns_and_emphasis_box_overlays() {
         .unwrap();
     let resting = session.render_frame(&p1(), None).unwrap();
 
-    for direction in [
-        WipeDirection::LeftToRight,
-        WipeDirection::RightToLeft,
-        WipeDirection::TopToBottom,
-        WipeDirection::BottomToTop,
-    ] {
-        let f0 = session
-            .render_frame(
-                &p1(),
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        clip: Some(ClipOverride::Wipe {
-                            direction,
-                            progress: 0.0,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "wipe-box".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        assert_eq!(count_non_white_in_rect(&f0, 10, 10, 110, 90), 0);
+    // 1. Chart-only `WipeReveal` on `Chart` target (`sankey` link) and `ChartRole::Data` (`stackedArea`):
+    //    `progress = 0.0` paints empty; `progress = 0.5` clips left-to-right at 50%; `progress = 1.0` matches resting.
+    let is_blue_tint = |p: [u8; 4]| p[2] > 180 && p[2] > p[0].saturating_add(20);
+    let sankey_link_target = FrameTarget::Chart {
+        id: "flow".to_owned(),
+        target: ChartTarget::SankeyLink {
+            source_id: "in1".to_owned(),
+            target_id: "out1".to_owned(),
+        },
+        part: None,
+    };
+    let link_0 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    wipe: Some(WipeReveal { progress: 0.0 }),
+                    ..ov(sankey_link_target.clone())
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let link_50 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    wipe: Some(WipeReveal { progress: 0.5 }),
+                    ..ov(sankey_link_target.clone())
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let link_100 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    wipe: Some(WipeReveal { progress: 1.0 }),
+                    ..ov(sankey_link_target.clone())
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(link_100, resting);
 
-        let f50 = session
-            .render_frame(
-                &p1(),
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        clip: Some(ClipOverride::Wipe {
-                            direction,
-                            progress: 0.5,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "wipe-box".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        match direction {
-            WipeDirection::LeftToRight => {
-                assert_eq!(px(&f50, 30, 50), [0x25, 0x63, 0xeb, 255]);
-                assert_eq!(px(&f50, 85, 50), [255, 255, 255, 255]);
-            }
-            WipeDirection::RightToLeft => {
-                assert_eq!(px(&f50, 30, 50), [255, 255, 255, 255]);
-                assert_eq!(px(&f50, 85, 50), [0x25, 0x63, 0xeb, 255]);
-            }
-            WipeDirection::TopToBottom => {
-                assert_eq!(px(&f50, 60, 25), [0x25, 0x63, 0xeb, 255]);
-                assert_eq!(px(&f50, 60, 75), [255, 255, 255, 255]);
-            }
-            WipeDirection::BottomToTop => {
-                assert_eq!(px(&f50, 60, 25), [255, 255, 255, 255]);
-                assert_eq!(px(&f50, 60, 75), [0x25, 0x63, 0xeb, 255]);
+    // Measure ribbon X-span in sankey slot (`x = 226..426, y = 10..130`) by diffing resting vs link_0.
+    let mut rib_min_x = u32::MAX;
+    let mut rib_max_x = 0_u32;
+    for y in 10..130 {
+        for x in 226..426 {
+            if px(&resting, x, y) != px(&link_0, x, y) {
+                rib_min_x = rib_min_x.min(x);
+                rib_max_x = rib_max_x.max(x);
             }
         }
-
-        let f100 = session
-            .render_frame(
-                &p1(),
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        clip: Some(ClipOverride::Wipe {
-                            direction,
-                            progress: 1.0,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "wipe-box".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        assert_eq!(f100, resting);
     }
+    assert!(
+        rib_max_x > rib_min_x + 30,
+        "expected visible sankey link ribbon"
+    );
+    let rib_mid = (rib_min_x + rib_max_x) / 2;
+    assert!(
+        !rect_pixels_equal(&link_0, &link_50, rib_min_x, 10, rib_mid, 130),
+        "sankey link wipe 0.5 must paint left half"
+    );
+    assert!(
+        rect_pixels_equal(&link_0, &link_50, rib_mid + 2, 10, rib_max_x + 1, 130),
+        "sankey link wipe 0.5 must leave right half empty"
+    );
 
-    // `kenBurns` zooms/pans strictly inside `slot_rect` with zero bleed outside.
-    let kb_state = FrameState {
-        overrides: vec![
-            TargetOverride {
-                image_transform: Some(ImageTransform {
-                    scale: 1.25,
-                    pan_x: 8.0,
-                    pan_y: -6.0,
-                }),
-                ..ov(FrameTarget::Node {
-                    id: "kb-jpg".to_owned(),
-                })
-            },
-            TargetOverride {
-                image_transform: Some(ImageTransform {
-                    scale: 1.35,
-                    pan_x: 10.0,
-                    pan_y: -5.0,
-                }),
-                ..ov(FrameTarget::Node {
-                    id: "kb-svg".to_owned(),
-                })
-            },
-        ],
-        ..Default::default()
+    // Tier composition: ChartRole::Data wipe(0.8) + Series 0 wipe(0.4) (and reverse order)
+    // collapse via `min` to exact byte-for-byte parity with Series 0 wipe(0.4) alone.
+    let hide_s1 = TargetOverride {
+        opacity: Some(0.0),
+        ..ov(FrameTarget::Chart {
+            id: "area".to_owned(),
+            target: ChartTarget::Series { series_index: 1 },
+            part: None,
+        })
     };
-    let kb_frame = session.render_frame(&p1(), Some(&kb_state)).unwrap();
-    assert_all_opaque(&kb_frame);
-    assert!(!rect_pixels_equal(&resting, &kb_frame, 126, 10, 206, 90));
-    assert!(!rect_pixels_equal(&resting, &kb_frame, 222, 10, 302, 90));
-    assert!(rect_pixels_equal(&resting, &kb_frame, 120, 0, 310, 10));
-    assert!(rect_pixels_equal(&resting, &kb_frame, 120, 90, 310, 100));
-    assert!(rect_pixels_equal(&resting, &kb_frame, 112, 10, 126, 90));
-    assert!(rect_pixels_equal(&resting, &kb_frame, 206, 10, 222, 90));
-    assert!(rect_pixels_equal(&resting, &kb_frame, 302, 10, 316, 90));
+    let area_min_wipe = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    hide_s1.clone(),
+                    TargetOverride {
+                        wipe: Some(WipeReveal { progress: 0.8 }),
+                        ..ov(FrameTarget::ChartRole {
+                            id: "area".to_owned(),
+                            role: ChartRole::Data,
+                        })
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal { progress: 0.4 }),
+                        ..ov(FrameTarget::Chart {
+                            id: "area".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let area_min_wipe_rev = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    hide_s1.clone(),
+                    TargetOverride {
+                        wipe: Some(WipeReveal { progress: 0.4 }),
+                        ..ov(FrameTarget::ChartRole {
+                            id: "area".to_owned(),
+                            role: ChartRole::Data,
+                        })
+                    },
+                    TargetOverride {
+                        wipe: Some(WipeReveal { progress: 0.8 }),
+                        ..ov(FrameTarget::Chart {
+                            id: "area".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let area_40_only = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    hide_s1,
+                    TargetOverride {
+                        wipe: Some(WipeReveal { progress: 0.4 }),
+                        ..ov(FrameTarget::Chart {
+                            id: "area".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(area_min_wipe, area_40_only);
+    assert_eq!(area_min_wipe_rev, area_40_only);
+    assert!(count_color_in_rect(&area_40_only, 40, 20, 195, 115, is_blue_tint) > 0);
 
-    // `EmphasisBox` (`Target` node + zero-primitive chart label skipped cleanly + explicit `Rect`).
+    // 2. Scenario 4 (`stackedArea` `Stroke` anchor parity): scaling `Series { 0 }` with
+    //    `TransformAnchor::Baseline` keeps top stroke aligned with its filled polygon (no orphan stroke!).
+    let area_scaled = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Chart {
+                            id: "area".to_owned(),
+                            target: ChartTarget::Series { series_index: 1 },
+                            part: None,
+                        })
+                    },
+                    TargetOverride {
+                        transform: Some(Transform2D {
+                            scale_y: 0.5,
+                            anchor: TransformAnchor::Baseline {},
+                            ..Default::default()
+                        }),
+                        ..ov(FrameTarget::Chart {
+                            id: "area".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let area_s0_rest = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.0),
+                    ..ov(FrameTarget::Chart {
+                        id: "area".to_owned(),
+                        target: ChartTarget::Series { series_index: 1 },
+                        part: None,
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    // Find min_y of Series 0 blue pixels in plot interior (x = 60..140, excluding end label)
+    // for resting vs baseline-scaled 0.5. If Stroke did not share BaselineY(y_zero), it would
+    // pivot around its own Center and leave full-saturation blue stroke ink strictly ABOVE the scaled fill!
+    let is_strong_blue = |p: [u8; 4]| p[2] > 200 && p[0] < 100 && p[1] < 140;
+    let top_y_of = |frame: &RasterFrame, pred: &dyn Fn([u8; 4]) -> bool| -> u32 {
+        for y in 12..118 {
+            for x in 60..140 {
+                if pred(px(frame, x, y)) {
+                    return y;
+                }
+            }
+        }
+        u32::MAX
+    };
+    let rest_stroke_top = top_y_of(&area_s0_rest, &is_strong_blue);
+    let scaled_stroke_top = top_y_of(&area_scaled, &is_strong_blue);
+    let scaled_fill_top = top_y_of(&area_scaled, &is_blue_tint);
+    assert!(rest_stroke_top < 90, "expected resting Series 0 top stroke");
+    assert!(
+        scaled_stroke_top > rest_stroke_top + 10,
+        "baseline-scaled Series 0 stroke must move downward toward baseline (rest={rest_stroke_top}, scaled={scaled_stroke_top})"
+    );
+    assert!(
+        scaled_stroke_top.abs_diff(scaled_fill_top) <= 2,
+        "baseline-scaled Series 0 stroke ({scaled_stroke_top}) must stay aligned with its filled polygon ({scaled_fill_top})"
+    );
+
+    // 3. `EmphasisBox` (`Target` node + zero-primitive chart label skipped cleanly + explicit `Rect`).
     let emphasis_state = FrameState {
         overrides: Vec::new(),
         emphasis_boxes: vec![
             EmphasisBox {
                 region: EmphasisBoxRegion::Target {
                     target: FrameTarget::Node {
-                        id: "wipe-box".to_owned(),
+                        id: "focus-card".to_owned(),
                     },
                 },
                 stroke_color: "#dc2626".to_owned(),
                 stroke_width: 2.0,
-                stroke_style: StrokeStyle::Solid,
-                fill_color: None,
                 padding: 4.0,
                 radius: 0.0,
                 opacity: 1.0,
-                scale: 1.0,
             },
             EmphasisBox {
                 region: EmphasisBoxRegion::Target {
@@ -1431,41 +1497,33 @@ fn inc3_scenario_4_directional_wipes_ken_burns_and_emphasis_box_overlays() {
                 },
                 stroke_color: "#16a34a".to_owned(),
                 stroke_width: 2.0,
-                stroke_style: StrokeStyle::Solid,
-                fill_color: None,
                 padding: 4.0,
                 radius: 0.0,
                 opacity: 1.0,
-                scale: 1.0,
             },
             EmphasisBox {
                 region: EmphasisBoxRegion::Rect {
-                    x: 260.0,
-                    y: 140.0,
+                    x: 340.0,
+                    y: 160.0,
                     width: 80.0,
                     height: 50.0,
                 },
                 stroke_color: "#f59e0b".to_owned(),
                 stroke_width: 2.0,
-                stroke_style: StrokeStyle::Solid,
-                fill_color: Some("#f59e0b33".to_owned()),
                 padding: 0.0,
                 radius: 4.0,
                 opacity: 1.0,
-                scale: 1.0,
             },
         ],
     };
     let emph_frame = session.render_frame(&p1(), Some(&emphasis_state)).unwrap();
     assert_all_opaque(&emph_frame);
-    assert_eq!(px(&emph_frame, 60, 6), [0xdc, 0x26, 0x26, 255]);
-    assert_eq!(px(&emph_frame, 6, 50), [0xdc, 0x26, 0x26, 255]);
-    assert_eq!(px(&emph_frame, 300, 140), [0xf5, 0x9e, 0x0b, 255]);
-    let fill_px = px(&emph_frame, 300, 165);
-    assert!(
-        fill_px[0] > 245 && fill_px[1] < 245 && fill_px[2] < 225,
-        "expected tinted amber emphasis fill at (300, 165), got {fill_px:?}"
-    );
+    // `focus-card` is at x=10..110, y=140..220 -> padded by 4pt -> stroke at y=136, x=6.
+    assert_eq!(px(&emph_frame, 60, 136), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&emph_frame, 6, 180), [0xdc, 0x26, 0x26, 255]);
+    // Explicit rect stroke at (380, 160), interior stays pure white (no fillColor).
+    assert_eq!(px(&emph_frame, 380, 160), [0xf5, 0x9e, 0x0b, 255]);
+    assert_eq!(px(&emph_frame, 380, 185), [255, 255, 255, 255]);
 }
 
 // ============================================================================
@@ -1627,20 +1685,15 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
         .unwrap();
     let resting = session.render_frame(&p1(), None).unwrap();
 
-    // 1. Dashed rule (`0 px` dash drift + `LateFade` / `TrackTip` / `Hidden` + cache hit).
+    // 1. Dashed rule (`0 px` dash drift + fixed `LateFade` arrowhead + cache hit).
     let is_blue = |p: [u8; 4]| p[2] > 180 && p[0] < 100;
-    let mut render_rule = |progress: f32, arrowhead: ArrowheadReveal| {
+    let mut render_rule = |progress: f32| {
         session
             .render_frame(
                 &p1(),
                 Some(&FrameState {
                     overrides: vec![TargetOverride {
-                        stroke_reveal: Some(StrokeReveal {
-                            progress,
-                            mode: StrokeRevealMode::Sequential,
-                            arrowhead,
-                            markers: MarkerReveal::AtEnd,
-                        }),
+                        stroke_reveal: Some(stroke_rev(progress)),
                         ..ov(FrameTarget::Node {
                             id: "dashed-rule".to_owned(),
                         })
@@ -1651,14 +1704,12 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
             .unwrap()
     };
 
-    let rule_0 = render_rule(0.0, ArrowheadReveal::LateFade);
-    let rule_50 = render_rule(0.50, ArrowheadReveal::LateFade);
-    let rule_75 = render_rule(0.75, ArrowheadReveal::LateFade);
-    let rule_80 = render_rule(0.80, ArrowheadReveal::LateFade);
-    let rule_92 = render_rule(0.92, ArrowheadReveal::LateFade);
-    let rule_100 = render_rule(1.00, ArrowheadReveal::LateFade);
-    let rule_hidden = render_rule(1.00, ArrowheadReveal::Hidden);
-    let rule_track = render_rule(0.50, ArrowheadReveal::TrackTip);
+    let rule_0 = render_rule(0.0);
+    let rule_50 = render_rule(0.50);
+    let rule_75 = render_rule(0.75);
+    let rule_80 = render_rule(0.80);
+    let rule_92 = render_rule(0.92);
+    let rule_100 = render_rule(1.00);
 
     assert_eq!(count_color_in_rect(&rule_0, 0, 0, 560, 22, is_blue), 0);
     assert_eq!(rule_100, resting);
@@ -1680,16 +1731,6 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
     // At p=0.92, LateFade opacity is `(0.92 - 0.85) / 0.15 ≈ 0.47`: visible translucent blue, zero full-saturation blue.
     assert!(count_color_in_rect(&rule_92, 538, 2, 554, 22, is_tinted_blue) > 10);
     assert_eq!(count_color_in_rect(&rule_92, 538, 2, 554, 22, is_blue), 0);
-    assert!(
-        count_color_in_rect(&rule_hidden, 538, 2, 554, 22, is_blue) < head_rest,
-        "ArrowheadReveal::Hidden must omit end arrowhead even at p=1.0"
-    );
-    let mid_late = count_color_in_rect(&rule_50, 260, 2, 300, 22, is_blue);
-    let mid_track = count_color_in_rect(&rule_track, 260, 2, 300, 22, is_blue);
-    assert!(
-        mid_track > mid_late + 6,
-        "TrackTip must paint arrowhead at advancing tip (mid_track={mid_track}, mid_late={mid_late})"
-    );
 
     let (dash_len, dash_hits) = session.dashed_cache_stats();
     assert!(
@@ -1697,19 +1738,14 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
         "expected dashed_paths cache hit, got len={dash_len} hits={dash_hits}"
     );
 
-    // 2. `multiScenarioLines`: `MarkerReveal::{AtEnd, AlongStroke, Explicit}` + `Sequential` vs `PerSubpath`.
-    let mut render_series = |progress: f32, mode: StrokeRevealMode, markers: MarkerReveal| {
+    // 2. `multiScenarioLines`: fixed `Sequential` stroke reveal + `AlongStroke` line markers.
+    let mut render_series = |progress: f32| {
         session
             .render_frame(
                 &p1(),
                 Some(&FrameState {
                     overrides: vec![TargetOverride {
-                        stroke_reveal: Some(StrokeReveal {
-                            progress,
-                            mode,
-                            arrowhead: ArrowheadReveal::LateFade,
-                            markers,
-                        }),
+                        stroke_reveal: Some(stroke_rev(progress)),
                         ..ov(FrameTarget::Chart {
                             id: "lines".to_owned(),
                             target: ChartTarget::Series { series_index: 0 },
@@ -1721,39 +1757,52 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
             )
             .unwrap()
     };
-    let s0_at_end = render_series(0.35, StrokeRevealMode::Sequential, MarkerReveal::AtEnd);
-    let s0_along = render_series(
-        0.35,
-        StrokeRevealMode::Sequential,
-        MarkerReveal::AlongStroke,
-    );
-    let s0_explicit = render_series(0.35, StrokeRevealMode::Sequential, MarkerReveal::Explicit);
-    let s0_persub = render_series(0.35, StrokeRevealMode::PerSubpath, MarkerReveal::AtEnd);
-    let s0_full = render_series(1.0, StrokeRevealMode::Sequential, MarkerReveal::AtEnd);
+    let s0_0 = render_series(0.0);
+    let s0_35 = render_series(0.35);
+    let s0_full = render_series(1.0);
     assert_eq!(s0_full, resting);
+    assert_eq!(
+        count_color_in_rect(&s0_0, 35, 25, 218, 165, is_blue),
+        0,
+        "series 0 at p=0.0 must emit zero plot-box ink"
+    );
     // Post-gap subpath (`C4..C5`, strictly inside plot box `x = 155..218`, excluding right-edge `"Solid"` end-label):
     assert_eq!(
-        count_color_in_rect(&s0_at_end, 155, 25, 218, 165, is_blue),
+        count_color_in_rect(&s0_35, 155, 25, 218, 165, is_blue),
         0,
-        "Sequential at p=0.35 with MarkerReveal::AtEnd must leave post-gap subpath blank"
+        "Sequential + AlongStroke at p=0.35 must leave post-gap subpath and unreached markers blank"
     );
+    // Left half (`x = 35..130`): verify both stroke AND reached C1 marker appear at p=0.35 (comparing against hiding Marker).
+    let s0_35_no_markers = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        stroke_reveal: Some(stroke_rev(0.35)),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: Some(ChartPart::Marker),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
     assert!(
-        count_color_in_rect(&s0_persub, 155, 25, 218, 165, is_blue) > 10,
-        "PerSubpath must reveal post-gap subpath concurrently"
-    );
-    assert!(
-        count_color_in_rect(&s0_explicit, 155, 25, 218, 165, is_blue) > 5,
-        "MarkerReveal::Explicit must draw all markers regardless of progress"
-    );
-    assert_eq!(
-        count_color_in_rect(&s0_along, 155, 25, 218, 165, is_blue),
-        0,
-        "MarkerReveal::AlongStroke must not reveal unreached markers"
-    );
-    assert!(
-        count_color_in_rect(&s0_along, 35, 25, 130, 165, is_blue)
-            > count_color_in_rect(&s0_at_end, 35, 25, 130, 165, is_blue),
-        "MarkerReveal::AlongStroke must reveal reached left-half markers before p=1.0"
+        count_color_in_rect(&s0_35, 35, 25, 130, 165, is_blue)
+            > count_color_in_rect(&s0_35_no_markers, 35, 25, 130, 165, is_blue),
+        "AlongStroke must reveal reached left-half markers before p=1.0"
     );
 
     // 2b. `multiScenarioLines` series 1 (`Dashed`, emerald `#10b981`): pre-dashed `0 px` dash drift.
@@ -1805,7 +1854,7 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
         "dashed series 1 must exhibit 0 px dash drift across progressive reveal"
     );
 
-    // 3. `growthArrow` (`mark_index: 0`, including `ArrowheadReveal::TrackTip`) & dashed `referenceLine` (`mark_index: 1`).
+    // 3. `growthArrow` (`mark_index: 0`, fixed `LateFade` arrowhead) & dashed `referenceLine` (`mark_index: 1`).
     let mut render_growth = |p: f32| {
         session
             .render_frame(
@@ -1836,54 +1885,55 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
     };
     let growth_0 = render_growth(0.0);
     let growth_50 = render_growth(0.5);
+    let growth_92 = render_growth(0.92);
     let growth_100 = render_growth(1.0);
     assert_eq!(growth_100, resting);
     assert!(!rect_pixels_equal(&growth_0, &growth_50, 285, 25, 550, 175));
-    assert!(!rect_pixels_equal(&growth_50, &resting, 285, 25, 550, 175));
+    assert!(!rect_pixels_equal(
+        &growth_50, &growth_92, 285, 25, 550, 175
+    ));
+    assert!(!rect_pixels_equal(&growth_92, &resting, 285, 25, 550, 175));
 
+    // Verify `growthArrow` arrowhead is hidden at p=0.80 and fades in over [0.85, 1.0].
     let is_green = |p: [u8; 4]| p[1] > 140 && p[0] < 80 && p[2] < 100;
-    let mut render_growth_arrow = |progress: f32, arrowhead: ArrowheadReveal| {
-        session
-            .render_frame(
-                &p1(),
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        stroke_reveal: Some(StrokeReveal {
-                            progress,
-                            mode: StrokeRevealMode::Sequential,
-                            arrowhead,
-                            markers: MarkerReveal::AtEnd,
-                        }),
-                        ..ov(FrameTarget::Chart {
-                            id: "growth".to_owned(),
-                            target: ChartTarget::Mark { mark_index: 0 },
-                            part: None,
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap()
-    };
-    let ga_late_50 = render_growth_arrow(0.50, ArrowheadReveal::LateFade);
-    let ga_track_50 = render_growth_arrow(0.50, ArrowheadReveal::TrackTip);
-    let ga_track_100 = render_growth_arrow(1.00, ArrowheadReveal::TrackTip);
-    let ga_hidden_100 = render_growth_arrow(1.00, ArrowheadReveal::Hidden);
-    assert_eq!(ga_track_100, resting);
+    let ga_80 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(stroke_rev(0.80)),
+                    ..ov(FrameTarget::Chart {
+                        id: "growth".to_owned(),
+                        target: ChartTarget::Mark { mark_index: 0 },
+                        part: None,
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let ga_92 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(stroke_rev(0.92)),
+                    ..ov(FrameTarget::Chart {
+                        id: "growth".to_owned(),
+                        target: ChartTarget::Mark { mark_index: 0 },
+                        part: None,
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let ga_80_green = count_color_in_rect(&ga_80, 285, 25, 550, 175, is_green);
     let ga_rest_green = count_color_in_rect(&resting, 285, 25, 550, 175, is_green);
-    let ga_late_green = count_color_in_rect(&ga_late_50, 285, 25, 550, 175, is_green);
-    let ga_track_green = count_color_in_rect(&ga_track_50, 285, 25, 550, 175, is_green);
-    let ga_hidden_green = count_color_in_rect(&ga_hidden_100, 285, 25, 550, 175, is_green);
-    assert!(
-        ga_track_green > ga_late_green + 6,
-        "growthArrow TrackTip at p=0.50 must paint tracking arrowhead (track={ga_track_green}, late={ga_late_green})"
-    );
-    assert!(
-        ga_hidden_green < ga_rest_green,
-        "growthArrow Hidden at p=1.0 must omit arrowhead (hidden={ga_hidden_green}, rest={ga_rest_green})"
-    );
+    assert!(ga_80_green < ga_rest_green);
+    assert!(!rect_pixels_equal(&ga_80, &ga_92, 285, 25, 550, 175));
 
-    // 4. 3-branch dashed `Bus` fan-out (zero floating drops + zero double-painted translucent junction).
+    // 4. 3-branch dashed `Bus` per-subpath fan-out (zero floating drops + zero double-painted translucent junction).
     let is_red = |p: [u8; 4]| p[0] > 180 && p[1] < 100 && p[2] < 100;
     let bus_0 = session
         .render_frame(
@@ -1915,6 +1965,21 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
             }),
         )
         .unwrap();
+    let bus_80 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(stroke_rev(0.80)),
+                    ..ov(FrameTarget::DiagramConnector {
+                        id: "bus-diag".to_owned(),
+                        index: 0,
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
     let bus_100 = session
         .render_frame(
             &p1(),
@@ -1936,6 +2001,11 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
         count_color_in_rect(&bus_25, 170, 235, 220, 262, is_red),
         0,
         "unreached far branch drop must emit zero floating ink at p=0.25"
+    );
+    // Per-subpath bus fan-out at p=0.80 advances the far branch (`x = 120..220`) simultaneously with near branches.
+    assert!(
+        count_color_in_rect(&bus_80, 120, 220, 220, 265, is_red) > 0,
+        "PerSubpath bus fan-out must advance far branch crossbar/drop by p=0.80"
     );
 
     let bus_half_op = session
@@ -1963,19 +2033,14 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
     );
 
     // 5. `bus-diag` connector 1 (`edge`, dashed green `#16a34a`, `endArrow: triangle`):
-    //    `0 px` dash drift + `TrackTip` + `Hidden`.
-    let mut render_edge1 = |progress: f32, arrowhead: ArrowheadReveal| {
+    //    `0 px` dash drift + fixed `LateFade` arrowhead.
+    let mut render_edge1 = |progress: f32| {
         session
             .render_frame(
                 &p1(),
                 Some(&FrameState {
                     overrides: vec![TargetOverride {
-                        stroke_reveal: Some(StrokeReveal {
-                            progress,
-                            mode: StrokeRevealMode::Sequential,
-                            arrowhead,
-                            markers: MarkerReveal::AtEnd,
-                        }),
+                        stroke_reveal: Some(stroke_rev(progress)),
                         ..ov(FrameTarget::DiagramConnector {
                             id: "bus-diag".to_owned(),
                             index: 1,
@@ -1986,32 +2051,19 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
             )
             .unwrap()
     };
-    let edge_0 = render_edge1(0.0, ArrowheadReveal::LateFade);
-    let edge_50 = render_edge1(0.50, ArrowheadReveal::LateFade);
-    let edge_75 = render_edge1(0.75, ArrowheadReveal::LateFade);
-    let edge_track_50 = render_edge1(0.50, ArrowheadReveal::TrackTip);
-    let edge_100 = render_edge1(1.00, ArrowheadReveal::LateFade);
-    let edge_hidden = render_edge1(1.00, ArrowheadReveal::Hidden);
+    let edge_0 = render_edge1(0.0);
+    let edge_50 = render_edge1(0.50);
+    let edge_75 = render_edge1(0.75);
+    let edge_100 = render_edge1(1.00);
     assert_eq!(
         count_color_in_rect(&edge_0, 235, 195, 320, 275, is_green),
         0,
         "dashed edge connector 1 at p=0.0 must emit zero green pixels"
     );
     assert_eq!(edge_100, resting);
-    let edge_rest_px = count_color_in_rect(&resting, 235, 195, 320, 275, is_green);
     let edge_50_px = count_color_in_rect(&edge_50, 235, 195, 320, 275, is_green);
     let edge_75_px = count_color_in_rect(&edge_75, 235, 195, 320, 275, is_green);
-    let edge_track_px = count_color_in_rect(&edge_track_50, 235, 195, 320, 275, is_green);
-    let edge_hidden_px = count_color_in_rect(&edge_hidden, 235, 195, 320, 275, is_green);
     assert!(edge_50_px > 10 && edge_75_px > edge_50_px);
-    assert!(
-        edge_track_px > edge_50_px + 6,
-        "dashed edge connector 1 TrackTip at p=0.50 must paint tracking arrowhead (track={edge_track_px}, late={edge_50_px})"
-    );
-    assert!(
-        edge_hidden_px < edge_rest_px,
-        "dashed edge connector 1 Hidden at p=1.0 must omit arrowhead (hidden={edge_hidden_px}, rest={edge_rest_px})"
-    );
     assert!(
         rect_pixels_equal(&edge_50, &edge_75, 235, 207, 320, 224),
         "dashed edge connector 1 must exhibit 0 px dash drift between p=0.50 and p=0.75"
@@ -2019,369 +2071,6 @@ fn inc3_scenario_5_progressive_stroke_reveal_zero_dash_drift_and_bus_fanout() {
     assert!(
         rect_pixels_equal(&edge_50, &resting, 235, 207, 320, 224),
         "dashed edge connector 1 revealed top prefix must match resting bit-for-bit"
-    );
-}
-
-// ============================================================================
-// Scenario 6: RTL- and BiDi-safe logical `ShapedGlyph.text_range` `typewriter`
-// ============================================================================
-
-#[cfg(feature = "raster")]
-#[test]
-fn inc3_scenario_6_rtl_bidi_cjk_typewriter_underline_clip_and_cursor() {
-    let mut fonts = default_latin_fonts();
-    fonts.register(build_synthetic_cjk_font()).unwrap();
-    fonts.register(build_synthetic_arabic_font()).unwrap();
-    let images = ImageAssets::new();
-
-    let mut themes = chart_themes();
-    themes["light"]["fonts"]["multi"] = json!(["Instrument Sans", "Test CJK", "Test Arabic"]);
-    themes["light"]["textStyles"]["multi"] = json!({
-        "fontRole": "multi",
-        "size": 16.0,
-        "weight": 400,
-        "leading": 24.0,
-        "color": "ink",
-        "linkColor": "#dc2626",
-        "linkUnderline": true
-    });
-
-    let spec = json!({
-        "defaultPageSize": { "width": 360.0, "height": 260.0 },
-        "themes": themes,
-        "defaultTheme": "light",
-        "pages": [{
-            "type": "page",
-            "id": "p1",
-            "root": {
-                "type": "box",
-                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
-                "child": {
-                    "type": "stack",
-                    "gap": 10.0,
-                    "children": [
-                        {
-                            "node": {
-                                "type": "text",
-                                "id": "ltr-link",
-                                "textStyle": "multi",
-                                "runs": [
-                                    { "type": "text", "text": "Go " },
-                                    {
-                                        "type": "link",
-                                        "href": "https://example.com",
-                                        "runs": [{ "type": "text", "text": "ABCDEFGH" }]
-                                    },
-                                    { "type": "text", "text": " end" }
-                                ]
-                            }
-                        },
-                        {
-                            "node": {
-                                "type": "text",
-                                "id": "cjk-txt",
-                                "textStyle": "multi",
-                                "runs": [{ "type": "text", "text": "\u{4E2D}\u{6587}\u{4E2D}\u{6587}" }]
-                            }
-                        },
-                        {
-                            "node": {
-                                "type": "text",
-                                "id": "rtl-txt",
-                                "textStyle": "multi",
-                                "runs": [{ "type": "text", "text": "\u{0627}\u{0628}\u{062A}\u{0627}\u{0628}\u{062A}" }]
-                            }
-                        },
-                        {
-                            "node": {
-                                "type": "text",
-                                "id": "bidi-txt",
-                                "textStyle": "multi",
-                                "runs": [{ "type": "text", "text": "Hi \u{0627}\u{0628}\u{062A} ok" }]
-                            }
-                        },
-                        {
-                            "node": {
-                                "type": "list",
-                                "id": "tw-list",
-                                "textStyle": "multi",
-                                "marker": { "type": "disc", "size": 5.0 },
-                                "indent": 14.0,
-                    "subIndent": 14.0,
-                                "markerColor": "#2563eb",
-                                "items": [
-                                    { "runs": [{ "type": "text", "text": "Alpha Beta Gamma" }] }
-                                ]
-                            }
-                        }
-                    ]
-                }
-            }
-        }]
-    });
-
-    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
-    let mut session = compiled
-        .raster_session(&RasterOptions {
-            size: RasterSize::Scale { scale: 1.0 },
-        })
-        .unwrap();
-    let resting = session.render_frame(&p1(), None).unwrap();
-
-    let x_bounds_in_y = |frame: &RasterFrame, y0: u32, y1: u32| -> Option<(u32, u32)> {
-        let mut min_x = u32::MAX;
-        let mut max_x = 0_u32;
-        for y in y0..y1 {
-            for x in 0..frame.width() {
-                let p = px(frame, x, y);
-                if p[0] < 245 || p[1] < 245 || p[2] < 245 {
-                    min_x = min_x.min(x);
-                    max_x = max_x.max(x);
-                }
-            }
-        }
-        (min_x <= max_x).then_some((min_x, max_x))
-    };
-
-    // 1. LTR link underline clipping + right-edge green cursor.
-    let is_red = |p: [u8; 4]| p[0] > 180 && p[1] < 100 && p[2] < 100;
-    let is_green = |p: [u8; 4]| p[1] > 140 && p[0] < 80 && p[2] < 100;
-    let ltr_half = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![TargetOverride {
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::ByteOffset { bytes: 7 },
-                        cursor: Some(TextCursor {
-                            width: 2.0,
-                            color: Some("#16a34a".to_owned()),
-                            opacity: 1.0,
-                        }),
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "ltr-link".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    assert!(count_color_in_rect(&resting, 90, 10, 200, 36, is_red) > 10);
-    assert_eq!(
-        count_color_in_rect(&ltr_half, 90, 10, 200, 36, is_red),
-        0,
-        "unrevealed link glyphs & underline past x=90 must emit zero red pixels"
-    );
-    assert!(
-        count_color_in_rect(&ltr_half, 40, 10, 120, 36, is_green) >= 16,
-        "expected visible green LTR typewriter cursor"
-    );
-
-    // 2. CJK per-scalar `Word` stepping + mid-cluster `ByteOffset`.
-    let cjk_mid_byte = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![TargetOverride {
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::ByteOffset { bytes: 4 },
-                        cursor: None,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "cjk-txt".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    let cjk_exact_cluster = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![TargetOverride {
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::ByteOffset { bytes: 6 },
-                        cursor: None,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "cjk-txt".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    assert_eq!(
-        cjk_mid_byte, cjk_exact_cluster,
-        "mid-cluster ByteOffset(4) inside 3-byte CJK scalar (3..6) must snap forward cleanly to ByteOffset(6)"
-    );
-    let cjk_word_50 = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![TargetOverride {
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::Progress {
-                            unit: TextRevealUnit::Word,
-                            progress: 0.5,
-                        },
-                        cursor: None,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "cjk-txt".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    let cjk_ink_full = count_non_white_in_rect(&resting, 10, 42, 200, 72);
-    let cjk_ink_50 = count_non_white_in_rect(&cjk_word_50, 10, 42, 200, 72);
-    assert!(cjk_ink_50 > 0 && cjk_ink_50 < cjk_ink_full);
-
-    // 3. RTL Arabic pinning (`0 px` horizontal shift) + left-edge cursor.
-    let (rtl_min_x, rtl_max_x) =
-        x_bounds_in_y(&resting, 74, 108).expect("RTL text should render resting glyphs");
-    let rtl_mid_x = (rtl_min_x + rtl_max_x) / 2;
-
-    let rtl_half_nocursor = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![TargetOverride {
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::Progress {
-                            unit: TextRevealUnit::Char,
-                            progress: 0.5,
-                        },
-                        cursor: None,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "rtl-txt".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    let (half_min_x, half_max_x) =
-        x_bounds_in_y(&rtl_half_nocursor, 74, 108).expect("half-revealed RTL should have ink");
-    assert_eq!(
-        half_max_x, rtl_max_x,
-        "revealed RTL glyphs must stay pinned at exact resting right edge (0 px shift)"
-    );
-    assert!(half_min_x > rtl_min_x + 8);
-    assert!(
-        rect_pixels_equal(
-            &resting,
-            &rtl_half_nocursor,
-            rtl_mid_x + 4,
-            74,
-            rtl_max_x + 2,
-            108
-        ),
-        "revealed RTL right-side glyphs must match resting pixels bit-for-bit"
-    );
-
-    let rtl_half_cursor = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![TargetOverride {
-                    text_reveal: Some(TextReveal {
-                        cutoff: TextRevealCutoff::Progress {
-                            unit: TextRevealUnit::Char,
-                            progress: 0.5,
-                        },
-                        cursor: Some(TextCursor {
-                            width: 2.0,
-                            color: Some("#16a34a".to_owned()),
-                            opacity: 1.0,
-                        }),
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "rtl-txt".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    assert!(
-        count_color_in_rect(
-            &rtl_half_cursor,
-            half_min_x.saturating_sub(8),
-            74,
-            half_min_x + 2,
-            108,
-            is_green
-        ) >= 16,
-        "RTL typewriter cursor must appear on LEFT edge of active RTL cluster"
-    );
-    assert_eq!(
-        count_color_in_rect(
-            &rtl_half_cursor,
-            rtl_max_x.saturating_sub(2),
-            74,
-            rtl_max_x + 8,
-            108,
-            is_green
-        ),
-        0,
-        "RTL typewriter cursor must NOT appear on right edge"
-    );
-
-    // 4. `Line` unit at `progress = 0.0` (cursor at line 0 logical start) + `ListItem` `TextReveal`.
-    let bidi_zero_cursor = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![
-                    TargetOverride {
-                        text_reveal: Some(TextReveal {
-                            cutoff: TextRevealCutoff::Progress {
-                                unit: TextRevealUnit::Line,
-                                progress: 0.0,
-                            },
-                            cursor: Some(TextCursor {
-                                width: 2.0,
-                                color: Some("#16a34a".to_owned()),
-                                opacity: 1.0,
-                            }),
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "bidi-txt".to_owned(),
-                        })
-                    },
-                    TargetOverride {
-                        text_reveal: Some(TextReveal {
-                            cutoff: TextRevealCutoff::Progress {
-                                unit: TextRevealUnit::Word,
-                                progress: 0.34,
-                            },
-                            cursor: None,
-                        }),
-                        ..ov(FrameTarget::ListItem {
-                            id: "tw-list".to_owned(),
-                            index: 0,
-                        })
-                    },
-                ],
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    assert!(
-        count_color_in_rect(&bidi_zero_cursor, 8, 108, 20, 142, is_green) >= 16,
-        "cutoff == 0 must paint cursor at line 0 logical start"
-    );
-    let is_blue = |p: [u8; 4]| p[2] > 180 && p[0] < 100;
-    assert!(count_color_in_rect(&bidi_zero_cursor, 10, 140, 35, 185, is_blue) > 4);
-    assert!(
-        count_non_white_in_rect(&bidi_zero_cursor, 80, 140, 260, 185)
-            < count_non_white_in_rect(&resting, 80, 140, 260, 185)
     );
 }
 
@@ -2536,7 +2225,7 @@ fn inc3_scenario_7_table_subtargets_and_vertical_rule_yband_clipping() {
             "{style_name}: visible rows must preserve exact resting colRule dash alignment (0 px shift); min_green_y={min_green_y}, diff={max_diff:?}"
         );
 
-        // 2. `focusRow`: body row 2 (`total`) at `1.0`, siblings at `0.25` -> crisp `totalTop` border at `1.0`!
+        // 2. Row `highlight`: body row 2 (`total`) at `1.0`, siblings at `0.25` -> crisp `totalTop` border at `1.0`!
         if style_name == "grid" {
             let focus_total = FrameState {
                 overrides: vec![
@@ -3188,12 +2877,9 @@ fn text_fill_scenario_2_hug_pills_lower_third_full_width_bar_and_empty_zero_pain
                         },
                         stroke_color: "#dc2626".to_owned(),
                         stroke_width: 2.0,
-                        stroke_style: StrokeStyle::Solid,
-                        fill_color: None,
                         padding: 4.0,
                         radius: 4.0,
                         opacity: 1.0,
-                        scale: 1.0,
                     }],
                 }),
             )
@@ -4181,86 +3867,7 @@ fn inc3_regression_diagram_connector_transform_expands_unclipped_opacity_layer()
 
 #[cfg(feature = "raster")]
 #[test]
-fn inc3_regression_leading_newline_cutoff_zero_renders_typewriter_cursor() {
-    let fonts = default_latin_fonts();
-    let images = ImageAssets::new();
-
-    let spec = json!({
-        "defaultPageSize": { "width": 240.0, "height": 120.0 },
-        "themes": chart_themes(),
-        "defaultTheme": "light",
-        "pages": [{
-            "type": "page",
-            "id": "p1",
-            "root": {
-                "type": "box",
-                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
-                "child": {
-                    "type": "text",
-                    "id": "nl-txt",
-                    "textStyle": "body",
-                    "runs": [{ "type": "text", "text": "\nHello world" }]
-                }
-            }
-        }]
-    });
-
-    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
-    let mut session = compiled
-        .raster_session(&RasterOptions {
-            size: RasterSize::Scale { scale: 1.0 },
-        })
-        .unwrap();
-
-    let is_green = |p: [u8; 4]| p[1] > 140 && p[0] < 80 && p[2] < 100;
-    let is_dark_text = |p: [u8; 4]| p[0] < 80 && p[1] < 80 && p[2] < 80;
-
-    for cutoff in [
-        TextRevealCutoff::ByteOffset { bytes: 0 },
-        TextRevealCutoff::Progress {
-            unit: TextRevealUnit::Char,
-            progress: 0.0,
-        },
-    ] {
-        let frame = session
-            .render_frame(
-                &p1(),
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_reveal: Some(TextReveal {
-                            cutoff,
-                            cursor: Some(TextCursor {
-                                width: 2.0,
-                                color: Some("#16a34a".to_owned()),
-                                opacity: 1.0,
-                            }),
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "nl-txt".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        assert_all_opaque(&frame);
-
-        let cursor_px = count_color_in_rect(&frame, 8, 8, 24, 34, is_green);
-        assert!(
-            cursor_px >= 12,
-            "cutoff == 0 ({cutoff:?}) on \"\\nHello world\" must render visible cursor on line 0 (got {cursor_px} px)"
-        );
-        assert_eq!(
-            count_color_in_rect(&frame, 0, 0, 240, 120, is_dark_text),
-            0,
-            "cutoff == 0 must not reveal any text glyphs"
-        );
-    }
-}
-
-#[cfg(feature = "raster")]
-#[test]
-fn inc3_regression_chart_arrowhead_track_tip_under_opacity() {
+fn inc3_regression_chart_arrowhead_late_fade_composes_with_opacity() {
     let fonts = default_latin_fonts();
     let images = ImageAssets::new();
 
@@ -4304,19 +3911,14 @@ fn inc3_regression_chart_arrowhead_track_tip_under_opacity() {
         })
         .unwrap();
 
-    let mut render_mark = |arrowhead: ArrowheadReveal| {
+    let mut render_mark = |progress: f32| {
         session
             .render_frame(
                 &p1(),
                 Some(&FrameState {
                     overrides: vec![TargetOverride {
                         opacity: Some(0.5),
-                        stroke_reveal: Some(StrokeReveal {
-                            progress: 0.5,
-                            mode: StrokeRevealMode::Sequential,
-                            arrowhead,
-                            markers: MarkerReveal::AtEnd,
-                        }),
+                        stroke_reveal: Some(stroke_rev(progress)),
                         ..ov(FrameTarget::Chart {
                             id: "growth".to_owned(),
                             target: ChartTarget::Mark { mark_index: 0 },
@@ -4329,32 +3931,17 @@ fn inc3_regression_chart_arrowhead_track_tip_under_opacity() {
             .unwrap()
     };
 
-    let late_fade = render_mark(ArrowheadReveal::LateFade);
-    let track_tip = render_mark(ArrowheadReveal::TrackTip);
-    assert_all_opaque(&late_fade);
-    assert_all_opaque(&track_tip);
+    let at_80 = render_mark(0.80);
+    let at_95 = render_mark(0.95);
+    let at_100 = render_mark(1.00);
+    assert_all_opaque(&at_80);
+    assert_all_opaque(&at_95);
+    assert_all_opaque(&at_100);
 
-    // At p=0.5, LateFade hides the arrowhead (opacity 0), while TrackTip paints the re-oriented
-    // green arrowhead at the active tip under opacity 0.5 (`#16a34a` over white ≈ `(139, 209, 165)`).
-    let mut diff_px = 0_usize;
-    let mut tinted_green_diff_px = 0_usize;
-    for y in 0..180 {
-        for x in 0..320 {
-            let a = px(&late_fade, x, y);
-            let b = px(&track_tip, x, y);
-            if a != b {
-                diff_px += 1;
-                if u16::from(b[1]) > u16::from(b[0]) + 20 && u16::from(b[1]) > u16::from(b[2]) + 10
-                {
-                    tinted_green_diff_px += 1;
-                }
-            }
-        }
-    }
-    assert!(
-        diff_px >= 12 && tinted_green_diff_px >= 8,
-        "TrackTip arrowhead under opacity 0.5 must render visibly at the active tip (diff_px={diff_px}, tinted_green_diff_px={tinted_green_diff_px})"
-    );
+    // At p=0.80, LateFade hides the arrowhead (opacity 0); at p=0.95 it fades in under opacity 0.5;
+    // at p=1.00 it reaches full 0.5-composed arrowhead opacity.
+    assert!(!rect_pixels_equal(&at_80, &at_95, 10, 10, 310, 170));
+    assert!(!rect_pixels_equal(&at_95, &at_100, 10, 10, 310, 170));
 }
 
 #[cfg(feature = "raster")]

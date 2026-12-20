@@ -1,6 +1,6 @@
 # Diagnostics, Audit, Export, and CLI Reference
 
-`CompiledDocument` inspection and emit API (PDF, debug PDF, PPTX, static PNG/RGBA8), Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and editable PPTX authoring guidance. (For stateful `RasterSession` animation/transitions and `checkTextFills()`, see `references/video-and-storyboards.md`.)
+`CompiledDocument` inspection and emit API (PDF, debug PDF, PPTX, static PNG/RGBA8), Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and editable PPTX authoring guidance. (For narrated video storyboards, `checkTextFills()`, `checkVideo()`, and `renderVideo()`, see `references/video-and-storyboards.md`.)
 
 ## 1. `CompiledDocument` API
 
@@ -46,8 +46,8 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
     2. Invalid `RasterOptions` (`scale <= 0` or `> 64`, zero or `> 16384` edge, or canvas `> 256 MiB`) -> `INVALID_RASTER_OPTIONS`.
     3. Any Pass 3 hard error (`errorCount > 0`) -> `EMIT_BLOCKED` (advisory warnings allowed).
     4. Invalid or out-of-range `page` -> `INVALID_PAGE_SELECTOR`; resolved frames exceeding `16384px` per edge or `256 MiB` -> `RASTER_EMIT_FAILED`.
-  - For stateful multi-frame animation (`FrameState`), cross-page transitions (`TransitionSpec`), and dynamic `TextFill` checking, use `openRasterSession(compiled, options?)` and `checkTextFills(compiled, request)` from `"f10-engine/video"` (`references/video-and-storyboards.md`).
-- Disposal: `CompiledDocument` (and `"f10-engine/video"` `RasterSession`) exposes idempotent `dispose()` and `[Symbol.dispose]()`, and `.disposed` never throws. Active `RasterSession` handles remain valid after `compiled.dispose()`; calling methods on a disposed handle throws `F10Error("HANDLE_DISPOSED")` (no `astPath`).
+  - For dynamic `box -> text` caption-slot auditing and narrated MP4 video rendering, use `checkTextFills(compiled, request)`, `checkVideo()`, and `renderVideo()` from `"f10-engine/video"` (`references/video-and-storyboards.md`).
+- Disposal: `CompiledDocument` exposes idempotent `dispose()` and `[Symbol.dispose]()`, and `.disposed` never throws. Calling methods on a disposed handle throws `F10Error("HANDLE_DISPOSED")` (no `astPath`).
 
 ### Reading `toMarkdown("layout")` Output
 
@@ -129,7 +129,7 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
   - Sankey (`sankey`): Checks effective node label AABBs (backdrop pill when present) against other node labels (`"{a}" vs "{b}" (stage {s})` or `"{a}" (stage {sa}) vs "{b}" (stage {sb})`), node bars (`"{label}" (stage {s}) -> stage {bar_s}` using first stage-major hit), stage headers, and viewport bounds, plus stage header pairs (`"{a}" (stage {sa}) vs "{b}" (stage {sb})`), header-vs-bar hits, and header viewport exit (`"{text}" (stage {s})`, all stages 0-based).
   - Not checked on Cartesian/XY charts: Value tick-vs-tick, horizontal Y-category tick-vs-tick, frame-vs-legend, and frame-vs-viewport overlaps.
   - Fix: Enlarge chart slot, set `categoryTickStep` on dense vertical category axes, shorten/omit labels, adjust `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`marks`/`innerRadiusRatio`, switch `labelPlacement` or `nodeLabels`, disable `sliceLabels`/`endLabels`/`showValues`/`showTotals`/`segmentLabels`, or lower chart typography.
-- `CONNECTOR_COLLISION` (`warning`): Advisory post-routing `diagram` audit checking 3 collision kinds (`SegmentObstacle`, `LabelObstacle`, `LabelLabel`) with `1e-3pt` tolerance. Non-blocking for `emitPdf()`/`emitPptx()`/`emitPng()`/`emitFrame()`/`openRasterSession()` and CLI exit `0`.
+- `CONNECTOR_COLLISION` (`warning`): Advisory post-routing `diagram` audit checking 3 collision kinds (`SegmentObstacle`, `LabelObstacle`, `LabelLabel`) with `1e-3pt` tolerance. Non-blocking for `emitPdf()`/`emitPptx()`/`emitPng()`/`emitFrame()` and CLI exit `0`.
   - Exclusions & obstacle bounds: Excludes only proper enclosing ancestors (e.g. painted swimlanes or wrapping `group` containers); non-ancestor endpoints still warn if a segment pierces their interior (`> 1e-3pt`) or a label overlaps them, segments also check sibling connectors' labels (`entry.connector_index != conn_idx`), `text` obstacles use exact visible-line ink bounds (so stretched `Tight` headings never block empty side channels), painted-card hits stop descending to avoid child spam, and culprits cap at 3 items with `, +K more`.
   - Fix: Widen gutters or spacers (`gap`, `colGap`, `vSpacer`, or `padding` inside `diagram.child`), adjust `port.side`/`port.at`, `bend`, or `corridorRoute` clearance, or offset/shorten connector labels.
 

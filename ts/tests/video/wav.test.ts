@@ -216,7 +216,7 @@ describe("VideoError contract", () => {
     expect(Object.hasOwn(rehydrated ?? {}, "status")).toBe(false);
     expect(Object.hasOwn(rehydrated ?? {}, "provider")).toBe(false);
 
-    // Malformed workerId and checkResult are safely omitted during structural rehydration
+    // Malformed workerId and checkResult (including non-array captionCues) are safely omitted during structural rehydration
     const malformedForeign = {
       name: "VideoError",
       code: "VIDEO_RENDER_BLOCKED",
@@ -228,6 +228,30 @@ describe("VideoError contract", () => {
     expect(rehydratedMalformed).toBeInstanceOf(VideoError);
     expect(Object.hasOwn(rehydratedMalformed ?? {}, "workerId")).toBe(false);
     expect(Object.hasOwn(rehydratedMalformed ?? {}, "checkResult")).toBe(false);
+
+    const badCuesCheckResult = {
+      ...sampleCheckResult,
+      captionCues: "not-an-array",
+    };
+    const rehydratedBadCues = rehydrateVideoError({
+      name: "VideoError",
+      code: "VIDEO_RENDER_BLOCKED",
+      message: "bad cues",
+      checkResult: badCuesCheckResult,
+    });
+    expect(Object.hasOwn(rehydratedBadCues ?? {}, "checkResult")).toBe(false);
+
+    const validCuesCheckResult = {
+      ...sampleCheckResult,
+      captionCues: [{ index: 1, sceneIndex: 0, beatIndex: 0, startSec: 0, endSec: 1, text: "Hi" }],
+    };
+    const rehydratedValidCues = rehydrateVideoError({
+      name: "VideoError",
+      code: "VIDEO_RENDER_BLOCKED",
+      message: "valid cues",
+      checkResult: validCuesCheckResult,
+    });
+    expect(rehydratedValidCues?.checkResult).toBe(validCuesCheckResult);
     expect(rehydrateVideoError(new Error("plain"))).toBeUndefined();
   });
 });

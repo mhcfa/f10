@@ -25,11 +25,9 @@ use crate::charts::{ChartPart, ChartRole, ChartTarget};
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{
-    self, ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    ImageTransform, MarkerReveal, PptxOptions, RasterFrame, RasterOptions, RasterSession,
-    RasterSize, SlideDirection, StrokeReveal, StrokeRevealMode, TargetOverride, TextCursor,
-    TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor, TransitionKind,
-    TransitionSpec, WipeDirection,
+    self, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, PptxOptions, RasterFrame,
+    RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal, TargetOverride,
+    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeReveal,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
@@ -64,17 +62,8 @@ const _: fn() = || {
     assert_send_sync::<FrameTarget>();
     assert_send_sync::<TransformAnchor>();
     assert_send_sync::<Transform2D>();
-    assert_send_sync::<WipeDirection>();
-    assert_send_sync::<ClipOverride>();
-    assert_send_sync::<StrokeRevealMode>();
-    assert_send_sync::<ArrowheadReveal>();
-    assert_send_sync::<MarkerReveal>();
+    assert_send_sync::<WipeReveal>();
     assert_send_sync::<StrokeReveal>();
-    assert_send_sync::<TextRevealUnit>();
-    assert_send_sync::<TextRevealCutoff>();
-    assert_send_sync::<TextCursor>();
-    assert_send_sync::<TextReveal>();
-    assert_send_sync::<ImageTransform>();
     assert_send_sync::<TargetOverride>();
     assert_send_sync::<EmphasisBoxRegion>();
     assert_send_sync::<EmphasisBox>();
@@ -101,6 +90,7 @@ const _: fn() = || {
     assert_send_sync::<SankeyStageTargetInfo>();
     assert_send_sync::<ChartTargetEntry>();
     assert_send_sync::<ChartTargets>();
+    assert_send_sync::<crate::spec::TableRowKind>();
     assert_send_sync::<TableRowTargetInfo>();
     assert_send_sync::<TableBodyRowTargetInfo>();
     assert_send_sync::<TableColumnTargetInfo>();

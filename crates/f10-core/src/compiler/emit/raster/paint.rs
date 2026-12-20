@@ -19,9 +19,7 @@ use crate::compiler::emit::common::{
     is_degenerate_uniform_stroke, stroke_dash_pattern, trim_arrowed_segment,
     trim_connector_polyline,
 };
-use crate::compiler::emit::frame::{
-    ClipOverride, ImageTransform, Transform2D, TransformAnchor, WipeDirection,
-};
+use crate::compiler::emit::frame::{Transform2D, TransformAnchor};
 use crate::error::{EmitTarget, F10Error};
 use crate::geometry::Point;
 use crate::images::{
@@ -383,63 +381,30 @@ pub(super) fn resolve_anchor_point(
             Some((ChartGeometryAnchor::BaselineY(_) | ChartGeometryAnchor::BaselineX(_), _, _))
             | None => (bbox_cx, bbox_cy),
         },
-        TransformAnchor::TopLeft {} => (min_x, min_y),
         TransformAnchor::Baseline {} => match chart_anchor {
             Some((ChartGeometryAnchor::BaselineY(y), _, oy)) => (bbox_cx, oy + y.get()),
             Some((ChartGeometryAnchor::BaselineX(x), ox, _)) => (ox + x.get(), bbox_cy),
             Some((ChartGeometryAnchor::Center(pt), ox, oy)) => (ox + pt.x.get(), oy + pt.y.get()),
             None => (bbox_cx, max_y),
         },
-        TransformAnchor::Point { x, y } => (x, y),
     }
 }
 
-/// Builds the page-space affine matrix `T(tx + ax, ty + ay) * R(rotate_deg) * S(sx, sy) * T(-ax, -ay)`.
+/// Builds the axis-aligned page-space affine matrix `T(tx + ax, ty + ay) * S(sx, sy) * T(-ax, -ay)`.
 ///
 /// Returns `None` when `t.is_identity()` to avoid `ax - ax` floating-point drift at rest.
 pub(super) fn build_transform_2d(t: Transform2D, anchor_pt: (f32, f32)) -> Option<Transform> {
     if t.is_identity() {
         return None;
     }
-    if t.rotate_deg == 0.0 && t.scale_x == 1.0 && t.scale_y == 1.0 {
+    if t.scale_x == 1.0 && t.scale_y == 1.0 {
         return Some(Transform::from_translate(t.translate_x, t.translate_y));
     }
     let (ax, ay) = anchor_pt;
-    let mut ts = Transform::from_translate(t.translate_x + ax, t.translate_y + ay);
-    if t.rotate_deg != 0.0 {
-        ts = ts.pre_concat(Transform::from_rotate(t.rotate_deg));
-    }
-    if t.scale_x != 1.0 || t.scale_y != 1.0 {
-        ts = ts.pre_scale(t.scale_x, t.scale_y);
-    }
-    ts = ts.pre_translate(-ax, -ay);
+    let ts = Transform::from_translate(t.translate_x + ax, t.translate_y + ay)
+        .pre_scale(t.scale_x, t.scale_y)
+        .pre_translate(-ax, -ay);
     Some(ts)
-}
-
-/// Computes the directional wipe sub-rect `(x, y, w, h)` over resting `bbox = [min_x, min_y, max_x, max_y]`.
-pub(super) fn compute_wipe_rect(
-    bbox: [f32; 4],
-    direction: WipeDirection,
-    progress: f32,
-) -> Option<[f32; 4]> {
-    let [min_x, min_y, max_x, max_y] = bbox;
-    let w = max_x - min_x;
-    let h = max_y - min_y;
-    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 || progress <= 0.0 {
-        return None;
-    }
-    let p = progress.clamp(0.0, 1.0);
-    let rect = match direction {
-        WipeDirection::LeftToRight => [min_x, min_y, w * p, h],
-        WipeDirection::RightToLeft => [max_x - w * p, min_y, w * p, h],
-        WipeDirection::TopToBottom => [min_x, min_y, w, h * p],
-        WipeDirection::BottomToTop => [min_x, max_y - h * p, w, h * p],
-    };
-    if rect[2] > 0.0 && rect[3] > 0.0 {
-        Some(rect)
-    } else {
-        None
-    }
 }
 
 /// Conservative page-space padding covering stroke half-width and any start/end arrowheads.
@@ -454,16 +419,14 @@ pub(super) fn arrow_extent_pad(weight: f32, start_arrow: ArrowHead, end_arrow: A
     pad as f32
 }
 
-/// Parameters for `with_override_scope`, separating resting `anchor_and_wipe_bbox` (used for
-/// `TransformAnchor` pivot resolution and element-local `ClipOverride::Wipe` rects) from expanded
-/// `layer_bbox` (used for tight-bbox `with_opacity_layer` allocation so transformed descendants
-/// are never clipped).
+/// Parameters for `with_override_scope`, separating resting `anchor_bbox` (used for
+/// `TransformAnchor` pivot resolution) from expanded `layer_bbox` (used for tight-bbox
+/// `with_opacity_layer` allocation so transformed descendants are never clipped).
 #[derive(Clone, Copy)]
 pub(super) struct OverrideScope {
     pub opacity: f32,
     pub transform: Option<Transform2D>,
-    pub clip: Option<ClipOverride>,
-    pub anchor_and_wipe_bbox: [f32; 4],
+    pub anchor_bbox: [f32; 4],
     pub layer_bbox: [f32; 4],
 }
 
@@ -471,20 +434,18 @@ impl OverrideScope {
     pub(super) const fn uniform(
         opacity: f32,
         transform: Option<Transform2D>,
-        clip: Option<ClipOverride>,
         bbox: [f32; 4],
     ) -> Self {
         Self {
             opacity,
             transform,
-            clip,
-            anchor_and_wipe_bbox: bbox,
+            anchor_bbox: bbox,
             layer_bbox: bbox,
         }
     }
 }
 
-/// Applies `ClipOverride::Rect -> Transform2D -> ClipOverride::Wipe -> opacity` in canonical order.
+/// Applies `Transform2D -> opacity` in canonical order.
 pub(super) fn with_override_scope<F>(
     target: &mut RenderTarget<'_>,
     scope: OverrideScope,
@@ -493,77 +454,25 @@ pub(super) fn with_override_scope<F>(
 where
     F: FnOnce(&mut RenderTarget<'_>) -> Result<(), F10Error>,
 {
-    if scope.opacity <= 0.0
-        || scope.transform.is_some_and(|t| t.is_singular())
-        || scope.clip.is_some_and(|c| c.is_empty())
-    {
+    if scope.opacity <= 0.0 || scope.transform.is_some_and(|t| t.is_singular()) {
         return Ok(());
     }
 
-    let apply_after_rect_clip = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-        let apply_after_transform = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-            let apply_after_wipe = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-                if scope.opacity < 1.0 {
-                    t.with_opacity_layer(scope.opacity, scope.layer_bbox, draw)
-                } else {
-                    draw(t)
-                }
-            };
-
-            if let Some(ClipOverride::Wipe {
-                direction,
-                progress,
-            }) = scope.clip
-                && progress < 1.0
-            {
-                let Some([wx, wy, ww, wh]) =
-                    compute_wipe_rect(scope.anchor_and_wipe_bbox, direction, progress)
-                else {
-                    return Ok(());
-                };
-                let Some(clip_path) = rounded_rect_path(wx, wy, ww, wh, 0.0) else {
-                    return Ok(());
-                };
-                let page_ts = t.page_transform();
-                t.with_clip_path(&clip_path, FillRule::Winding, page_ts, apply_after_wipe)
-            } else {
-                apply_after_wipe(t)
-            }
-        };
-
-        if let Some(tr) = scope.transform {
-            let anchor_pt = resolve_anchor_point(tr.anchor, scope.anchor_and_wipe_bbox, None);
-            if let Some(local_ts) = build_transform_2d(tr, anchor_pt) {
-                return t.with_page_transform(
-                    local_ts,
-                    tr.unsnaps_baseline_y(),
-                    apply_after_transform,
-                );
-            }
+    let apply_opacity = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+        if scope.opacity < 1.0 {
+            t.with_opacity_layer(scope.opacity, scope.layer_bbox, draw)
+        } else {
+            draw(t)
         }
-        apply_after_transform(t)
     };
 
-    if let Some(ClipOverride::Rect {
-        x,
-        y,
-        width,
-        height,
-    }) = scope.clip
-    {
-        let Some(clip_path) = rounded_rect_path(x, y, width, height, 0.0) else {
-            return Ok(());
-        };
-        let page_ts = target.page_transform();
-        target.with_clip_path(
-            &clip_path,
-            FillRule::Winding,
-            page_ts,
-            apply_after_rect_clip,
-        )
-    } else {
-        apply_after_rect_clip(target)
+    if let Some(tr) = scope.transform {
+        let anchor_pt = resolve_anchor_point(tr.anchor, scope.anchor_bbox, None);
+        if let Some(local_ts) = build_transform_2d(tr, anchor_pt) {
+            return target.with_page_transform(local_ts, tr.unsnaps_baseline_y(), apply_opacity);
+        }
     }
+    apply_opacity(target)
 }
 
 pub(super) fn solid_paint(color: Rgba) -> Paint<'static> {
@@ -1045,30 +954,11 @@ pub(super) struct RasterImageDrawRequest<'a> {
     pub fit: ImageFit,
     pub slot_rect: [f32; 4],
     pub draw_rect: [f32; 4],
-    pub image_transform: Option<ImageTransform>,
-}
-
-fn build_ken_burns_transform(
-    slot_rect: [f32; 4],
-    image_transform: Option<ImageTransform>,
-) -> Option<Transform> {
-    let it = image_transform?;
-    if it.is_identity() {
-        return None;
-    }
-    let [rx, ry, rw, rh] = slot_rect;
-    let cx = rx + rw * 0.5;
-    let cy = ry + rh * 0.5;
-    Some(
-        Transform::from_translate(cx + it.pan_x, cy + it.pan_y)
-            .pre_scale(it.scale, it.scale)
-            .pre_translate(-cx, -cy),
-    )
 }
 
 /// Blits a raster `BoundImageAsset` using a lazy `ImageAssetId -> Option<Pixmap>` cache,
-/// EXIF `1..=8` orientation matrix parity, optional `kenBurns` transform, `FilterQuality::Bilinear`,
-/// and strict `slot_rect` clipping under `fit: "cover"` or active `ImageTransform`.
+/// EXIF `1..=8` orientation matrix parity, `FilterQuality::Bilinear`, and strict `slot_rect`
+/// clipping under `fit: "cover"`.
 pub(super) fn paint_raster_image(
     target: &mut RenderTarget<'_>,
     raster_images: &mut IndexMap<ImageAssetId, Option<Pixmap>>,
@@ -1085,8 +975,6 @@ pub(super) fn paint_raster_image(
 
     let [rx, ry, rw, rh] = req.slot_rect;
     let [dx, dy, dw, dh] = req.draw_rect;
-    let kb_ts = build_ken_burns_transform(req.slot_rect, req.image_transform);
-    let kb_active = kb_ts.is_some();
 
     let exif = exif_image_transform(req.orientation, dx, dy, dw, dh);
     let exif_ts = Transform::from_row(exif.sx, exif.ky, exif.kx, exif.sy, exif.tx, exif.ty);
@@ -1094,11 +982,10 @@ pub(super) fn paint_raster_image(
         exif.raw_w / (src_pixmap.width() as f32),
         exif.raw_h / (src_pixmap.height() as f32),
     );
-    let page_ts = match kb_ts {
-        Some(kb) => target.page_transform().pre_concat(kb),
-        None => target.page_transform(),
-    };
-    let full_ts = page_ts.pre_concat(exif_ts).pre_concat(img_scale);
+    let full_ts = target
+        .page_transform()
+        .pre_concat(exif_ts)
+        .pre_concat(img_scale);
     if !full_ts.is_finite() {
         return Err(F10Error::RasterEmitFailed {
             reason: format!(
@@ -1116,7 +1003,7 @@ pub(super) fn paint_raster_image(
 
     let needs_slot_clip = match req.fit {
         ImageFit::Cover => true,
-        ImageFit::Contain | ImageFit::Fill => kb_active,
+        ImageFit::Contain | ImageFit::Fill => false,
     };
     if needs_slot_clip {
         let Some(clip_path) = rounded_rect_path(rx, ry, rw, rh, 0.0) else {
@@ -1152,12 +1039,11 @@ pub(super) struct SvgImageDrawRequest<'a> {
     pub fit: ImageFit,
     pub slot_rect: [f32; 4],
     pub draw_rect: [f32; 4],
-    pub image_transform: Option<ImageTransform>,
 }
 
 /// Renders an external `usvg::Tree` via `resvg::render` into a tight-bbox isolated transparent
-/// offscreen `Pixmap` and composites it onto `target` with full affine `page_transform`,
-/// optional `kenBurns` transform, and `slot_rect` clipping parity.
+/// offscreen `Pixmap` and composites it onto `target` with axis-aligned `page_transform`
+/// and `slot_rect` clipping parity.
 #[cfg(feature = "svg")]
 pub(super) fn paint_svg_image(
     target: &mut RenderTarget<'_>,
@@ -1180,11 +1066,8 @@ pub(super) fn paint_svg_image(
         });
     }
 
-    let kb_ts = build_ken_burns_transform(req.slot_rect, req.image_transform);
-    let kb_active = kb_ts.is_some();
-
-    // Resting exact Increment 2 fast path when axis-aligned unscaled and no kenBurns transform.
-    if !kb_active && target.is_axis_aligned_unscaled() {
+    // Resting exact fast path when axis-aligned unscaled.
+    if target.is_axis_aligned_unscaled() {
         let ts = target.page_transform();
         let scale = target.base_scale;
         let px_l = ts.tx + dx * scale;
@@ -1295,11 +1178,11 @@ pub(super) fn paint_svg_image(
         });
     }
 
-    // General affine / kenBurns SVG path: size offscreen pixmap from the 4 transformed corners of
+    // Scaled affine SVG path: size offscreen pixmap from the 4 transformed corners of
     // the page-space clip rect and clip via `rounded_rect_path(clip_rect)` under `page_transform`.
     let clip_to_slot = match req.fit {
         ImageFit::Cover => true,
-        ImageFit::Contain | ImageFit::Fill => kb_active,
+        ImageFit::Contain | ImageFit::Fill => false,
     };
     let [crx, cry, crw, crh] = if clip_to_slot {
         [rx, ry, rw, rh]
@@ -1339,10 +1222,7 @@ pub(super) fn paint_svg_image(
         ),
     })?;
 
-    let svg_to_page = kb_ts
-        .unwrap_or_else(Transform::identity)
-        .pre_concat(Transform::from_translate(dx, dy))
-        .pre_scale(dw / tree_w, dh / tree_h);
+    let svg_to_page = Transform::from_translate(dx, dy).pre_scale(dw / tree_w, dh / tree_h);
     let svg_ts = Transform::from_translate(-(ix0 as f32), -(iy0 as f32))
         .pre_concat(page_ts)
         .pre_concat(svg_to_page);

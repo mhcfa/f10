@@ -631,11 +631,57 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
             Some(ChartGeometryAnchor::BaselineY(sa_y0)),
         )
     }));
-    assert!(has_target_part(
-        &leaves_sa,
-        &ChartTarget::Series { series_index: 0 },
-        ChartPart::Stroke
-    ));
+    let sa_strokes: Vec<Option<ChartGeometryAnchor>> = leaves_sa
+        .iter()
+        .filter_map(|(t, _)| match t {
+            ChartTag::Target {
+                target: ChartTarget::Series { .. },
+                part: ChartPart::Stroke,
+                anchor,
+            } => Some(*anchor),
+            _ => None,
+        })
+        .collect();
+    assert!(!sa_strokes.is_empty());
+    for stroke_anchor in &sa_strokes {
+        assert_eq!(
+            *stroke_anchor,
+            Some(ChartGeometryAnchor::BaselineY(sa_y0)),
+            "stackedArea ChartPart::Stroke must carry BaselineY(y_zero) matching Shape"
+        );
+    }
+    assert!(leaves_sa.iter().any(|(t, _)| {
+        *t == &ChartTag::target(
+            ChartTarget::Series { series_index: 0 },
+            ChartPart::Stroke,
+            Some(ChartGeometryAnchor::BaselineY(sa_y0)),
+        )
+    }));
+
+    let mut sa_clamped = sa;
+    sa_clamped.y_lim = Some((20.0, 100.0));
+    let out_sa_clamped = render_stacked_area(&sa_clamped, vp, &theme, &shaper).unwrap();
+    let leaves_sa_clamped = audit_scene_tagging("stackedArea(clamped)", &out_sa_clamped.scene);
+    let shape_anchor_clamped = leaves_sa_clamped
+        .iter()
+        .find_map(|(t, _)| match t {
+            ChartTag::Target {
+                target: ChartTarget::Series { series_index: 0 },
+                part: ChartPart::Shape,
+                anchor,
+            } => *anchor,
+            _ => None,
+        })
+        .expect("clamped stackedArea Shape must carry BaselineY anchor");
+    let stroke_anchor_clamped = leaves_sa_clamped.iter().find_map(|(t, _)| match t {
+        ChartTag::Target {
+            target: ChartTarget::Series { series_index: 0 },
+            part: ChartPart::Stroke,
+            anchor,
+        } => *anchor,
+        _ => None,
+    });
+    assert_eq!(stroke_anchor_clamped, Some(shape_anchor_clamped));
     assert!(leaves_sa.iter().any(|(t, _)| {
         matches!(
             t,

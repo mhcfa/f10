@@ -23,7 +23,7 @@ Install `f10-engine` in TypeScript / JavaScript (requires Node.js `>=22.18.0`):
 npm install f10-engine   # or: pnpm add f10-engine
 ```
 
-`f10-engine` ships three ESM entrypoints: `"f10-engine"` (browser-safe document SDK, `emitPng()` / `emitFrame()`, and WASM runtime), `"f10-engine/node"` (disk font/image loaders, `savePdf()`, `saveDebugPdf()`, `savePptx()`, and `savePng()`), and `"f10-engine/video"` (browser-safe storyboard/timeline SDK, `openRasterSession()`, and `checkTextFills()`, plus TTS caching, `checkVideo()`, and `renderVideo()` in Node.js).
+`f10-engine` ships three ESM entrypoints: `"f10-engine"` (browser-safe document SDK, `emitPng()` / `emitFrame()`, and WASM runtime), `"f10-engine/node"` (disk font/image loaders, `savePdf()`, `saveDebugPdf()`, `savePptx()`, and `savePng()`), and `"f10-engine/video"` (browser-safe storyboard DSL, `target.*` selectors, `checkTextFills()`, audit/sidecar formatters, plus `checkVideo()`, `renderVideo()`, and `VideoError` in Node.js).
 
 Using an AI coding agent? `f10` ships with a bundled authoring skill and zero-dependency CLI (`f10`) for auditing and rendering `.ts`, `.js`, or `.json` documents and video storyboards:
 
@@ -132,34 +132,6 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
     </td>
   </tr>
 </table>
-
-### Narrated Video Briefing
-
-`examples/narrated-briefing/` demonstrates compiling one 4-scene `16:9` slide deck (`slides.ts`) into PDF, editable PPTX, and a narrated MP4 briefing with `.srt` and `.vtt` caption sidecars (`storyboard.ts`, using bundled Latin fonts only and zero external assets). It covers rule/connector drawing, speech-synced `typewriter`, staggered KPI `popIn` + `pulse`, `growBars` + `growthArrow` + bar `highlight`, `revealRows` + zero-flash `focusRow` cross-fades, pulsing `emphasisBox`, a `pronunciations` dictionary plus explicit `say` override, and an author-owned `slot` caption bar (`id: "caption-slot"`).
-
-```bash
-# Offline spatial, caption, and timeline audit (zero API keys, zero ffmpeg)
-./dist/node/bin.js check examples/narrated-briefing/slides.ts -f summary
-./dist/node/bin.js video check examples/narrated-briefing/slides.ts examples/narrated-briefing/storyboard.ts --estimate
-
-# Fast offline 720p @ 15fps draft MP4 + .srt/.vtt sidecars (requires ffmpeg)
-./dist/node/bin.js video render \
-  examples/narrated-briefing/slides.ts \
-  examples/narrated-briefing/storyboard.ts \
-  --estimate --draft \
-  -o examples/narrated-briefing/out/briefing-draft.mp4 \
-  --srt examples/narrated-briefing/out/briefing.srt \
-  --vtt examples/narrated-briefing/out/briefing.vtt
-
-# Live Gemini 3.8 TTS narration + 1080p @ 30fps production MP4 (caches audio in .f10-cache/tts/)
-export GEMINI_API_KEY="your-api-key"
-./dist/node/bin.js video render \
-  examples/narrated-briefing/slides.ts \
-  examples/narrated-briefing/storyboard.ts \
-  -o examples/narrated-briefing/out/briefing-1080p.mp4 \
-  --srt examples/narrated-briefing/out/briefing.srt \
-  --vtt examples/narrated-briefing/out/briefing.vtt
-```
 
 ## License
 

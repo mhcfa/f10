@@ -1,5 +1,5 @@
 /**
- * Audio-driven constant-frame-rate (CFR) timeline solver, 14-action kinematics,
+ * Audio-driven constant-frame-rate (CFR) timeline solver, 7-action kinematics,
  * zero-flash spotlight cross-fading, cross-page transition composition, and
  * contiguous `(RenderUnit, repeatCount)` run-length deduplication.
  */
@@ -8,16 +8,7 @@ import type { ChartTarget, ChartTargets, DiagramTargets } from "../audit.js";
 import { F10Error } from "../errors.js";
 import { resolveSceneCaptionConfig } from "./builders.js";
 import type { ResolvedSceneCaptionConfig } from "./builders.js";
-import {
-  clamp01,
-  easeInOutCubic,
-  easeOutCubic,
-  lateFade,
-  lerp,
-  linear,
-  normalizeZero,
-  popOvershootScale,
-} from "./easing.js";
+import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } from "./easing.js";
 import { beatKey, estimateSpeechDurationSec, resolveBeatSpeech } from "./pronunciation.js";
 import {
   HORIZONTAL_BAR_PRESETS,
@@ -33,22 +24,15 @@ import type {
   ResolvedStoryboardResult,
 } from "./resolver.js";
 import type {
-  ArrowheadReveal,
   ChartPart,
   ChartRole,
-  ClipOverride,
   EmphasisBox,
   FrameState,
   FrameTarget,
-  ImageTransform,
-  MarkerReveal,
   StrokeReveal,
-  StrokeRevealMode,
   TargetOverride,
-  TextCursor,
   TextFill,
   TextFillFit,
-  TextReveal,
   Transform2D,
   TransformAnchor,
   TransitionSpec,
@@ -57,25 +41,14 @@ import {
   DEFAULT_ATTENTION_RAMP_IN_SEC,
   DEFAULT_BEAT_PAUSE_SEC,
   DEFAULT_DIM_OPACITY,
-  DEFAULT_DRAW_CONNECTOR_DURATION_SEC,
-  DEFAULT_DRAW_CONNECTOR_STAGGER_SEC,
-  DEFAULT_DRAW_LINE_DURATION_SEC,
-  DEFAULT_DRAW_LINE_STAGGER_SEC,
+  DEFAULT_DRAW_DURATION_SEC,
+  DEFAULT_DRAW_STAGGER_SEC,
   DEFAULT_EMPHASIS_COLOR,
   DEFAULT_EMPHASIS_PADDING,
-  DEFAULT_EMPHASIS_PULSE_AMPLITUDE,
-  DEFAULT_EMPHASIS_PULSE_PERIOD_SEC,
   DEFAULT_EMPHASIS_RADIUS,
   DEFAULT_EMPHASIS_STROKE_WIDTH,
   DEFAULT_GROW_BARS_DURATION_SEC,
   DEFAULT_GROW_BARS_STAGGER_SEC,
-  DEFAULT_KEN_BURNS_FROM_SCALE,
-  DEFAULT_KEN_BURNS_TO_SCALE,
-  DEFAULT_POP_IN_DURATION_SEC,
-  DEFAULT_POP_IN_FROM_SCALE,
-  DEFAULT_POP_IN_OVERSHOOT,
-  DEFAULT_PULSE_DURATION_SEC,
-  DEFAULT_PULSE_SCALE,
   DEFAULT_RELEASE_DURATION_SEC,
   DEFAULT_REVEAL_DISTANCE_PT,
   DEFAULT_REVEAL_DURATION_SEC,
@@ -86,9 +59,7 @@ import {
   DEFAULT_STEP_BRIDGE_DURATION_SEC,
   DEFAULT_STEP_BRIDGE_STAGGER_SEC,
   DEFAULT_TRANSITION_DURATION_SEC,
-  DEFAULT_TYPEWRITER_MIN_DURATION_SEC,
   DEFAULT_VOICE_SPEED,
-  DEFAULT_WIPE_DURATION_SEC,
 } from "./spec.js";
 import type {
   AttentionUntil,
@@ -103,6 +74,7 @@ import type {
   StoryboardCaptionMode,
   StoryboardSpec,
   VideoAuditDiagnostic,
+  VideoConfig,
 } from "./spec.js";
 
 export { beatKey };
@@ -180,41 +152,13 @@ interface TimedEmphasisAction {
   readonly region: EmphasisBox["region"];
   readonly strokeColor: string;
   readonly strokeWidth: number;
-  readonly strokeStyle: NonNullable<EmphasisBox["strokeStyle"]>;
-  readonly fillColor?: string;
   readonly padding: number;
   readonly radius: number;
-  readonly pulse: boolean;
   readonly until: AttentionUntil;
   readonly tStart: number;
   readonly rampInSec: number;
   readonly relStart: number;
   readonly relEnd: number;
-}
-
-interface TimedPulseAction {
-  readonly target: FrameTarget;
-  readonly targetKey: string;
-  readonly scale: number;
-  readonly rotateDeg: number;
-  readonly count: number;
-  readonly tStart: number;
-  readonly tEnd: number;
-}
-
-interface TimedKenBurnsAction {
-  readonly target: FrameTarget;
-  readonly targetKey: string;
-  readonly imageNodeId: string;
-  readonly fromScale: number;
-  readonly toScale: number;
-  readonly fromPanX: number;
-  readonly toPanX: number;
-  readonly fromPanY: number;
-  readonly toPanY: number;
-  readonly tStart: number;
-  readonly tEnd: number;
-  readonly explicitDuration: boolean;
 }
 
 interface TimedEntranceRecord {
@@ -235,8 +179,6 @@ interface CompiledSceneEvaluatorData {
   readonly listSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly diagramSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly emphasisBoxes: readonly TimedEmphasisAction[];
-  readonly pulses: readonly TimedPulseAction[];
-  readonly kenBurnsByImage: ReadonlyMap<string, readonly TimedKenBurnsAction[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -409,13 +351,9 @@ interface MutableOverride {
   ty: number;
   sx: number;
   sy: number;
-  rot: number;
   anchor?: TransformAnchor;
   hasTransform: boolean;
-  clip?: ClipOverride;
   strokeReveal?: StrokeReveal;
-  textReveal?: TextReveal;
-  imageTransform?: ImageTransform;
   textFill?: TextFill;
 }
 
@@ -432,7 +370,6 @@ class FrameOverrideComposer {
         ty: 0,
         sx: 1,
         sy: 1,
-        rot: 0,
         hasTransform: false,
       };
       this.#map.set(key, entry);
@@ -466,35 +403,17 @@ class FrameOverrideComposer {
     if (tr.scaleY !== undefined) {
       entry.sy = normalizeZero(entry.sy * tr.scaleY);
     }
-    if (tr.rotateDeg !== undefined) {
-      entry.rot = normalizeZero(entry.rot + tr.rotateDeg);
-    }
     if (tr.anchor !== undefined) {
-      // Preserve baseline/topLeft/point anchors over default center anchor
+      // Preserve baseline anchor over default center anchor
       if (entry.anchor === undefined || entry.anchor.type === "center") {
         entry.anchor = tr.anchor;
       }
     }
   }
 
-  setClip(target: FrameTarget, clip: ClipOverride): void {
-    const entry = this.#getOrCreate(target);
-    entry.clip = clip;
-  }
-
   setStrokeReveal(target: FrameTarget, sr: StrokeReveal): void {
     const entry = this.#getOrCreate(target);
     entry.strokeReveal = sr;
-  }
-
-  setTextReveal(target: FrameTarget, tr: TextReveal): void {
-    const entry = this.#getOrCreate(target);
-    entry.textReveal = tr;
-  }
-
-  setImageTransform(target: FrameTarget, it: ImageTransform): void {
-    const entry = this.#getOrCreate(target);
-    entry.imageTransform = it;
   }
 
   setTextFill(target: FrameTarget, fill: TextFill): void {
@@ -525,15 +444,13 @@ class FrameOverrideComposer {
 
       let transform: Transform2D | undefined;
       if (entry.hasTransform) {
-        const isIdentity =
-          entry.tx === 0 && entry.ty === 0 && entry.sx === 1 && entry.sy === 1 && entry.rot === 0;
+        const isIdentity = entry.tx === 0 && entry.ty === 0 && entry.sx === 1 && entry.sy === 1;
         if (!isIdentity) {
           transform = {
             ...(entry.tx !== 0 ? { translateX: normalizeZero(entry.tx) } : {}),
             ...(entry.ty !== 0 ? { translateY: normalizeZero(entry.ty) } : {}),
             ...(entry.sx !== 1 ? { scaleX: normalizeZero(entry.sx) } : {}),
             ...(entry.sy !== 1 ? { scaleY: normalizeZero(entry.sy) } : {}),
-            ...(entry.rot !== 0 ? { rotateDeg: normalizeZero(entry.rot) } : {}),
             ...(entry.anchor !== undefined && entry.anchor.type !== "center"
               ? { anchor: entry.anchor }
               : {}),
@@ -541,26 +458,9 @@ class FrameOverrideComposer {
         }
       }
 
-      const clip =
-        entry.clip !== undefined && !(entry.clip.type === "wipe" && entry.clip.progress >= 1)
-          ? entry.clip
-          : undefined;
-
       const strokeReveal =
         entry.strokeReveal !== undefined && entry.strokeReveal.progress < 1
           ? entry.strokeReveal
-          : undefined;
-
-      const textReveal = entry.textReveal;
-
-      const imageTransform =
-        entry.imageTransform !== undefined &&
-        !(
-          (entry.imageTransform.scale ?? 1) === 1 &&
-          (entry.imageTransform.panX ?? 0) === 0 &&
-          (entry.imageTransform.panY ?? 0) === 0
-        )
-          ? entry.imageTransform
           : undefined;
 
       const textFill = entry.textFill;
@@ -568,10 +468,7 @@ class FrameOverrideComposer {
       if (
         opacity === undefined &&
         transform === undefined &&
-        clip === undefined &&
         strokeReveal === undefined &&
-        textReveal === undefined &&
-        imageTransform === undefined &&
         textFill === undefined
       ) {
         continue;
@@ -581,10 +478,7 @@ class FrameOverrideComposer {
         target: entry.target,
         ...(opacity !== undefined ? { opacity } : {}),
         ...(transform !== undefined ? { transform } : {}),
-        ...(clip !== undefined ? { clip } : {}),
         ...(strokeReveal !== undefined ? { strokeReveal } : {}),
-        ...(textReveal !== undefined ? { textReveal } : {}),
-        ...(imageTransform !== undefined ? { imageTransform } : {}),
         ...(textFill !== undefined ? { textFill } : {}),
       });
     }
@@ -1171,7 +1065,7 @@ function evaluateSceneFrameState(
     unenteredKeys.add(item.targetKey);
   };
 
-  // 1. Evaluate all 9 entrance actions (non-opacity overrides compose directly; chart opacities
+  // 1. Evaluate all 5 entrance actions (non-opacity overrides compose directly; chart opacities
   //    record into `chartEntrances` for unified 5-tier emission in Step 2)
   for (const rec of sceneData.entrances) {
     const { entry, tStart, itemDurationSec, staggerSec } = rec;
@@ -1202,7 +1096,7 @@ function evaluateSceneFrameState(
             composer.multiplyOpacity(item.frameTarget, e);
           }
           const from = action.from ?? "up";
-          const dist = action.distancePt ?? (from === "none" ? 0 : DEFAULT_REVEAL_DISTANCE_PT);
+          const dist = from === "none" ? 0 : DEFAULT_REVEAL_DISTANCE_PT;
           const offset = normalizeZero((1 - e) * dist);
           if (offset !== 0 && from !== "none") {
             if (from === "up") {
@@ -1215,83 +1109,6 @@ function evaluateSceneFrameState(
               composer.addTransform(item.frameTarget, { translateX: offset });
             }
           }
-        }
-        break;
-      }
-
-      case "popIn": {
-        const item = entry.entranceItems[0];
-        if (item === undefined) {
-          break;
-        }
-        const tEnd = tStart + itemDurationSec;
-        if (t < tStart - TIMING_EPS_SEC) {
-          markUnentered(item);
-        } else if (t < tEnd - TIMING_EPS_SEC) {
-          const u = (t - tStart) / itemDurationSec;
-          const e = easeOutCubic(u);
-          const fromScale = action.fromScale ?? DEFAULT_POP_IN_FROM_SCALE;
-          const overshoot = action.overshoot ?? DEFAULT_POP_IN_OVERSHOOT;
-          const s = popOvershootScale(u, fromScale, overshoot);
-          if (item.frameTarget.type === "chart") {
-            recordChartEntrance(
-              item.frameTarget.id,
-              item.frameTarget.target,
-              item.frameTarget.part,
-              e,
-            );
-          } else if (item.frameTarget.type === "chartRole") {
-            recordChartRoleEntrance(item.frameTarget.id, item.frameTarget.role, e);
-          } else {
-            composer.multiplyOpacity(item.frameTarget, e);
-          }
-          composer.addTransform(item.frameTarget, {
-            scaleX: s,
-            scaleY: s,
-            anchor: { type: "center" },
-          });
-        }
-        break;
-      }
-
-      case "wipe": {
-        const item = entry.entranceItems[0];
-        if (item === undefined) {
-          break;
-        }
-        const tEnd = tStart + itemDurationSec;
-        if (t < tStart - TIMING_EPS_SEC) {
-          markUnentered(item);
-        } else if (t < tEnd - TIMING_EPS_SEC) {
-          const u = (t - tStart) / itemDurationSec;
-          composer.setClip(item.frameTarget, {
-            type: "wipe",
-            direction: action.direction ?? "leftToRight",
-            progress: easeOutCubic(u),
-          });
-        }
-        break;
-      }
-
-      case "typewriter": {
-        const item = entry.entranceItems[0];
-        if (item === undefined) {
-          break;
-        }
-        const tEnd = tStart + itemDurationSec;
-        if (t < tStart - TIMING_EPS_SEC) {
-          markUnentered(item);
-        } else if (t < tEnd - TIMING_EPS_SEC) {
-          const u = linear((t - tStart) / itemDurationSec);
-          const unit = action.unit ?? "char";
-          const rawCursor = action.cursor ?? false;
-          const cursor: TextCursor | undefined =
-            rawCursor === false ? undefined : rawCursor === true ? {} : rawCursor;
-          const textReveal: TextReveal = {
-            cutoff: { type: "progress", progress: u, unit },
-            ...(cursor !== undefined ? { cursor } : {}),
-          };
-          composer.setTextReveal(item.frameTarget, textReveal);
         }
         break;
       }
@@ -1379,12 +1196,7 @@ function evaluateSceneFrameState(
               if (u < 0.35) {
                 composer.setStrokeReveal(
                   { type: "chart", id: cid, target: ct, part: "connector" },
-                  {
-                    progress: easeOutCubic(u / 0.35),
-                    mode: "sequential",
-                    arrowhead: "lateFade",
-                    markers: "atEnd",
-                  },
+                  { progress: easeOutCubic(u / 0.35) },
                 );
               }
               if (u < 0.15) {
@@ -1405,10 +1217,7 @@ function evaluateSceneFrameState(
         break;
       }
 
-      case "drawLine": {
-        const mode: StrokeRevealMode = action.mode ?? "sequential";
-        const arrowhead: ArrowheadReveal = action.arrowhead ?? "lateFade";
-        const markers: MarkerReveal = action.markers ?? "alongStroke";
+      case "draw": {
         const owner = entry.resolvedTarget?.ownerNode;
         const chart = owner?.detail?.type === "chart" ? owner.detail : undefined;
         const markKind = entry.resolvedTarget?.chartMarkKind;
@@ -1424,15 +1233,7 @@ function evaluateSceneFrameState(
             const p = easeOutCubic(u);
             const lblFade = lateFade(u, 0.85, 1.0);
 
-            if (item.frameTarget.type === "node") {
-              // Rule node
-              composer.setStrokeReveal(item.frameTarget, {
-                progress: p,
-                mode,
-                arrowhead,
-                markers,
-              });
-            } else if (item.frameTarget.type === "chart") {
+            if (item.frameTarget.type === "chart") {
               const cid = item.frameTarget.id;
               const ct = item.frameTarget.target;
               const explicitPart = item.frameTarget.part;
@@ -1440,14 +1241,10 @@ function evaluateSceneFrameState(
               if (ct.kind === "mark" && markKind === "callout") {
                 composer.setStrokeReveal(
                   { type: "chart", id: cid, target: ct, part: "leader" },
-                  { progress: p, mode, arrowhead, markers },
+                  { progress: p },
                 );
                 if (explicitPart === undefined) {
-                  if (markers === "atEnd") {
-                    recordChartEntrance(cid, ct, "marker", lateFade(p, 0.85, 1.0));
-                  } else if (markers === "alongStroke") {
-                    recordChartEntrance(cid, ct, "marker", p > 0 ? 1 : 0);
-                  }
+                  recordChartEntrance(cid, ct, "marker", p > 0 ? 1 : 0);
                   recordChartEntrance(cid, ct, "backdrop", lblFade);
                   recordChartEntrance(cid, ct, "label", lblFade);
                 }
@@ -1455,7 +1252,7 @@ function evaluateSceneFrameState(
                 // multiScenarioLines series or referenceLine / categoryLine / growthArrow / lineOverlay mark
                 composer.setStrokeReveal(
                   { type: "chart", id: cid, target: ct, part: "stroke" },
-                  { progress: p, mode, arrowhead, markers },
+                  { progress: p },
                 );
                 if (explicitPart === undefined) {
                   recordChartEntrance(cid, ct, "label", lblFade);
@@ -1465,44 +1262,14 @@ function evaluateSceneFrameState(
                   }
                 }
               }
+            } else {
+              // Rule node, diagramConnector, or diagramBusBranch
+              composer.setStrokeReveal(item.frameTarget, { progress: p });
             }
           }
         }
-        break;
-      }
 
-      case "drawConnector": {
-        const arrowhead: ArrowheadReveal = action.arrowhead ?? "lateFade";
-        const owner = entry.resolvedTarget?.ownerNode;
-        const diagram = owner?.detail?.type === "diagram" ? owner.detail : undefined;
-
-        for (const item of entry.entranceItems) {
-          const itemStart = tStart + item.staggerSlot * staggerSec;
-          const itemEnd = itemStart + itemDurationSec;
-
-          if (t < itemStart - TIMING_EPS_SEC) {
-            markUnentered(item);
-          } else if (t < itemEnd - TIMING_EPS_SEC) {
-            const u = (t - itemStart) / itemDurationSec;
-            const p = easeOutCubic(u);
-            let defaultMode: StrokeRevealMode = "sequential";
-            if (item.frameTarget.type === "diagramConnector" && diagram !== undefined) {
-              const connIdx = item.frameTarget.index;
-              const connInfo = diagram.connectors.find((c) => c.index === connIdx);
-              if (connInfo?.kind === "bus") {
-                defaultMode = "perSubpath";
-              }
-            }
-            composer.setStrokeReveal(item.frameTarget, {
-              progress: p,
-              mode: action.mode ?? defaultMode,
-              arrowhead,
-              markers: "atEnd",
-            });
-          }
-        }
-
-        // Auto-enter attached labels that do NOT have their own explicit entrance
+        // Auto-enter attached diagram connector labels that do NOT have their own explicit entrance
         for (const autoLbl of entry.autoConnectorLabels) {
           if (resolvedPlan.explicitEntranceKeys.has(autoLbl.targetKey)) {
             continue;
@@ -1520,7 +1287,6 @@ function evaluateSceneFrameState(
       }
 
       case "revealRows": {
-        const distancePt = action.distancePt ?? DEFAULT_REVEAL_ROWS_DISTANCE_PT;
         for (const item of entry.entranceItems) {
           const itemStart = tStart + item.staggerSlot * staggerSec;
           const itemEnd = itemStart + itemDurationSec;
@@ -1530,7 +1296,7 @@ function evaluateSceneFrameState(
             const u = (t - itemStart) / itemDurationSec;
             const e = easeOutCubic(u);
             composer.multiplyOpacity(item.frameTarget, e);
-            const offset = normalizeZero((1 - e) * distancePt);
+            const offset = normalizeZero((1 - e) * DEFAULT_REVEAL_ROWS_DISTANCE_PT);
             if (offset !== 0) {
               composer.addTransform(item.frameTarget, { translateY: offset });
             }
@@ -1540,10 +1306,7 @@ function evaluateSceneFrameState(
       }
 
       case "highlight":
-      case "focusRow":
       case "emphasisBox":
-      case "pulse":
-      case "kenBurns":
         break;
 
       default: {
@@ -1819,87 +1582,20 @@ function evaluateSceneFrameState(
     }
   }
 
-  // 7. Evaluate pulses
-  for (const p of sceneData.pulses) {
-    if (t >= p.tStart - TIMING_EPS_SEC && t < p.tEnd - TIMING_EPS_SEC) {
-      const dur = p.tEnd - p.tStart;
-      if (dur > 0) {
-        const u = clamp01((t - p.tStart) / dur);
-        const wave = 0.5 * (1 - Math.cos(2 * Math.PI * u * p.count));
-        const s = lerp(1, p.scale, wave);
-        const r = lerp(0, p.rotateDeg, wave);
-        composer.addTransform(p.target, {
-          scaleX: s,
-          scaleY: s,
-          ...(r !== 0 ? { rotateDeg: r } : {}),
-          anchor: { type: "center" },
-        });
-      }
-    }
-  }
-
-  // 8. Evaluate kenBurns (holds from* before tStart, interpolates tStart..tEnd, holds to* after tEnd)
-  for (const kbList of sceneData.kenBurnsByImage.values()) {
-    if (kbList.length === 0) {
-      continue;
-    }
-    // Select latest segment whose tStart <= t, or the first segment before its tStart
-    let chosen = kbList[0];
-    for (let i = 1; i < kbList.length; i += 1) {
-      const candidate = kbList[i];
-      if (candidate !== undefined && t >= candidate.tStart - TIMING_EPS_SEC) {
-        chosen = candidate;
-      }
-    }
-    if (chosen === undefined) {
-      continue;
-    }
-    let scale: number;
-    let panX: number;
-    let panY: number;
-    if (t <= chosen.tStart) {
-      scale = normalizeZero(chosen.fromScale);
-      panX = normalizeZero(chosen.fromPanX);
-      panY = normalizeZero(chosen.fromPanY);
-    } else if (t >= chosen.tEnd || chosen.tEnd <= chosen.tStart) {
-      scale = normalizeZero(chosen.toScale);
-      panX = normalizeZero(chosen.toPanX);
-      panY = normalizeZero(chosen.toPanY);
-    } else {
-      const u = clamp01((t - chosen.tStart) / (chosen.tEnd - chosen.tStart));
-      scale = lerp(chosen.fromScale, chosen.toScale, u);
-      panX = lerp(chosen.fromPanX, chosen.toPanX, u);
-      panY = lerp(chosen.fromPanY, chosen.toPanY, u);
-    }
-    const it: ImageTransform = { scale, panX, panY };
-    composer.setImageTransform(chosen.target, it);
-  }
-
-  // 9. Evaluate EmphasisBox overlays (omitted completely when w === 0)
+  // 7. Evaluate EmphasisBox overlays (omitted completely when w === 0)
   const emphasisBoxes: EmphasisBox[] = [];
   for (const eb of sceneData.emphasisBoxes) {
     const w = evaluateAttentionWeight(t, eb.tStart, eb.rampInSec, eb.until, eb.relStart, eb.relEnd);
     if (w <= 0) {
       continue;
     }
-    const scale = eb.pulse
-      ? normalizeZero(
-          1 +
-            DEFAULT_EMPHASIS_PULSE_AMPLITUDE *
-              Math.sin((2 * Math.PI * (t - eb.tStart)) / DEFAULT_EMPHASIS_PULSE_PERIOD_SEC) *
-              w,
-        )
-      : 1;
     emphasisBoxes.push({
       region: eb.region,
       strokeColor: eb.strokeColor,
       strokeWidth: eb.strokeWidth,
-      strokeStyle: eb.strokeStyle,
-      ...(eb.fillColor !== undefined ? { fillColor: eb.fillColor } : {}),
       padding: eb.padding,
       radius: eb.radius,
       opacity: w,
-      scale,
     });
   }
 
@@ -1929,6 +1625,13 @@ function isEmptyFrameState(state: FrameState): boolean {
 // Shared analysis pipeline (Single source of truth for solve + audit)
 // ---------------------------------------------------------------------------
 
+export interface AnalyzeResolvedVideoTimelineInput {
+  readonly resolved: ResolvedStoryboardResult;
+  readonly video: VideoConfig;
+  readonly beatDurations?: BeatDurationInput;
+  readonly estimateMissingDurations?: boolean;
+}
+
 export interface AnalyzedVideoTimeline {
   readonly diagnostics: readonly VideoAuditDiagnostic[];
   readonly resolved: ResolvedStoryboardResult;
@@ -1937,11 +1640,17 @@ export interface AnalyzedVideoTimeline {
   readonly timeline?: SolvedVideoTimeline;
 }
 
-export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVideoTimeline {
-  const { targets, video, beatDurations } = input;
+/**
+ * Analyzes an already-resolved storyboard into CFR timing, diagnostics, and a `SolvedVideoTimeline`.
+ *
+ * @internal
+ */
+export function analyzeResolvedVideoTimeline(
+  input: AnalyzeResolvedVideoTimelineInput,
+): AnalyzedVideoTimeline {
+  const { resolved, video, beatDurations } = input;
   const estimateMissing = input.estimateMissingDurations === true;
 
-  const resolved = resolveStoryboard(input.storyboard, targets, video);
   const storyboard = resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...resolved.diagnostics];
   const defaultCaptionMode: StoryboardCaptionMode = storyboard.captions?.mode ?? "sidecar";
@@ -2147,8 +1856,7 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
     }
   }
 
-  // Compile per-scene timed actions & emit timed warnings/errors (`CONFLICTING_ACTION` for
-  // dynamic kenBurns overlap, `ACTION_EXCEEDS_BEAT`, `ATTENTION_BEFORE_ENTRANCE`)
+  // Compile per-scene timed actions & emit timed warnings (`ACTION_EXCEEDS_BEAT`, `ATTENTION_BEFORE_ENTRANCE`)
   const compiledScenes: CompiledSceneEvaluatorData[] = [];
 
   for (const solvedScene of solvedScenes) {
@@ -2176,8 +1884,6 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
     const emphasisBoxes: TimedEmphasisAction[] = [];
-    const pulses: TimedPulseAction[] = [];
-    const kenBurnsByImage = new Map<string, TimedKenBurnsAction[]>();
 
     const beatByIndex = new Map<number, SolvedBeat>();
     for (const sb of solvedScene.beats) {
@@ -2210,23 +1916,6 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
           case "reveal":
             itemDur = action.durationSec ?? DEFAULT_REVEAL_DURATION_SEC;
             break;
-          case "popIn":
-            itemDur = action.durationSec ?? DEFAULT_POP_IN_DURATION_SEC;
-            break;
-          case "wipe":
-            itemDur = action.durationSec ?? DEFAULT_WIPE_DURATION_SEC;
-            break;
-          case "typewriter":
-            if (action.durationSec !== undefined) {
-              itemDur = action.durationSec;
-            } else {
-              const baseDur =
-                solvedBeat.speechDurationSec > 0
-                  ? solvedBeat.speechDurationSec
-                  : solvedBeat.endSec - solvedBeat.startSec;
-              itemDur = Math.max(DEFAULT_TYPEWRITER_MIN_DURATION_SEC, baseDur - delay);
-            }
-            break;
           case "growBars":
             itemDur = action.durationSec ?? DEFAULT_GROW_BARS_DURATION_SEC;
             stagger = action.staggerSec ?? DEFAULT_GROW_BARS_STAGGER_SEC;
@@ -2235,23 +1924,16 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
             itemDur = action.durationSec ?? DEFAULT_STEP_BRIDGE_DURATION_SEC;
             stagger = action.staggerSec ?? DEFAULT_STEP_BRIDGE_STAGGER_SEC;
             break;
-          case "drawLine":
-            itemDur = action.durationSec ?? DEFAULT_DRAW_LINE_DURATION_SEC;
-            stagger = action.staggerSec ?? DEFAULT_DRAW_LINE_STAGGER_SEC;
-            break;
-          case "drawConnector":
-            itemDur = action.durationSec ?? DEFAULT_DRAW_CONNECTOR_DURATION_SEC;
-            stagger = action.staggerSec ?? DEFAULT_DRAW_CONNECTOR_STAGGER_SEC;
+          case "draw":
+            itemDur = action.durationSec ?? DEFAULT_DRAW_DURATION_SEC;
+            stagger = action.staggerSec ?? DEFAULT_DRAW_STAGGER_SEC;
             break;
           case "revealRows":
             itemDur = action.durationSec ?? DEFAULT_REVEAL_ROWS_DURATION_SEC;
             stagger = action.staggerSec ?? DEFAULT_REVEAL_ROWS_STAGGER_SEC;
             break;
           case "highlight":
-          case "focusRow":
           case "emphasisBox":
-          case "pulse":
-          case "kenBurns":
             break;
           default: {
             const exhaustive: never = action;
@@ -2342,7 +2024,7 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
       }
     };
 
-    // Second pass: attention & continuous media actions
+    // Second pass: attention actions
     for (const entry of resolvedPlan.actions) {
       const solvedBeat = beatByIndex.get(entry.beatIndex);
       if (solvedBeat === undefined) {
@@ -2353,16 +2035,15 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
       const tStart = normalizeZero(solvedBeat.startSec + delay);
 
       switch (action.effect) {
-        case "highlight":
-        case "focusRow": {
+        case "highlight": {
           const rt = entry.resolvedTarget;
           if (rt === undefined) {
             break;
           }
           const dimOpacity = action.dimOpacity ?? defaultDimOpacity;
           const until = action.until ?? "nextBeat";
-          const rampInSec = action.rampInSec ?? DEFAULT_ATTENTION_RAMP_IN_SEC;
-          const releaseDurationSec = action.releaseDurationSec ?? defaultReleaseDur;
+          const rampInSec = DEFAULT_ATTENTION_RAMP_IN_SEC;
+          const releaseDurationSec = defaultReleaseDur;
           const { relStart, relEnd } = computeReleaseWindow(
             until,
             entry.beatIndex,
@@ -2433,8 +2114,8 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
         }
         case "emphasisBox": {
           const until = action.until ?? "nextBeat";
-          const rampInSec = action.rampInSec ?? DEFAULT_ATTENTION_RAMP_IN_SEC;
-          const releaseDurationSec = action.releaseDurationSec ?? defaultReleaseDur;
+          const rampInSec = DEFAULT_ATTENTION_RAMP_IN_SEC;
+          const releaseDurationSec = defaultReleaseDur;
           const { relStart, relEnd } = computeReleaseWindow(
             until,
             entry.beatIndex,
@@ -2479,11 +2160,8 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
               region,
               strokeColor: action.strokeColor ?? defaultEmphasisColor,
               strokeWidth: action.strokeWidth ?? DEFAULT_EMPHASIS_STROKE_WIDTH,
-              strokeStyle: action.strokeStyle ?? "solid",
-              ...(action.fillColor !== undefined ? { fillColor: action.fillColor } : {}),
               padding: action.padding ?? DEFAULT_EMPHASIS_PADDING,
               radius: action.radius ?? DEFAULT_EMPHASIS_RADIUS,
-              pulse: action.pulse ?? false,
               until,
               tStart,
               rampInSec,
@@ -2493,105 +2171,11 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
           }
           break;
         }
-        case "pulse": {
-          const rt = entry.resolvedTarget;
-          if (rt === undefined) {
-            break;
-          }
-          const dur = action.durationSec ?? DEFAULT_PULSE_DURATION_SEC;
-          const tEnd = normalizeZero(tStart + dur);
-          const beatLimit = Math.min(solvedBeat.endSec, solvedScene.transitionStartSec);
-          if (tEnd > beatLimit + TIMING_EPS_SEC) {
-            diagnostics.push({
-              code: "ACTION_EXCEEDS_BEAT",
-              severity: "warning",
-              sceneIndex: solvedScene.sceneIndex,
-              beatIndex: entry.beatIndex,
-              pageId: solvedScene.pageId,
-              target: entry.targetDescription,
-              message: `pulse on "${entry.targetDescription}" ends at ${tEnd.toFixed(2)}s, exceeding beat limit ${beatLimit.toFixed(2)}s`,
-            });
-          }
-          checkAttentionBeforeEntrance(entry, tStart);
-          pulses.push({
-            target: rt.frameTarget,
-            targetKey: frameTargetKey(rt.frameTarget),
-            scale: action.scale ?? DEFAULT_PULSE_SCALE,
-            rotateDeg: action.rotateDeg ?? 0,
-            count: action.count ?? 1,
-            tStart,
-            tEnd,
-          });
-          break;
-        }
-        case "kenBurns": {
-          const rt = entry.resolvedTarget;
-          if (rt === undefined) {
-            break;
-          }
-          const explicitDuration = action.durationSec !== undefined;
-          const tEnd = explicitDuration
-            ? normalizeZero(tStart + action.durationSec)
-            : solvedScene.transitionStartSec;
-          if (explicitDuration && tEnd > solvedScene.transitionStartSec + TIMING_EPS_SEC) {
-            diagnostics.push({
-              code: "ACTION_EXCEEDS_BEAT",
-              severity: "warning",
-              sceneIndex: solvedScene.sceneIndex,
-              beatIndex: entry.beatIndex,
-              pageId: solvedScene.pageId,
-              target: entry.targetDescription,
-              message: `kenBurns on "${entry.targetDescription}" ends at ${tEnd.toFixed(2)}s, exceeding scene transition start ${solvedScene.transitionStartSec.toFixed(2)}s`,
-            });
-          }
-          checkAttentionBeforeEntrance(entry, tStart);
-
-          const imgId = rt.ownerNode.id;
-          const list = kenBurnsByImage.get(imgId) ?? [];
-          const overlapsExisting = list.some(
-            (prev) =>
-              (tStart < prev.tEnd - TIMING_EPS_SEC && prev.tStart < tEnd - TIMING_EPS_SEC) ||
-              Math.abs(tStart - prev.tStart) <= TIMING_EPS_SEC,
-          );
-          if (overlapsExisting) {
-            diagnostics.push({
-              code: "CONFLICTING_ACTION",
-              severity: "error",
-              sceneIndex: solvedScene.sceneIndex,
-              beatIndex: entry.beatIndex,
-              pageId: solvedScene.pageId,
-              target: entry.targetDescription,
-              message: `overlapping kenBurns interval [${tStart.toFixed(2)}s, ${tEnd.toFixed(2)}s) on image "${imgId}"`,
-            });
-          } else {
-            list.push({
-              target: rt.frameTarget,
-              targetKey: frameTargetKey(rt.frameTarget),
-              imageNodeId: imgId,
-              fromScale: action.fromScale ?? DEFAULT_KEN_BURNS_FROM_SCALE,
-              toScale: action.toScale ?? DEFAULT_KEN_BURNS_TO_SCALE,
-              fromPanX: action.fromPanX ?? 0,
-              toPanX: action.toPanX ?? 0,
-              fromPanY: action.fromPanY ?? 0,
-              toPanY: action.toPanY ?? 0,
-              tStart,
-              tEnd,
-              explicitDuration,
-            });
-            list.sort((a, b) => a.tStart - b.tStart);
-            kenBurnsByImage.set(imgId, list);
-          }
-          break;
-        }
         case "reveal":
-        case "popIn":
-        case "wipe":
-        case "typewriter":
+        case "revealRows":
+        case "draw":
         case "growBars":
         case "stepBridge":
-        case "drawLine":
-        case "drawConnector":
-        case "revealRows":
           break;
         default: {
           const exhaustive: never = action;
@@ -2620,8 +2204,6 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
       listSpotlightsByNode: coupleMap(listSpotlightsRaw),
       diagramSpotlightsByNode: coupleMap(diagramSpotlightsRaw),
       emphasisBoxes,
-      pulses,
-      kenBurnsByImage,
     });
   }
 
@@ -2816,6 +2398,18 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
     solvedScenes,
     timeline,
   };
+}
+
+export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVideoTimeline {
+  const resolved = resolveStoryboard(input.storyboard, input.targets, input.video);
+  return analyzeResolvedVideoTimeline({
+    resolved,
+    video: input.video,
+    ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
+    ...(input.estimateMissingDurations !== undefined
+      ? { estimateMissingDurations: input.estimateMissingDurations }
+      : {}),
+  });
 }
 
 /**

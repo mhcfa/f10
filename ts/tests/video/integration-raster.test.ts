@@ -49,25 +49,11 @@ import {
   varianceBridge,
 } from "../../src/index.js";
 import { compile, initNode } from "../../src/node/index.js";
+import { auditVideoTimeline, buildCaptionCheckRequest } from "../../src/video/audit.js";
 import * as videoBarrel from "../../src/video/index.js";
-import {
-  auditVideoTimeline,
-  barTarget,
-  buildCaptionCheckRequest,
-  checkTextFills,
-  diagramBusBranchTarget,
-  groupedBarTarget,
-  markTarget,
-  nodeTarget,
-  openRasterSession,
-  scene,
-  seriesTarget,
-  solveVideoTimeline,
-  stackCategoryTarget,
-  stackedSegmentTarget,
-  storyboard,
-  tableBodyRowTarget,
-} from "../../src/video/index.js";
+import { checkTextFills, scene, storyboard, target } from "../../src/video/index.js";
+import { openRasterSession } from "../../src/video/runtime.js";
+import { solveVideoTimeline } from "../../src/video/timeline.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DIST_DIR = resolve(REPO_ROOT, "dist");
@@ -467,7 +453,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     initNode();
   });
 
-  it("audits, solves, and renders every FrameRun across all 14 actions + slot captions + fade/slide transitions with zero WASM errors and byte-identical resting frames", () => {
+  it("audits, solves, and renders every FrameRun across all 7 Increment-1 actions + slot captions + fade/slide transitions with zero WASM errors and byte-identical resting frames", () => {
     using compiled = compile(buildIntegrationDoc());
     expect(compiled.hasErrors()).toBe(false);
 
@@ -476,6 +462,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
 
     const sb = storyboard({
       captions: { mode: "slot", target: "cap-slot", fit: "fixed", maxLines: 2 },
+      defaults: { releaseDurationSec: 0.2 },
       scenes: [
         scene({
           pageId: "overview",
@@ -487,40 +474,35 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               durationSec: 0.6,
               pauseAfter: 0.2,
               actions: [
-                {
-                  effect: "typewriter",
-                  target: nodeTarget("title"),
-                  cursor: true,
-                  durationSec: 0.4,
-                },
-                { effect: "popIn", target: nodeTarget("badge"), durationSec: 0.3 },
-                { effect: "wipe", target: nodeTarget("panel-hbars"), durationSec: 0.3 },
-                { effect: "drawLine", target: nodeTarget("divider"), durationSec: 0.3 },
+                { effect: "reveal", target: target.node("title"), durationSec: 0.4 },
+                { effect: "reveal", target: target.node("badge"), from: "none", durationSec: 0.3 },
+                { effect: "reveal", target: target.node("panel-hbars"), durationSec: 0.3 },
+                { effect: "draw", target: target.node("divider"), durationSec: 0.3 },
                 {
                   effect: "growBars",
-                  target: nodeTarget("vbars"),
+                  target: target.node("vbars"),
                   durationSec: 0.3,
                   staggerSec: 0.04,
                 },
                 {
                   effect: "growBars",
-                  target: nodeTarget("hbars"),
+                  target: target.node("hbars"),
                   durationSec: 0.3,
                   staggerSec: 0.04,
                 },
                 {
                   effect: "stepBridge",
-                  target: nodeTarget("bridge"),
+                  target: target.node("bridge"),
                   durationSec: 0.3,
                   staggerSec: 0.04,
                 },
                 {
-                  effect: "drawLine",
-                  target: nodeTarget("lines"),
+                  effect: "draw",
+                  target: target.node("lines"),
                   durationSec: 0.3,
                   staggerSec: 0.05,
                 },
-                { effect: "kenBurns", target: nodeTarget("photo"), fromScale: 1.0, toScale: 1.08 },
+                { effect: "reveal", target: target.node("photo"), from: "none", durationSec: 0.3 },
               ],
             },
             {
@@ -530,22 +512,20 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               pauseAfter: 0.2,
               actions: [
                 {
-                  effect: "drawLine",
-                  target: markTarget("vbars", { kind: "growthArrow" }),
+                  effect: "draw",
+                  target: target.mark("vbars", { kind: "growthArrow" }),
                   durationSec: 0.3,
                 },
                 {
-                  effect: "drawLine",
-                  target: markTarget("vbars", { kind: "callout" }),
+                  effect: "draw",
+                  target: target.mark("vbars", { kind: "callout" }),
                   durationSec: 0.3,
                 },
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", "Q1"),
+                  target: target.bar("vbars", "Q1"),
                   dimOpacity: 0.25,
-                  releaseDurationSec: 0.2,
                 },
-                { effect: "pulse", target: nodeTarget("badge"), scale: 1.06, durationSec: 0.3 },
               ],
             },
             {
@@ -556,15 +536,12 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", "Q4"),
+                  target: target.bar("vbars", "Q4"),
                   dimOpacity: 0.25,
-                  releaseDurationSec: 0.2,
                 },
                 {
                   effect: "emphasisBox",
-                  target: nodeTarget("panel-vbars"),
-                  rampInSec: 0.1,
-                  releaseDurationSec: 0.1,
+                  target: target.node("panel-vbars"),
                 },
               ],
             },
@@ -580,30 +557,28 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               durationSec: 0.6,
               pauseAfter: 0.2,
               actions: [
-                { effect: "reveal", target: nodeTarget("details-title"), durationSec: 0.3 },
+                { effect: "reveal", target: target.node("details-title"), durationSec: 0.3 },
                 {
                   effect: "revealRows",
-                  target: nodeTarget("tbl"),
+                  target: target.node("tbl"),
                   durationSec: 0.25,
                   staggerSec: 0.05,
                 },
                 {
                   effect: "revealRows",
-                  target: nodeTarget("lst"),
-                  groupSubtrees: true,
+                  target: target.node("lst"),
                   durationSec: 0.25,
                   staggerSec: 0.05,
                 },
                 {
-                  effect: "drawConnector",
-                  target: nodeTarget("diag"),
+                  effect: "draw",
+                  target: target.node("diag"),
                   durationSec: 0.3,
                   staggerSec: 0.05,
                 },
                 {
-                  effect: "focusRow",
-                  target: tableBodyRowTarget("tbl", "Revenue"),
-                  releaseDurationSec: 0.2,
+                  effect: "highlight",
+                  target: target.tableBodyRow("tbl", "Revenue"),
                 },
               ],
             },
@@ -614,20 +589,16 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               pauseAfter: 0.5,
               actions: [
                 {
-                  effect: "focusRow",
-                  target: tableBodyRowTarget("tbl", "EBITDA"),
-                  releaseDurationSec: 0.2,
+                  effect: "highlight",
+                  target: target.tableBodyRow("tbl", "EBITDA"),
                 },
                 {
                   effect: "highlight",
-                  target: diagramBusBranchTarget("diag", { fromAnchor: "hub" }, "mp4"),
-                  releaseDurationSec: 0.2,
+                  target: target.diagramBusBranch("diag", { fromAnchor: "hub" }, "mp4"),
                 },
                 {
                   effect: "emphasisBox",
                   rect: { x: 20, y: 20, width: 200, height: 40 },
-                  rampInSec: 0.1,
-                  releaseDurationSec: 0.1,
                 },
               ],
             },
@@ -642,7 +613,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               durationSec: 0.5,
               pauseAfter: 0.5,
               actions: [
-                { effect: "reveal", target: nodeTarget("closing-title"), durationSec: 0.2 },
+                { effect: "reveal", target: target.node("closing-title"), durationSec: 0.2 },
               ],
             },
           ],
@@ -711,7 +682,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     expect(restingMatched).toBe(true);
   }, 15_000);
 
-  it("enforces the 5-tier chart overwrite lattice in real WASM RasterSession pixels (stacked growBars + reveal/popIn during highlight)", () => {
+  it("enforces the 5-tier chart overwrite lattice in real WASM RasterSession pixels (stacked growBars + reveal during highlight)", () => {
     const latticeTheme = theme({
       colors: {
         bg: "#FFFFFF",
@@ -924,17 +895,16 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "growBars",
-                  target: nodeTarget("sbars"),
+                  target: target.node("sbars"),
                   order: "series",
                   staggerSec: 1.0,
                   durationSec: 0.5,
                 },
                 {
                   effect: "highlight",
-                  target: stackCategoryTarget("sbars", 0),
+                  target: target.stackCategory("sbars", 0),
                   dimOpacity: 0.25,
                   delaySec: 0.5,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -944,7 +914,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       ],
     });
     const tlStacked = solveVideoTimeline({ storyboard: sbStacked, targets, video });
-    const unitUnentered = tlStacked.stateAt(6); // t = 0.6s: Series 1 un-entered (< 1.0s), stackCategory 0 highlighted
+    const unitUnentered = tlStacked.stateAt(8); // t = 0.8s: Series 1 un-entered (< 1.0s), stackCategory 0 highlighted
     const unitEntered = tlStacked.stateAt(18); // t = 1.8s: Series 1 fully entered
     expect(unitUnentered.type).toBe("frame");
     expect(unitEntered.type).toBe("frame");
@@ -985,14 +955,13 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "highlight",
-                  target: barTarget("vbars", 0),
+                  target: target.bar("vbars", 0),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
                 {
                   effect: "reveal",
-                  target: barTarget("vbars", 1),
+                  target: target.bar("vbars", 1),
                   from: "none",
                   delaySec: 0.2,
                   durationSec: 0.8,
@@ -1041,116 +1010,97 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       expect(inkMid).toBeLessThan(inkSettled);
     }
 
-    // Case 3: reveal(series 0) & popIn(series 0) during highlight(groupedBar(0, 0)):
+    // Case 3: reveal(series 0) during highlight(groupedBar(0, 0)):
     // spotlighted leaf stays modulated by entering ancestor (never pops to 1.0), sibling never exceeds dimOpacity!
-    for (const effect of ["reveal", "popIn"] as const) {
-      const sbGrouped = storyboard({
-        captions: { mode: "none" },
-        scenes: [
-          scene({
-            pageId: "grouped-page",
-            beats: [
-              {
-                durationSec: 2.0,
-                pauseAfter: 0,
-                actions: [
-                  {
-                    effect: "highlight",
-                    target: groupedBarTarget("gbars", { category: 0, series: 0 }),
-                    dimOpacity: 0.25,
-                    rampInSec: 0,
-                    until: "sceneEnd",
-                  },
-                  effect === "reveal"
-                    ? {
-                        effect: "reveal",
-                        target: seriesTarget("gbars", 0),
-                        from: "none",
-                        delaySec: 0.2,
-                        durationSec: 0.8,
-                      }
-                    : {
-                        effect: "popIn",
-                        target: seriesTarget("gbars", 0),
-                        fromScale: 0.85,
-                        overshoot: 1.04,
-                        delaySec: 0.2,
-                        durationSec: 0.8,
-                      },
-                ],
-              },
-            ],
-          }),
-        ],
-      });
-      const tlGrouped = solveVideoTimeline({ storyboard: sbGrouped, targets, video });
-      const gBefore = tlGrouped.stateAt(0);
-      const gMid = tlGrouped.stateAt(3); // t = 0.3s (u = 0.125, e ~= 0.330)
-      const gSettled = tlGrouped.stateAt(15); // t = 1.5s
-      if (gBefore.type === "frame" && gMid.type === "frame" && gSettled.type === "frame") {
-        const fBefore = session.renderFrame(gBefore.page, gBefore.state);
-        const fMid = session.renderFrame(gMid.page, gMid.state);
-        const fSettled = session.renderFrame(gSettled.page, gSettled.state);
-        const midX = Math.floor(video.widthPx / 2);
+    const sbGrouped = storyboard({
+      captions: { mode: "none" },
+      scenes: [
+        scene({
+          pageId: "grouped-page",
+          beats: [
+            {
+              durationSec: 2.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.groupedBar("gbars", { category: 0, series: 0 }),
+                  dimOpacity: 0.25,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "reveal",
+                  target: target.series("gbars", 0),
+                  from: "none",
+                  delaySec: 0.2,
+                  durationSec: 0.8,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const tlGrouped = solveVideoTimeline({ storyboard: sbGrouped, targets, video });
+    const gBefore = tlGrouped.stateAt(0);
+    const gMid = tlGrouped.stateAt(3); // t = 0.3s (u = 0.125, e ~= 0.330)
+    const gSettled = tlGrouped.stateAt(15); // t = 1.5s
+    if (gBefore.type === "frame" && gMid.type === "frame" && gSettled.type === "frame") {
+      const fBefore = session.renderFrame(gBefore.page, gBefore.state);
+      const fMid = session.renderFrame(gMid.page, gMid.state);
+      const fSettled = session.renderFrame(gSettled.page, gSettled.state);
+      const midX = Math.floor(video.widthPx / 2);
 
-        // Left half: spotlighted leaf groupedBar(0, 0) (red Series 0)
-        const leftBefore = measureColorInk(
-          fBefore.data,
-          video.widthPx,
-          video.heightPx,
-          0,
-          midX,
-          redExcess,
-        );
-        const leftMid = measureColorInk(
-          fMid.data,
-          video.widthPx,
-          video.heightPx,
-          0,
-          midX,
-          redExcess,
-        );
-        const leftSettled = measureColorInk(
-          fSettled.data,
-          video.widthPx,
-          video.heightPx,
-          0,
-          midX,
-          redExcess,
-        );
-        expect(leftBefore).toBe(0);
-        expect(leftMid).toBeGreaterThan(0);
-        expect(leftMid).toBeLessThan(leftSettled * 0.6);
+      // Left half: spotlighted leaf groupedBar(0, 0) (red Series 0)
+      const leftBefore = measureColorInk(
+        fBefore.data,
+        video.widthPx,
+        video.heightPx,
+        0,
+        midX,
+        redExcess,
+      );
+      const leftMid = measureColorInk(fMid.data, video.widthPx, video.heightPx, 0, midX, redExcess);
+      const leftSettled = measureColorInk(
+        fSettled.data,
+        video.widthPx,
+        video.heightPx,
+        0,
+        midX,
+        redExcess,
+      );
+      expect(leftBefore).toBe(0);
+      expect(leftMid).toBeGreaterThan(0);
+      expect(leftMid).toBeLessThan(leftSettled * 0.6);
 
-        // Right half: un-spotlighted sibling groupedBar(1, 0) (red Series 0)
-        const rightBefore = measureColorInk(
-          fBefore.data,
-          video.widthPx,
-          video.heightPx,
-          midX,
-          video.widthPx,
-          redExcess,
-        );
-        const rightMid = measureColorInk(
-          fMid.data,
-          video.widthPx,
-          video.heightPx,
-          midX,
-          video.widthPx,
-          redExcess,
-        );
-        const rightSettled = measureColorInk(
-          fSettled.data,
-          video.widthPx,
-          video.heightPx,
-          midX,
-          video.widthPx,
-          redExcess,
-        );
-        expect(rightBefore).toBe(0);
-        expect(rightMid).toBeGreaterThan(0);
-        expect(rightMid).toBeLessThan(rightSettled);
-      }
+      // Right half: un-spotlighted sibling groupedBar(1, 0) (red Series 0)
+      const rightBefore = measureColorInk(
+        fBefore.data,
+        video.widthPx,
+        video.heightPx,
+        midX,
+        video.widthPx,
+        redExcess,
+      );
+      const rightMid = measureColorInk(
+        fMid.data,
+        video.widthPx,
+        video.heightPx,
+        midX,
+        video.widthPx,
+        redExcess,
+      );
+      const rightSettled = measureColorInk(
+        fSettled.data,
+        video.widthPx,
+        video.heightPx,
+        midX,
+        video.widthPx,
+        redExcess,
+      );
+      expect(rightBefore).toBe(0);
+      expect(rightMid).toBeGreaterThan(0);
+      expect(rightMid).toBeLessThan(rightSettled);
     }
 
     // Case 4 (Pass 2): growBars(order: "series", durationSec: 0.8) + highlight(groupedBar(0, 0), dimOpacity: 0.25)
@@ -1167,16 +1117,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "growBars",
-                  target: nodeTarget("gbars-lbl"),
+                  target: target.node("gbars-lbl"),
                   order: "series",
                   durationSec: 0.8,
                   staggerSec: 0.2,
                 },
                 {
                   effect: "highlight",
-                  target: groupedBarTarget("gbars-lbl", { category: 0, series: 0 }),
+                  target: target.groupedBar("gbars-lbl", { category: 0, series: 0 }),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1257,16 +1206,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "reveal",
-                  target: seriesTarget("gbars", 0, "shape"),
+                  target: target.series("gbars", 0, "shape"),
                   from: "none",
                   delaySec: 0.5,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                  target: target.groupedBar("gbars", { category: 0, series: 0 }),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1332,16 +1280,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "reveal",
-                  target: stackCategoryTarget("sbars", 1),
+                  target: target.stackCategory("sbars", 1),
                   from: "none",
                   delaySec: 0.2,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: seriesTarget("sbars", 0),
+                  target: target.series("sbars", 0),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1410,16 +1357,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "reveal",
-                  target: stackCategoryTarget("sbars", 1),
+                  target: target.stackCategory("sbars", 1),
                   from: "none",
                   delaySec: 0.5,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: seriesTarget("sbars", 0, "shape"),
+                  target: target.series("sbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1474,16 +1420,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "reveal",
-                  target: seriesTarget("sbars", 1, "shape"),
+                  target: target.series("sbars", 1, "shape"),
                   from: "none",
                   delaySec: 0.5,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: stackCategoryTarget("sbars", 0, "shape"),
+                  target: target.stackCategory("sbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1542,6 +1487,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // cross-fade frame with zero 0.25x drop!
     const sbPartCrossFade = storyboard({
       captions: { mode: "none" },
+      defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
           pageId: "stacked-page",
@@ -1552,10 +1498,8 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "highlight",
-                  target: seriesTarget("sbars", 0, "shape"),
+                  target: target.series("sbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
-                  releaseDurationSec: 0.4,
                   until: "nextBeat",
                 },
               ],
@@ -1566,9 +1510,8 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "highlight",
-                  target: stackCategoryTarget("sbars", 0, "shape"),
+                  target: target.stackCategory("sbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0.4,
                   until: "sceneEnd",
                 },
               ],
@@ -1650,16 +1593,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "reveal",
-                  target: groupedBarTarget("gbars", { category: 0, series: 0 }),
+                  target: target.groupedBar("gbars", { category: 0, series: 0 }),
                   from: "none",
                   delaySec: 0.2,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: seriesTarget("gbars", 0, "shape"),
+                  target: target.series("gbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1708,16 +1650,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "reveal",
-                  target: stackedSegmentTarget("sbars", { category: 0, series: 0 }),
+                  target: target.stackedSegment("sbars", { category: 0, series: 0 }),
                   from: "none",
                   delaySec: 0.2,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: seriesTarget("sbars", 0, "shape"),
+                  target: target.series("sbars", 0, "shape"),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
@@ -1767,16 +1708,15 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               actions: [
                 {
                   effect: "growBars",
-                  target: nodeTarget("sbars-lbl"),
+                  target: target.node("sbars-lbl"),
                   order: "series",
                   staggerSec: 0.6,
                   durationSec: 0.8,
                 },
                 {
                   effect: "highlight",
-                  target: stackedSegmentTarget("sbars-lbl", { category: 0, series: 1 }),
+                  target: target.stackedSegment("sbars-lbl", { category: 0, series: 1 }),
                   dimOpacity: 0.25,
-                  rampInSec: 0,
                   until: "sceneEnd",
                 },
               ],
