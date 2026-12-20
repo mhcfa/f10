@@ -106,7 +106,6 @@ pub enum ErrorCode {
     RasterEmitFailed,
     InvalidRasterOptions,
     InvalidFrameState,
-    InvalidCaptionOptions,
 }
 
 impl ErrorCode {
@@ -155,7 +154,6 @@ impl ErrorCode {
             Self::RasterEmitFailed => "RASTER_EMIT_FAILED",
             Self::InvalidRasterOptions => "INVALID_RASTER_OPTIONS",
             Self::InvalidFrameState => "INVALID_FRAME_STATE",
-            Self::InvalidCaptionOptions => "INVALID_CAPTION_OPTIONS",
         }
     }
 }
@@ -291,8 +289,6 @@ pub enum F10Error {
     InvalidRasterOptions { reason: String },
     #[error("invalid frame state: {reason}")]
     InvalidFrameState { reason: String },
-    #[error("invalid caption options: {reason}")]
-    InvalidCaptionOptions { reason: String },
 }
 
 impl F10Error {
@@ -341,7 +337,6 @@ impl F10Error {
             Self::RasterEmitFailed { .. } => ErrorCode::RasterEmitFailed,
             Self::InvalidRasterOptions { .. } => ErrorCode::InvalidRasterOptions,
             Self::InvalidFrameState { .. } => ErrorCode::InvalidFrameState,
-            Self::InvalidCaptionOptions { .. } => ErrorCode::InvalidCaptionOptions,
         }
     }
 
@@ -361,8 +356,7 @@ impl F10Error {
             | Self::InvalidPageSelector { .. }
             | Self::RasterEmitFailed { .. }
             | Self::InvalidRasterOptions { .. }
-            | Self::InvalidFrameState { .. }
-            | Self::InvalidCaptionOptions { .. } => None,
+            | Self::InvalidFrameState { .. } => None,
             Self::EmptyDocument => Some("pages"),
             Self::DuplicatePageId { ast_path, .. }
             | Self::ControlCharacter { ast_path, .. }
@@ -868,15 +862,6 @@ mod tests {
                 None,
                 "invalid frame state: unknown target id",
             ),
-            (
-                F10Error::InvalidCaptionOptions {
-                    reason: "unknown font family".to_owned(),
-                },
-                ErrorCode::InvalidCaptionOptions,
-                "\"INVALID_CAPTION_OPTIONS\"",
-                None,
-                "invalid caption options: unknown font family",
-            ),
         ];
 
         for (error, expected_code, expected_json, expected_path, expected_substr) in cases {
@@ -970,10 +955,9 @@ mod tests {
             ErrorCode::RasterEmitFailed,
             ErrorCode::InvalidRasterOptions,
             ErrorCode::InvalidFrameState,
-            ErrorCode::InvalidCaptionOptions,
         ];
 
-        assert_eq!(all_codes.len(), 43);
+        assert_eq!(all_codes.len(), 42);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {

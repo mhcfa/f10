@@ -15,8 +15,10 @@ import type { RasterFrame } from "../../audit.js";
 import { F10Error, describeError, formatUnknownValue, rehydrateF10Error } from "../../errors.js";
 import type { ErrorCode } from "../../errors.js";
 import { FontSet, ImageAssets, compileSpecJson } from "../../runtime.js";
-import type { CompiledDocument, RasterSession } from "../../runtime.js";
+import type { CompiledDocument } from "../../runtime.js";
 import { getOwnProperty, isPlainRecord } from "../../validate.js";
+import { openRasterSession } from "../../video/runtime.js";
+import type { RasterSession } from "../../video/runtime.js";
 import type { RenderUnit } from "../../video/spec.js";
 import { initNode } from "../wasm.js";
 import { rehydrateVideoError } from "./errors.js";
@@ -278,7 +280,7 @@ function runWorker(): void {
       images.insert(key, bytes);
     }
     compiled = compileSpecJson(init.specJson, fonts, images);
-    session = compiled.rasterSession({
+    session = openRasterSession(compiled, {
       size: { type: "canvas", width: init.widthPx, height: init.heightPx },
     });
   } catch (err: unknown) {

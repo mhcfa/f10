@@ -3,25 +3,20 @@
 use std::fmt::Write as _;
 
 pub(crate) mod bind;
-pub(crate) mod caption;
 pub(crate) mod compiled;
 pub(crate) mod emit;
 pub(crate) mod ingest;
 pub(crate) mod inspect;
 pub(crate) mod layout;
+pub(crate) mod text_fill;
 
-pub use caption::{
-    CaptionCheckEntry, CaptionCheckEntryResult, CaptionCheckReport, CaptionCheckRequest,
-    CaptionDiagnostic, CaptionDiagnosticCode, CaptionMode, CaptionOverlay, CaptionStyle,
-    SafeZoneRect,
-};
 pub use compiled::{
     ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, CompiledDocument,
     DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
     DiagramTargets, DocumentSummary, DocumentTargets, ListItemTargetInfo, ListTargets,
     MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary, PageTargets, SankeyStageTargetInfo,
     TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
-    TargetNodeDetail, TargetNodeKind,
+    TargetNodeDetail, TargetNodeKind, TextFillSlotInfo,
 };
 pub use emit::{
     ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
@@ -31,6 +26,10 @@ pub use emit::{
     TransitionSpec, WipeDirection,
 };
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
+pub use text_fill::{
+    TextFill, TextFillCheckEntry, TextFillCheckEntryResult, TextFillCheckReport,
+    TextFillCheckRequest, TextFillDiagnostic, TextFillDiagnosticCode, TextFillFit,
+};
 
 use crate::diagnostic::Diagnostic;
 use crate::error::F10Error;

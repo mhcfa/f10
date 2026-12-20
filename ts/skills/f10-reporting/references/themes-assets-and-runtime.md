@@ -99,7 +99,7 @@ class FontSet implements Disposable {
 ```
 
 - `FontFaceInfo`: `{ id, blobId, faceIndex, family, weight, slant: "normal" | "italic" | "oblique", axes?: readonly FontAxisInfo[] }` (`axes` omitted on static faces; `FontAxisInfo`: `{ tag, min, default, max }`).
-- Snapshot semantics: `CompiledDocument` snapshots `FontSet` and retains decoded referenced images at compile time, so mutating or disposing `FontSet` or `ImageAssets` afterward never affects emission, `checkCaptions()`, or `RasterSession` caption rendering.
+- Snapshot semantics: `CompiledDocument` snapshots `FontSet` and retains decoded referenced images at compile time, so mutating or disposing `FontSet` or `ImageAssets` afterward never affects emission, `checkTextFills()`, or `RasterSession` rendering.
 
 ## 3. Binary Image Assets & `BuiltDocument`
 
@@ -149,7 +149,7 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 
 ## 4. Browser (`"f10-engine"`) vs Node.js (`"f10-engine/node"`) Runtime
 
-`init(source?)` (`Promise<void>`) is the only async runtime API; `initSync()`, `initNode()`, probes, formatters, `compile()`, and all `"f10-engine/node"` disk helpers are synchronous. Package `"."` exports a lazy-init Node wrapper under `"node"` and a browser-safe bundle (zero `node:*` imports) under `"browser"`/`"default"`, sharing identical `FontSet`, `ImageAssets`, `CompiledDocument`, and `RasterSession` class identities across `"f10-engine"` and `"f10-engine/node"`.
+`init(source?)` (`Promise<void>`) is the only async runtime API; `initSync()`, `initNode()`, probes, formatters, `compile()`, and all `"f10-engine/node"` disk helpers are synchronous. Package `"."` exports a lazy-init Node wrapper under `"node"` and a browser-safe bundle (zero `node:*` imports) under `"browser"`/`"default"`, sharing identical `FontSet`, `ImageAssets`, and `CompiledDocument` class identities across `"f10-engine"` and `"f10-engine/node"` (`RasterSession`, `openRasterSession()`, and `checkTextFills()` live on `"f10-engine/video"`).
 
 ### WASM Initialization
 
@@ -161,7 +161,7 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 
 ### Compile, Probes & Formatters
 
-- Probes, guards & formatters (`"f10-engine"` only, not re-exported by `"f10-engine/node"`): `hasBundledFonts()`, `hasPptxSupport()`, `hasRasterSupport()`, `hasSvgSupport()`, `CAPTION_DIAGNOSTIC_CODES` / `isCaptionDiagnosticCode()`, `formatNumber(value, format?)`, and `formatSignedDelta(value, format?)`. `CompiledDocument.checkCaptions()` works unconditionally even when `hasRasterSupport() === false`.
+- Probes, guards & formatters (`"f10-engine"` only, not re-exported by `"f10-engine/node"`): `hasBundledFonts()`, `hasPptxSupport()`, `hasRasterSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, and `formatSignedDelta(value, format?)`. (`TEXT_FILL_DIAGNOSTIC_CODES`, `isTextFillDiagnosticCode()`, `checkTextFills()`, `openRasterSession()`, and `RasterSession` are exported by `"f10-engine/video"`; `checkTextFills()` works unconditionally even when `hasRasterSupport() === false`.)
 - Root `compile(input, options?: { fonts?, images? })`: Defaults `fonts` to an auto-disposed `FontSet.withBundledLatin()`, hydrates `assetBytes`, and rejects `assetFile` (`INVALID_VALUE`) uniformly in browser and Node.
 - Node `compile(input, options?: { fonts?, images?, baseDir? })` (`"f10-engine/node"`): Hydrates both `assetBytes` and `assetFile` relative to `baseDir ?? process.cwd()` (`INVALID_IMAGE_ASSET` on read error or blank path).
 
@@ -172,12 +172,12 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 - `withFallbackFonts(base, fontSet, fallbacks: Record<string, string | readonly string[]>, options?: BaseDirOptions): ThemeSpec`: Takes file paths (not family names), stages multi-file validation before mutating `fontSet`, and returns a new `ThemeSpec` with discovered families appended.
 - `loadImageFile(images, key, filePath, options?: BaseDirOptions): void`: Reads an image file and inserts it into `images`.
 - `hydrateAssetManifest(manifest, options?: BaseDirOptions): ImageAssets`: Hydrates mixed `assetBytes`/`assetFile` manifests into a fresh `ImageAssets` handle (dispose via `using` or `.dispose()`).
-- `savePdf(compiled, outputPath, options?: BaseDirOptions): void`, `saveDebugPdf(compiled, outputPath, options?: DebugPdfOptions & BaseDirOptions): void`, `savePptx(compiled, outputPath, options?: PptxOptions & BaseDirOptions): void`, `savePng(compiled, page, outputPath, options?: SavePngOptions): void`: Validate liveness and non-blank `outputPath`, emit bytes before creating missing parent directories recursively, and wrap write failures as `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, or `RASTER_EMIT_FAILED` with `cause`. `savePng` (`SavePngOptions = RasterOptions & BaseDirOptions`) always disposes its temporary `RasterSession` even on failure.
+- `savePdf(compiled, outputPath, options?: BaseDirOptions): void`, `saveDebugPdf(compiled, outputPath, options?: DebugPdfOptions & BaseDirOptions): void`, `savePptx(compiled, outputPath, options?: PptxOptions & BaseDirOptions): void`, `savePng(compiled, page, outputPath, options?: SavePngOptions): void`: Validate liveness and non-blank `outputPath`, emit bytes before creating missing parent directories recursively, and wrap write failures as `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, or `RASTER_EMIT_FAILED` with `cause`. `savePng` (`SavePngOptions = RasterOptions & BaseDirOptions`) delegates directly to `compiled.emitPng(page, rasterOptions)`.
 
 ### Options, Path & Handle Validation
 
 - Strict options objects: `compile` (root and Node), `savePdf`, and all 5 disk loaders enforce plain objects with only allowed own keys, non-blank string `baseDir`, and boolean `bundledLatin` (`INVALID_VALUE`).
-- Pass-through emitter & animation options: `saveDebugPdf`, `savePptx`, and `savePng` validate `options` as a plain object and `baseDir` as a non-blank string (`INVALID_VALUE`), strip `baseDir`, and forward remaining own enumerable keys to WASM (`emitDebugPdf` / `emitPptx` / `rasterSession`), where unknown keys fail with `INVALID_JSON` (`savePng` renders static resting frames; use `RasterSession` directly for `FrameState` overrides, `renderTransition()`, and `renderTransitionPng()`). `checkCaptions()` and `RasterSession` animation/transition methods enforce finite-number serialization upfront so JS `NaN`/`±Infinity` throw `INVALID_CAPTION_OPTIONS` or `INVALID_FRAME_STATE` rather than serializing to `null`, while unknown keys fail in WASM with `INVALID_JSON`.
+- Pass-through emitter & animation options: `saveDebugPdf`, `savePptx`, and `savePng` validate `options` as a plain object and `baseDir` as a non-blank string (`INVALID_VALUE`), strip `baseDir`, and forward remaining own enumerable keys to WASM (`emitDebugPdf` / `emitPptx` / `emitPng`), where unknown keys fail with `INVALID_JSON` (`savePng` and `compiled.emitPng()`/`emitFrame()` render static resting frames; use `"f10-engine/video"` `openRasterSession()` for `FrameState` overrides, `renderTransition()`, and `renderTransitionPng()`). `checkTextFills()` and `RasterSession` animation/transition methods enforce finite-number serialization upfront so JS `NaN`/`±Infinity` throw `INVALID_FRAME_STATE` rather than serializing to `null`, while unknown keys fail in WASM with `INVALID_JSON`.
 - Blank-path error-code split (non-string paths always throw `INVALID_VALUE`):
   - `INVALID_VALUE`: `assetFile("   ")`, `baseDir: "   "`, `savePdf`, `saveDebugPdf`, `savePptx`, `savePng`.
   - `INVALID_IMAGE_ASSET`: `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw `{ type: "file", path: "   " }`.

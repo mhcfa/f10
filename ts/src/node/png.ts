@@ -7,10 +7,10 @@ import { persistOutputBytes, resolveOutputPath, splitBaseDirOption } from "./out
 export interface SavePngOptions extends RasterOptions, BaseDirOptions {}
 
 /**
- * Renders a single page of `compiled` to deterministic PNG bytes and writes them to `outputPath`
- * (resolved relative to `options.baseDir ?? process.cwd()`), stripping `baseDir` before
- * forwarding `RasterOptions` to WASM, always disposing its temporary `RasterSession`, and
- * creating missing parent directories only after rendering succeeds.
+ * Renders a single page of `compiled` to deterministic PNG bytes via `compiled.emitPng()` and
+ * writes them to `outputPath` (resolved relative to `options.baseDir ?? process.cwd()`), stripping
+ * `baseDir` before forwarding `RasterOptions` to WASM and creating missing parent directories only
+ * after rendering succeeds.
  */
 export function savePng(
   compiled: CompiledDocument,
@@ -25,12 +25,6 @@ export function savePng(
     () => ({}),
   );
   const resolvedPath = resolveOutputPath(outputPath, baseDir, "png");
-  const session = compiled.rasterSession(rasterOptions);
-  let bytes: Uint8Array;
-  try {
-    bytes = session.renderPng(page);
-  } finally {
-    session.dispose();
-  }
+  const bytes = compiled.emitPng(page, rasterOptions);
   persistOutputBytes(outputPath, resolvedPath, bytes, "png");
 }

@@ -5,27 +5,24 @@
  * Pure ES2023 browser-safe TypeScript with zero host runtime, I/O, or WASM coupling.
  */
 
+import type { ChartMarkKind, DocumentTargets, Rect } from "../audit.js";
+import type { Severity } from "../diagnostics.js";
+import type { StrokeStyle } from "../spec.js";
 import type {
   ArrowheadReveal,
-  CaptionCheckReport,
-  CaptionMode,
-  CaptionStyle,
-  ChartMarkKind,
   ChartPart,
   ChartRole,
-  DocumentTargets,
   FrameState,
   MarkerReveal,
-  Rect,
   SlideDirection,
   StrokeRevealMode,
   TextCursor,
+  TextFillCheckReport,
+  TextFillFit,
   TextRevealUnit,
   TransitionSpec,
   WipeDirection,
-} from "../audit.js";
-import type { Severity } from "../diagnostics.js";
-import type { StrokeStyle } from "../spec.js";
+} from "./runtime.js";
 
 // ---------------------------------------------------------------------------
 // Default constants (single source of truth across builders, resolver, solver, audit)
@@ -98,7 +95,7 @@ export const DEFAULT_MAX_STATIC_HOLD_SEC = 8.0;
 
 export type IndexOrName = number | string;
 
-export type StoryboardCaptionMode = "outerBar" | "safeZone" | "sidecar" | "none";
+export type StoryboardCaptionMode = "sidecar" | "slot" | "none";
 
 export type VoiceSpec =
   | {
@@ -131,13 +128,18 @@ export type VoiceSpec =
 
 export interface StoryboardCaptionsSpec {
   readonly mode?: StoryboardCaptionMode;
-  readonly style?: CaptionStyle;
+  readonly target?: string;
+  readonly fit?: TextFillFit;
+  readonly hideWhenEmpty?: boolean;
   readonly maxLines?: number;
 }
 
 export interface SceneCaptionsSpec {
   readonly mode?: StoryboardCaptionMode;
-  readonly style?: CaptionStyle;
+  readonly target?: string;
+  readonly fit?: TextFillFit;
+  readonly hideWhenEmpty?: boolean;
+  readonly maxLines?: number;
 }
 
 export interface StoryboardDefaultsSpec {
@@ -492,7 +494,9 @@ export interface SolvedScene {
   readonly page: number;
   readonly pageId: string;
   readonly captionMode: StoryboardCaptionMode;
-  readonly burnedCaptionMode: CaptionMode;
+  readonly captionTarget?: string;
+  readonly captionFit?: TextFillFit;
+  readonly captionHideWhenEmpty?: boolean;
   readonly startFrame: number;
   readonly transitionStartFrame: number;
   readonly endFrame: number;
@@ -547,16 +551,15 @@ export const VIDEO_AUDIT_DIAGNOSTIC_CODES = [
   "INVALID_BEAT_TIMING",
   "MISSING_BEAT_DURATION",
   "CAPTION_MISSING_GLYPH",
+  "CAPTION_OVERFLOW",
   // Advisory warnings
   "UNREFERENCED_TARGET",
   "CAPTION_LINE_LIMIT_EXCEEDED",
-  "CAPTION_OVERFLOW",
   "HIGH_SPEECH_PACE",
   "LONG_STATIC_HOLD",
   "DURATION_BUDGET_EXCEEDED",
   "ACTION_EXCEEDS_BEAT",
   "ATTENTION_BEFORE_ENTRANCE",
-  "TRANSITION_CAPTION_MODE_MISMATCH",
 ] as const;
 
 export type VideoAuditDiagnosticCode = (typeof VIDEO_AUDIT_DIAGNOSTIC_CODES)[number];
@@ -585,7 +588,7 @@ export interface VideoAuditThresholds {
 }
 
 export interface AuditVideoTimelineInput extends SolveVideoTimelineInput {
-  readonly captionReport?: CaptionCheckReport;
+  readonly captionReport?: TextFillCheckReport;
   readonly thresholds?: VideoAuditThresholds;
 }
 
@@ -611,6 +614,7 @@ export interface VideoAuditSceneEntry {
   readonly page?: number;
   readonly pageId: string;
   readonly captionMode: StoryboardCaptionMode;
+  readonly captionTarget?: string;
   readonly startSec?: number;
   readonly endSec?: number;
   readonly transition: SceneTransitionSpec;

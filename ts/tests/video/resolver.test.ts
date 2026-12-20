@@ -1222,4 +1222,120 @@ describe("action-target compatibility, duplicate entrances & conflicts (Scenario
     });
     expect(tl.totalFrames).toBe(30);
   });
+
+  it("validates mode: 'slot' caption targets, marks slot + childId referenced, and rejects actions on slot or child text (Scenario 6)", () => {
+    const slotTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hero", kind: "box", astPath: "hero", rect: RECT },
+            {
+              id: "cap-slot",
+              kind: "box",
+              astPath: "cap-slot",
+              rect: { x: 0, y: 486, width: 960, height: 54 },
+              textFillSlot: {
+                innerRect: { x: 24, y: 492, width: 912, height: 42 },
+                childId: "cap-text",
+              },
+            },
+            {
+              id: "cap-text",
+              kind: "text",
+              astPath: "cap-slot.child",
+              rect: { x: 24, y: 492, width: 912, height: 42 },
+            },
+            { id: "box-no-slot", kind: "box", astPath: "box-no-slot", rect: RECT },
+            { id: "leaf-text", kind: "text", astPath: "leaf-text", rect: RECT },
+          ],
+        },
+      ],
+    };
+
+    // 1. Valid slot target marks BOTH slot id and textFillSlot.childId as referenced (zero UNREFERENCED_TARGET for them)
+    const validSlotSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0",
+              caption: "Hello slot",
+              durationSec: 1.0,
+              actions: [
+                { effect: "reveal", target: nodeTarget("hero") },
+                { effect: "reveal", target: nodeTarget("box-no-slot") },
+                { effect: "reveal", target: nodeTarget("leaf-text") },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const validRes = resolveStoryboard(validSlotSb, slotTargets, VIDEO_PRESETS["1080p"]);
+    expect(validRes.diagnostics).toEqual([]);
+    expect(validRes.unreferencedTargets).toEqual([]);
+
+    // 2. Missing slot target -> UNKNOWN_TARGET
+    const missingSlotSb = storyboard({
+      captions: { mode: "slot", target: "does-not-exist" },
+      scenes: [scene({ pageId: "p1", beats: [{ pauseAfter: 1 }] })],
+    });
+    const missingRes = resolveStoryboard(missingSlotSb, slotTargets, VIDEO_PRESETS["1080p"]);
+    expect(
+      missingRes.diagnostics.some(
+        (d) =>
+          d.code === "UNKNOWN_TARGET" &&
+          d.severity === "error" &&
+          d.target === "does-not-exist" &&
+          d.sceneIndex === 0,
+      ),
+    ).toBe(true);
+
+    // 3. Non-slot targets (box without textFillSlot, text leaf) -> INCOMPATIBLE_ACTION_TARGET even on silent scenes
+    for (const badTarget of ["box-no-slot", "leaf-text"]) {
+      const nonSlotSb = storyboard({
+        captions: { mode: "slot", target: badTarget },
+        scenes: [scene({ pageId: "p1", beats: [{ pauseAfter: 1 }] })],
+      });
+      const nonSlotRes = resolveStoryboard(nonSlotSb, slotTargets, VIDEO_PRESETS["1080p"]);
+      expect(
+        nonSlotRes.diagnostics.some(
+          (d) =>
+            d.code === "INCOMPATIBLE_ACTION_TARGET" &&
+            d.severity === "error" &&
+            d.target === badTarget,
+        ),
+      ).toBe(true);
+    }
+
+    // 4. Actions targeting either the slot box id OR its named textFillSlot.childId -> CONFLICTING_ACTION
+    const conflictSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-conflict",
+              caption: "Conflicting actions",
+              durationSec: 1.0,
+              actions: [
+                { effect: "reveal", target: nodeTarget("cap-slot") },
+                { effect: "typewriter", target: nodeTarget("cap-text") },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const conflictRes = resolveStoryboard(conflictSb, slotTargets, VIDEO_PRESETS["1080p"]);
+    const conflictDiags = conflictRes.diagnostics.filter((d) => d.code === "CONFLICTING_ACTION");
+    expect(conflictDiags).toHaveLength(2);
+    expect(conflictDiags.map((d) => d.target)).toEqual(["cap-slot", "cap-text"]);
+  });
 });

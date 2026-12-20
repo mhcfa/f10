@@ -30,7 +30,7 @@ export class CompiledDocument implements Disposable {
   private constructor();
   free(): void;
   [Symbol.dispose](): void;
-  checkCaptions(requestJson: string): string;
+  checkTextFills(requestJson: string): string;
   diagnostics(): string;
   emitDebugPdf(optionsJson?: string | null): Uint8Array;
   emitPdf(): Uint8Array;

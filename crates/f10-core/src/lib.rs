@@ -14,18 +14,19 @@ pub(crate) mod text;
 
 pub use charts::tag::{ChartPart, ChartRole, ChartTarget};
 pub use compiler::{
-    ArrowheadReveal, CaptionCheckEntry, CaptionCheckEntryResult, CaptionCheckReport,
-    CaptionCheckRequest, CaptionDiagnostic, CaptionDiagnosticCode, CaptionMode, CaptionOverlay,
-    CaptionStyle, ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, ClipOverride,
-    CompiledDocument, DebugPdfOptions, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
-    DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary, DocumentTargets, EmphasisBox,
-    EmphasisBoxRegion, FrameState, FrameTarget, ImageTransform, ListItemTargetInfo, ListTargets,
-    MarkdownOptions, MarkdownView, MarkerReveal, NodeTargetInfo, PageSelector, PageSummary,
-    PageTargets, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize, SafeZoneRect,
-    SankeyStageTargetInfo, SlideDirection, StrokeReveal, StrokeRevealMode, TableBodyRowTargetInfo,
-    TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
-    TargetOverride, TextCursor, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D,
-    TransformAnchor, TransitionKind, TransitionSpec, WipeDirection, WrapperDisplay, compile,
+    ArrowheadReveal, ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets,
+    ClipOverride, CompiledDocument, DebugPdfOptions, DiagramBusBranchTargetInfo,
+    DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary,
+    DocumentTargets, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, ImageTransform,
+    ListItemTargetInfo, ListTargets, MarkdownOptions, MarkdownView, MarkerReveal, NodeTargetInfo,
+    PageSelector, PageSummary, PageTargets, PptxOptions, RasterFrame, RasterOptions, RasterSession,
+    RasterSize, SankeyStageTargetInfo, SlideDirection, StrokeReveal, StrokeRevealMode,
+    TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
+    TargetNodeDetail, TargetNodeKind, TargetOverride, TextCursor, TextFill, TextFillCheckEntry,
+    TextFillCheckEntryResult, TextFillCheckReport, TextFillCheckRequest, TextFillDiagnostic,
+    TextFillDiagnosticCode, TextFillFit, TextFillSlotInfo, TextReveal, TextRevealCutoff,
+    TextRevealUnit, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeDirection,
+    WrapperDisplay, compile,
 };
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 pub use error::{EmitTarget, ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};

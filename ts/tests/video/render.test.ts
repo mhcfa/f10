@@ -33,6 +33,7 @@ import {
   timelineBars,
 } from "../../src/index.js";
 import { compile } from "../../src/node/index.js";
+import { checkVideo } from "../../src/node/video/check.js";
 import { isVideoError } from "../../src/node/video/errors.js";
 import { renderVideo } from "../../src/node/video/render.js";
 import type { VideoRenderProgressEvent } from "../../src/node/video/render.js";
@@ -104,6 +105,7 @@ function makeRichTheme() {
     textStyles: {
       title: { fontRole: "sans", size: 22, weight: 700, leading: 26, color: "ink" },
       body: { fontRole: "sans", size: 13, weight: 400, leading: 17, color: "ink" },
+      caption: { fontRole: "sans", size: 11, weight: 500, leading: 14, color: "bg" },
     },
     tableStyles: {},
     chart: {
@@ -134,7 +136,7 @@ function makeRichTheme() {
   });
 }
 
-function makeSimpleDoc(opts?: { readonly overflow?: boolean }) {
+function makeSimpleDoc(opts?: { readonly overflow?: boolean; readonly withCaptionSlot?: boolean }) {
   return document({
     defaultTheme: "base",
     defaultPageSize: { width: 480, height: 270 },
@@ -154,20 +156,49 @@ function makeSimpleDoc(opts?: { readonly overflow?: boolean }) {
                   "This overflowing text definitely exceeds a 30x10pt container.",
                 ),
               })
-            : box({
-                id: "hero",
-                width: 320,
-                height: 80,
-                padding: 12,
-                child: text("title", "Structured Video"),
-              }),
+            : opts?.withCaptionSlot === true
+              ? box(
+                  { padding: 12 },
+                  stack({ gap: 12 }, [
+                    box({
+                      id: "hero",
+                      width: 320,
+                      height: 60,
+                      padding: 10,
+                      child: text("title", "Structured Video"),
+                    }),
+                    box({
+                      id: "bad-slot",
+                      width: 200,
+                      height: 40,
+                      child: stack({ gap: 2 }, [text("body", "Nested")]),
+                    }),
+                    box({
+                      id: "cap-slot",
+                      width: 220,
+                      height: 36,
+                      fill: "ink",
+                      padding: [4, 8],
+                      align: "stretch",
+                      valign: "center",
+                      child: text("caption", "", { align: "center" }),
+                    }),
+                  ]),
+                )
+              : box({
+                  id: "hero",
+                  width: 320,
+                  height: 80,
+                  padding: 12,
+                  child: text("title", "Structured Video"),
+                }),
       }),
     ],
   });
 }
 
-describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, transitions, captions, and sidecars", () => {
-  it("renders a 2-scene BuiltDocument (assetFile + CONNECTOR_COLLISION warning + growBars/reveal/highlight + fade + outerBar captions) with atomic .srt/.vtt and zero temp leaks", async () => {
+describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, transitions, slot captions, and sidecars", () => {
+  it("renders a 2-scene BuiltDocument (assetFile + CONNECTOR_COLLISION warning + growBars/reveal/highlight + fade + slot captions) with atomic .srt/.vtt and zero temp leaks", async () => {
     const workDir = makeTempDir("f10-render-s5-");
     const outDir = join(workDir, "out");
     writeFileSync(join(workDir, "logo.png"), VALID_PNG_1X1);
@@ -236,6 +267,16 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
                     }),
                   ]),
                 ),
+                box({
+                  id: "cap-slot",
+                  width: 448,
+                  height: 36,
+                  fill: "ink",
+                  padding: [4, 10],
+                  align: "stretch",
+                  valign: "center",
+                  child: text("caption", "", { align: "center" }),
+                }),
               ]),
             ),
           }),
@@ -253,7 +294,7 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
                 }),
                 box({
                   width: 420,
-                  height: 160,
+                  height: 140,
                   child: chart(
                     timelineBars({
                       categories: ["2023", "2024", "2025"],
@@ -261,6 +302,16 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
                     }),
                     { id: "revChart" },
                   ),
+                }),
+                box({
+                  id: "cap-slot",
+                  width: 448,
+                  height: 36,
+                  fill: "ink",
+                  padding: [4, 10],
+                  align: "stretch",
+                  valign: "center",
+                  child: text("caption", "", { align: "center" }),
                 }),
               ]),
             ),
@@ -271,7 +322,7 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     });
 
     const sb = storyboard({
-      captions: { mode: "outerBar" },
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
       scenes: [
         scene({
           pageId: "intro",
@@ -450,8 +501,8 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
   }, 20_000);
 });
 
-describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validation, and failure cleanup", () => {
-  it("blocks spatial OVERFLOW, caption CAPTION_MISSING_GLYPH, odd widthPx, and temporal UNKNOWN_TARGET before creating output dirs or burning TTS calls", async () => {
+describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target/slot errors), --estimate / all-silent render, validation, and failure cleanup", () => {
+  it("blocks spatial OVERFLOW, CAPTION_MISSING_GLYPH, CAPTION_OVERFLOW, odd widthPx, UNKNOWN_TARGET, and non-slot INCOMPATIBLE_ACTION_TARGET before creating output dirs or invoking TTS/FFmpeg", async () => {
     const dir = makeTempDir("f10-render-gate-");
     let ttsCalls = 0;
     const forbiddenTtsOptions = {
@@ -461,6 +512,12 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
         return Promise.reject(new Error("TTS must not be invoked when pre-TTS gate blocks"));
       },
     };
+    const ffmpegMarker = join(dir, "ffmpeg-was-invoked.marker");
+    const spyFfmpeg = join(dir, "spy-ffmpeg.sh");
+    writeFileSync(spyFfmpeg, `#!/bin/sh\necho invoked > "${ffmpegMarker}"\nexit 1\n`, "utf8");
+    chmodSync(spyFfmpeg, 0o755);
+
+    const slotDoc = makeSimpleDoc({ withCaptionSlot: true });
 
     const cleanSb = storyboard({
       voice: { provider: "openai", voiceId: "alloy" },
@@ -478,12 +535,13 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
       ],
     });
 
-    // (a) Spatial OVERFLOW -> VIDEO_RENDER_BLOCKED, 0 TTS calls, output parent dir NOT created
+    // (a) Spatial OVERFLOW -> VIDEO_RENDER_BLOCKED, 0 TTS calls, 0 FFmpeg calls, output parent dir NOT created
     const overflowOutDir = join(dir, "never-created-overflow");
     try {
       await renderVideo(makeSimpleDoc({ overflow: true }), cleanSb, {
         outputPath: join(overflowOutDir, "out.mp4"),
         ttsOptions: forbiddenTtsOptions,
+        ffmpegPath: spyFfmpeg,
       });
       throw new Error("expected VIDEO_RENDER_BLOCKED");
     } catch (err: unknown) {
@@ -497,11 +555,13 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
       }
     }
     expect(ttsCalls).toBe(0);
+    expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(overflowOutDir)).toBe(false);
 
-    // (b) Caption CAPTION_MISSING_GLYPH (CJK char without CJK font) -> VIDEO_RENDER_BLOCKED, 0 TTS calls
+    // (b) Slot caption CAPTION_MISSING_GLYPH (CJK char without CJK font) -> VIDEO_RENDER_BLOCKED, 0 TTS/FFmpeg calls
     const cjkSb = storyboard({
       voice: { provider: "openai", voiceId: "alloy" },
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
       scenes: [
         scene({
           pageId: "slide1",
@@ -517,9 +577,10 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
     });
     const captionOutDir = join(dir, "never-created-caption");
     try {
-      await renderVideo(makeSimpleDoc(), cjkSb, {
+      await renderVideo(slotDoc, cjkSb, {
         outputPath: join(captionOutDir, "out.mp4"),
         ttsOptions: forbiddenTtsOptions,
+        ffmpegPath: spyFfmpeg,
       });
       throw new Error("expected VIDEO_RENDER_BLOCKED");
     } catch (err: unknown) {
@@ -527,20 +588,74 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
       if (isVideoError(err)) {
         expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
         expect(
-          err.checkResult?.videoReport.diagnostics.some((d) => d.code === "CAPTION_MISSING_GLYPH"),
+          err.checkResult?.videoReport.diagnostics.some(
+            (d) => d.code === "CAPTION_MISSING_GLYPH" && d.severity === "error",
+          ),
         ).toBe(true);
       }
     }
     expect(ttsCalls).toBe(0);
+    expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(captionOutDir)).toBe(false);
 
-    // (c1) Odd widthPx: 1921 -> VIDEO_RENDER_BLOCKED, 0 TTS calls, 0 parent dir
+    // (c) Slot caption CAPTION_OVERFLOW (Spec Scenario 7a) -> checkVideo hasErrors + renderVideo VIDEO_RENDER_BLOCKED before TTS/FFmpeg
+    const capOverflowSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed", maxLines: 2 },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b-overflow",
+              caption:
+                "This intentionally long multi-line caption overflows the compact 220x36pt caption slot vertically across four wrapped lines.",
+              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    const checkOverflowRes = await checkVideo(slotDoc, capOverflowSb, { estimate: true });
+    expect(checkOverflowRes.hasErrors).toBe(true);
+    expect(
+      checkOverflowRes.videoReport.diagnostics.some(
+        (d) => d.code === "CAPTION_OVERFLOW" && d.severity === "error",
+      ),
+    ).toBe(true);
+
+    const capOverflowOutDir = join(dir, "never-created-cap-overflow");
+    try {
+      await renderVideo(slotDoc, capOverflowSb, {
+        outputPath: join(capOverflowOutDir, "out.mp4"),
+        ttsOptions: forbiddenTtsOptions,
+        ffmpegPath: spyFfmpeg,
+      });
+      throw new Error("expected VIDEO_RENDER_BLOCKED");
+    } catch (err: unknown) {
+      expect(isVideoError(err)).toBe(true);
+      if (isVideoError(err)) {
+        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(err.checkResult?.hasErrors).toBe(true);
+        expect(
+          err.checkResult?.videoReport.diagnostics.some(
+            (d) => d.code === "CAPTION_OVERFLOW" && d.severity === "error",
+          ),
+        ).toBe(true);
+      }
+    }
+    expect(ttsCalls).toBe(0);
+    expect(existsSync(ffmpegMarker)).toBe(false);
+    expect(existsSync(capOverflowOutDir)).toBe(false);
+
+    // (d) Odd widthPx: 1921 -> VIDEO_RENDER_BLOCKED, 0 TTS/FFmpeg calls, 0 parent dir
     const oddOutDir = join(dir, "never-created-odd");
     try {
       await renderVideo(makeSimpleDoc(), cleanSb, {
         outputPath: join(oddOutDir, "out.mp4"),
         video: { widthPx: 1921, heightPx: 1080, fps: 30 },
         ttsOptions: forbiddenTtsOptions,
+        ffmpegPath: spyFfmpeg,
       });
       throw new Error("expected VIDEO_RENDER_BLOCKED");
     } catch (err: unknown) {
@@ -553,10 +668,12 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
       }
     }
     expect(ttsCalls).toBe(0);
+    expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(oddOutDir)).toBe(false);
 
-    // (c2) Temporal UNKNOWN_TARGET -> VIDEO_RENDER_BLOCKED, 0 parent dir
+    // (e) Static UNKNOWN_TARGET (Spec Scenario 7b) -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg (WITHOUT estimate: true!)
     const badTargetSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
       scenes: [
         scene({
           pageId: "slide1",
@@ -572,9 +689,10 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
     });
     const temporalOutDir = join(dir, "never-created-temporal");
     try {
-      await renderVideo(makeSimpleDoc(), badTargetSb, {
+      await renderVideo(slotDoc, badTargetSb, {
         outputPath: join(temporalOutDir, "out.mp4"),
-        estimate: true,
+        ttsOptions: forbiddenTtsOptions,
+        ffmpegPath: spyFfmpeg,
       });
       throw new Error("expected VIDEO_RENDER_BLOCKED");
     } catch (err: unknown) {
@@ -586,7 +704,49 @@ describe("Scenario 6: Pre-flight gating, --estimate / all-silent render, validat
         ).toBe(true);
       }
     }
+    expect(ttsCalls).toBe(0);
+    expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(temporalOutDir)).toBe(false);
+
+    // (f) Static non-slot INCOMPATIBLE_ACTION_TARGET (Spec Scenario 7b) -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg
+    const badSlotSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      captions: { mode: "slot", target: "bad-slot", fit: "fixed" },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Invalid slot target.",
+              actions: [{ effect: "reveal", target: nodeTarget("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    const badSlotOutDir = join(dir, "never-created-bad-slot");
+    try {
+      await renderVideo(slotDoc, badSlotSb, {
+        outputPath: join(badSlotOutDir, "out.mp4"),
+        ttsOptions: forbiddenTtsOptions,
+        ffmpegPath: spyFfmpeg,
+      });
+      throw new Error("expected VIDEO_RENDER_BLOCKED");
+    } catch (err: unknown) {
+      expect(isVideoError(err)).toBe(true);
+      if (isVideoError(err)) {
+        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(
+          err.checkResult?.videoReport.diagnostics.some(
+            (d) => d.code === "INCOMPATIBLE_ACTION_TARGET" && d.target === "bad-slot",
+          ),
+        ).toBe(true);
+      }
+    }
+    expect(ttsCalls).toBe(0);
+    expect(existsSync(ffmpegMarker)).toBe(false);
+    expect(existsSync(badSlotOutDir)).toBe(false);
   });
 
   it("renders valid CFR silent-audio MP4s for both estimate: true and all-silent visual-only storyboards", async () => {

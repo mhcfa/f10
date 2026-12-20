@@ -19,8 +19,10 @@ import {
   rehydrateF10Error,
 } from "../../errors.js";
 import { FontSet, ImageAssets, compileSpecJson } from "../../runtime.js";
-import type { CompiledDocument, RasterSession } from "../../runtime.js";
+import type { CompiledDocument } from "../../runtime.js";
 import { getOwnProperty, isPlainRecord } from "../../validate.js";
+import { openRasterSession } from "../../video/runtime.js";
+import type { RasterSession } from "../../video/runtime.js";
 import type { FrameRun, RenderUnit } from "../../video/spec.js";
 import { initNode } from "../wasm.js";
 import { VideoError, isVideoErrorCode, rehydrateVideoError } from "./errors.js";
@@ -247,7 +249,7 @@ async function runInProcessFastPath(
       activeCompiled = ownedCompiled;
     }
 
-    session = activeCompiled.rasterSession({
+    session = openRasterSession(activeCompiled, {
       size: { type: "canvas", width: input.widthPx, height: input.heightPx },
     });
 

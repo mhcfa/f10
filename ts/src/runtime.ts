@@ -5,17 +5,10 @@ import type {
   CompiledDocument as WasmCompiledDocument,
   FontSet as WasmFontSet,
   ImageAssets as WasmImageAssets,
-  RasterSession as WasmRasterSession,
   WasmContractInitInput,
 } from "#f10-wasm";
 
-import { isCaptionDiagnosticCode } from "./audit.js";
 import type {
-  CaptionCheckEntryResult,
-  CaptionCheckReport,
-  CaptionCheckRequest,
-  CaptionDiagnostic,
-  CaptionDiagnosticCode,
   ChartMarkKind,
   ChartMarkTargetInfo,
   ChartPreset,
@@ -30,7 +23,6 @@ import type {
   FontAxisInfo,
   FontFaceInfo,
   FontSlant,
-  FrameState,
   ListItemTargetInfo,
   MarkdownOptions,
   MarkdownView,
@@ -38,7 +30,6 @@ import type {
   PageSelector,
   PageSummary,
   PageTargets,
-  PixelSize,
   PptxOptions,
   RasterFrame,
   RasterOptions,
@@ -50,7 +41,7 @@ import type {
   TableRowTargetInfo,
   TargetNodeDetail,
   TargetNodeKind,
-  TransitionSpec,
+  TextFillSlotInfo,
 } from "./audit.js";
 import { BUILT_DOCUMENT_KEYS, isBuiltDocument, isGenuineUint8Array } from "./built.js";
 import type { DocumentInput } from "./built.js";
@@ -170,11 +161,13 @@ function assertInitialized(): void {
   );
 }
 
-function isNonNegativeInt(value: unknown): value is number {
+/** @internal */
+export function isNonNegativeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-function isPositiveU32(value: unknown): value is number {
+/** @internal */
+export function isPositiveU32(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_U32;
 }
 
@@ -186,7 +179,8 @@ function isFontSlant(value: unknown): value is FontSlant {
   return value === "normal" || value === "italic" || value === "oblique";
 }
 
-function isSeverity(value: unknown): value is Severity {
+/** @internal */
+export function isSeverity(value: unknown): value is Severity {
   return value === "error" || value === "warning";
 }
 
@@ -228,7 +222,8 @@ function rethrowWasmError(err: unknown): never {
   throw err;
 }
 
-function callWasm<T>(fn: () => T): T {
+/** @internal */
+export function callWasm<T>(fn: () => T): T {
   try {
     return fn();
   } catch (err: unknown) {
@@ -236,7 +231,8 @@ function callWasm<T>(fn: () => T): T {
   }
 }
 
-function parseJson(raw: string, context: string): unknown {
+/** @internal */
+export function parseJson(raw: string, context: string): unknown {
   try {
     const parsed: unknown = JSON.parse(raw);
     return parsed;
@@ -245,7 +241,8 @@ function parseJson(raw: string, context: string): unknown {
   }
 }
 
-function serializeOptionsJson(options: unknown, context: string): string {
+/** @internal */
+export function serializeOptionsJson(options: unknown, context: string): string {
   try {
     const json = JSON.stringify(options);
     if (typeof json !== "string") {
@@ -260,225 +257,17 @@ function serializeOptionsJson(options: unknown, context: string): string {
   }
 }
 
-type NonFiniteOptionsCode = "INVALID_FRAME_STATE" | "INVALID_CAPTION_OPTIONS";
-
-function assertFiniteNestedNumbers(
-  value: unknown,
+/** @internal */
+export function assertJsonAllowedKeys(
+  obj: object,
+  allowed: ReadonlySet<string>,
   context: string,
-  activeCode: NonFiniteOptionsCode,
-  captionCode: NonFiniteOptionsCode | undefined,
-  seen: WeakSet<object>,
 ): void {
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new F10Error(activeCode, `${context} contains non-finite number (${String(value)})`);
-    }
-    return;
-  }
-  if (typeof value !== "object" || value === null) {
-    return;
-  }
-  if (seen.has(value)) {
-    return;
-  }
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let idx = 0; idx < value.length; idx += 1) {
-      assertFiniteNestedNumbers(value[idx], `${context}[${idx}]`, activeCode, captionCode, seen);
-    }
-    return;
-  }
-  if (isPlainRecord(value)) {
-    for (const key of Object.keys(value)) {
-      const nextCode = key === "caption" && captionCode !== undefined ? captionCode : activeCode;
-      assertFiniteNestedNumbers(
-        Reflect.get(value, key),
-        `${context}.${key}`,
-        nextCode,
-        captionCode,
-        seen,
-      );
-    }
-  }
-}
-
-function serializeFiniteOptionsJson(
-  options: unknown,
-  context: string,
-  defaultNonFiniteCode: NonFiniteOptionsCode,
-  captionNonFiniteCode?: NonFiniteOptionsCode,
-): string {
-  assertFiniteNestedNumbers(
-    options,
-    context,
-    defaultNonFiniteCode,
-    captionNonFiniteCode,
-    new WeakSet<object>(),
-  );
-  try {
-    const json = JSON.stringify(options, (key: string, val: unknown): unknown => {
-      if (typeof val === "number" && !Number.isFinite(val)) {
-        const code =
-          key === "caption" && captionNonFiniteCode !== undefined
-            ? captionNonFiniteCode
-            : defaultNonFiniteCode;
-        throw new F10Error(
-          code,
-          `${context}${key.length > 0 ? `.${key}` : ""} contains non-finite number (${String(val)})`,
-        );
-      }
-      return val;
-    });
-    if (typeof json !== "string") {
-      throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`);
-    }
-    return json;
-  } catch (err: unknown) {
-    if (isF10Error(err)) {
-      throw err;
-    }
-    throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
-  }
-}
-
-const CAPTION_REPORT_KEYS: ReadonlySet<string> = new Set([
-  "hasErrors",
-  "errorCount",
-  "warningCount",
-  "entries",
-  "diagnostics",
-]);
-const CAPTION_ENTRY_RESULT_KEYS: ReadonlySet<string> = new Set([
-  "entryIndex",
-  "entryId",
-  "lineCount",
-  "overflowsBox",
-  "missingGlyphCount",
-]);
-const CAPTION_DIAGNOSTIC_KEYS: ReadonlySet<string> = new Set([
-  "code",
-  "severity",
-  "entryIndex",
-  "entryId",
-  "lineCount",
-  "message",
-]);
-
-function assertJsonAllowedKeys(obj: object, allowed: ReadonlySet<string>, context: string): void {
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) {
       throw new F10Error("INVALID_JSON", `unexpected key "${key}" in ${context}`);
     }
   }
-}
-
-/**
- * Internal helper decoding and deeply freezing serialized `CaptionCheckReport` JSON from WASM.
- *
- * @internal
- */
-export function decodeCaptionCheckReport(raw: string): CaptionCheckReport {
-  const parsed = parseJson(raw, "caption check report");
-  if (!isPlainRecord(parsed)) {
-    throw new F10Error("INVALID_JSON", "expected caption check report JSON object");
-  }
-  assertJsonAllowedKeys(parsed, CAPTION_REPORT_KEYS, "CaptionCheckReport");
-
-  const hasErrors = getOwnProperty(parsed, "hasErrors");
-  const errorCount = getOwnProperty(parsed, "errorCount");
-  const warningCount = getOwnProperty(parsed, "warningCount");
-  const rawEntries = getOwnProperty(parsed, "entries");
-  const rawDiagnostics = getOwnProperty(parsed, "diagnostics");
-
-  if (
-    typeof hasErrors !== "boolean" ||
-    !isNonNegativeInt(errorCount) ||
-    !isNonNegativeInt(warningCount) ||
-    !Array.isArray(rawEntries) ||
-    !Array.isArray(rawDiagnostics) ||
-    hasErrors !== errorCount > 0
-  ) {
-    throw new F10Error("INVALID_JSON", "malformed CaptionCheckReport payload");
-  }
-
-  const entries: CaptionCheckEntryResult[] = [];
-  for (let idx = 0; idx < rawEntries.length; idx += 1) {
-    const item: unknown = rawEntries[idx];
-    if (!isPlainRecord(item)) {
-      throw new F10Error("INVALID_JSON", `expected object at caption report entries[${idx}]`);
-    }
-    assertJsonAllowedKeys(item, CAPTION_ENTRY_RESULT_KEYS, `CaptionCheckReport.entries[${idx}]`);
-    const entryIndex = getOwnProperty(item, "entryIndex");
-    const entryId = getOwnProperty(item, "entryId");
-    const lineCount = getOwnProperty(item, "lineCount");
-    const overflowsBox = getOwnProperty(item, "overflowsBox");
-    const missingGlyphCount = getOwnProperty(item, "missingGlyphCount");
-    if (
-      !isNonNegativeInt(entryIndex) ||
-      (entryId !== undefined && typeof entryId !== "string") ||
-      !isNonNegativeInt(lineCount) ||
-      typeof overflowsBox !== "boolean" ||
-      !isNonNegativeInt(missingGlyphCount)
-    ) {
-      throw new F10Error("INVALID_JSON", `malformed CaptionCheckEntryResult at index ${idx}`);
-    }
-    const entry: {
-      entryIndex: number;
-      entryId?: string;
-      lineCount: number;
-      overflowsBox: boolean;
-      missingGlyphCount: number;
-    } = { entryIndex, lineCount, overflowsBox, missingGlyphCount };
-    if (entryId !== undefined) {
-      entry.entryId = entryId;
-    }
-    entries.push(Object.freeze(entry));
-  }
-
-  const diagnostics: CaptionDiagnostic[] = [];
-  for (let idx = 0; idx < rawDiagnostics.length; idx += 1) {
-    const item: unknown = rawDiagnostics[idx];
-    if (!isPlainRecord(item)) {
-      throw new F10Error("INVALID_JSON", `expected object at caption report diagnostics[${idx}]`);
-    }
-    assertJsonAllowedKeys(item, CAPTION_DIAGNOSTIC_KEYS, `CaptionCheckReport.diagnostics[${idx}]`);
-    const code = getOwnProperty(item, "code");
-    const severity = getOwnProperty(item, "severity");
-    const entryIndex = getOwnProperty(item, "entryIndex");
-    const entryId = getOwnProperty(item, "entryId");
-    const lineCount = getOwnProperty(item, "lineCount");
-    const message = getOwnProperty(item, "message");
-    if (
-      !isCaptionDiagnosticCode(code) ||
-      !isSeverity(severity) ||
-      !isNonNegativeInt(entryIndex) ||
-      (entryId !== undefined && typeof entryId !== "string") ||
-      !isNonNegativeInt(lineCount) ||
-      typeof message !== "string"
-    ) {
-      throw new F10Error("INVALID_JSON", `malformed CaptionDiagnostic at index ${idx}`);
-    }
-    const diag: {
-      code: CaptionDiagnosticCode;
-      severity: Severity;
-      entryIndex: number;
-      entryId?: string;
-      lineCount: number;
-      message: string;
-    } = { code, severity, entryIndex, lineCount, message };
-    if (entryId !== undefined) {
-      diag.entryId = entryId;
-    }
-    diagnostics.push(Object.freeze(diag));
-  }
-
-  return Object.freeze({
-    hasErrors,
-    errorCount,
-    warningCount,
-    entries: Object.freeze(entries),
-    diagnostics: Object.freeze(diagnostics),
-  });
 }
 
 function isPrintableAsciiTag(value: unknown): value is string {
@@ -919,19 +708,6 @@ function decodeNonNegativeSize(raw: unknown, context: string): Size {
     throw new F10Error("INVALID_JSON", `malformed Size at ${context}`);
   }
   return Object.freeze({ width: normalizeZero(width), height: normalizeZero(height) });
-}
-
-function decodePixelSize(raw: string): PixelSize {
-  const parsed = parseJson(raw, "pixel size");
-  if (!isPlainRecord(parsed)) {
-    throw new F10Error("INVALID_JSON", "expected PixelSize JSON object");
-  }
-  const width = getOwnProperty(parsed, "width");
-  const height = getOwnProperty(parsed, "height");
-  if (!isPositiveU32(width) || !isPositiveU32(height)) {
-    throw new F10Error("INVALID_JSON", "malformed PixelSize JSON");
-  }
-  return Object.freeze({ width, height });
 }
 
 function decodeRect(raw: unknown, context: string): Rect {
@@ -1392,6 +1168,23 @@ function decodeDiagramDetail(raw: object, context: string): TargetNodeDetail {
   });
 }
 
+const TEXT_FILL_SLOT_KEYS: ReadonlySet<string> = new Set(["innerRect", "childId"]);
+
+function decodeTextFillSlotInfo(raw: unknown, context: string): TextFillSlotInfo {
+  if (!isPlainRecord(raw)) {
+    throw new F10Error("INVALID_JSON", `expected TextFillSlotInfo object at ${context}`);
+  }
+  assertJsonAllowedKeys(raw, TEXT_FILL_SLOT_KEYS, context);
+  const innerRect = decodeRect(getOwnProperty(raw, "innerRect"), `${context}.innerRect`);
+  const childId = getOwnProperty(raw, "childId");
+  if (childId !== undefined && (typeof childId !== "string" || childId.length === 0)) {
+    throw new F10Error("INVALID_JSON", `malformed TextFillSlotInfo.childId at ${context}`);
+  }
+  return childId !== undefined
+    ? Object.freeze({ innerRect, childId })
+    : Object.freeze({ innerRect });
+}
+
 function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
   if (!isPlainRecord(raw)) {
     throw new F10Error("INVALID_JSON", `expected NodeTargetInfo object at ${context}`);
@@ -1411,6 +1204,7 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
   }
   const rect = decodeRect(getOwnProperty(raw, "rect"), `${context}.rect`);
   const rawDetail = getOwnProperty(raw, "detail");
+  const rawTextFillSlot = getOwnProperty(raw, "textFillSlot");
 
   let detail: TargetNodeDetail | undefined;
   switch (kind) {
@@ -1456,6 +1250,17 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
       break;
   }
 
+  let textFillSlot: TextFillSlotInfo | undefined;
+  if (rawTextFillSlot !== undefined) {
+    if (kind !== "box") {
+      throw new F10Error(
+        "INVALID_JSON",
+        `unexpected textFillSlot for kind "${kind}" at ${context}`,
+      );
+    }
+    textFillSlot = decodeTextFillSlotInfo(rawTextFillSlot, `${context}.textFillSlot`);
+  }
+
   const out: {
     id: string;
     kind: TargetNodeKind;
@@ -1463,12 +1268,16 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
     label?: string;
     rect: Rect;
     detail?: TargetNodeDetail;
+    textFillSlot?: TextFillSlotInfo;
   } = { id, kind, astPath, rect };
   if (label !== undefined) {
     out.label = label;
   }
   if (detail !== undefined) {
     out.detail = detail;
+  }
+  if (textFillSlot !== undefined) {
+    out.textFillSlot = textFillSlot;
   }
   return Object.freeze(out);
 }
@@ -1907,150 +1716,28 @@ export class ImageAssets implements Disposable {
   }
 }
 
-let makeRasterSession = (_raw: WasmRasterSession): RasterSession => {
-  throw new Error("RasterSession factory not initialized");
-};
-
-/**
- * Owned stateful pure-Rust rasterization session independent of `CompiledDocument` lifetime.
- */
-export class RasterSession implements Disposable {
-  #raw: WasmRasterSession | null;
-
-  static {
-    makeRasterSession = (raw: WasmRasterSession): RasterSession => new RasterSession(raw);
-  }
-
-  private constructor(raw: WasmRasterSession) {
-    this.#raw = raw;
-  }
-
-  get disposed(): boolean {
-    return this.#raw === null;
-  }
-
-  dispose(): void {
-    const raw = this.#raw;
-    if (raw === null) {
-      return;
-    }
-    this.#raw = null;
-    raw.free();
-  }
-
-  [Symbol.dispose](): void {
-    this.dispose();
-  }
-
-  #requireRaw(): WasmRasterSession {
-    if (this.#raw === null) {
-      throw new F10Error("HANDLE_DISPOSED", "RasterSession handle has been disposed");
-    }
-    return this.#raw;
-  }
-
-  pagePixelSize(page: PageSelector): PixelSize {
-    const raw = this.#requireRaw();
-    const pageJson = serializeOptionsJson(page, "page selector");
-    const json = callWasm(() => raw.pagePixelSize(pageJson));
-    return decodePixelSize(json);
-  }
-
-  renderFrame(page: PageSelector, state?: FrameState): RasterFrame {
-    const raw = this.#requireRaw();
-    const pageJson = serializeOptionsJson(page, "page selector");
-    const stateJson =
-      state !== undefined
-        ? serializeFiniteOptionsJson(
-            state,
-            "frame state",
-            "INVALID_FRAME_STATE",
-            "INVALID_CAPTION_OPTIONS",
-          )
-        : undefined;
-    const data = callWasm(() => raw.renderFrame(pageJson, stateJson));
-    const width = callWasm(() => raw.lastFrameWidth());
-    const height = callWasm(() => raw.lastFrameHeight());
-    if (!isPositiveU32(width) || !isPositiveU32(height)) {
-      throw new F10Error(
-        "RASTER_EMIT_FAILED",
-        "WASM raster session returned invalid frame dimensions",
-      );
-    }
-    return Object.freeze({ width, height, data });
-  }
-
-  renderPng(page: PageSelector, state?: FrameState): Uint8Array {
-    const raw = this.#requireRaw();
-    const pageJson = serializeOptionsJson(page, "page selector");
-    const stateJson =
-      state !== undefined
-        ? serializeFiniteOptionsJson(
-            state,
-            "frame state",
-            "INVALID_FRAME_STATE",
-            "INVALID_CAPTION_OPTIONS",
-          )
-        : undefined;
-    return callWasm(() => raw.renderPng(pageJson, stateJson));
-  }
-
-  renderTransition(
-    fromPage: PageSelector,
-    toPage: PageSelector,
-    transition: TransitionSpec,
-  ): RasterFrame {
-    const raw = this.#requireRaw();
-    const fromPageJson = serializeOptionsJson(fromPage, "fromPage selector");
-    const toPageJson = serializeOptionsJson(toPage, "toPage selector");
-    const transitionJson = serializeFiniteOptionsJson(
-      transition,
-      "transition spec",
-      "INVALID_FRAME_STATE",
-      "INVALID_CAPTION_OPTIONS",
-    );
-    const data = callWasm(() => raw.renderTransition(fromPageJson, toPageJson, transitionJson));
-    const width = callWasm(() => raw.lastFrameWidth());
-    const height = callWasm(() => raw.lastFrameHeight());
-    if (!isPositiveU32(width) || !isPositiveU32(height)) {
-      throw new F10Error(
-        "RASTER_EMIT_FAILED",
-        "WASM raster session returned invalid transition frame dimensions",
-      );
-    }
-    return Object.freeze({ width, height, data });
-  }
-
-  renderTransitionPng(
-    fromPage: PageSelector,
-    toPage: PageSelector,
-    transition: TransitionSpec,
-  ): Uint8Array {
-    const raw = this.#requireRaw();
-    const fromPageJson = serializeOptionsJson(fromPage, "fromPage selector");
-    const toPageJson = serializeOptionsJson(toPage, "toPage selector");
-    const transitionJson = serializeFiniteOptionsJson(
-      transition,
-      "transition spec",
-      "INVALID_FRAME_STATE",
-      "INVALID_CAPTION_OPTIONS",
-    );
-    return callWasm(() => raw.renderTransitionPng(fromPageJson, toPageJson, transitionJson));
-  }
-}
-
 let makeCompiledDocument = (_raw: WasmCompiledDocument): CompiledDocument => {
   throw new Error("CompiledDocument factory not initialized");
 };
 
-let unwrapCompiledDocument = (_doc: CompiledDocument): WasmCompiledDocument => {
+let unwrapCompiledDocumentRaw = (_doc: CompiledDocument): WasmCompiledDocument => {
   throw new Error("CompiledDocument unwrapper not initialized");
 };
 
 /**
+ * Internal unwrapper bridging `CompiledDocument` into sibling subpaths (`f10-engine/video`,
+ * `f10-engine/node`) while preserving JS private-field brand and disposal checks.
+ *
+ * @internal
+ */
+export function unwrapCompiledDocument(doc: CompiledDocument): WasmCompiledDocument {
+  return unwrapCompiledDocumentRaw(doc);
+}
+
+/**
  * Opaque compiled document handle exposing Pass 3 layout/glyph/chart diagnostics, audit summaries,
- * semantic target inventories, Markdown layout maps, strict `emitPdf()` / `emitPptx()`, and
- * permissive `emitDebugPdf()`.
+ * semantic target inventories, Markdown layout maps, strict `emitPdf()` / `emitPptx()` /
+ * `emitPng()` / `emitFrame()`, and permissive `emitDebugPdf()`.
  */
 export class CompiledDocument implements Disposable {
   #raw: WasmCompiledDocument | null;
@@ -2061,7 +1748,7 @@ export class CompiledDocument implements Disposable {
   static {
     makeCompiledDocument = (raw: WasmCompiledDocument): CompiledDocument =>
       new CompiledDocument(raw);
-    unwrapCompiledDocument = (doc: CompiledDocument): WasmCompiledDocument => doc.#requireRaw();
+    unwrapCompiledDocumentRaw = (doc: CompiledDocument): WasmCompiledDocument => doc.#requireRaw();
   }
 
   private constructor(raw: WasmCompiledDocument) {
@@ -2152,23 +1839,39 @@ export class CompiledDocument implements Disposable {
     return callWasm(() => raw.emitPptx(optionsJson));
   }
 
-  checkCaptions(request: CaptionCheckRequest): CaptionCheckReport {
-    const raw = this.#requireRaw();
-    const requestJson = serializeFiniteOptionsJson(
-      request,
-      "caption check request",
-      "INVALID_CAPTION_OPTIONS",
-    );
-    const json = callWasm(() => raw.checkCaptions(requestJson));
-    return decodeCaptionCheckReport(json);
-  }
-
-  rasterSession(options?: RasterOptions): RasterSession {
+  emitPng(page: PageSelector, options?: RasterOptions): Uint8Array {
     const raw = this.#requireRaw();
     const optionsJson =
       options !== undefined ? serializeOptionsJson(options, "raster options") : undefined;
-    const rawSession = callWasm(() => raw.rasterSession(optionsJson));
-    return makeRasterSession(rawSession);
+    const session = callWasm(() => raw.rasterSession(optionsJson));
+    try {
+      const pageJson = serializeOptionsJson(page, "page selector");
+      return callWasm(() => session.renderPng(pageJson));
+    } finally {
+      session.free();
+    }
+  }
+
+  emitFrame(page: PageSelector, options?: RasterOptions): RasterFrame {
+    const raw = this.#requireRaw();
+    const optionsJson =
+      options !== undefined ? serializeOptionsJson(options, "raster options") : undefined;
+    const session = callWasm(() => raw.rasterSession(optionsJson));
+    try {
+      const pageJson = serializeOptionsJson(page, "page selector");
+      const data = callWasm(() => session.renderFrame(pageJson));
+      const width = callWasm(() => session.lastFrameWidth());
+      const height = callWasm(() => session.lastFrameHeight());
+      if (!isPositiveU32(width) || !isPositiveU32(height)) {
+        throw new F10Error(
+          "RASTER_EMIT_FAILED",
+          "WASM raster session returned invalid frame dimensions",
+        );
+      }
+      return Object.freeze({ width, height, data });
+    } finally {
+      session.free();
+    }
   }
 }
 

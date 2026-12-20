@@ -5,30 +5,27 @@ use std::collections::BTreeSet;
 use std::env;
 use std::error::Error;
 use std::fs;
-#[cfg(feature = "raster")]
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use f10_core::{
-    CaptionCheckEntry, CaptionCheckRequest, CaptionMode, CaptionStyle, DebugPdfOptions,
-    DiagnosticCode, ErrorCode, FontSet, ImageAssets, MarkdownOptions, MarkdownView, compile,
+    DebugPdfOptions, DiagnosticCode, ErrorCode, FontSet, ImageAssets, MarkdownOptions,
+    MarkdownView, PageSelector, TextFillCheckEntry, TextFillCheckRequest, compile,
 };
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
 
-#[cfg(any(feature = "svg", feature = "raster"))]
-use f10_core::PageSelector;
 #[cfg(feature = "pptx")]
 use f10_core::PptxOptions;
 #[cfg(feature = "svg")]
 use f10_core::WrapperDisplay;
 #[cfg(feature = "raster")]
 use f10_core::{
-    ArrowheadReveal, CaptionOverlay, ChartPart, ChartRole, ChartTarget, CompiledDocument,
-    EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, MarkerReveal, RasterOptions,
-    RasterSize, SlideDirection, StrokeReveal, StrokeRevealMode, StrokeStyle, TargetOverride,
-    TextCursor, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D, TransformAnchor,
-    TransitionKind, TransitionSpec,
+    ArrowheadReveal, ChartPart, ChartRole, ChartTarget, CompiledDocument, EmphasisBox,
+    EmphasisBoxRegion, FrameState, FrameTarget, MarkerReveal, RasterOptions, RasterSize,
+    SlideDirection, StrokeReveal, StrokeRevealMode, StrokeStyle, TargetOverride, TextCursor,
+    TextFill, TextFillFit, TextReveal, TextRevealCutoff, TextRevealUnit, Transform2D,
+    TransformAnchor, TransitionKind, TransitionSpec,
 };
 #[cfg(feature = "pptx")]
 use indexmap::IndexMap;
@@ -381,7 +378,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                                 "node": {
                                     "type": "box",
                                     "width": 580.0,
-                                    "height": 220.0,
+                                    "height": 200.0,
                                     "child": {
                                         "type": "chart",
                                         "id": "rev-chart",
@@ -396,6 +393,25 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                                                 "lineStyle": "dashed"
                                             }]
                                         }
+                                    }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "id": "caption-slot",
+                                    "width": 580.0,
+                                    "height": 48.0,
+                                    "padding": { "top": 8.0, "right": 16.0, "bottom": 8.0, "left": 16.0 },
+                                    "align": "center",
+                                    "valign": "center",
+                                    "radius": 6.0,
+                                    "fill": { "type": "solid", "color": "#111827" },
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "align": "center",
+                                        "runs": [{ "type": "text", "text": "" }]
                                     }
                                 }
                             }
@@ -441,34 +457,32 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
         .into());
     }
 
-    let cap_req = CaptionCheckRequest {
-        canvas_width: 1280,
-        canvas_height: 720,
-        mode: CaptionMode::OuterBar,
-        style: CaptionStyle::default(),
-        max_lines: std::num::NonZeroU32::new(2).ok_or("2 is non-zero")?,
+    let tf_req = TextFillCheckRequest {
+        max_lines: NonZeroU32::new(2),
         entries: vec![
-            CaptionCheckEntry {
+            TextFillCheckEntry {
                 id: Some("cue-1".to_owned()),
+                page: PageSelector::Number(NonZeroU32::MIN),
+                target: "caption-slot".to_owned(),
                 text: "Revenue climbed 125% across the fiscal year.".to_owned(),
-                mode: None,
-                style: None,
+                max_lines: None,
             },
-            CaptionCheckEntry {
+            TextFillCheckEntry {
                 id: Some("cue-missing".to_owned()),
+                page: PageSelector::Id("scene1".to_owned()),
+                target: "caption-slot".to_owned(),
                 text: "Unsupported glyph: \u{4E2D}\u{6587}".to_owned(),
-                mode: None,
-                style: None,
+                max_lines: None,
             },
         ],
     };
-    let cap_req_json = serde_json::to_string(&cap_req)?;
-    let cap_report = compiled.check_captions(&cap_req)?;
-    let cap_report_json = serde_json::to_string(&cap_report)?;
+    let tf_req_json = serde_json::to_string(&tf_req)?;
+    let tf_report = compiled.check_text_fills(&tf_req)?;
+    let tf_report_json = serde_json::to_string(&tf_report)?;
 
     fs::write(dir.join("spec.json"), &spec_json)?;
-    fs::write(dir.join("caption_request.json"), &cap_req_json)?;
-    fs::write(dir.join("caption_report.json"), &cap_report_json)?;
+    fs::write(dir.join("text_fill_request.json"), &tf_req_json)?;
+    fs::write(dir.join("text_fill_report.json"), &tf_report_json)?;
 
     #[cfg(feature = "raster")]
     {
@@ -503,6 +517,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                         }),
                     }),
                     image_transform: None,
+                    text_fill: None,
                 },
                 TargetOverride {
                     target: FrameTarget::Node {
@@ -519,6 +534,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     }),
                     text_reveal: None,
                     image_transform: None,
+                    text_fill: None,
                 },
                 TargetOverride {
                     target: FrameTarget::ChartRole {
@@ -531,6 +547,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     stroke_reveal: None,
                     text_reveal: None,
                     image_transform: None,
+                    text_fill: None,
                 },
                 TargetOverride {
                     target: FrameTarget::Chart {
@@ -548,6 +565,22 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     stroke_reveal: None,
                     text_reveal: None,
                     image_transform: None,
+                    text_fill: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "caption-slot".to_owned(),
+                    },
+                    opacity: None,
+                    transform: None,
+                    clip: None,
+                    stroke_reveal: None,
+                    text_reveal: None,
+                    image_transform: None,
+                    text_fill: Some(TextFill {
+                        text: "Q4 reached record highs.".to_owned(),
+                        fit: TextFillFit::Hug,
+                    }),
                 },
             ],
             emphasis_boxes: vec![EmphasisBox {
@@ -567,11 +600,6 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                 opacity: 1.0,
                 scale: 1.0,
             }],
-            caption: Some(CaptionOverlay {
-                mode: CaptionMode::OuterBar,
-                text: Some("Q4 reached record highs.".to_owned()),
-                style: CaptionStyle::default(),
-            }),
         };
         let state_json = serde_json::to_string(&frame_state)?;
         let anim_frame = session.render_frame(&p1, Some(&frame_state))?;
@@ -602,9 +630,9 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     stroke_reveal: None,
                     text_reveal: None,
                     image_transform: None,
+                    text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),
-                caption: None,
             }),
             to_state: Some(FrameState {
                 overrides: vec![TargetOverride {
@@ -617,14 +645,9 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     stroke_reveal: None,
                     text_reveal: None,
                     image_transform: None,
+                    text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),
-                caption: None,
-            }),
-            caption: Some(CaptionOverlay {
-                mode: CaptionMode::OuterBar,
-                text: Some("Stationary caption across fade.".to_owned()),
-                style: CaptionStyle::default(),
             }),
         };
         let fade_json = serde_json::to_string(&fade_spec)?;
@@ -641,11 +664,6 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
             progress: 0.5,
             from_state: None,
             to_state: None,
-            caption: Some(CaptionOverlay {
-                mode: CaptionMode::OuterBar,
-                text: Some("Stationary caption across slide.".to_owned()),
-                style: CaptionStyle::default(),
-            }),
         };
         let slide_json = serde_json::to_string(&slide_spec)?;
         let slide_frame = session.render_transition(&p1, &p2, &slide_spec)?;

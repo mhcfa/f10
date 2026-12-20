@@ -474,7 +474,9 @@ pub(super) fn bind_document(
         metadata,
         #[cfg(test)]
         default_page_size,
+        #[cfg(any(feature = "pptx", test))]
         themes,
+        #[cfg(any(feature = "pptx", test))]
         default_theme,
         pages,
         page_index_by_id,

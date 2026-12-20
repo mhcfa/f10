@@ -31,7 +31,8 @@ import {
   serializeDocumentValue,
 } from "../../validate.js";
 import { auditVideoTimeline, buildCaptionCheckRequest } from "../../video/audit.js";
-import { validateVideoConfig } from "../../video/resolver.js";
+import { resolveStoryboard } from "../../video/resolver.js";
+import { checkTextFills } from "../../video/runtime.js";
 import { extractCaptionCues, formatSrt, formatVtt } from "../../video/sidecar.js";
 import type {
   SidecarFormatOptions,
@@ -540,17 +541,16 @@ export async function renderVideoInput(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Run hermetic caption audit before any TTS call so caption errors/options fail fast.
-    const captionRequest = buildCaptionCheckRequest(storyboardInput, videoConfig);
+    // Run pure static storyboard resolution + hermetic caption slot audit BEFORE any TTS call so
+    // spatial errors, static storyboard errors, invalid video config, or hard caption overflows
+    // fail fast with VIDEO_RENDER_BLOCKED and zero paid TTS invocations.
+    const staticResolved = resolveStoryboard(storyboardInput, targets, videoConfig);
+    const hasStaticErrors = staticResolved.diagnostics.some((diag) => diag.severity === "error");
+    const captionRequest = buildCaptionCheckRequest(storyboardInput, targets);
     const captionReport =
-      captionRequest !== undefined ? compiled.checkCaptions(captionRequest) : undefined;
+      captionRequest !== undefined ? checkTextFills(compiled, captionRequest) : undefined;
 
-    const videoConfigDiagnostics = validateVideoConfig(videoConfig);
-    if (
-      compiled.hasErrors() ||
-      captionReport?.hasErrors === true ||
-      videoConfigDiagnostics.length > 0
-    ) {
+    if (compiled.hasErrors() || captionReport?.hasErrors === true || hasStaticErrors) {
       const videoReport = auditVideoTimeline({
         storyboard: storyboardInput,
         targets,

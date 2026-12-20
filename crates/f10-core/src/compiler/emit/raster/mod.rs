@@ -1,5 +1,5 @@
 //! Pass 4 pure-Rust animated & static rasterizer (`RasterSession`, viewport mapping,
-//! 12-node traversal with per-target overrides, `EmphasisBox`, burned-in captions,
+//! 12-node traversal with per-target overrides, dynamic `TextFill` slots, `EmphasisBox`,
 //! cross-page transitions, and deterministic RGBA8 / PNG emission).
 
 mod chart;
@@ -15,8 +15,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, Paint, Pixmap, PixmapPaint, Rect as SkiaRect,
-    Shader, Transform,
+    BlendMode, Color, FillRule, FilterQuality, Pixmap, PixmapPaint, Rect as SkiaRect, Transform,
 };
 
 use crate::charts::ChartRenderSpec;
@@ -25,9 +24,6 @@ use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
 use crate::compiler::bind::{
     BoundBox, BoundBusConnector, BoundConnector, BoundDiagram, BoundDocument, BoundImage,
     BoundList, BoundListMarker, BoundNode, BoundRule, BoundStrokeSide, BoundText, ImageAssetId,
-};
-use crate::compiler::caption::{
-    self, CaptionOverlay, LaidOutCaption, LaidOutCaptionGeometry, OUTER_BAR_HAIRLINE_PT,
 };
 use crate::compiler::emit::common::{
     clamp_radius, collect_bound_list_items, validate_document_pages, validate_table_shape,
@@ -55,8 +51,7 @@ use crate::compiler::emit::raster::stroke::{
     draw_revealed_connector_polyline, paint_bus_connector_animated, scale_rgba_alpha,
 };
 use crate::compiler::emit::raster::text::{
-    GlyphOutlineCache, ParagraphDrawRequest, draw_shaped_glyph_run, paint_paragraph,
-    paint_paragraph_with_reveal,
+    GlyphOutlineCache, ParagraphDrawRequest, paint_paragraph, paint_paragraph_with_reveal,
 };
 use crate::compiler::emit::{
     MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX, MAX_RASTER_SCALE, RasterFrame, RasterOptions,
@@ -69,8 +64,8 @@ use crate::compiler::layout::{
     LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker,
     LaidOutNodeKind,
 };
+use crate::compiler::text_fill::{self, LaidOutTextFill, TextFillFit};
 use crate::error::{EmitTarget, F10Error};
-use crate::fonts::FontSet;
 use crate::geometry::{Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::images::DecodedImagePayload;
@@ -83,16 +78,7 @@ pub(crate) struct ValidatedRasterOptions {
     pub(crate) size: RasterSize,
 }
 
-/// Destination pixel viewport rect `(x, y, width, height)` inside a target `Pixmap`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct DestViewport {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-/// Resolved page-to-pixel placement geometry within a `DestViewport`.
+/// Resolved page-to-pixel placement geometry within a target `Pixmap`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ResolvedPageViewport {
     pub scale: f32,
@@ -103,14 +89,6 @@ pub(crate) struct ResolvedPageViewport {
     pub needs_mediabox_clip: bool,
 }
 
-/// Key for single-entry caption layout caching across static-hold / multi-frame beats.
-#[derive(Debug, Clone, PartialEq)]
-struct CaptionCacheKey {
-    canvas_width: u32,
-    canvas_height: u32,
-    overlay: CaptionOverlay,
-}
-
 /// Per-session mutable caches split from scratch pixmaps to avoid borrow conflicts across frames
 /// and multi-buffer transitions.
 #[derive(Debug, Default)]
@@ -119,7 +97,7 @@ pub(crate) struct RasterCaches {
     raster_images: IndexMap<ImageAssetId, Option<Pixmap>>,
     chart_texts: IndexMap<NodeId, Vec<Option<PreShapedChartText>>>,
     dashed_paths: DashedPathCache,
-    last_caption: Option<(CaptionCacheKey, LaidOutCaption)>,
+    text_fills: IndexMap<NodeId, (String, TextFillFit, LaidOutTextFill)>,
     mask_pool: MaskPool,
 }
 
@@ -130,14 +108,14 @@ impl RasterCaches {
             raster_images: IndexMap::new(),
             chart_texts: IndexMap::new(),
             dashed_paths: DashedPathCache::new(),
-            last_caption: None,
+            text_fills: IndexMap::new(),
             mask_pool: MaskPool::new(),
         }
     }
 }
 
 /// Owned `'static + Send + Sync` stateful rasterizer session sharing compiled document state
-/// in `O(1)` via `Arc` and reusing glyph, chart-text, image, dashed-path, caption, pixmap,
+/// in `O(1)` via `Arc` and reusing glyph, chart-text, image, dashed-path, text-fill, pixmap,
 /// transition-buffer, and clip-mask caches.
 #[derive(Debug)]
 pub struct RasterSession {
@@ -217,7 +195,7 @@ impl RasterSession {
         Ok((w.get(), h.get()))
     }
 
-    /// Renders `page` with optional animated `FrameState` overrides, `EmphasisBox`es, and captions
+    /// Renders `page` with optional animated `FrameState` overrides and `EmphasisBox`es
     /// into an opaque straight-RGBA8 `RasterFrame` (`alpha == 255` everywhere).
     pub fn render_frame(
         &mut self,
@@ -252,7 +230,7 @@ impl RasterSession {
     }
 
     /// Renders a cross-page composited transition (`fade` or `slide`) between `from_page` and
-    /// `to_page` with stationary `outerBar` / `safeZone` caption chrome into an opaque RGBA8 frame.
+    /// `to_page` into an opaque RGBA8 frame.
     pub fn render_transition(
         &mut self,
         from_page: &PageSelector,
@@ -307,21 +285,16 @@ impl RasterSession {
         let target_w = w.get();
         let target_h = h.get();
 
-        // Validate FrameState and caption upfront BEFORE any pixel mutation.
+        // Validate FrameState and resolve active TextFills upfront BEFORE any pixel mutation.
         let validated_state = match state {
             Some(st) => Some(validate_frame_state(&self.inner.doc, page_idx, st)?),
             None => None,
         };
-        let laid_out_caption = match state.and_then(|st| st.caption.as_ref()) {
-            Some(overlay) => Some(resolve_cached_caption(
-                &self.inner,
-                &mut self.caches,
-                target_w,
-                target_h,
-                overlay,
-            )?),
-            None => None,
-        };
+        let active_frame = validated_state
+            .as_ref()
+            .filter(|fs| !fs.is_resting_fast_path());
+        let resolved_text_fills =
+            resolve_frame_text_fills(&self.inner, &mut self.caches, active_frame)?;
 
         ensure_pixmap_size(
             &mut self.scratch_pixmap,
@@ -335,36 +308,17 @@ impl RasterSession {
             });
         };
 
-        let outer_bar_h = laid_out_caption
-            .as_ref()
-            .and_then(LaidOutCaption::outer_bar_height_px);
-        let inner_h = target_h.saturating_sub(outer_bar_h.unwrap_or(0));
-        let dest_viewport = DestViewport {
-            x: 0.0,
-            y: 0.0,
-            width: target_w as f32,
-            height: inner_h as f32,
-        };
-
-        let active_frame = validated_state
-            .as_ref()
-            .filter(|fs| !fs.is_resting_fast_path());
         paint_page_params(
             &self.inner,
             &mut self.caches,
             pixmap,
             PagePaintParams {
                 page_idx,
-                dest_viewport,
                 size_mode: self.options.size,
-                force_contain: outer_bar_h.is_some(),
                 frame: active_frame,
+                text_fills: &resolved_text_fills,
             },
         )?;
-
-        if let Some(caption) = laid_out_caption.as_ref() {
-            paint_caption_overlay(pixmap, &self.inner.fonts, &mut self.caches, caption)?;
-        }
 
         Ok((w, h))
     }
@@ -385,24 +339,6 @@ impl RasterSession {
                     "transition.progress ({}) must be finite and within [0.0, 1.0]",
                     transition.progress
                 ),
-            });
-        }
-        if transition
-            .from_state
-            .as_ref()
-            .is_some_and(|st| st.caption.is_some())
-        {
-            return Err(F10Error::InvalidFrameState {
-                reason: "transition.fromState.caption must be omitted; set caption on TransitionSpec.caption".to_owned(),
-            });
-        }
-        if transition
-            .to_state
-            .as_ref()
-            .is_some_and(|st| st.caption.is_some())
-        {
-            return Err(F10Error::InvalidFrameState {
-                reason: "transition.toState.caption must be omitted; set caption on TransitionSpec.caption".to_owned(),
             });
         }
 
@@ -430,21 +366,49 @@ impl RasterSession {
 
         let target_w = w_from.get();
         let target_h = h_from.get();
-        let laid_out_caption = match transition.caption.as_ref() {
-            Some(overlay) => Some(resolve_cached_caption(
-                &self.inner,
-                &mut self.caches,
+        let active_from = validated_from
+            .as_ref()
+            .filter(|fs| !fs.is_resting_fast_path());
+        let active_to = validated_to
+            .as_ref()
+            .filter(|fs| !fs.is_resting_fast_path());
+
+        // Boundary exactness fast paths: render only the active endpoint page directly into scratch_pixmap.
+        if transition.progress == 0.0 || transition.progress == 1.0 {
+            let (active_idx, active_frame) = if transition.progress == 0.0 {
+                (from_idx, active_from)
+            } else {
+                (to_idx, active_to)
+            };
+            let resolved_fills =
+                resolve_frame_text_fills(&self.inner, &mut self.caches, active_frame)?;
+            ensure_pixmap_size(
+                &mut self.scratch_pixmap,
                 target_w,
                 target_h,
-                overlay,
-            )?),
-            None => None,
-        };
+                "raster canvas",
+            )?;
+            let Some(pixmap) = self.scratch_pixmap.as_mut() else {
+                return Err(F10Error::RasterEmitFailed {
+                    reason: "missing raster scratch pixmap".to_owned(),
+                });
+            };
+            paint_page_params(
+                &self.inner,
+                &mut self.caches,
+                pixmap,
+                PagePaintParams {
+                    page_idx: active_idx,
+                    size_mode: self.options.size,
+                    frame: active_frame,
+                    text_fills: &resolved_fills,
+                },
+            )?;
+            return Ok((w_from, h_from));
+        }
 
-        let outer_bar_h = laid_out_caption
-            .as_ref()
-            .and_then(LaidOutCaption::outer_bar_height_px);
-        let inner_h = target_h.saturating_sub(outer_bar_h.unwrap_or(0));
+        let from_fills = resolve_frame_text_fills(&self.inner, &mut self.caches, active_from)?;
+        let to_fills = resolve_frame_text_fills(&self.inner, &mut self.caches, active_to)?;
 
         ensure_pixmap_size(
             &mut self.scratch_pixmap,
@@ -453,64 +417,19 @@ impl RasterSession {
             "raster canvas",
         )?;
 
-        // Boundary exactness fast paths: render only the active endpoint page directly into scratch_pixmap.
-        if transition.progress == 0.0 || transition.progress == 1.0 {
-            let (active_idx, active_validated) = if transition.progress == 0.0 {
-                (from_idx, validated_from.as_ref())
-            } else {
-                (to_idx, validated_to.as_ref())
-            };
-            let Some(pixmap) = self.scratch_pixmap.as_mut() else {
-                return Err(F10Error::RasterEmitFailed {
-                    reason: "missing raster scratch pixmap".to_owned(),
-                });
-            };
-            let dest_viewport = DestViewport {
-                x: 0.0,
-                y: 0.0,
-                width: target_w as f32,
-                height: inner_h as f32,
-            };
-            let active_frame = active_validated.filter(|fs| !fs.is_resting_fast_path());
-            paint_page_params(
-                &self.inner,
-                &mut self.caches,
-                pixmap,
-                PagePaintParams {
-                    page_idx: active_idx,
-                    dest_viewport,
-                    size_mode: self.options.size,
-                    force_contain: outer_bar_h.is_some(),
-                    frame: active_frame,
-                },
-            )?;
-            if let Some(caption) = laid_out_caption.as_ref() {
-                paint_caption_overlay(pixmap, &self.inner.fonts, &mut self.caches, caption)?;
-            }
-            return Ok((w_from, h_from));
-        }
-
-        // Intermediate transition (`0 < p < 1`): render both pages into reused `(W, inner_h)` pixmaps.
+        // Intermediate transition (`0 < p < 1`): render both pages into reused `(W, H)` pixmaps.
         ensure_pixmap_size(
             &mut self.transition_from_pixmap,
             target_w,
-            inner_h,
+            target_h,
             "transition from pixmap",
         )?;
         ensure_pixmap_size(
             &mut self.transition_to_pixmap,
             target_w,
-            inner_h,
+            target_h,
             "transition to pixmap",
         )?;
-
-        let inner_vp = DestViewport {
-            x: 0.0,
-            y: 0.0,
-            width: target_w as f32,
-            height: inner_h as f32,
-        };
-        let force_contain = outer_bar_h.is_some();
 
         {
             let Some(from_pm) = self.transition_from_pixmap.as_mut() else {
@@ -518,19 +437,15 @@ impl RasterSession {
                     reason: "missing transition from pixmap".to_owned(),
                 });
             };
-            let active_from = validated_from
-                .as_ref()
-                .filter(|fs| !fs.is_resting_fast_path());
             paint_page_params(
                 &self.inner,
                 &mut self.caches,
                 from_pm,
                 PagePaintParams {
                     page_idx: from_idx,
-                    dest_viewport: inner_vp,
                     size_mode: self.options.size,
-                    force_contain,
                     frame: active_from,
+                    text_fills: &from_fills,
                 },
             )?;
         }
@@ -540,19 +455,15 @@ impl RasterSession {
                     reason: "missing transition to pixmap".to_owned(),
                 });
             };
-            let active_to = validated_to
-                .as_ref()
-                .filter(|fs| !fs.is_resting_fast_path());
             paint_page_params(
                 &self.inner,
                 &mut self.caches,
                 to_pm,
                 PagePaintParams {
                     page_idx: to_idx,
-                    dest_viewport: inner_vp,
                     size_mode: self.options.size,
-                    force_contain,
                     frame: active_to,
+                    text_fills: &to_fills,
                 },
             )?;
         }
@@ -574,12 +485,8 @@ impl RasterSession {
             transition.kind,
             transition.progress,
             target_w,
-            inner_h,
+            target_h,
         );
-
-        if let Some(caption) = laid_out_caption.as_ref() {
-            paint_caption_overlay(dst, &self.inner.fonts, &mut self.caches, caption)?;
-        }
 
         Ok((w_from, h_from))
     }
@@ -766,179 +673,38 @@ fn composite_transition_inner(
     }
 }
 
-fn resolve_cached_caption(
+fn resolve_frame_text_fills(
     inner: &CompiledInner,
     caches: &mut RasterCaches,
-    canvas_width: u32,
-    canvas_height: u32,
-    overlay: &CaptionOverlay,
-) -> Result<LaidOutCaption, F10Error> {
-    if let Some((cached_key, cached_layout)) = &caches.last_caption
-        && cached_key.canvas_width == canvas_width
-        && cached_key.canvas_height == canvas_height
-        && cached_key.overlay == *overlay
-    {
-        return Ok(cached_layout.clone());
+    frame: Option<&ValidatedFrameState>,
+) -> Result<IndexMap<NodeId, LaidOutTextFill>, F10Error> {
+    let mut resolved = IndexMap::new();
+    let Some(fs) = frame else {
+        return Ok(resolved);
+    };
+
+    let mut shaper: Option<TextShaper<'_>> = None;
+    for (&node_id, ov) in &fs.node_overrides {
+        let Some(tf) = &ov.text_fill else {
+            continue;
+        };
+        if let Some((cached_text, cached_fit, cached_layout)) = caches.text_fills.get(&node_id)
+            && *cached_text == tf.text
+            && *cached_fit == tf.fit
+        {
+            resolved.insert(node_id, cached_layout.clone());
+            continue;
+        }
+        let shaper_ref = shaper.get_or_insert_with(|| TextShaper::new(&inner.fonts));
+        let laid_out =
+            text_fill::layout_text_fill(&inner.doc, &inner.layout, shaper_ref, node_id, tf)?;
+        caches
+            .text_fills
+            .insert(node_id, (tf.text.clone(), tf.fit, laid_out.clone()));
+        resolved.insert(node_id, laid_out);
     }
 
-    let shaper = TextShaper::new(&inner.fonts);
-    let laid_out = caption::layout_caption(
-        &inner.doc,
-        &inner.fonts,
-        &shaper,
-        canvas_width,
-        canvas_height,
-        overlay,
-    )?;
-    caches.last_caption = Some((
-        CaptionCacheKey {
-            canvas_width,
-            canvas_height,
-            overlay: overlay.clone(),
-        },
-        laid_out.clone(),
-    ));
-    Ok(laid_out)
-}
-
-fn paint_caption_overlay(
-    pixmap: &mut Pixmap,
-    fonts: &FontSet,
-    caches: &mut RasterCaches,
-    caption: &LaidOutCaption,
-) -> Result<(), F10Error> {
-    match &caption.geometry {
-        LaidOutCaptionGeometry::None => Ok(()),
-        LaidOutCaptionGeometry::OuterBar {
-            bar_y_px,
-            bar_h_px,
-            text_x_ref,
-            text_y_ref,
-            shaped,
-            ..
-        } => {
-            let w_f32 = caption.canvas_width as f32;
-            let bar_y_f32 = *bar_y_px as f32;
-            let bar_h_f32 = *bar_h_px as f32;
-
-            if let Some(bar_rect) = SkiaRect::from_xywh(0.0, bar_y_f32, w_f32, bar_h_f32) {
-                // Opaque `#FFFFFF` `Source` base guarantees `alpha == 255` and erases Slide spill.
-                let white_base = Paint {
-                    shader: Shader::SolidColor(Color::WHITE),
-                    blend_mode: BlendMode::Source,
-                    anti_alias: false,
-                    ..Paint::default()
-                };
-                pixmap.fill_rect(bar_rect, &white_base, Transform::identity(), None);
-
-                let mut bg_paint = solid_paint(caption.background_color);
-                bg_paint.anti_alias = false;
-                pixmap.fill_rect(bar_rect, &bg_paint, Transform::identity(), None);
-
-                let hairline_px = (OUTER_BAR_HAIRLINE_PT * caption.ref_scale).max(0.5);
-                if let Some(line_rect) =
-                    SkiaRect::from_xywh(0.0, bar_y_f32, w_f32, hairline_px.min(bar_h_f32))
-                {
-                    let mut border_paint = solid_paint(caption.border_color);
-                    border_paint.anti_alias = false;
-                    pixmap.fill_rect(line_rect, &border_paint, Transform::identity(), None);
-                }
-            }
-
-            if let Some(para) = shaped {
-                let mut target =
-                    RenderTarget::new(pixmap, &mut caches.mask_pool, caption.ref_scale, 0.0, 0.0);
-                let result = if let Some(clip_path) =
-                    rounded_rect_path(0.0, bar_y_f32, w_f32, bar_h_f32, 0.0)
-                {
-                    target.with_clip_path(
-                        &clip_path,
-                        FillRule::Winding,
-                        Transform::identity(),
-                        |t| {
-                            paint_caption_paragraph(
-                                t,
-                                fonts,
-                                &mut caches.glyph_cache,
-                                para,
-                                *text_x_ref,
-                                *text_y_ref,
-                                caption.text_color,
-                            )
-                        },
-                    )
-                } else {
-                    Ok(())
-                };
-                target.finish();
-                result?;
-            }
-            Ok(())
-        }
-        LaidOutCaptionGeometry::SafeZone {
-            pill_rect_ref,
-            pill_radius_ref,
-            text_x_ref,
-            text_y_ref,
-            shaped,
-            ..
-        } => {
-            let (Some([px, py, pw, ph]), Some(para)) = (pill_rect_ref, shaped) else {
-                return Ok(());
-            };
-            let mut target =
-                RenderTarget::new(pixmap, &mut caches.mask_pool, caption.ref_scale, 0.0, 0.0);
-            let radius = clamp_radius(*pill_radius_ref, *pw, *ph);
-            let result = if let Some(pill_path) = rounded_rect_path(*px, *py, *pw, *ph, radius) {
-                let bg_paint = solid_paint(caption.background_color);
-                target.fill_path_in_page(&pill_path, &bg_paint, FillRule::Winding);
-                let page_ts = target.page_transform();
-                target.with_clip_path(&pill_path, FillRule::Winding, page_ts, |t| {
-                    paint_caption_paragraph(
-                        t,
-                        fonts,
-                        &mut caches.glyph_cache,
-                        para,
-                        *text_x_ref,
-                        *text_y_ref,
-                        caption.text_color,
-                    )
-                })
-            } else {
-                Ok(())
-            };
-            target.finish();
-            result
-        }
-    }
-}
-
-fn paint_caption_paragraph(
-    target: &mut RenderTarget<'_>,
-    fonts: &FontSet,
-    glyph_cache: &mut GlyphOutlineCache,
-    paragraph: &ShapedParagraph,
-    origin_x: f32,
-    origin_y: f32,
-    color: crate::spec::Rgba,
-) -> Result<(), F10Error> {
-    for line in &paragraph.lines {
-        for glyph_run in &line.glyph_runs {
-            if glyph_run.glyphs.is_empty() || !glyph_run.font_size.is_positive() {
-                continue;
-            }
-            let _ = draw_shaped_glyph_run(
-                target,
-                fonts,
-                glyph_cache,
-                glyph_run,
-                origin_x + glyph_run.x.get(),
-                origin_y + glyph_run.baseline_y.get(),
-                color,
-            )?;
-        }
-    }
-    Ok(())
+    Ok(resolved)
 }
 
 /// Resolves target canvas pixel dimensions for `page_size` under `size_mode`, enforcing resource caps.
@@ -999,94 +765,75 @@ pub(crate) fn resolve_canvas_dimensions(
 }
 
 /// Resolves page-to-pixel placement (`scale`, `offset_x`, `offset_y`, `placed_w`, `placed_h`)
-/// inside `dest_viewport` on a pixmap of size `pixmap_size`.
-///
-/// When `force_contain` is `true` (active `CaptionMode::OuterBar`), centered uniform `contain`
-/// scaling with `Page.fill`-matched side mattes is used under both `Scale` and `Canvas`.
+/// across a full target pixmap of size `pixmap_size`.
 pub(crate) fn resolve_page_viewport(
     page_size: Size,
-    dest_viewport: DestViewport,
     pixmap_size: (u32, u32),
     size_mode: RasterSize,
-    force_contain: bool,
 ) -> Result<ResolvedPageViewport, F10Error> {
     let page_w = page_size.width().get();
     let page_h = page_size.height().get();
+    let canvas_w = pixmap_size.0 as f32;
+    let canvas_h = pixmap_size.1 as f32;
     if !page_w.is_finite()
         || !page_h.is_finite()
         || page_w <= 0.0
         || page_h <= 0.0
-        || !dest_viewport.x.is_finite()
-        || !dest_viewport.y.is_finite()
-        || !dest_viewport.width.is_finite()
-        || !dest_viewport.height.is_finite()
-        || dest_viewport.width <= 0.0
-        || dest_viewport.height <= 0.0
+        || pixmap_size.0 == 0
+        || pixmap_size.1 == 0
     {
         return Err(F10Error::RasterEmitFailed {
             reason: format!(
-                "invalid page ({page_w}x{page_h}) or destination viewport ({}, {}, {}x{})",
-                dest_viewport.x, dest_viewport.y, dest_viewport.width, dest_viewport.height
+                "invalid page ({page_w}x{page_h}) or canvas dimensions ({}x{})",
+                pixmap_size.0, pixmap_size.1
             ),
         });
     }
 
-    let is_sub_viewport = dest_viewport.x != 0.0
-        || dest_viewport.y != 0.0
-        || dest_viewport.width != (pixmap_size.0 as f32)
-        || dest_viewport.height != (pixmap_size.1 as f32);
-
-    let use_contain = force_contain || matches!(size_mode, RasterSize::Canvas { .. });
-    if use_contain {
-        let placed_scale = (f64::from(dest_viewport.width) / f64::from(page_w))
-            .min(f64::from(dest_viewport.height) / f64::from(page_h))
-            as f32;
-        let placed_w = page_w * placed_scale;
-        let placed_h = page_h * placed_scale;
-        let offset_x = dest_viewport.x + (dest_viewport.width - placed_w) * 0.5;
-        let offset_y = dest_viewport.y + (dest_viewport.height - placed_h) * 0.5;
-        let is_matted = offset_x != dest_viewport.x
-            || offset_y != dest_viewport.y
-            || placed_w != dest_viewport.width
-            || placed_h != dest_viewport.height;
-        Ok(ResolvedPageViewport {
-            scale: placed_scale,
-            offset_x,
-            offset_y,
-            placed_w,
-            placed_h,
-            needs_mediabox_clip: is_sub_viewport || is_matted || force_contain,
-        })
-    } else {
-        let RasterSize::Scale { scale } = size_mode else {
-            return Err(F10Error::RasterEmitFailed {
-                reason: "expected RasterSize::Scale in non-contain branch".to_owned(),
-            });
-        };
-        let placed_w = page_w * scale;
-        let placed_h = page_h * scale;
-        Ok(ResolvedPageViewport {
-            scale,
-            offset_x: dest_viewport.x,
-            offset_y: dest_viewport.y,
-            placed_w,
-            placed_h,
-            needs_mediabox_clip: is_sub_viewport,
-        })
+    match size_mode {
+        RasterSize::Canvas { .. } => {
+            let placed_scale = (f64::from(canvas_w) / f64::from(page_w))
+                .min(f64::from(canvas_h) / f64::from(page_h)) as f32;
+            let placed_w = page_w * placed_scale;
+            let placed_h = page_h * placed_scale;
+            let offset_x = (canvas_w - placed_w) * 0.5;
+            let offset_y = (canvas_h - placed_h) * 0.5;
+            let is_matted =
+                offset_x != 0.0 || offset_y != 0.0 || placed_w != canvas_w || placed_h != canvas_h;
+            Ok(ResolvedPageViewport {
+                scale: placed_scale,
+                offset_x,
+                offset_y,
+                placed_w,
+                placed_h,
+                needs_mediabox_clip: is_matted,
+            })
+        }
+        RasterSize::Scale { scale } => {
+            let placed_w = page_w * scale;
+            let placed_h = page_h * scale;
+            Ok(ResolvedPageViewport {
+                scale,
+                offset_x: 0.0,
+                offset_y: 0.0,
+                placed_w,
+                placed_h,
+                needs_mediabox_clip: false,
+            })
+        }
     }
 }
 
 struct PagePaintParams<'a> {
     page_idx: usize,
-    dest_viewport: DestViewport,
     size_mode: RasterSize,
-    force_contain: bool,
     frame: Option<&'a ValidatedFrameState>,
+    text_fills: &'a IndexMap<NodeId, LaidOutTextFill>,
 }
 
-/// Paints page `params.page_idx` into `pixmap` within `params.dest_viewport` using opaque `#FFFFFF`
-/// base, `Page.fill` matte fill, optional MediaBox clipping, exact `emit_pdf` z-order, optional
-/// `ValidatedFrameState` overrides, and post-page `EmphasisBox` overlays.
+/// Paints page `params.page_idx` into `pixmap` using opaque `#FFFFFF` base, `Page.fill` matte
+/// fill, optional MediaBox clipping, exact `emit_pdf` z-order, optional `ValidatedFrameState`
+/// overrides, and post-page `EmphasisBox` overlays.
 fn paint_page_params(
     inner: &CompiledInner,
     caches: &mut RasterCaches,
@@ -1094,7 +841,6 @@ fn paint_page_params(
     params: PagePaintParams<'_>,
 ) -> Result<(), F10Error> {
     let page_idx = params.page_idx;
-    let dest_viewport = params.dest_viewport;
     let Some(bound_page) = inner.doc.pages.get(page_idx) else {
         return Err(F10Error::RasterEmitFailed {
             reason: format!("missing bound page at index {page_idx}"),
@@ -1107,45 +853,18 @@ fn paint_page_params(
     };
 
     let pixmap_size = (pixmap.width(), pixmap.height());
-    let vp = resolve_page_viewport(
-        laid_out_page.size,
-        dest_viewport,
-        pixmap_size,
-        params.size_mode,
-        params.force_contain,
-    )?;
-    let Some(dest_rect) = SkiaRect::from_xywh(
-        dest_viewport.x,
-        dest_viewport.y,
-        dest_viewport.width,
-        dest_viewport.height,
-    ) else {
+    let vp = resolve_page_viewport(laid_out_page.size, pixmap_size, params.size_mode)?;
+    let Some(dest_rect) = SkiaRect::from_xywh(0.0, 0.0, pixmap_size.0 as f32, pixmap_size.1 as f32)
+    else {
         return Err(F10Error::RasterEmitFailed {
-            reason: format!(
-                "invalid destination viewport rect ({}, {}, {}x{})",
-                dest_viewport.x, dest_viewport.y, dest_viewport.width, dest_viewport.height
-            ),
+            reason: format!("invalid canvas rect ({}x{})", pixmap_size.0, pixmap_size.1),
         });
     };
 
-    // Initialize opaque `#FFFFFF` base across the destination viewport.
-    if dest_viewport.x == 0.0
-        && dest_viewport.y == 0.0
-        && dest_viewport.width == (pixmap_size.0 as f32)
-        && dest_viewport.height == (pixmap_size.1 as f32)
-    {
-        pixmap.fill(Color::WHITE);
-    } else {
-        let white_paint = Paint {
-            shader: Shader::SolidColor(Color::WHITE),
-            blend_mode: BlendMode::Source,
-            anti_alias: false,
-            ..Paint::default()
-        };
-        pixmap.fill_rect(dest_rect, &white_paint, Transform::identity(), None);
-    }
+    // Initialize opaque `#FFFFFF` base across the canvas.
+    pixmap.fill(Color::WHITE);
 
-    // Paint optional `Page.fill` across the entire destination viewport (matte-matched).
+    // Paint optional `Page.fill` across the entire canvas (matte-matched).
     if let Some(fill) = &bound_page.fill {
         paint_page_fill(
             pixmap,
@@ -1175,6 +894,7 @@ fn paint_page_params(
             chart_texts: &mut caches.chart_texts,
             dashed_paths: &mut caches.dashed_paths,
             frame: params.frame,
+            text_fills: params.text_fills,
         };
         let mut paint_page_body = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
             if let Some(root_id) = laid_out_page.root {
@@ -1233,6 +953,7 @@ struct RasterContext<'a> {
     chart_texts: &'a mut IndexMap<NodeId, Vec<Option<PreShapedChartText>>>,
     dashed_paths: &'a mut DashedPathCache,
     frame: Option<&'a ValidatedFrameState>,
+    text_fills: &'a IndexMap<NodeId, LaidOutTextFill>,
 }
 
 fn rect_to_bbox(rect: Rect) -> [f32; 4] {
@@ -1241,7 +962,7 @@ fn rect_to_bbox(rect: Rect) -> [f32; 4] {
     [x, y, x + rect.width().get(), y + rect.height().get()]
 }
 
-impl RasterContext<'_> {
+impl<'a> RasterContext<'a> {
     fn node_override(&self, node_id: NodeId) -> Option<&ValidatedTargetOverride> {
         self.frame
             .and_then(|fs| fs.node_overrides.get(&node_id))
@@ -1297,8 +1018,14 @@ impl RasterContext<'_> {
 
         let rect_bbox = rect_to_bbox(laid_out_node.rect);
         let layer_bbox = if op < 1.0 {
-            compute_subtree_bounds(&self.inner.doc, &self.inner.layout, node_id, self.frame)
-                .unwrap_or(rect_bbox)
+            compute_subtree_bounds(
+                &self.inner.doc,
+                &self.inner.layout,
+                node_id,
+                self.frame,
+                self.text_fills,
+            )
+            .unwrap_or(rect_bbox)
         } else {
             rect_bbox
         };
@@ -1531,10 +1258,21 @@ impl RasterContext<'_> {
             return Ok(());
         }
 
-        let x = rect.x().get();
-        let y = rect.y().get();
-        let w = rect.width().get();
-        let h = rect.height().get();
+        let active_fill: Option<&'a LaidOutTextFill> = self.text_fills.get(&node_id);
+        let surface_rect = match active_fill {
+            Some(fill) => {
+                let Some(sr) = fill.surface_rect else {
+                    return Ok(());
+                };
+                sr
+            }
+            None => rect,
+        };
+
+        let x = surface_rect.x().get();
+        let y = surface_rect.y().get();
+        let w = surface_rect.width().get();
+        let h = surface_rect.height().get();
         let rect_bbox = [x, y, x + w, y + h];
 
         let layer_bbox = if opacity < 1.0 {
@@ -1549,6 +1287,7 @@ impl RasterContext<'_> {
                     &self.inner.layout,
                     node_id,
                     self.frame,
+                    self.text_fills,
                 ) else {
                     return Ok(());
                 };
@@ -1560,10 +1299,10 @@ impl RasterContext<'_> {
 
         let Some(ov) = ov else {
             if opacity >= 1.0 {
-                return self.paint_box_contents(target, box_node, rect);
+                return self.paint_box_contents(target, box_node, surface_rect, active_fill);
             }
             return target.with_opacity_layer(opacity, layer_bbox, |layer_target| {
-                self.paint_box_contents(layer_target, box_node, rect)
+                self.paint_box_contents(layer_target, box_node, surface_rect, active_fill)
             });
         };
 
@@ -1576,7 +1315,7 @@ impl RasterContext<'_> {
                 anchor_and_wipe_bbox: rect_bbox,
                 layer_bbox,
             },
-            |t| self.paint_box_contents(t, box_node, rect),
+            |t| self.paint_box_contents(t, box_node, surface_rect, active_fill),
         )
     }
 
@@ -1585,6 +1324,7 @@ impl RasterContext<'_> {
         target: &mut RenderTarget<'_>,
         box_node: &BoundBox,
         rect: Rect,
+        active_fill: Option<&LaidOutTextFill>,
     ) -> Result<(), F10Error> {
         let x = rect.x().get();
         let y = rect.y().get();
@@ -1592,12 +1332,50 @@ impl RasterContext<'_> {
         let h = rect.height().get();
         let clamped_radius = clamp_radius(box_node.radius.get(), w, h);
 
-        // Paint order: opacity -> fill -> optional rounded clip -> child -> pop clip -> stroke -> pop opacity.
+        // Paint order: opacity -> fill -> optional rounded clip -> child/textFill -> pop clip -> stroke -> pop opacity.
         if let Some(fill) = &box_node.fill {
             paint_rect_fill(target, x, y, w, h, clamped_radius, fill);
         }
 
-        if let Some(child_id) = box_node.child {
+        if let Some(text_fill) = active_fill {
+            let paint_fill_text = |t: &mut RenderTarget<'_>,
+                                   glyph_cache: &mut GlyphOutlineCache|
+             -> Result<(), F10Error> {
+                paint_paragraph(
+                    t,
+                    &self.inner.fonts,
+                    glyph_cache,
+                    &text_fill.paragraph,
+                    text_fill.text_origin.x.get(),
+                    text_fill.text_origin.y.get(),
+                    |run_idx| {
+                        if run_idx == 0 {
+                            Ok((text_fill.base_style, None))
+                        } else {
+                            Err(F10Error::RasterEmitFailed {
+                                reason: format!(
+                                    "textFill glyph run index {run_idx} out of bounds for 1 run"
+                                ),
+                            })
+                        }
+                    },
+                )
+            };
+            if box_node.clip {
+                if w > 0.0
+                    && h > 0.0
+                    && let Some(clip_path) = rounded_rect_path(x, y, w, h, clamped_radius)
+                {
+                    let page_ts = target.page_transform();
+                    let glyph_cache = &mut *self.glyph_cache;
+                    target.with_clip_path(&clip_path, FillRule::Winding, page_ts, |t| {
+                        paint_fill_text(t, glyph_cache)
+                    })?;
+                }
+            } else {
+                paint_fill_text(target, self.glyph_cache)?;
+            }
+        } else if let Some(child_id) = box_node.child {
             if box_node.clip {
                 if w > 0.0
                     && h > 0.0
@@ -2683,12 +2461,23 @@ impl RasterContext<'_> {
             ValidatedEmphasisRegion::Rect([x, y, w, h]) => Some([*x, *y, *x + *w, *y + *h]),
             ValidatedEmphasisRegion::Target(resolved) => match resolved {
                 ResolvedTarget::Node(node_id) => {
+                    if let Some(fill) = self.text_fills.get(node_id) {
+                        let sr = fill.surface_rect?;
+                        let r = rect_to_bbox(sr);
+                        return (r[2] > r[0] && r[3] > r[1]).then_some(r);
+                    }
                     let node = self.inner.layout.node(*node_id)?;
                     let r = rect_to_bbox(node.rect);
                     if r[2] > r[0] && r[3] > r[1] {
                         Some(r)
                     } else {
-                        compute_subtree_bounds(&self.inner.doc, &self.inner.layout, *node_id, None)
+                        compute_subtree_bounds(
+                            &self.inner.doc,
+                            &self.inner.layout,
+                            *node_id,
+                            self.frame,
+                            self.text_fills,
+                        )
                     }
                 }
                 ResolvedTarget::ChartRole { node_id, role } => self
@@ -3250,6 +3039,7 @@ struct SubtreeBoundsCtx<'a> {
     layout: &'a LaidOutDocument,
     root_id: NodeId,
     frame: Option<&'a ValidatedFrameState>,
+    text_fills: &'a IndexMap<NodeId, LaidOutTextFill>,
 }
 
 /// Computes conservative recursive page-space bounds `[min_x, min_y, max_x, max_y]` for a subtree
@@ -3260,12 +3050,14 @@ fn compute_subtree_bounds(
     layout: &LaidOutDocument,
     root_id: NodeId,
     frame: Option<&ValidatedFrameState>,
+    text_fills: &IndexMap<NodeId, LaidOutTextFill>,
 ) -> Option<[f32; 4]> {
     let ctx = SubtreeBoundsCtx {
         doc,
         layout,
         root_id,
         frame,
+        text_fills,
     };
     let mut bounds = SubtreeBounds::new();
     collect_subtree_bounds(&ctx, root_id, &mut bounds);
@@ -3401,7 +3193,14 @@ fn collect_subtree_bounds(ctx: &SubtreeBoundsCtx<'_>, node_id: NodeId, bounds: &
         let mut child_bounds = SubtreeBounds::new();
         collect_subtree_bounds_inner(ctx, node_id, bound_node, laid_out_node, &mut child_bounds);
         if let Some(cb) = child_bounds.finish() {
-            let rect_bbox = rect_to_bbox(laid_out_node.rect);
+            let anchor_rect = match ctx.text_fills.get(&node_id) {
+                Some(fill) => match fill.surface_rect {
+                    Some(sr) => sr,
+                    None => return,
+                },
+                None => laid_out_node.rect,
+            };
+            let rect_bbox = rect_to_bbox(anchor_rect);
             bounds.include_bbox(expand_bbox_by_transform(cb, rect_bbox, tr));
         }
     } else {
@@ -3416,6 +3215,27 @@ fn collect_subtree_bounds_inner(
     laid_out_node: &crate::compiler::layout::LaidOutNode,
     bounds: &mut SubtreeBounds,
 ) {
+    if let Some(fill) = ctx.text_fills.get(&node_id) {
+        if let Some(sr) = fill.surface_rect {
+            bounds.include_rect(
+                sr.x().get(),
+                sr.y().get(),
+                sr.width().get(),
+                sr.height().get(),
+            );
+            if let BoundNode::Box(bound_box) = &bound_node.kind
+                && !bound_box.clip
+            {
+                bounds.include_paragraph(
+                    fill.text_origin.x.get(),
+                    fill.text_origin.y.get(),
+                    &fill.paragraph,
+                );
+            }
+        }
+        return;
+    }
+
     let rect = laid_out_node.rect;
     let rx = rect.x().get();
     let ry = rect.y().get();

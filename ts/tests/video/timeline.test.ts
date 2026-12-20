@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type {
-  ChartPart,
-  ChartRole,
   ChartTarget,
   ChartTargets,
   DocumentTargets,
-  FrameState,
   NodeTargetInfo,
 } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
@@ -32,9 +29,10 @@ import {
 } from "../../src/video/builders.js";
 import { easeInOutCubic, easeOutCubic, lateFade, lerp } from "../../src/video/easing.js";
 import { chartTargetKey, frameTargetKey } from "../../src/video/resolver.js";
+import type { ChartPart, ChartRole, FrameState } from "../../src/video/runtime.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
 import type { StoryboardSpec } from "../../src/video/spec.js";
-import { resolveDefaultCaptionMode, solveVideoTimeline } from "../../src/video/timeline.js";
+import { solveVideoTimeline } from "../../src/video/timeline.js";
 
 const RECT = { x: 0, y: 0, width: 200, height: 100 };
 
@@ -48,6 +46,22 @@ function makeTimelineTargets(): DocumentTargets {
     { id: "photo", kind: "image", astPath: "photo", rect: RECT },
     { id: "rule", kind: "rule", astPath: "rule", rect: RECT },
     { id: "lbl-edge", kind: "text", astPath: "lbl-edge", rect: RECT },
+    {
+      id: "cap-slot",
+      kind: "box",
+      astPath: "cap-slot",
+      rect: { x: 0, y: 486, width: 960, height: 54 },
+      textFillSlot: {
+        innerRect: { x: 24, y: 492, width: 912, height: 42 },
+        childId: "cap-text",
+      },
+    },
+    {
+      id: "cap-text",
+      kind: "text",
+      astPath: "cap-slot.child",
+      rect: { x: 24, y: 492, width: 912, height: 42 },
+    },
     {
       id: "vbars",
       kind: "chart",
@@ -268,6 +282,15 @@ function makeTimelineTargets(): DocumentTargets {
 
   const page2Nodes: NodeTargetInfo[] = [
     { id: "p2-title", kind: "text", astPath: "p2-title", rect: RECT },
+    {
+      id: "cap-slot",
+      kind: "box",
+      astPath: "p2-cap-slot",
+      rect: { x: 0, y: 486, width: 960, height: 54 },
+      textFillSlot: {
+        innerRect: { x: 24, y: 492, width: 912, height: 42 },
+      },
+    },
   ];
 
   return {
@@ -3146,16 +3169,10 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
   });
 });
 
-describe("CFR snapping, cross-page transitions, default caption modes & run deduplication (Scenario 7)", () => {
+describe("CFR snapping, cross-page transitions, sidecar default, slot captions & run deduplication (Scenario 6)", () => {
   const targets = makeTimelineTargets();
 
-  it("resolves default caption mode by aspect ratio and enforces exact CFR padding, transitions, and run-plan invariants", () => {
-    expect(resolveDefaultCaptionMode(VIDEO_PRESETS["1080p"])).toBe("outerBar");
-    expect(resolveDefaultCaptionMode(VIDEO_PRESETS.portrait4x5)).toBe("outerBar");
-    expect(resolveDefaultCaptionMode(VIDEO_PRESETS.square1080p)).toBe("outerBar");
-    expect(resolveDefaultCaptionMode(VIDEO_PRESETS.vertical1080p)).toBe("safeZone");
-    expect(resolveDefaultCaptionMode({ widthPx: 720, heightPx: 1280, fps: 30 })).toBe("safeZone");
-
+  it("defaults omitted captions.mode to sidecar across all aspect ratios and enforces CFR padding, transitions, and run-plan invariants", () => {
     const sb = storyboard({
       scenes: [
         scene({
@@ -3179,88 +3196,234 @@ describe("CFR snapping, cross-page transitions, default caption modes & run dedu
       ],
     });
 
-    // Solve under 16:9 (outerBar default)
-    const tl16x9 = solveVideoTimeline({
-      storyboard: sb,
-      targets,
-      video: VIDEO_PRESETS["1080p"],
-      beatDurations: { s0b0: 1.23, s0b1: 1.05 },
-    });
+    for (const preset of [VIDEO_PRESETS["1080p"], VIDEO_PRESETS.vertical1080p]) {
+      const tl = solveVideoTimeline({
+        storyboard: sb,
+        targets,
+        video: preset,
+        beatDurations: { s0b0: 1.23, s0b1: 1.05 },
+      });
 
-    expect(tl16x9.defaultCaptionMode).toBe("outerBar");
-    expect(tl16x9.scenes).toHaveLength(2);
-    const sc0 = tl16x9.scenes[0];
-    const sc1 = tl16x9.scenes[1];
-    expect(sc0).toBeDefined();
-    expect(sc1).toBeDefined();
+      expect(tl.defaultCaptionMode).toBe("sidecar");
+      expect(tl.scenes).toHaveLength(2);
+      const sc0 = tl.scenes[0];
+      const sc1 = tl.scenes[1];
+      expect(sc0?.captionMode).toBe("sidecar");
+      expect(sc0?.captionTarget).toBeUndefined();
+      expect(sc0?.captionFit).toBeUndefined();
+      expect(sc0?.captionHideWhenEmpty).toBeUndefined();
+      expect(sc1?.captionMode).toBe("sidecar");
 
-    // Every beat has exactSilencePadSec >= 0 and non-inflated transition inside trailing pauseAfter
-    for (const sc of tl16x9.scenes) {
-      for (const b of sc.beats) {
-        expect(b.exactSilencePadSec).toBeGreaterThanOrEqual(0);
-        expect(Object.is(b.exactSilencePadSec, -0)).toBe(false);
+      // Every beat has exactSilencePadSec >= 0 and non-inflated transition inside trailing pauseAfter
+      for (const sc of tl.scenes) {
+        for (const b of sc.beats) {
+          expect(b.exactSilencePadSec).toBeGreaterThanOrEqual(0);
+          expect(Object.is(b.exactSilencePadSec, -0)).toBe(false);
+        }
       }
-    }
-    expect(sc0?.transitionFrames).toBe(Math.round(0.35 * 30));
-    expect(sc1?.transitionFrames).toBe(0);
-    expect(sc0?.transitionStartFrame).toBeGreaterThanOrEqual(sc0?.beats[1]?.speechEndFrame ?? 0);
+      expect(sc0?.transitionFrames).toBe(Math.round(0.35 * 30));
+      expect(sc1?.transitionFrames).toBe(0);
+      expect(sc0?.transitionStartFrame).toBeGreaterThanOrEqual(sc0?.beats[1]?.speechEndFrame ?? 0);
 
-    // Transition frames omit fromState.caption / toState.caption and carry stationary outerBar chrome on TransitionSpec.caption
-    const trFrame = tl16x9.stateAt(sc0?.transitionStartFrame ?? 0);
-    expect(trFrame.type).toBe("transition");
-    if (trFrame.type === "transition") {
-      expect(trFrame.transition.fromState?.caption).toBeUndefined();
-      expect(trFrame.transition.toState?.caption).toBeUndefined();
-      expect(trFrame.transition.caption).toEqual({ mode: "outerBar" });
-      expect(trFrame.transition.progress).toBeGreaterThan(0);
-      expect(trFrame.transition.progress).toBeLessThan(1);
-    }
-
-    // Silent beat on outerBar scene still emits { mode: "outerBar" } without text so viewport never jumps
-    const silentOuterBarFrame = tl16x9.stateAt(sc1?.startFrame ?? 0);
-    expect(silentOuterBarFrame.type).toBe("frame");
-    if (silentOuterBarFrame.type === "frame") {
-      expect(silentOuterBarFrame.state.caption).toEqual({ mode: "outerBar" });
-    }
-
-    // Run-plan invariants: contiguous [0, totalFrames), distinct neighbors, exact accounting
-    let cursor = 0;
-    let prevJson: string | undefined;
-    for (const run of tl16x9.renderPlan) {
-      expect(run.startFrame).toBe(cursor);
-      expect(run.repeatCount).toBeGreaterThanOrEqual(1);
-      expect(run.isStaticHold).toBe(run.unit.type === "frame" && run.repeatCount > 1);
-      const curJson = JSON.stringify(run.unit);
-      if (prevJson !== undefined) {
-        expect(curJson).not.toBe(prevJson);
+      // Resting captioned beat & silent beat & transitions have exact `{}` with zero TransitionSpec.caption
+      const restCaptioned = tl.stateAt(sc0?.beats[1]?.startFrame ?? 0);
+      expect(restCaptioned.type).toBe("frame");
+      if (restCaptioned.type === "frame") {
+        expect(restCaptioned.state).toEqual({});
       }
-      prevJson = curJson;
-      cursor += run.repeatCount;
-    }
-    expect(cursor).toBe(tl16x9.totalFrames);
-    expect(tl16x9.uniqueRenderUnits).toBe(tl16x9.renderPlan.length);
-    expect(tl16x9.activeFrames + tl16x9.staticHoldFrames + tl16x9.transitionFrames).toBe(
-      tl16x9.totalFrames,
-    );
-    expect(tl16x9.staticHoldFrames).toBeGreaterThan(0);
 
-    // Solve under 9:16 (safeZone default): silent beat omits caption -> exact `{}`!
-    const tl9x16 = solveVideoTimeline({
-      storyboard: sb,
-      targets,
-      video: VIDEO_PRESETS.vertical1080p,
-      beatDurations: { s0b0: 1.0, s0b1: 1.0 },
-    });
-    expect(tl9x16.defaultCaptionMode).toBe("safeZone");
-    const tr9x16 = tl9x16.stateAt(tl9x16.scenes[0]?.transitionStartFrame ?? 0);
-    expect(tr9x16.type).toBe("transition");
-    if (tr9x16.type === "transition") {
-      expect(tr9x16.transition.caption).toBeUndefined();
+      const trFrame = tl.stateAt(sc0?.transitionStartFrame ?? 0);
+      expect(trFrame.type).toBe("transition");
+      if (trFrame.type === "transition") {
+        expect(trFrame.transition.fromState).toBeUndefined();
+        expect(trFrame.transition.toState).toBeUndefined();
+        expect("caption" in trFrame.transition).toBe(false);
+        expect(trFrame.transition.progress).toBeGreaterThan(0);
+        expect(trFrame.transition.progress).toBeLessThan(1);
+      }
+
+      const silentFrame = tl.stateAt(sc1?.startFrame ?? 0);
+      expect(silentFrame.type).toBe("frame");
+      if (silentFrame.type === "frame") {
+        expect(silentFrame.state).toEqual({});
+      }
+
+      // Run-plan invariants: contiguous [0, totalFrames), distinct neighbors, exact accounting
+      let cursor = 0;
+      let prevJson: string | undefined;
+      for (const run of tl.renderPlan) {
+        expect(run.startFrame).toBe(cursor);
+        expect(run.repeatCount).toBeGreaterThanOrEqual(1);
+        expect(run.isStaticHold).toBe(run.unit.type === "frame" && run.repeatCount > 1);
+        const curJson = JSON.stringify(run.unit);
+        if (prevJson !== undefined) {
+          expect(curJson).not.toBe(prevJson);
+        }
+        prevJson = curJson;
+        cursor += run.repeatCount;
+      }
+      expect(cursor).toBe(tl.totalFrames);
+      expect(tl.uniqueRenderUnits).toBe(tl.renderPlan.length);
+      expect(tl.activeFrames + tl.staticHoldFrames + tl.transitionFrames).toBe(tl.totalFrames);
+      expect(tl.staticHoldFrames).toBeGreaterThan(0);
     }
-    const silentSafeZone = tl9x16.stateAt(tl9x16.scenes[1]?.startFrame ?? 0);
-    expect(silentSafeZone.type).toBe("frame");
-    if (silentSafeZone.type === "frame") {
-      expect(silentSafeZone.state).toEqual({});
+  });
+
+  it("emits exact textFill overrides for mode: 'slot' across fit: fixed (hideWhenEmpty false/true), fit: hug, silent beats, and transitions", () => {
+    const video = { widthPx: 1280, heightPx: 720, fps: 10 };
+
+    // 1. fit: "fixed" + hideWhenEmpty: false (default) -> silent beats & transitions emit textFill: { text: "", fit: "fixed" }
+    const fixedKeepSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "fade", durationSec: 0.2 },
+          beats: [
+            { id: "b1", caption: "Fixed cue", durationSec: 0.4, pauseAfter: 0.1 },
+            { id: "b2-silent", pauseAfter: 0.4 },
+          ],
+        }),
+        scene({
+          pageId: "p2",
+          captions: { mode: "none" },
+          beats: [{ id: "b3-none", caption: "Suppressed by mode none", durationSec: 0.4 }],
+        }),
+      ],
+    });
+    const tlFixedKeep = solveVideoTimeline({ storyboard: fixedKeepSb, targets, video });
+    expect(tlFixedKeep.scenes[0]?.captionMode).toBe("slot");
+    expect(tlFixedKeep.scenes[0]?.captionTarget).toBe("cap-slot");
+    expect(tlFixedKeep.scenes[0]?.captionFit).toBe("fixed");
+    expect(tlFixedKeep.scenes[0]?.captionHideWhenEmpty).toBe(false);
+    expect(tlFixedKeep.scenes[1]?.captionMode).toBe("none");
+    expect(tlFixedKeep.scenes[1]?.captionTarget).toBeUndefined();
+
+    const fkCaptioned = tlFixedKeep.stateAt(0);
+    expect(fkCaptioned.type).toBe("frame");
+    if (fkCaptioned.type === "frame") {
+      expect(fkCaptioned.state).toEqual({
+        overrides: [
+          {
+            target: { type: "node", id: "cap-slot" },
+            textFill: { text: "Fixed cue", fit: "fixed" },
+          },
+        ],
+      });
+    }
+    const fkSilent = tlFixedKeep.stateAt(tlFixedKeep.scenes[0]?.beats[1]?.startFrame ?? 0);
+    expect(fkSilent.type).toBe("frame");
+    if (fkSilent.type === "frame") {
+      expect(fkSilent.state).toEqual({
+        overrides: [
+          {
+            target: { type: "node", id: "cap-slot" },
+            textFill: { text: "", fit: "fixed" },
+          },
+        ],
+      });
+    }
+    const fkTr = tlFixedKeep.stateAt(tlFixedKeep.scenes[0]?.transitionStartFrame ?? 0);
+    expect(fkTr.type).toBe("transition");
+    if (fkTr.type === "transition") {
+      expect(fkTr.transition.fromState).toEqual({
+        overrides: [
+          {
+            target: { type: "node", id: "cap-slot" },
+            textFill: { text: "", fit: "fixed" },
+          },
+        ],
+      });
+      expect(fkTr.transition.toState).toBeUndefined();
+    }
+
+    // 2. fit: "fixed" + hideWhenEmpty: true -> silent beats & transitions emit opacity: 0 on slot
+    const fixedHideSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: true },
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "slide", direction: "left", durationSec: 0.2 },
+          beats: [{ id: "fh1", caption: "Hide empty fixed", durationSec: 0.4, pauseAfter: 0.3 }],
+        }),
+        scene({
+          pageId: "p2",
+          beats: [{ id: "fh2-silent", pauseAfter: 0.4 }],
+        }),
+      ],
+    });
+    const tlFixedHide = solveVideoTimeline({ storyboard: fixedHideSb, targets, video });
+    expect(tlFixedHide.scenes[0]?.captionHideWhenEmpty).toBe(true);
+    const fhTr = tlFixedHide.stateAt(tlFixedHide.scenes[0]?.transitionStartFrame ?? 0);
+    expect(fhTr.type).toBe("transition");
+    if (fhTr.type === "transition") {
+      expect(fhTr.transition.fromState).toEqual({
+        overrides: [{ target: { type: "node", id: "cap-slot" }, opacity: 0 }],
+      });
+      expect(fhTr.transition.toState).toEqual({
+        overrides: [{ target: { type: "node", id: "cap-slot" }, opacity: 0 }],
+      });
+    }
+    const fhSilent = tlFixedHide.stateAt(tlFixedHide.scenes[1]?.startFrame ?? 0);
+    expect(fhSilent.type).toBe("frame");
+    if (fhSilent.type === "frame") {
+      expect(fhSilent.state).toEqual({
+        overrides: [{ target: { type: "node", id: "cap-slot" }, opacity: 0 }],
+      });
+    }
+
+    // 3. fit: "hug" -> captioned beats emit { text, fit: "hug" }; silent beats & transitions emit { text: "", fit: "hug" }
+    const hugSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "hug" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "fade", durationSec: 0.2 },
+          beats: [{ id: "h1", caption: "Hug pill cue", durationSec: 0.4, pauseAfter: 0.3 }],
+        }),
+        scene({
+          pageId: "p2",
+          beats: [{ id: "h2-silent", pauseAfter: 0.4 }],
+        }),
+      ],
+    });
+    const tlHug = solveVideoTimeline({ storyboard: hugSb, targets, video });
+    expect(tlHug.scenes[0]?.captionFit).toBe("hug");
+    expect(tlHug.scenes[0]?.captionHideWhenEmpty).toBe(true);
+    const hugCaptioned = tlHug.stateAt(0);
+    expect(hugCaptioned.type).toBe("frame");
+    if (hugCaptioned.type === "frame") {
+      expect(hugCaptioned.state).toEqual({
+        overrides: [
+          {
+            target: { type: "node", id: "cap-slot" },
+            textFill: { text: "Hug pill cue", fit: "hug" },
+          },
+        ],
+      });
+    }
+    const hugTr = tlHug.stateAt(tlHug.scenes[0]?.transitionStartFrame ?? 0);
+    expect(hugTr.type).toBe("transition");
+    if (hugTr.type === "transition") {
+      expect(hugTr.transition.fromState).toEqual({
+        overrides: [
+          { target: { type: "node", id: "cap-slot" }, textFill: { text: "", fit: "hug" } },
+        ],
+      });
+      expect(hugTr.transition.toState).toEqual({
+        overrides: [
+          { target: { type: "node", id: "cap-slot" }, textFill: { text: "", fit: "hug" } },
+        ],
+      });
+    }
+    const hugSilent = tlHug.stateAt(tlHug.scenes[1]?.startFrame ?? 0);
+    expect(hugSilent.type).toBe("frame");
+    if (hugSilent.type === "frame") {
+      expect(hugSilent.state).toEqual({
+        overrides: [
+          { target: { type: "node", id: "cap-slot" }, textFill: { text: "", fit: "hug" } },
+        ],
+      });
     }
   });
 
@@ -3356,11 +3519,21 @@ describe("CFR snapping, cross-page transitions, default caption modes & run dedu
         pronunciations: { "": "bad" },
         scenes: [{ pageId: "p1", beats: [{ pauseAfter: 1 }] }],
       },
-      // Invalid SafeZoneRect (x + width > 1)
+      // Invalid slot-only caption field on mode: "sidecar"
       {
         captions: {
-          mode: "safeZone",
-          style: { safeZone: { x: 0.7, y: 0.1, width: 0.4, height: 0.2 } },
+          mode: "sidecar",
+          target: "cap-slot",
+        },
+        scenes: [{ pageId: "p1", beats: [{ caption: "Hi", durationSec: 1 }] }],
+      },
+      // Invalid hideWhenEmpty: false with fit: "hug"
+      {
+        captions: {
+          mode: "slot",
+          target: "cap-slot",
+          fit: "hug",
+          hideWhenEmpty: false,
         },
         scenes: [{ pageId: "p1", beats: [{ caption: "Hi", durationSec: 1 }] }],
       },
@@ -3377,7 +3550,7 @@ describe("CFR snapping, cross-page transitions, default caption modes & run dedu
       expectInvalidValue(() =>
         auditVideoTimeline({ storyboard: rawSpec, targets, video: VIDEO_PRESETS["1080p"] }),
       );
-      expectInvalidValue(() => buildCaptionCheckRequest(rawSpec, VIDEO_PRESETS["1080p"]));
+      expectInvalidValue(() => buildCaptionCheckRequest(rawSpec, targets));
     }
 
     // Unknown own key on raw spec (via Reflect.apply without type casts)
@@ -3396,10 +3569,7 @@ describe("CFR snapping, cross-page transitions, default caption modes & run dedu
       ]),
     );
     expectInvalidValue(() =>
-      Reflect.apply(buildCaptionCheckRequest, undefined, [
-        rawWithUnknownKey,
-        VIDEO_PRESETS["1080p"],
-      ]),
+      Reflect.apply(buildCaptionCheckRequest, undefined, [rawWithUnknownKey, targets]),
     );
 
     // Raw unbuilt StoryboardSpec with collected audit errors still collects all diagnostics cleanly

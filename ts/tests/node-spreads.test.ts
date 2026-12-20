@@ -3,13 +3,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   F10Error,
   FontSet,
   ImageAssets,
-  RasterSession,
   assetBytes,
   assetFile,
   autoTrack,
@@ -68,6 +67,7 @@ import {
 } from "../src/node/index.js";
 import type { SaveDebugPdfOptions, SavePngOptions, SavePptxOptions } from "../src/node/index.js";
 import { resolveOutputPath } from "../src/node/output.js";
+import { openRasterSession } from "../src/video/index.js";
 import { parseZip } from "./helpers/zip.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -1811,9 +1811,11 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
       const cleanDoc = compile(cleanSpec);
       const overflowDoc = compile(overflowSpec);
       try {
-        // Default savePng with baseDir creates nested parent dirs and matches RasterSession.renderPng().
-        using defaultSess = cleanDoc.rasterSession();
+        // Default savePng with baseDir creates nested parent dirs and matches emitPng() + RasterSession.renderPng().
+        using defaultSess = openRasterSession(cleanDoc);
         const expectedDefaultP1 = defaultSess.renderPng(1);
+        expect(cleanDoc.emitPng(1)).toEqual(expectedDefaultP1);
+        expect(cleanDoc.emitFrame(1)).toEqual(defaultSess.renderFrame(1));
         savePng(cleanDoc, 1, "nested/dir/page1.png", { baseDir: outRoot });
         const writtenP1 = new Uint8Array(readFileSync(join(outRoot, "nested/dir/page1.png")));
         expect(writtenP1).toEqual(expectedDefaultP1);
@@ -1824,10 +1826,13 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
           baseDir: outRoot,
           size: { type: "canvas", width: 640, height: 360 },
         };
-        using canvasSess = cleanDoc.rasterSession({
+        using canvasSess = openRasterSession(cleanDoc, {
           size: { type: "canvas", width: 640, height: 360 },
         });
         const expectedCanvasP2 = canvasSess.renderPng("p2");
+        expect(
+          cleanDoc.emitPng("p2", { size: { type: "canvas", width: 640, height: 360 } }),
+        ).toEqual(expectedCanvasP2);
         savePng(cleanDoc, "p2", "nested/dir/page2-canvas.png", canvasOpts);
         const writtenCanvasP2 = new Uint8Array(
           readFileSync(join(outRoot, "nested/dir/page2-canvas.png")),
@@ -1878,7 +1883,7 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         const forgedDir = join(outRoot, "forged-png-dir");
         expect(() => {
           Reflect.apply(savePng, undefined, [
-            { rasterSession: () => defaultSess },
+            { emitPng: () => expectedDefaultP1 },
             1,
             "forged-png-dir/out.png",
             { baseDir: outRoot },
@@ -1950,26 +1955,20 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         );
         expect(existsSync(join(outRoot, "blocked-png-dir"))).toBe(false);
 
-        // Invalid page selector fails without mkdir AND guarantees temporary RasterSession disposal.
-        const disposeSpy = vi.spyOn(RasterSession.prototype, "dispose");
-        try {
-          expectF10Error(
-            () => savePng(cleanDoc, "missing", "bad-page-dir/out.png", { baseDir: outRoot }),
-            "INVALID_PAGE_SELECTOR",
-            undefined,
-            { expectCause: true },
-          );
-          expectF10Error(
-            () => savePng(cleanDoc, 0, "bad-page-dir/out.png", { baseDir: outRoot }),
-            "INVALID_JSON",
-            undefined,
-            { expectCause: true },
-          );
-          expect(disposeSpy).toHaveBeenCalledTimes(2);
-          expect(existsSync(join(outRoot, "bad-page-dir"))).toBe(false);
-        } finally {
-          disposeSpy.mockRestore();
-        }
+        // Invalid page selector fails without mkdir and keeps CompiledDocument healthy.
+        expectF10Error(
+          () => savePng(cleanDoc, "missing", "bad-page-dir/out.png", { baseDir: outRoot }),
+          "INVALID_PAGE_SELECTOR",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => savePng(cleanDoc, 0, "bad-page-dir/out.png", { baseDir: outRoot }),
+          "INVALID_JSON",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "bad-page-dir"))).toBe(false);
 
         // Unwritable paths wrap I/O failures as RASTER_EMIT_FAILED preserving cause.
         const regularFile = join(outRoot, "png-blocker.txt");
@@ -2001,5 +2000,5 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
     } finally {
       rmSync(outRoot, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });

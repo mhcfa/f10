@@ -7,7 +7,6 @@
 
 import type {
   ChartMarkKind,
-  ChartPart,
   ChartPreset,
   ChartTarget,
   ChartTargets,
@@ -15,15 +14,15 @@ import type {
   DiagramConnectorTargetInfo,
   DiagramTargets,
   DocumentTargets,
-  FrameTarget,
   ListTargets,
   NodeTargetInfo,
   PageTargets,
   TableTargets,
 } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
-import { normalizeStoryboardSpec } from "./builders.js";
+import { normalizeStoryboardSpec, resolveSceneCaptionConfig } from "./builders.js";
 import { normalizeZero } from "./easing.js";
+import type { ChartPart, FrameTarget } from "./runtime.js";
 import {
   DEFAULT_VIDEO_MAX_CANVAS_BYTES,
   DEFAULT_VIDEO_MAX_EDGE_PX,
@@ -386,6 +385,7 @@ export interface ResolvedScenePlan {
   readonly sceneIndex: number;
   readonly scene: SceneSpec;
   readonly pageTargets?: PageTargets;
+  readonly captionTarget?: string;
   readonly nodeById: ReadonlyMap<string, NodeTargetInfo>;
   readonly actions: readonly ResolvedActionEntry[];
   /** Set of canonical `frameTargetKey`s having an explicit entrance anywhere in the scene. */
@@ -2457,7 +2457,6 @@ export function resolveStoryboard(
   const referencedNodesByPage = new Map<string, Set<string>>();
   const referencedPagesInOrder: PageTargets[] = [];
   const seenReferencedPageIds = new Set<string>();
-
   const resolvedScenes: ResolvedScenePlan[] = [];
 
   for (let sceneIndex = 0; sceneIndex < storyboard.scenes.length; sceneIndex += 1) {
@@ -2506,6 +2505,46 @@ export function resolveStoryboard(
     }[] = [];
     const explicitEntranceKeys = new Set<string>();
     const refNodes = referencedNodesByPage.get(scene.pageId);
+
+    // Validate & reserve author-owned `box -> text` caption slot (including on silent scenes).
+    const captionCfg = resolveSceneCaptionConfig(storyboard.captions, scene.captions);
+    let resolvedCaptionTarget: string | undefined;
+    const reservedCaptionNodeIds = new Set<string>();
+    if (
+      captionCfg.mode === "slot" &&
+      captionCfg.target !== undefined &&
+      pageTargets !== undefined
+    ) {
+      const slotTarget = captionCfg.target;
+      const slotNode = nodeById.get(slotTarget);
+      if (slotNode === undefined) {
+        diagnostics.push({
+          code: "UNKNOWN_TARGET",
+          severity: "error",
+          sceneIndex,
+          pageId: scene.pageId,
+          target: slotTarget,
+          message: `caption slot target "${slotTarget}" does not exist on page "${scene.pageId}"`,
+        });
+      } else if (slotNode.textFillSlot === undefined) {
+        diagnostics.push({
+          code: "INCOMPATIBLE_ACTION_TARGET",
+          severity: "error",
+          sceneIndex,
+          pageId: scene.pageId,
+          target: slotTarget,
+          message: `caption slot target "${slotTarget}" on page "${scene.pageId}" must be a "box" whose sole child is a "text" node (got "${slotNode.kind}")`,
+        });
+      } else {
+        resolvedCaptionTarget = slotTarget;
+        reservedCaptionNodeIds.add(slotNode.id);
+        refNodes?.add(slotNode.id);
+        if (slotNode.textFillSlot.childId !== undefined) {
+          reservedCaptionNodeIds.add(slotNode.textFillSlot.childId);
+          refNodes?.add(slotNode.textFillSlot.childId);
+        }
+      }
+    }
 
     // Track kenBurns per image node for static conflict checks (same beat or after unbounded)
     const kenBurnsByImage = new Map<
@@ -2598,6 +2637,25 @@ export function resolveStoryboard(
           if (resolvedTarget.aliasNode !== undefined) {
             refNodes.add(resolvedTarget.aliasNode.id);
           }
+        }
+
+        // Reject storyboard actions targeting the scene's reserved caption slot or its child text
+        if (
+          resolvedTarget !== undefined &&
+          (reservedCaptionNodeIds.has(resolvedTarget.ownerNode.id) ||
+            (resolvedTarget.aliasNode !== undefined &&
+              reservedCaptionNodeIds.has(resolvedTarget.aliasNode.id)))
+        ) {
+          diagnostics.push({
+            code: "CONFLICTING_ACTION",
+            severity: "error",
+            sceneIndex,
+            beatIndex,
+            pageId: scene.pageId,
+            target: targetDesc,
+            message: `action "${action.effect}" on "${targetDesc}" conflicts with reserved caption slot "${resolvedCaptionTarget ?? ""}" on scene ${sceneIndex}`,
+          });
+          continue;
         }
 
         // Compatibility & entrance expansion
@@ -2723,6 +2781,7 @@ export function resolveStoryboard(
       sceneIndex,
       scene,
       ...(pageTargets !== undefined ? { pageTargets } : {}),
+      ...(resolvedCaptionTarget !== undefined ? { captionTarget: resolvedCaptionTarget } : {}),
       nodeById,
       actions: sceneActions,
       explicitEntranceKeys,

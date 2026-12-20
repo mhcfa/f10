@@ -18,17 +18,12 @@ pub use targets::{
     DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets,
     ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo,
     TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
-    TargetNodeDetail, TargetNodeKind,
+    TargetNodeDetail, TargetNodeKind, TextFillSlotInfo,
 };
 
 use crate::charts::{ChartPart, ChartRole, ChartTarget};
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
-use crate::compiler::caption::{
-    self, CaptionCheckEntry, CaptionCheckEntryResult, CaptionCheckReport, CaptionCheckRequest,
-    CaptionDiagnostic, CaptionDiagnosticCode, CaptionMode, CaptionOverlay, CaptionStyle,
-    SafeZoneRect,
-};
 use crate::compiler::emit::{
     self, ArrowheadReveal, ClipOverride, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
     ImageTransform, MarkerReveal, PptxOptions, RasterFrame, RasterOptions, RasterSession,
@@ -38,6 +33,10 @@ use crate::compiler::emit::{
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
+use crate::compiler::text_fill::{
+    self, TextFill, TextFillCheckEntry, TextFillCheckEntryResult, TextFillCheckReport,
+    TextFillCheckRequest, TextFillDiagnostic, TextFillDiagnosticCode, TextFillFit,
+};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::{EmitTarget, F10Error};
 use crate::fonts::FontSet;
@@ -79,23 +78,22 @@ const _: fn() = || {
     assert_send_sync::<TargetOverride>();
     assert_send_sync::<EmphasisBoxRegion>();
     assert_send_sync::<EmphasisBox>();
-    assert_send_sync::<CaptionMode>();
-    assert_send_sync::<SafeZoneRect>();
-    assert_send_sync::<CaptionStyle>();
-    assert_send_sync::<CaptionOverlay>();
+    assert_send_sync::<TextFillFit>();
+    assert_send_sync::<TextFill>();
     assert_send_sync::<FrameState>();
     assert_send_sync::<SlideDirection>();
     assert_send_sync::<TransitionKind>();
     assert_send_sync::<TransitionSpec>();
-    assert_send_sync::<CaptionDiagnosticCode>();
-    assert_send_sync::<CaptionCheckEntry>();
-    assert_send_sync::<CaptionCheckRequest>();
-    assert_send_sync::<CaptionDiagnostic>();
-    assert_send_sync::<CaptionCheckEntryResult>();
-    assert_send_sync::<CaptionCheckReport>();
+    assert_send_sync::<TextFillDiagnosticCode>();
+    assert_send_sync::<TextFillCheckEntry>();
+    assert_send_sync::<TextFillCheckRequest>();
+    assert_send_sync::<TextFillDiagnostic>();
+    assert_send_sync::<TextFillCheckEntryResult>();
+    assert_send_sync::<TextFillCheckReport>();
     assert_send_sync::<DocumentTargets>();
     assert_send_sync::<PageTargets>();
     assert_send_sync::<TargetNodeKind>();
+    assert_send_sync::<TextFillSlotInfo>();
     assert_send_sync::<NodeTargetInfo>();
     assert_send_sync::<TargetNodeDetail>();
     assert_send_sync::<ChartMarkKind>();
@@ -291,13 +289,18 @@ impl CompiledDocument {
         targets::extract_document_targets(self)
     }
 
-    /// Hermetically audits caption cues against the document's `FontSet` and `defaultTheme`
-    /// without requiring rasterization (`--no-default-features` safe).
-    pub fn check_captions(
+    /// Hermetically audits dynamic `TextFill` strings against authored `box -> text` slots and the
+    /// document's `FontSet` without requiring rasterization (`--no-default-features` safe).
+    pub fn check_text_fills(
         &self,
-        request: &CaptionCheckRequest,
-    ) -> Result<CaptionCheckReport, F10Error> {
-        caption::check_captions(&self.inner.doc, &self.inner.fonts, request)
+        request: &TextFillCheckRequest,
+    ) -> Result<TextFillCheckReport, F10Error> {
+        text_fill::check_text_fills(
+            &self.inner.doc,
+            &self.inner.layout,
+            &self.inner.fonts,
+            request,
+        )
     }
 
     /// Renders a deterministic Markdown audit report for the requested view and page filter.
@@ -354,6 +357,34 @@ impl CompiledDocument {
                 &font_map,
             )
         }
+    }
+
+    /// Emits a static resting-state PNG byte buffer for `page` using `options`.
+    ///
+    /// Refuses invalid options (`INVALID_RASTER_OPTIONS`), invalid page selectors
+    /// (`INVALID_PAGE_SELECTOR`), disabled `raster` feature (`RASTER_EMIT_FAILED`),
+    /// and documents with hard Pass 3 errors (`EMIT_BLOCKED`).
+    pub fn emit_png(
+        &self,
+        page: &PageSelector,
+        options: &RasterOptions,
+    ) -> Result<Vec<u8>, F10Error> {
+        let mut session = self.raster_session(options)?;
+        session.render_png(page, None)
+    }
+
+    /// Emits a static resting-state opaque straight-RGBA8 `RasterFrame` for `page` using `options`.
+    ///
+    /// Refuses invalid options (`INVALID_RASTER_OPTIONS`), invalid page selectors
+    /// (`INVALID_PAGE_SELECTOR`), disabled `raster` feature (`RASTER_EMIT_FAILED`),
+    /// and documents with hard Pass 3 errors (`EMIT_BLOCKED`).
+    pub fn emit_frame(
+        &self,
+        page: &PageSelector,
+        options: &RasterOptions,
+    ) -> Result<RasterFrame, F10Error> {
+        let mut session = self.raster_session(options)?;
+        session.render_frame(page, None)
     }
 
     /// Opens a stateful resting-state raster session sharing compiled state in `O(1)` via `Arc`.

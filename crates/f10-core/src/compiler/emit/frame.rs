@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::charts::{ChartPart, ChartRole, ChartTarget};
-use crate::compiler::caption::CaptionOverlay;
+use crate::compiler::text_fill::TextFill;
+#[cfg(any(feature = "raster", test))]
+use crate::compiler::text_fill::{resolve_bound_text_fill_slot, validate_text_fill_text};
 use crate::spec::StrokeStyle;
 
 #[cfg(any(feature = "raster", test))]
@@ -361,6 +363,8 @@ pub struct TargetOverride {
     pub text_reveal: Option<TextReveal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_transform: Option<ImageTransform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_fill: Option<TextFill>,
 }
 
 /// Region specification for a post-page `EmphasisBox` overlay.
@@ -378,7 +382,7 @@ pub enum EmphasisBoxRegion {
     },
 }
 
-/// Post-page highlight box overlay painted above page content (inside MediaBox clip, before captions).
+/// Post-page highlight box overlay painted above page content (inside MediaBox clip).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmphasisBox {
@@ -408,8 +412,6 @@ pub struct FrameState {
     pub overrides: Vec<TargetOverride>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emphasis_boxes: Vec<EmphasisBox>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caption: Option<CaptionOverlay>,
 }
 
 /// Slide direction for `TransitionKind::Slide`.
@@ -440,8 +442,6 @@ pub struct TransitionSpec {
     pub from_state: Option<FrameState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_state: Option<FrameState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caption: Option<CaptionOverlay>,
 }
 
 // ============================================================================
@@ -463,8 +463,8 @@ mod validated {
         BoundConnector, BoundDocument, BoundListItem, BoundNode, BoundTableRowKind, ChartPart,
         ChartRenderSpec, ChartRole, ChartTarget, ClipOverride, EmphasisBox, EmphasisBoxRegion,
         F10Error, FrameState, FrameTarget, ImageTransform, IndexMap, NodeId, Rgba, StrokeReveal,
-        StrokeStyle, TargetOverride, TextReveal, TextRevealCutoff, Transform2D, TransformAnchor,
-        parse_hex_rgba,
+        StrokeStyle, TargetOverride, TextFill, TextReveal, TextRevealCutoff, Transform2D,
+        TransformAnchor, parse_hex_rgba, resolve_bound_text_fill_slot, validate_text_fill_text,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -495,6 +495,7 @@ mod validated {
         pub stroke_reveal: Option<StrokeReveal>,
         pub text_reveal: Option<ValidatedTextReveal>,
         pub image_transform: Option<ImageTransform>,
+        pub text_fill: Option<TextFill>,
     }
 
     impl ValidatedTargetOverride {
@@ -506,6 +507,7 @@ mod validated {
                 && self.stroke_reveal.is_none_or(|sr| sr.is_resting_identity())
                 && self.text_reveal.is_none_or(|tr| tr.is_resting_identity())
                 && self.image_transform.is_none_or(|it| it.is_identity())
+                && self.text_fill.is_none()
         }
     }
 
@@ -621,8 +623,7 @@ mod validated {
         }
     }
 
-    /// Validates and lowers `FrameState` (excluding `caption`, validated by `caption::layout_caption`)
-    /// against `doc.pages[page_idx]` before any raster mutation occurs.
+    /// Validates and lowers `FrameState` against `doc.pages[page_idx]` before any raster mutation occurs.
     pub(crate) fn validate_frame_state(
         doc: &BoundDocument,
         page_idx: usize,
@@ -790,6 +791,28 @@ mod validated {
             }
         }
 
+        // Reject combining `textFill` on a `box` slot with any direct `TargetOverride` on its child `text` node.
+        for (&box_node_id, ov) in &out.node_overrides {
+            if ov.text_fill.is_some()
+                && let Some((_, child_id, _)) = resolve_bound_text_fill_slot(doc, box_node_id)
+                && out.node_overrides.contains_key(&child_id)
+            {
+                let box_label = doc
+                    .node(box_node_id)
+                    .and_then(|n| n.element_id.as_ref())
+                    .map_or("box", |id| id.as_str());
+                let child_label = doc
+                    .node(child_id)
+                    .and_then(|n| n.element_id.as_ref())
+                    .map_or("text", |id| id.as_str());
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "cannot combine `textFill` on slot `{box_label}` with a direct override on its child text node `{child_label}`"
+                    ),
+                });
+            }
+        }
+
         for (eb_idx, eb) in state.emphasis_boxes.iter().enumerate() {
             out.emphasis_boxes
                 .push(validate_emphasis_box(doc, page_idx, eb, eb_idx)?);
@@ -803,6 +826,7 @@ mod validated {
         allow_stroke_reveal: bool,
         allow_text_reveal: bool,
         allow_image_transform: bool,
+        allow_text_fill: bool,
     }
 
     fn validate_field_compatibility(
@@ -826,6 +850,13 @@ mod validated {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
                     "overrides[{ov_idx}].imageTransform is not supported for this target"
+                ),
+            });
+        }
+        if ov.text_fill.is_some() && !compat.allow_text_fill {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "overrides[{ov_idx}].textFill requires a `box` target whose sole child is a `text` node"
                 ),
             });
         }
@@ -912,6 +943,14 @@ mod validated {
             None => None,
         };
 
+        let text_fill = match &ov.text_fill {
+            Some(tf) => {
+                validate_text_fill_text(&tf.text, &format!("overrides[{ov_idx}].textFill.text"))?;
+                Some(tf.clone())
+            }
+            None => None,
+        };
+
         Ok(ValidatedTargetOverride {
             opacity,
             transform,
@@ -919,6 +958,7 @@ mod validated {
             stroke_reveal,
             text_reveal,
             image_transform,
+            text_fill,
         })
     }
 
@@ -1225,6 +1265,7 @@ mod validated {
                     allow_stroke_reveal: matches!(bound_node.kind, BoundNode::Rule(_)),
                     allow_text_reveal: matches!(bound_node.kind, BoundNode::Text(_)),
                     allow_image_transform: matches!(bound_node.kind, BoundNode::Image(_)),
+                    allow_text_fill: resolve_bound_text_fill_slot(doc, node_id).is_some(),
                 };
                 Ok((ResolvedTarget::Node(node_id), compat))
             }
@@ -1246,6 +1287,7 @@ mod validated {
                         allow_stroke_reveal: false,
                         allow_text_reveal: false,
                         allow_image_transform: false,
+                        allow_text_fill: false,
                     },
                 ))
             }
@@ -1277,6 +1319,7 @@ mod validated {
                         allow_stroke_reveal,
                         allow_text_reveal: false,
                         allow_image_transform: false,
+                        allow_text_fill: false,
                     },
                 ))
             }
@@ -1310,6 +1353,7 @@ mod validated {
                         allow_stroke_reveal: false,
                         allow_text_reveal: false,
                         allow_image_transform: false,
+                        allow_text_fill: false,
                     },
                 ))
             }
@@ -1343,6 +1387,7 @@ mod validated {
                         allow_stroke_reveal: false,
                         allow_text_reveal: false,
                         allow_image_transform: false,
+                        allow_text_fill: false,
                     },
                 ))
             }
@@ -1372,6 +1417,7 @@ mod validated {
                         allow_stroke_reveal: false,
                         allow_text_reveal: false,
                         allow_image_transform: false,
+                        allow_text_fill: false,
                     },
                 ))
             }
@@ -1401,6 +1447,7 @@ mod validated {
                         allow_stroke_reveal: false,
                         allow_text_reveal: true,
                         allow_image_transform: false,
+                        allow_text_fill: false,
                     },
                 ))
             }
@@ -1430,6 +1477,7 @@ mod validated {
                         allow_stroke_reveal: true,
                         allow_text_reveal: false,
                         allow_image_transform: false,
+                        allow_text_fill: false,
                     },
                 ))
             }
@@ -1478,6 +1526,7 @@ mod validated {
                                 allow_stroke_reveal: true,
                                 allow_text_reveal: false,
                                 allow_image_transform: false,
+                                allow_text_fill: false,
                             },
                         ))
                     }
@@ -1565,6 +1614,7 @@ mod validated {
                     allow_stroke_reveal: false,
                     allow_text_reveal: matches!(label_node.kind, BoundNode::Text(_)),
                     allow_image_transform: matches!(label_node.kind, BoundNode::Image(_)),
+                    allow_text_fill: false,
                 };
                 // Lowers directly to the resolved label root `NodeId` so duplicate detection with
                 // `FrameTarget::Node` on the same `NodeId` is automatic and z-order is preserved.
@@ -2214,6 +2264,10 @@ mod tests {
                     pan_x: 3.0,
                     pan_y: -1.5,
                 }),
+                text_fill: Some(crate::compiler::text_fill::TextFill {
+                    text: "Line 1\nLine 2".to_owned(),
+                    fit: crate::compiler::text_fill::TextFillFit::Hug,
+                }),
             }],
             emphasis_boxes: vec![EmphasisBox {
                 region: EmphasisBoxRegion::Rect {
@@ -2231,7 +2285,6 @@ mod tests {
                 opacity: 0.9,
                 scale: 1.02,
             }],
-            caption: None,
         };
         let state_json = serde_json::to_string(&state).unwrap();
         let state_rt: FrameState = serde_json::from_str(&state_json).unwrap();
@@ -2244,7 +2297,6 @@ mod tests {
             progress: 0.5,
             from_state: Some(FrameState::default()),
             to_state: None,
-            caption: None,
         };
         let tr_json = serde_json::to_string(&tr).unwrap();
         let tr_rt: TransitionSpec = serde_json::from_str(&tr_json).unwrap();
@@ -2419,6 +2471,7 @@ mod tests {
             stroke_reveal: None,
             text_reveal: None,
             image_transform: None,
+            text_fill: None,
         };
 
         // Valid overrides pass
@@ -2482,7 +2535,6 @@ mod tests {
                 }),
             ],
             emphasis_boxes: vec![],
-            caption: None,
         };
         assert!(validate_frame_state(doc, 0, &valid).is_ok());
 

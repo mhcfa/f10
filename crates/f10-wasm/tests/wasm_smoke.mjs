@@ -753,7 +753,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     ).sort();
     assert.deepStrictEqual(protoMethods, [
       "__destroy_into_raw",
-      "checkCaptions",
+      "checkTextFills",
       "constructor",
       "diagnostics",
       "emitDebugPdf",
@@ -1170,8 +1170,8 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     assert.match(minimalDts, /emitPptx\(optionsJson\?: string \| null\): Uint8Array;/);
     assert.match(defaultDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
     assert.match(minimalDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
-    assert.match(defaultDts, /checkCaptions\(requestJson: string\): string;/);
-    assert.match(minimalDts, /checkCaptions\(requestJson: string\): string;/);
+    assert.match(defaultDts, /checkTextFills\(requestJson: string\): string;/);
+    assert.match(minimalDts, /checkTextFills\(requestJson: string\): string;/);
     assert.match(defaultDts, /export class RasterSession/);
     assert.match(minimalDts, /export class RasterSession/);
     assert.match(defaultDts, /renderFrame\(pageJson: string, stateJson\?: string \| null\): Uint8Array;/);
@@ -1247,14 +1247,14 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           () => doc.rasterSession('{"unknown":true}'),
           "INVALID_JSON",
         );
-        // Hermetic checkCaptions() works unconditionally even under --no-default-features!
+        // Hermetic checkTextFills() works unconditionally even under --no-default-features!
         const animSpec = readOracleUtf8("fixtures", "animation", "spec.json");
-        const capReqJson = readOracleUtf8("fixtures", "animation", "caption_request.json");
-        const expectedCapReport = readOracleUtf8("fixtures", "animation", "caption_report.json");
+        const tfReqJson = readOracleUtf8("fixtures", "animation", "text_fill_request.json");
+        const expectedTfReport = readOracleUtf8("fixtures", "animation", "text_fill_report.json");
         const emptyImgs = new minimalMod.ImageAssets();
         const animDoc = minimalMod.compile(animSpec, fonts, emptyImgs);
         try {
-          assert.strictEqual(animDoc.checkCaptions(capReqJson), expectedCapReport);
+          assert.strictEqual(animDoc.checkTextFills(tfReqJson), expectedTfReport);
         } finally {
           animDoc.free();
           emptyImgs.free();
@@ -1759,12 +1759,12 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     }
   });
 
-  test("Scenario 11: Increment 3 animated FrameState, transitions, hermetic checkCaptions parity, and error contracts", () => {
+  test("Scenario 11: Increment 3 animated FrameState, TextFill, transitions, hermetic checkTextFills parity, and error contracts", () => {
     using fonts = defaultMod.FontSet.withBundledLatin();
     using images = new defaultMod.ImageAssets();
     const animSpec = readOracleUtf8("fixtures", "animation", "spec.json");
-    const capReqJson = readOracleUtf8("fixtures", "animation", "caption_request.json");
-    const expectedCapReport = readOracleUtf8("fixtures", "animation", "caption_report.json");
+    const tfReqJson = readOracleUtf8("fixtures", "animation", "text_fill_request.json");
+    const expectedTfReport = readOracleUtf8("fixtures", "animation", "text_fill_report.json");
     const frameStateJson = readOracleUtf8("fixtures", "animation", "frame_state.json");
     const expectedAnimSize = JSON.parse(
       readOracleUtf8("fixtures", "animation", "anim_frame_size.json"),
@@ -1780,26 +1780,26 @@ describe("f10-wasm S15 acceptance scenarios", () => {
 
     using doc = defaultMod.compile(animSpec, fonts, images);
 
-    // 1. Hermetic checkCaptions bit-for-bit JSON parity + error contracts.
-    assert.strictEqual(doc.checkCaptions(capReqJson), expectedCapReport);
-    assertF10Error(() => doc.checkCaptions("{bad"), "INVALID_JSON");
+    // 1. Hermetic checkTextFills bit-for-bit JSON parity + error contracts.
+    assert.strictEqual(doc.checkTextFills(tfReqJson), expectedTfReport);
+    assertF10Error(() => doc.checkTextFills("{bad"), "INVALID_JSON");
     assertF10Error(
-      () => doc.checkCaptions('{"canvasWidth":1280,"canvasHeight":720,"entries":[]}'),
+      () => doc.checkTextFills('{"maxLines":0,"entries":[]}'),
       "INVALID_JSON",
     );
     assertF10Error(
       () =>
-        doc.checkCaptions(
-          '{"canvasWidth":0,"canvasHeight":720,"mode":"outerBar","entries":[]}',
+        doc.checkTextFills(
+          '{"entries":[{"page":1,"target":"headline","text":"not a box slot"}]}',
         ),
-      "INVALID_CAPTION_OPTIONS",
+      "INVALID_FRAME_STATE",
     );
     assertF10Error(
       () =>
-        doc.checkCaptions(
-          '{"canvasWidth":1280,"canvasHeight":720,"mode":"outerBar","style":{"fontFamilies":["NoSuchFont"]},"entries":[]}',
+        doc.checkTextFills(
+          '{"entries":[{"page":"missing-page","target":"caption-slot","text":"hi"}]}',
         ),
-      "INVALID_CAPTION_OPTIONS",
+      "INVALID_PAGE_SELECTOR",
     );
 
     // 2. Animated renderFrame / renderPng & resting identity parity.
@@ -1820,7 +1820,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "animated renderPng parity",
     );
 
-    // 3. Cross-page renderTransition / renderTransitionPng parity (fade & slide + outerBar).
+    // 3. Cross-page renderTransition / renderTransitionPng parity (fade & slide).
     const actualFadeRgba = sess.renderTransition("1", '"scene2"', fadeJson);
     assert.strictEqual(sess.lastFrameWidth(), 640);
     assert.strictEqual(sess.lastFrameHeight(), 360);
@@ -1856,9 +1856,9 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       () =>
         sess.renderFrame(
           "1",
-          '{"caption":{"mode":"outerBar","text":"bad\\u0007ctrl"}}',
+          '{"overrides":[{"target":{"type":"node","id":"caption-slot"},"textFill":{"text":"bad\\u0007ctrl"}}]}',
         ),
-      "INVALID_CAPTION_OPTIONS",
+      "INVALID_FRAME_STATE",
     );
     assertF10Error(
       () => sess.renderTransition("1", '"scene2"', "{bad"),
@@ -1878,9 +1878,9 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         sess.renderTransition(
           "1",
           '"scene2"',
-          '{"kind":{"type":"fade"},"progress":0.0,"fromState":{"caption":{"mode":"outerBar","text":"no"}}}',
+          '{"kind":{"type":"fade"},"progress":0.0,"caption":{"mode":"outerBar"}}',
         ),
-      "INVALID_FRAME_STATE",
+      "INVALID_JSON",
     );
     assertF10Error(
       () =>

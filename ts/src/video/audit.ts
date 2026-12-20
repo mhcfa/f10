@@ -1,14 +1,16 @@
 /**
- * Pure temporal video audit (`auditVideoTimeline`), `CaptionCheckRequest` seam for
- * `CompiledDocument.checkCaptions()`, and token-efficient text/JSON audit formatters.
+ * Pure temporal video audit (`auditVideoTimeline`), `TextFillCheckRequest` seam for
+ * `checkTextFills()`, and token-efficient text/JSON audit formatters.
  */
 
-import type { CaptionCheckEntry, CaptionCheckRequest, CaptionMode } from "../audit.js";
+import type { DocumentTargets, PageTargets } from "../audit.js";
 import { F10Error } from "../errors.js";
-import { normalizeStoryboardSpec } from "./builders.js";
+import { normalizeStoryboardSpec, resolveSceneCaptionConfig } from "./builders.js";
 import { beatKey, countSpeechUnits, resolveBeatSpeech } from "./pronunciation.js";
-import { describeAction, validateVideoConfig } from "./resolver.js";
+import { describeAction } from "./resolver.js";
+import type { TextFillCheckEntry, TextFillCheckRequest } from "./runtime.js";
 import {
+  DEFAULT_CAPTION_MAX_LINES,
   DEFAULT_MAX_CJK_CHARS_PER_MIN,
   DEFAULT_MAX_STATIC_HOLD_SEC,
   DEFAULT_MAX_WPM,
@@ -22,46 +24,51 @@ import type {
   VideoAuditDiagnostic,
   VideoAuditReport,
   VideoAuditSceneEntry,
-  VideoConfig,
 } from "./spec.js";
-import {
-  analyzeVideoTimeline,
-  resolveDefaultCaptionMode,
-  toBurnedCaptionMode,
-} from "./timeline.js";
+import { analyzeVideoTimeline } from "./timeline.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, isVideoAuditDiagnosticCode };
 
 /**
- * Builds the `CaptionCheckRequest` payload for `CompiledDocument.checkCaptions()`
- * covering every beat with non-empty `captionText` on a burned-in (`outerBar` / `safeZone`) scene.
+ * Builds the `TextFillCheckRequest` payload for `checkTextFills()` covering every beat with
+ * non-empty `captionText` on a `"slot"` scene whose target resolves to a valid `box -> text`
+ * slot in `targets`.
  *
- * Returns `undefined` when `video` is invalid or zero burned-in caption entries exist.
+ * Invalid pages or non-slot targets are skipped cleanly here (reported by `resolveStoryboard()`).
+ * Returns `undefined` when zero valid `"slot"` caption entries exist.
  */
 export function buildCaptionCheckRequest(
   rawStoryboard: StoryboardSpec,
-  video: VideoConfig,
-): CaptionCheckRequest | undefined {
+  targets: DocumentTargets,
+): TextFillCheckRequest | undefined {
   const storyboard = normalizeStoryboardSpec(rawStoryboard, { allowDuplicateBeatIds: true });
-  if (validateVideoConfig(video).length > 0) {
-    return undefined;
+  const pageById = new Map<string, PageTargets>();
+  for (const page of targets.pages) {
+    if (page.pageId !== undefined) {
+      pageById.set(page.pageId, page);
+    }
   }
 
-  const defaultMode = storyboard.captions?.mode ?? resolveDefaultCaptionMode(video);
-  const requestMode: CaptionMode = toBurnedCaptionMode(defaultMode);
+  const storyboardMaxLines = storyboard.captions?.maxLines ?? DEFAULT_CAPTION_MAX_LINES;
 
-  const entries: CaptionCheckEntry[] = [];
+  const entries: TextFillCheckEntry[] = [];
   for (let s = 0; s < storyboard.scenes.length; s += 1) {
     const scene = storyboard.scenes[s];
     if (scene === undefined) {
       continue;
     }
-    const effectiveMode = scene.captions?.mode ?? defaultMode;
-    const burnedMode = toBurnedCaptionMode(effectiveMode);
-    if (burnedMode === "none") {
+    const capCfg = resolveSceneCaptionConfig(storyboard.captions, scene.captions);
+    if (capCfg.mode !== "slot" || capCfg.target === undefined) {
       continue;
     }
-    const sceneStyle = scene.captions?.style;
+    const pageTargets = pageById.get(scene.pageId);
+    if (pageTargets === undefined) {
+      continue;
+    }
+    const slotNode = pageTargets.nodes.find((node) => node.id === capCfg.target);
+    if (slotNode?.textFillSlot === undefined) {
+      continue;
+    }
 
     for (let b = 0; b < scene.beats.length; b += 1) {
       const beat = scene.beats[b];
@@ -74,9 +81,10 @@ export function buildCaptionCheckRequest(
       }
       entries.push({
         id: beatKey(s, b, beat.id),
+        page: pageTargets.page,
+        target: capCfg.target,
         text: speech.captionText,
-        ...(burnedMode !== requestMode ? { mode: burnedMode } : {}),
-        ...(sceneStyle !== undefined ? { style: sceneStyle } : {}),
+        ...(capCfg.maxLines !== storyboardMaxLines ? { maxLines: capCfg.maxLines } : {}),
       });
     }
   }
@@ -86,19 +94,13 @@ export function buildCaptionCheckRequest(
   }
 
   return {
-    canvasWidth: video.widthPx,
-    canvasHeight: video.heightPx,
-    mode: requestMode,
-    ...(storyboard.captions?.style !== undefined ? { style: storyboard.captions.style } : {}),
-    ...(storyboard.captions?.maxLines !== undefined
-      ? { maxLines: storyboard.captions.maxLines }
-      : {}),
+    maxLines: storyboardMaxLines,
     entries,
   };
 }
 
 /**
- * Audits a storyboard against `DocumentTargets`, `VideoConfig`, optional `CaptionCheckReport`,
+ * Audits a storyboard against `DocumentTargets`, `VideoConfig`, optional `TextFillCheckReport`,
  * and temporal pacing/budget thresholds, collecting all errors and warnings into a plain
  * JSON-serializable `VideoAuditReport`.
  */
@@ -119,7 +121,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     }
   }
 
-  // Build scene/beat audit entries + lookup map for CaptionCheckReport attribution
+  // Build scene/beat audit entries + lookup map for TextFillCheckReport attribution
   const beatMetaByKey = new Map<
     string,
     { readonly sceneIndex: number; readonly beatIndex: number; readonly pageId: string }
@@ -133,7 +135,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     }
     const solvedSc = solvedSceneByIndex.get(s);
     const resolvedPlan = analyzed.resolved.scenes[s];
-    const effectiveMode = rawScene.captions?.mode ?? analyzed.defaultCaptionMode;
+    const capCfg = resolveSceneCaptionConfig(storyboard.captions, rawScene.captions);
     const effectiveTransition =
       solvedSc?.transition ??
       (s === storyboard.scenes.length - 1
@@ -213,7 +215,10 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
       ...(rawScene.id !== undefined ? { sceneId: rawScene.id } : {}),
       ...(resolvedPlan?.pageTargets !== undefined ? { page: resolvedPlan.pageTargets.page } : {}),
       pageId: rawScene.pageId,
-      captionMode: effectiveMode,
+      captionMode: capCfg.mode,
+      ...(capCfg.mode === "slot" && capCfg.target !== undefined
+        ? { captionTarget: capCfg.target }
+        : {}),
       ...(solvedSc !== undefined ? { startSec: solvedSc.startSec, endSec: solvedSc.endSec } : {}),
       transition: effectiveTransition,
       beats: beatEntries,
@@ -252,7 +257,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     }
   }
 
-  // Integrate optional CaptionCheckReport from CompiledDocument.checkCaptions()
+  // Integrate optional TextFillCheckReport from checkTextFills()
   if (input.captionReport !== undefined) {
     for (const diag of input.captionReport.diagnostics) {
       const meta = diag.entryId !== undefined ? beatMetaByKey.get(diag.entryId) : undefined;
@@ -268,7 +273,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
             message: diag.message,
           });
           break;
-        case "CAPTION_LINE_LIMIT_EXCEEDED":
+        case "LINE_LIMIT_EXCEEDED":
           diagnostics.push({
             code: "CAPTION_LINE_LIMIT_EXCEEDED",
             severity: "warning",
@@ -279,10 +284,10 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
             message: diag.message,
           });
           break;
-        case "CAPTION_OVERFLOW":
+        case "OVERFLOW":
           diagnostics.push({
             code: "CAPTION_OVERFLOW",
-            severity: "warning",
+            severity: "error",
             ...(meta !== undefined
               ? { sceneIndex: meta.sceneIndex, beatIndex: meta.beatIndex, pageId: meta.pageId }
               : {}),
@@ -294,7 +299,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
           const exhaustive: never = diag.code;
           throw new F10Error(
             "INVALID_VALUE",
-            `unexpected CaptionDiagnosticCode: ${String(exhaustive)}`,
+            `unexpected TextFillDiagnosticCode: ${String(exhaustive)}`,
           );
         }
       }
@@ -387,8 +392,10 @@ export function formatVideoAuditText(report: VideoAuditReport): string {
       sc.startSec !== undefined && sc.endSec !== undefined
         ? ` [${formatClock(sc.startSec)} - ${formatClock(sc.endSec)}]`
         : "";
+    const captionLabel =
+      sc.captionTarget !== undefined ? `${sc.captionMode}(${sc.captionTarget})` : sc.captionMode;
     lines.push(
-      `Scene ${sc.sceneIndex} (${pagePart}pageId="${sc.pageId}", captions=${sc.captionMode}, transition=${formatTransitionLabel(sc.transition)})${rangePart}`,
+      `Scene ${sc.sceneIndex} (${pagePart}pageId="${sc.pageId}", captions=${captionLabel}, transition=${formatTransitionLabel(sc.transition)})${rangePart}`,
     );
     for (const b of sc.beats) {
       const timePrefix =

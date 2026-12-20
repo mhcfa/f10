@@ -190,6 +190,14 @@ const briefingTheme = theme({
       color: "muted",
       tnum: true,
     },
+    videoCaption: {
+      fontRole: "sans",
+      size: 13.5,
+      weight: 500,
+      leading: 18,
+      color: "canvas",
+      tnum: true,
+    },
     stageTag: {
       fontRole: "mono",
       size: 8.5,
@@ -294,6 +302,26 @@ const briefingTheme = theme({
   },
 });
 
+// ── Author-owned full-bleed bottom caption slot (16:9 slide + 54pt bar) ──────
+function withCaptionSlot(content: NodeSpec): NodeSpec {
+  return stack({ gap: 0, align: "stretch" }, [
+    flex(1, content),
+    box(
+      {
+        id: "caption-slot",
+        height: 54,
+        fill: "ink",
+        stroke: { top: { weight: 1, color: "navy" } },
+        padding: [8, 48],
+        align: "stretch",
+        valign: "center",
+        clip: true,
+      },
+      text("videoCaption", "", { align: "center" }),
+    ),
+  ]);
+}
+
 // ── Shared 16:9 slide chrome helper ─────────────────────────────────────────
 function slideFrame(
   sectionTag: string,
@@ -302,26 +330,28 @@ function slideFrame(
   body: NodeSpec,
   sourceNote: string,
 ): NodeSpec {
-  return box(
-    { padding: [26, 36, 20, 36], align: "stretch", valign: "stretch" },
-    stack({ gap: 14, align: "stretch" }, [
-      stack({ gap: 6, align: "stretch" }, [
-        row({ justify: "space-between", valign: "center" }, [
-          text("eyebrow", sectionTag),
-          text("cardLabel", `${COMPANY.toUpperCase()}  |  FY26E OPERATING BRIEFING`, {
-            align: "end",
-          }),
+  return withCaptionSlot(
+    box(
+      { padding: [20, 36, 14, 36], align: "stretch", valign: "stretch" },
+      stack({ gap: 10, align: "stretch" }, [
+        stack({ gap: 5, align: "stretch" }, [
+          row({ justify: "space-between", valign: "center" }, [
+            text("eyebrow", sectionTag),
+            text("cardLabel", `${COMPANY.toUpperCase()}  |  FY26E OPERATING BRIEFING`, {
+              align: "end",
+            }),
+          ]),
+          text("slideTitle", title),
+          text("body", subtitle, { color: "muted" }),
         ]),
-        text("slideTitle", title),
-        text("body", subtitle, { color: "muted" }),
+        hRule({ weight: 0.75, color: "border" }),
+        flex(1, body),
+        row({ justify: "space-between", valign: "center" }, [
+          text("caption", sourceNote),
+          text("cardLabel", ["SLIDE ", pageNumber(), " / ", totalPages()], { align: "end" }),
+        ]),
       ]),
-      hRule({ weight: 0.75, color: "border" }),
-      flex(1, body),
-      row({ justify: "space-between", valign: "center" }, [
-        text("caption", sourceNote),
-        text("cardLabel", ["SLIDE ", pageNumber(), " / ", totalPages()], { align: "end" }),
-      ]),
-    ]),
+    ),
   );
 }
 
@@ -395,64 +425,66 @@ const heroOverviewPage = page(
     bookmark: "Executive Overview",
     fill: "canvas",
   },
-  box(
-    { padding: [34, 42, 24, 42], align: "stretch", valign: "stretch" },
-    stack({ gap: 18, align: "stretch" }, [
-      row({ justify: "space-between", valign: "center" }, [
-        text("eyebrow", "01  ·  EXECUTIVE OPERATING BRIEFING"),
-        text("cardLabel", "Q4 BOARD REVIEW  |  FICTIONAL DATA", { align: "end" }),
+  withCaptionSlot(
+    box(
+      { padding: [24, 42, 16, 42], align: "stretch", valign: "stretch" },
+      stack({ gap: 14, align: "stretch" }, [
+        row({ justify: "space-between", valign: "center" }, [
+          text("eyebrow", "01  ·  EXECUTIVE OPERATING BRIEFING"),
+          text("cardLabel", "Q4 BOARD REVIEW  |  FICTIONAL DATA", { align: "end" }),
+        ]),
+        stack({ gap: 8, align: "stretch" }, [
+          text("heroTitle", "Helios Cloud Scales to $420M ARR\nWith Expanding Operating Leverage"),
+          hRule({ id: "hero-accent-rule", weight: 2.5, color: "teal" }),
+          text(
+            "lead",
+            "AI Data Plane adoption lifts FY26E ARR 28% YoY while sustaining 124% net revenue retention and 26.4% operating margin.",
+            { id: "hero-takeaway" },
+          ),
+        ]),
+        spacer({ height: 4 }),
+        row({ gap: 18, valign: "stretch" }, [
+          flex(
+            1,
+            kpiCard({
+              id: "kpi-arr",
+              tag: "FY26E ARR",
+              value: "$420M",
+              delta: "+28% YoY  |  32% 4-yr CAGR",
+              detail: "Multi-year enterprise commitments represent 78% of annual bookings.",
+            }),
+          ),
+          flex(
+            1,
+            kpiCard({
+              id: "kpi-nrr",
+              tag: "NET REVENUE RETENTION",
+              value: "124%",
+              delta: "+300 bps YoY",
+              detail: "Usage expansion across existing accounts drives two-thirds of net new ARR.",
+            }),
+          ),
+          flex(
+            1,
+            kpiCard({
+              id: "kpi-margin",
+              tag: "OPERATING MARGIN",
+              value: "26.4%",
+              delta: "+420 bps YoY",
+              detail: "High-margin software mix offsets GPU cluster capacity investments.",
+            }),
+          ),
+        ]),
+        flex(1, spacer({ height: 0 })),
+        row({ justify: "space-between", valign: "center" }, [
+          text(
+            "caption",
+            "Source: Helios Cloud Systems operating model (illustrative showcase data).",
+          ),
+          text("cardLabel", ["SLIDE ", pageNumber(), " / ", totalPages()], { align: "end" }),
+        ]),
       ]),
-      stack({ gap: 10, align: "stretch" }, [
-        text("heroTitle", "Helios Cloud Scales to $420M ARR\nWith Expanding Operating Leverage"),
-        hRule({ id: "hero-accent-rule", weight: 2.5, color: "teal" }),
-        text(
-          "lead",
-          "AI Data Plane adoption lifts FY26E ARR 28% YoY while sustaining 124% net revenue retention and 26.4% operating margin.",
-          { id: "hero-takeaway" },
-        ),
-      ]),
-      spacer({ height: 6 }),
-      row({ gap: 18, valign: "stretch" }, [
-        flex(
-          1,
-          kpiCard({
-            id: "kpi-arr",
-            tag: "FY26E ARR",
-            value: "$420M",
-            delta: "+28% YoY  |  32% 4-yr CAGR",
-            detail: "Multi-year enterprise commitments represent 78% of annual bookings.",
-          }),
-        ),
-        flex(
-          1,
-          kpiCard({
-            id: "kpi-nrr",
-            tag: "NET REVENUE RETENTION",
-            value: "124%",
-            delta: "+300 bps YoY",
-            detail: "Usage expansion across existing accounts drives two-thirds of net new ARR.",
-          }),
-        ),
-        flex(
-          1,
-          kpiCard({
-            id: "kpi-margin",
-            tag: "OPERATING MARGIN",
-            value: "26.4%",
-            delta: "+420 bps YoY",
-            detail: "High-margin software mix offsets GPU cluster capacity investments.",
-          }),
-        ),
-      ]),
-      flex(1, spacer({ height: 0 })),
-      row({ justify: "space-between", valign: "center" }, [
-        text(
-          "caption",
-          "Source: Helios Cloud Systems operating model (illustrative showcase data).",
-        ),
-        text("cardLabel", ["SLIDE ", pageNumber(), " / ", totalPages()], { align: "end" }),
-      ]),
-    ]),
+    ),
   ),
 );
 
@@ -708,7 +740,7 @@ const platformFlowPage = page(
           ],
         },
         box(
-          { padding: [56, 28, 56, 28], align: "center", valign: "center" },
+          { padding: [36, 28, 36, 28], align: "center", valign: "center" },
           row({ gap: 50, valign: "center" }, [
             stageCard({
               id: "stage-ingest",

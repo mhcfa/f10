@@ -21,6 +21,7 @@ import {
   document,
   image,
   page,
+  stack,
   text,
   theme,
 } from "../../src/index.js";
@@ -108,7 +109,11 @@ function makeToneWav(sampleRate: number, durationSec: number): Uint8Array {
   return encodeWavPcm16(samples, sampleRate, 1);
 }
 
-function makeCleanSlides(opts?: { readonly overflow?: boolean; readonly extraUnusedId?: boolean }) {
+function makeCleanSlides(opts?: {
+  readonly overflow?: boolean;
+  readonly extraUnusedId?: boolean;
+  readonly withCaptionSlot?: boolean;
+}) {
   const baseTheme = theme({
     colors: { bg: "#FFFFFF", ink: "#111827" },
     fonts: { sans: ["Instrument Sans"] },
@@ -118,7 +123,7 @@ function makeCleanSlides(opts?: { readonly overflow?: boolean; readonly extraUnu
     tableStyles: {},
   });
 
-  const rootNode =
+  const mainNode =
     opts?.overflow === true
       ? box({
           id: "hero",
@@ -138,6 +143,20 @@ function makeCleanSlides(opts?: { readonly overflow?: boolean; readonly extraUnu
               ? box({ id: "unusedBox", width: 200, height: 60, child: text("body", "Hello") })
               : text("body", "Hello structured video"),
         });
+
+  const rootNode =
+    opts?.withCaptionSlot === true
+      ? stack({ gap: 16 }, [
+          mainNode,
+          box({
+            id: "cap-slot",
+            width: 480,
+            height: 48,
+            padding: [6, 12],
+            child: text("body", ""),
+          }),
+        ])
+      : mainNode;
 
   return document({
     defaultTheme: "base",
@@ -464,12 +483,13 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
     const dir = makeTempDir("f10-cli-vid-fail1-");
     writeFileSync(
       join(dir, "overflow.json"),
-      JSON.stringify(makeCleanSlides({ overflow: true })),
+      JSON.stringify(makeCleanSlides({ overflow: true, withCaptionSlot: true })),
       "utf8",
     );
 
     // Combined spatial OVERFLOW + temporal UNKNOWN_TARGET + caption MISSING_GLYPH (CJK char without CJK font)
     const sbErrors = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
       scenes: [
         scene({
           pageId: "slide1",

@@ -2,26 +2,29 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
-import { CAPTION_DIAGNOSTIC_CODES, isCaptionDiagnosticCode } from "../src/audit.js";
 import type {
-  CaptionCheckReport,
-  CaptionCheckRequest,
   ChartTarget,
   DebugPdfOptions,
   DocumentSummary,
   DocumentTargets,
   FontAxisInfo,
   FontFaceInfo,
-  FrameState,
   MarkdownOptions,
   PageSummary,
-  PixelSize,
   PptxOptions,
   RasterFrame,
   RasterOptions,
   RasterSize,
-  TransitionSpec,
+  TextFillSlotInfo,
 } from "../src/audit.js";
+import { TEXT_FILL_DIAGNOSTIC_CODES, isTextFillDiagnosticCode } from "../src/video/runtime.js";
+import type {
+  FrameState,
+  PixelSize,
+  TextFillCheckReport,
+  TextFillCheckRequest,
+  TransitionSpec,
+} from "../src/video/runtime.js";
 import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
 import type { DocumentInput } from "../src/built.js";
 import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
@@ -66,9 +69,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 43 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(43);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(43);
+  it("enumerates all 42 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(42);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(42);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -112,7 +115,6 @@ describe("errors contract", () => {
       "RASTER_EMIT_FAILED",
       "INVALID_RASTER_OPTIONS",
       "INVALID_FRAME_STATE",
-      "INVALID_CAPTION_OPTIONS",
     ]);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
@@ -122,8 +124,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(47);
-    expect(new Set(ERROR_CODES).size).toBe(47);
+    expect(ERROR_CODES).toHaveLength(46);
+    expect(new Set(ERROR_CODES).size).toBe(46);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -137,6 +139,7 @@ describe("errors contract", () => {
       expect(isErrorCode(code)).toBe(true);
     }
     for (const invalid of [
+      "INVALID_CAPTION_OPTIONS",
       "UNSUPPORTED_VARIABLE_FONT",
       "UNKNOWN_CUSTOM_CODE",
       "",
@@ -164,7 +167,6 @@ describe("errors contract", () => {
       "RASTER_EMIT_FAILED",
       "INVALID_RASTER_OPTIONS",
       "INVALID_FRAME_STATE",
-      "INVALID_CAPTION_OPTIONS",
     ] as const) {
       const rehydratedEmit = rehydrateF10Error({
         name: "F10Error",
@@ -187,35 +189,48 @@ describe("errors contract", () => {
     expect(rehydratedDupId?.astPath).toBe("pages[0].root.children[1].node.id");
     expect(rehydratedDupId !== undefined && Object.hasOwn(rehydratedDupId, "astPath")).toBe(true);
 
-    expect(CAPTION_DIAGNOSTIC_CODES).toEqual([
+    expect(TEXT_FILL_DIAGNOSTIC_CODES).toEqual([
       "MISSING_GLYPH",
-      "CAPTION_LINE_LIMIT_EXCEEDED",
-      "CAPTION_OVERFLOW",
+      "LINE_LIMIT_EXCEEDED",
+      "OVERFLOW",
     ]);
-    for (const code of CAPTION_DIAGNOSTIC_CODES) {
-      expect(isCaptionDiagnosticCode(code)).toBe(true);
+    for (const code of TEXT_FILL_DIAGNOSTIC_CODES) {
+      expect(isTextFillDiagnosticCode(code)).toBe(true);
     }
-    for (const bad of ["OVERFLOW", "", 123, null, undefined]) {
-      expect(isCaptionDiagnosticCode(bad)).toBe(false);
+    for (const bad of [
+      "CAPTION_OVERFLOW",
+      "CAPTION_LINE_LIMIT_EXCEEDED",
+      "",
+      123,
+      null,
+      undefined,
+    ]) {
+      expect(isTextFillDiagnosticCode(bad)).toBe(false);
     }
 
-    // Type-level check of Increment 3 DTO shapes.
+    // Type-level check of TextFill / FrameState / TransitionSpec / TextFillSlotInfo DTO shapes.
+    const sampleSlotInfo: TextFillSlotInfo = {
+      innerRect: { x: 10, y: 10, width: 300, height: 40 },
+      childId: "caption-text",
+    };
     const sampleFrameState: FrameState = {
-      overrides: [{ target: { type: "node", id: "hero" }, opacity: 0.5 }],
-      caption: { mode: "outerBar", text: "Cue" },
+      overrides: [
+        {
+          target: { type: "node", id: "caption-slot" },
+          textFill: { text: "Cue", fit: "hug" },
+        },
+      ],
     };
     const sampleTransition: TransitionSpec = {
       kind: { type: "slide", direction: "left" },
       progress: 0.5,
       fromState: sampleFrameState,
     };
-    const sampleCapReq: CaptionCheckRequest = {
-      canvasWidth: 1280,
-      canvasHeight: 720,
-      mode: "outerBar",
-      entries: [{ id: "c1", text: "Hello" }],
+    const sampleFillReq: TextFillCheckRequest = {
+      maxLines: 2,
+      entries: [{ id: "c1", page: 1, target: "caption-slot", text: "Hello" }],
     };
-    const sampleCapReport: CaptionCheckReport = {
+    const sampleFillReport: TextFillCheckReport = {
       hasErrors: false,
       errorCount: 0,
       warningCount: 0,
@@ -230,9 +245,10 @@ describe("errors contract", () => {
       ],
       diagnostics: [],
     };
+    expect(sampleSlotInfo.childId).toBe("caption-text");
     expect(sampleTransition.progress).toBe(0.5);
-    expect(sampleCapReq.mode).toBe("outerBar");
-    expect(sampleCapReport.hasErrors).toBe(false);
+    expect(sampleFillReq.entries[0]?.target).toBe("caption-slot");
+    expect(sampleFillReport.hasErrors).toBe(false);
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {

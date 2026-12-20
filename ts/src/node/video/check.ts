@@ -1,13 +1,13 @@
 /**
  * High-level FFmpeg-free Node video check orchestrator (`checkVideo`) unifying Pass 1–3 spatial
- * compilation, unconditional hermetic `checkCaptions()`, audio/estimate duration resolution,
+ * compilation, unconditional hermetic `checkTextFills()`, audio/estimate duration resolution,
  * and `auditVideoTimeline()`.
  *
  * Imports sibling modules directly (never `./index.js`, `./audio.js`, or `node:child_process`)
  * so `checkVideo()` and `f10 video check` stay 100% FFmpeg-free.
  */
 
-import type { CaptionCheckReport, DocumentSummary } from "../../audit.js";
+import type { DocumentSummary } from "../../audit.js";
 import type { DocumentInput } from "../../built.js";
 import type { Diagnostic } from "../../diagnostics.js";
 import { F10Error } from "../../errors.js";
@@ -15,6 +15,8 @@ import { CompiledDocument, compileWithFileResolver } from "../../runtime.js";
 import type { CompileOptions, FontSet, ImageAssets } from "../../runtime.js";
 import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
 import { auditVideoTimeline, buildCaptionCheckRequest } from "../../video/audit.js";
+import { checkTextFills } from "../../video/runtime.js";
+import type { TextFillCheckReport } from "../../video/runtime.js";
 import type {
   StoryboardSpec,
   VIDEO_PRESETS,
@@ -56,7 +58,7 @@ export interface VideoCheckResult {
   readonly hasErrors: boolean;
   readonly spatialSummary: DocumentSummary;
   readonly spatialDiagnostics: readonly Diagnostic[];
-  readonly captionReport?: CaptionCheckReport;
+  readonly captionReport?: TextFillCheckReport;
   readonly videoReport: VideoAuditReport;
   readonly audio?: ResolvedStoryboardAudio;
   readonly durationSource: "audio" | "estimate";
@@ -162,11 +164,11 @@ export async function checkVideo(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Run unconditional hermetic caption check BEFORE audio resolution so malformed storyboards
-    // or INVALID_CAPTION_OPTIONS fail fast without triggering TTS calls.
-    const captionRequest = buildCaptionCheckRequest(storyboardInput, videoConfig);
+    // Run unconditional hermetic caption slot check BEFORE audio resolution so malformed
+    // storyboards or invalid TextFill payloads fail fast without triggering TTS calls.
+    const captionRequest = buildCaptionCheckRequest(storyboardInput, targets);
     const captionReport =
-      captionRequest !== undefined ? compiled.checkCaptions(captionRequest) : undefined;
+      captionRequest !== undefined ? checkTextFills(compiled, captionRequest) : undefined;
 
     const estimate = rawEstimate === true;
     const durationSource: "audio" | "estimate" = estimate ? "estimate" : "audio";

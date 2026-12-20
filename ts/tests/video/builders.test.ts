@@ -140,18 +140,11 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
       voice: { provider: "gemini", voiceId: "Kore", speed: 1.05, languageCode: "en-US" },
       pronunciations: { FY26E: "fiscal twenty six estimate" },
       captions: {
-        mode: "outerBar",
+        mode: "slot",
+        target: "caption-slot",
+        fit: "fixed",
+        hideWhenEmpty: false,
         maxLines: 2,
-        style: {
-          fontFamilies: ["Instrument Sans"],
-          fontSize: 15,
-          fontWeight: 500,
-          textColor: "#FFFFFF",
-          backgroundColor: "#111827CC",
-          align: "center",
-          barHeightRatio: 0.12,
-          safeZone: { x: 0.08, y: 0.8, width: 0.84, height: 0.14 },
-        },
       },
       defaults: {
         beatPauseSec: 0.35,
@@ -167,7 +160,7 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
           id: "s1",
           pageId: "p1",
           transition: "fade",
-          captions: { mode: "outerBar" },
+          captions: { mode: "slot", fit: "hug", maxLines: 3 },
           beats: [
             beat({
               id: "b1",
@@ -311,14 +304,121 @@ describe("storyboard DSL and 25-variant target builders (Scenario 1)", () => {
     expectInvalidValue(() => beat({ caption: "bad\u0007bell" }));
     expectInvalidValue(() => beat({ caption: "bad\rcarriage" }));
 
-    // SafeZone bounds exceeding 1.0
+    // Strict slot-only caption validation & cross-level inheritance (Scenario 6)
+    // 1. Slot-only fields rejected on mode: "sidecar", "none", or omitted storyboard mode
+    for (const mode of [undefined, "sidecar", "none"] as const) {
+      for (const slotField of [
+        { target: "cap-slot" },
+        { fit: "fixed" as const },
+        { hideWhenEmpty: true },
+        { maxLines: 2 },
+      ]) {
+        expectInvalidValue(() =>
+          storyboard({
+            captions: mode === undefined ? slotField : { mode, ...slotField },
+            scenes: [],
+          }),
+        );
+      }
+    }
+
+    // 2. Scene omitting mode with slot-only fields when storyboard mode !== "slot"
     expectInvalidValue(() =>
       storyboard({
-        captions: {
-          style: { safeZone: { x: 0.6, y: 0.2, width: 0.5, height: 0.2 } },
-        },
-        scenes: [],
+        captions: { mode: "sidecar" },
+        scenes: [{ pageId: "p1", captions: { target: "cap-slot" }, beats: [] }],
       }),
+    );
+    expectInvalidValue(() =>
+      storyboard({
+        scenes: [{ pageId: "p1", captions: { fit: "hug" }, beats: [] }],
+      }),
+    );
+
+    // 3. Effective mode: "slot" missing effective target
+    expectInvalidValue(() =>
+      storyboard({
+        captions: { mode: "slot" },
+        scenes: [{ pageId: "p1", beats: [] }],
+      }),
+    );
+    expectInvalidValue(() =>
+      storyboard({
+        captions: { mode: "sidecar" },
+        scenes: [{ pageId: "p1", captions: { mode: "slot" }, beats: [] }],
+      }),
+    );
+    // Storyboard with mode: "slot" and no target is valid ONLY if every scene overrides mode or supplies target
+    const perSceneSlotTarget = storyboard({
+      captions: { mode: "slot", fit: "fixed" },
+      scenes: [
+        scene({ pageId: "p1", captions: { target: "slot-a" }, beats: [{ pauseAfter: 1 }] }),
+        scene({ pageId: "p2", captions: { mode: "none" }, beats: [{ pauseAfter: 1 }] }),
+      ],
+    });
+    expect(perSceneSlotTarget.scenes[0]?.captions?.target).toBe("slot-a");
+
+    // 4. Explicit hideWhenEmpty: false paired with fit: "hug" (same level or inherited fit: "hug" into explicit scene hideWhenEmpty: false)
+    expectInvalidValue(() =>
+      storyboard({
+        captions: { mode: "slot", target: "cap-slot", fit: "hug", hideWhenEmpty: false },
+        scenes: [{ pageId: "p1", beats: [] }],
+      }),
+    );
+    expectInvalidValue(() =>
+      storyboard({
+        captions: { mode: "slot", target: "cap-slot", fit: "hug" },
+        scenes: [{ pageId: "p1", captions: { hideWhenEmpty: false }, beats: [] }],
+      }),
+    );
+    // Scene switching to fit: "hug" under a storyboard with fit: "fixed", hideWhenEmpty: false is valid (effective hideWhenEmpty becomes true)
+    const hugSwitchOverride = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: false },
+      scenes: [
+        scene({
+          pageId: "p1",
+          captions: { fit: "hug" },
+          beats: [{ pauseAfter: 1 }],
+        }),
+      ],
+    });
+    expect(hugSwitchOverride.scenes[0]?.captions?.fit).toBe("hug");
+    const hugExplicitTrue = storyboard({
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: false },
+      scenes: [
+        scene({
+          pageId: "p1",
+          captions: { fit: "hug", hideWhenEmpty: true },
+          beats: [{ pauseAfter: 1 }],
+        }),
+      ],
+    });
+    expect(hugExplicitTrue.scenes[0]?.captions?.fit).toBe("hug");
+
+    // 5. Removed caption keys (style, outerBar, safeZone) rejected as unknown / invalid values
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        {
+          captions: { mode: "slot", target: "cap-slot", style: { fontSize: 16 } },
+          scenes: [],
+        },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        {
+          captions: { mode: "outerBar" },
+          scenes: [],
+        },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        {
+          captions: { mode: "safeZone" },
+          scenes: [],
+        },
+      ]),
     );
 
     // Duplicate beat.id across scenes

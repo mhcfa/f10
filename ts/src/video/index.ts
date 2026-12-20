@@ -1,9 +1,52 @@
 /**
- * Browser-safe pure ES2023 TypeScript barrel for `f10` structured video authoring,
- * target resolution, CFR timeline solving, sidecar captions, and temporal auditing.
+ * Browser-safe ES2023 TypeScript barrel for `f10` structured video authoring,
+ * target resolution, CFR timeline solving, sidecar captions, temporal auditing,
+ * dynamic `TextFill` checking, and stateful `RasterSession` animation/transition rendering.
  *
- * Zero host runtime, DOM, network, FFmpeg, or WASM imports.
+ * Zero `node:*`, DOM, network, or FFmpeg dependencies; WASM initializes lazily.
  */
+
+export {
+  RasterSession,
+  TEXT_FILL_DIAGNOSTIC_CODES,
+  checkTextFills,
+  isTextFillDiagnosticCode,
+  openRasterSession,
+} from "./runtime.js";
+export type {
+  ArrowheadReveal,
+  ChartPart,
+  ChartRole,
+  ClipOverride,
+  EmphasisBox,
+  EmphasisBoxRegion,
+  FrameState,
+  FrameTarget,
+  ImageTransform,
+  MarkerReveal,
+  PixelSize,
+  SlideDirection,
+  StrokeReveal,
+  StrokeRevealMode,
+  TargetOverride,
+  TextCursor,
+  TextFill,
+  TextFillCheckEntry,
+  TextFillCheckEntryResult,
+  TextFillCheckReport,
+  TextFillCheckRequest,
+  TextFillDiagnostic,
+  TextFillDiagnosticCode,
+  TextFillFit,
+  TextReveal,
+  TextRevealCutoff,
+  TextRevealUnit,
+  Transform2D,
+  TransformAnchor,
+  TransitionKind,
+  TransitionSpec,
+  WipeDirection,
+} from "./runtime.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, VIDEO_PRESETS, isVideoAuditDiagnosticCode } from "./spec.js";
 export type {
@@ -96,7 +139,7 @@ export type {
   StoryboardInput,
 } from "./builders.js";
 
-export { resolveDefaultCaptionMode, solveVideoTimeline } from "./timeline.js";
+export { solveVideoTimeline } from "./timeline.js";
 
 export { extractCaptionCues, formatSrt, formatVtt } from "./sidecar.js";
 

@@ -27,7 +27,9 @@ const briefingStoryboard: StoryboardSpec = storyboard({
     NRR: "net revenue retention",
   },
   captions: {
-    mode: "outerBar",
+    mode: "slot",
+    target: "caption-slot",
+    fit: "fixed",
     maxLines: 2,
   },
   defaults: {

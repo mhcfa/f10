@@ -2238,6 +2238,7 @@ mod tests {
                 }),
                 text_reveal: None,
                 image_transform: None,
+                text_fill: None,
             },
         );
         let chart_ov = ValidatedChartOverrides {

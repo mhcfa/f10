@@ -4,32 +4,10 @@
  * contiguous `(RenderUnit, repeatCount)` run-length deduplication.
  */
 
-import type {
-  ArrowheadReveal,
-  CaptionMode,
-  CaptionOverlay,
-  CaptionStyle,
-  ChartPart,
-  ChartRole,
-  ChartTarget,
-  ChartTargets,
-  ClipOverride,
-  DiagramTargets,
-  EmphasisBox,
-  FrameState,
-  FrameTarget,
-  ImageTransform,
-  MarkerReveal,
-  StrokeReveal,
-  StrokeRevealMode,
-  TargetOverride,
-  TextCursor,
-  TextReveal,
-  Transform2D,
-  TransformAnchor,
-  TransitionSpec,
-} from "../audit.js";
+import type { ChartTarget, ChartTargets, DiagramTargets } from "../audit.js";
 import { F10Error } from "../errors.js";
+import { resolveSceneCaptionConfig } from "./builders.js";
+import type { ResolvedSceneCaptionConfig } from "./builders.js";
 import {
   clamp01,
   easeInOutCubic,
@@ -54,6 +32,27 @@ import type {
   ResolvedScenePlan,
   ResolvedStoryboardResult,
 } from "./resolver.js";
+import type {
+  ArrowheadReveal,
+  ChartPart,
+  ChartRole,
+  ClipOverride,
+  EmphasisBox,
+  FrameState,
+  FrameTarget,
+  ImageTransform,
+  MarkerReveal,
+  StrokeReveal,
+  StrokeRevealMode,
+  TargetOverride,
+  TextCursor,
+  TextFill,
+  TextFillFit,
+  TextReveal,
+  Transform2D,
+  TransformAnchor,
+  TransitionSpec,
+} from "./runtime.js";
 import {
   DEFAULT_ATTENTION_RAMP_IN_SEC,
   DEFAULT_BEAT_PAUSE_SEC,
@@ -104,7 +103,6 @@ import type {
   StoryboardCaptionMode,
   StoryboardSpec,
   VideoAuditDiagnostic,
-  VideoConfig,
 } from "./spec.js";
 
 export { beatKey };
@@ -112,96 +110,6 @@ export { beatKey };
 const TIMING_EPS_SEC = 1e-6;
 const WEIGHT_UNIT_EPS = 1e-12;
 const CHART_OPACITY_EPS = 1e-6;
-
-// ---------------------------------------------------------------------------
-// Caption mode & style helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Resolves the default burned-in caption mode from canvas aspect ratio:
- * `"safeZone"` for tall vertical presets (`heightPx * 2 >= widthPx * 3`, e.g., `9:16`),
- * `"outerBar"` otherwise (`16:9`, `1:1`, `4:5`).
- */
-export function resolveDefaultCaptionMode(video: VideoConfig): "outerBar" | "safeZone" {
-  return video.heightPx * 2 >= video.widthPx * 3 ? "safeZone" : "outerBar";
-}
-
-export function toBurnedCaptionMode(mode: StoryboardCaptionMode): CaptionMode {
-  return mode === "outerBar" || mode === "safeZone" ? mode : "none";
-}
-
-export function mergeCaptionStyles(
-  base: CaptionStyle | undefined,
-  over: CaptionStyle | undefined,
-): CaptionStyle | undefined {
-  if (base === undefined && over === undefined) {
-    return undefined;
-  }
-  if (over === undefined) {
-    return base;
-  }
-  if (base === undefined) {
-    return over;
-  }
-  const merged: CaptionStyle = {
-    ...(over.fontFamilies !== undefined
-      ? { fontFamilies: over.fontFamilies }
-      : base.fontFamilies !== undefined
-        ? { fontFamilies: base.fontFamilies }
-        : {}),
-    ...(over.fontSize !== undefined
-      ? { fontSize: over.fontSize }
-      : base.fontSize !== undefined
-        ? { fontSize: base.fontSize }
-        : {}),
-    ...(over.fontWeight !== undefined
-      ? { fontWeight: over.fontWeight }
-      : base.fontWeight !== undefined
-        ? { fontWeight: base.fontWeight }
-        : {}),
-    ...(over.italic !== undefined
-      ? { italic: over.italic }
-      : base.italic !== undefined
-        ? { italic: base.italic }
-        : {}),
-    ...(over.leading !== undefined
-      ? { leading: over.leading }
-      : base.leading !== undefined
-        ? { leading: base.leading }
-        : {}),
-    ...(over.textColor !== undefined
-      ? { textColor: over.textColor }
-      : base.textColor !== undefined
-        ? { textColor: base.textColor }
-        : {}),
-    ...(over.backgroundColor !== undefined
-      ? { backgroundColor: over.backgroundColor }
-      : base.backgroundColor !== undefined
-        ? { backgroundColor: base.backgroundColor }
-        : {}),
-    ...(over.borderColor !== undefined
-      ? { borderColor: over.borderColor }
-      : base.borderColor !== undefined
-        ? { borderColor: base.borderColor }
-        : {}),
-    ...(over.align !== undefined
-      ? { align: over.align }
-      : base.align !== undefined
-        ? { align: base.align }
-        : {}),
-    ...(over.barHeightRatio !== undefined
-      ? { barHeightRatio: over.barHeightRatio }
-      : base.barHeightRatio !== undefined
-        ? { barHeightRatio: base.barHeightRatio }
-        : {}),
-    ...(over.safeZone !== undefined
-      ? { safeZone: over.safeZone }
-      : base.safeZone !== undefined
-        ? { safeZone: base.safeZone }
-        : {}),
-  };
-  return Object.keys(merged).length > 0 ? merged : undefined;
-}
 
 // ---------------------------------------------------------------------------
 // Beat duration lookup (prototype-safe)
@@ -320,7 +228,6 @@ interface TimedEntranceRecord {
 interface CompiledSceneEvaluatorData {
   readonly solvedScene: SolvedScene;
   readonly resolvedPlan: ResolvedScenePlan;
-  readonly captionStyle?: CaptionStyle;
   readonly entrances: readonly TimedEntranceRecord[];
   readonly chartSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly tableRowSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
@@ -509,6 +416,7 @@ interface MutableOverride {
   strokeReveal?: StrokeReveal;
   textReveal?: TextReveal;
   imageTransform?: ImageTransform;
+  textFill?: TextFill;
 }
 
 class FrameOverrideComposer {
@@ -589,6 +497,11 @@ class FrameOverrideComposer {
     entry.imageTransform = it;
   }
 
+  setTextFill(target: FrameTarget, fill: TextFill): void {
+    const entry = this.#getOrCreate(target);
+    entry.textFill = fill;
+  }
+
   /**
    * Emits sorted canonical `TargetOverride[]`, stripping exact resting-state no-ops.
    * Chart opacity overrides are already filtered minimally by the 5-tier chart opacity
@@ -650,13 +563,16 @@ class FrameOverrideComposer {
           ? entry.imageTransform
           : undefined;
 
+      const textFill = entry.textFill;
+
       if (
         opacity === undefined &&
         transform === undefined &&
         clip === undefined &&
         strokeReveal === undefined &&
         textReveal === undefined &&
-        imageTransform === undefined
+        imageTransform === undefined &&
+        textFill === undefined
       ) {
         continue;
       }
@@ -669,6 +585,7 @@ class FrameOverrideComposer {
         ...(strokeReveal !== undefined ? { strokeReveal } : {}),
         ...(textReveal !== undefined ? { textReveal } : {}),
         ...(imageTransform !== undefined ? { imageTransform } : {}),
+        ...(textFill !== undefined ? { textFill } : {}),
       });
     }
 
@@ -1151,10 +1068,35 @@ function emitChartOpacitiesForNode(
 // Per-frame scene evaluation (`stateAt` core)
 // ---------------------------------------------------------------------------
 
+function applySlotCaptionOverride(
+  composer: FrameOverrideComposer,
+  solvedScene: SolvedScene,
+  activeCaptionText: string | undefined,
+): void {
+  if (solvedScene.captionMode !== "slot" || solvedScene.captionTarget === undefined) {
+    return;
+  }
+  const target: FrameTarget = { type: "node", id: solvedScene.captionTarget };
+  const fit: TextFillFit = solvedScene.captionFit ?? "fixed";
+  if (activeCaptionText !== undefined) {
+    composer.setTextFill(target, { text: activeCaptionText, fit });
+    return;
+  }
+  if (fit === "hug") {
+    composer.setTextFill(target, { text: "", fit: "hug" });
+    return;
+  }
+  if (solvedScene.captionHideWhenEmpty === true) {
+    composer.setOpacity(target, 0);
+    return;
+  }
+  composer.setTextFill(target, { text: "", fit: "fixed" });
+}
+
 function evaluateSceneFrameState(
   sceneData: CompiledSceneEvaluatorData,
   t: number,
-  captionOverlay: CaptionOverlay | undefined,
+  activeCaptionText: string | undefined,
 ): FrameState {
   const composer = new FrameOverrideComposer();
   const { resolvedPlan } = sceneData;
@@ -1961,25 +1903,25 @@ function evaluateSceneFrameState(
     });
   }
 
+  applySlotCaptionOverride(composer, sceneData.solvedScene, activeCaptionText);
+
   const overrides = composer.build();
 
-  // Resting-state identity: exact `{}` when zero overrides, zero emphasisBoxes, and no caption
-  if (overrides.length === 0 && emphasisBoxes.length === 0 && captionOverlay === undefined) {
+  // Resting-state identity: exact `{}` when zero overrides and zero emphasisBoxes
+  if (overrides.length === 0 && emphasisBoxes.length === 0) {
     return {};
   }
 
   return {
     ...(overrides.length > 0 ? { overrides } : {}),
     ...(emphasisBoxes.length > 0 ? { emphasisBoxes } : {}),
-    ...(captionOverlay !== undefined ? { caption: captionOverlay } : {}),
   };
 }
 
 function isEmptyFrameState(state: FrameState): boolean {
   return (
     (state.overrides === undefined || state.overrides.length === 0) &&
-    (state.emphasisBoxes === undefined || state.emphasisBoxes.length === 0) &&
-    state.caption === undefined
+    (state.emphasisBoxes === undefined || state.emphasisBoxes.length === 0)
   );
 }
 
@@ -2002,8 +1944,7 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
   const resolved = resolveStoryboard(input.storyboard, targets, video);
   const storyboard = resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...resolved.diagnostics];
-  const defaultCaptionMode: StoryboardCaptionMode =
-    storyboard.captions?.mode ?? resolveDefaultCaptionMode(video);
+  const defaultCaptionMode: StoryboardCaptionMode = storyboard.captions?.mode ?? "sidecar";
 
   const voiceSpeed = resolveVoiceSpeed(storyboard);
   const defaultBeatPause = storyboard.defaults?.beatPauseSec ?? DEFAULT_BEAT_PAUSE_SEC;
@@ -2014,37 +1955,9 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
   const defaultReleaseDur = storyboard.defaults?.releaseDurationSec ?? DEFAULT_RELEASE_DURATION_SEC;
   const defaultEmphasisColor = storyboard.defaults?.emphasisColor ?? DEFAULT_EMPHASIS_COLOR;
 
-  // Pre-compute per-scene caption mode/style for transition mismatch warnings even if timing fails
-  const sceneCaptionModes: StoryboardCaptionMode[] = [];
-  const sceneBurnedModes: CaptionMode[] = [];
-  const sceneCaptionStyles: (CaptionStyle | undefined)[] = [];
-  for (const scene of storyboard.scenes) {
-    const mode = scene.captions?.mode ?? defaultCaptionMode;
-    sceneCaptionModes.push(mode);
-    sceneBurnedModes.push(toBurnedCaptionMode(mode));
-    sceneCaptionStyles.push(mergeCaptionStyles(storyboard.captions?.style, scene.captions?.style));
-  }
-
-  for (let s = 0; s < storyboard.scenes.length - 1; s += 1) {
-    const scene = storyboard.scenes[s];
-    if (scene === undefined) {
-      continue;
-    }
-    const tr = scene.transition ?? { type: "cut" };
-    if (tr.type !== "cut") {
-      const outOuter = sceneBurnedModes[s] === "outerBar";
-      const inOuter = sceneBurnedModes[s + 1] === "outerBar";
-      if (outOuter !== inOuter) {
-        diagnostics.push({
-          code: "TRANSITION_CAPTION_MODE_MISMATCH",
-          severity: "warning",
-          sceneIndex: s,
-          pageId: scene.pageId,
-          message: `non-cut transition from scene ${s} (${sceneCaptionModes[s]}) to scene ${s + 1} (${sceneCaptionModes[s + 1]}) crosses outerBar/non-outerBar caption modes; stationary transition chrome will be omitted`,
-        });
-      }
-    }
-  }
+  const sceneCaptionConfigs: ResolvedSceneCaptionConfig[] = storyboard.scenes.map((scene) =>
+    resolveSceneCaptionConfig(storyboard.captions, scene.captions),
+  );
 
   // Timing & CFR tick snapping across all scenes/beats (collects all timing errors even if other errors exist)
   const canSnapFrames = resolved.videoValid;
@@ -2205,13 +2118,21 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
         const hasFinalBeat = lastBeat.beatIndex === scene.beats.length - 1;
         const effectiveTransitionFrames = hasFinalBeat ? transitionFrames : 0;
         const transitionStartFrame = endFrame - effectiveTransitionFrames;
+        const capCfg =
+          sceneCaptionConfigs[s] ?? resolveSceneCaptionConfig(storyboard.captions, scene.captions);
         solvedScenes.push({
           sceneIndex: s,
           ...(scene.id !== undefined ? { sceneId: scene.id } : {}),
           page: pageTargets?.page ?? s + 1,
           pageId: scene.pageId,
-          captionMode: sceneCaptionModes[s] ?? defaultCaptionMode,
-          burnedCaptionMode: sceneBurnedModes[s] ?? "none",
+          captionMode: capCfg.mode,
+          ...(capCfg.mode === "slot"
+            ? {
+                ...(capCfg.target !== undefined ? { captionTarget: capCfg.target } : {}),
+                captionFit: capCfg.fit,
+                captionHideWhenEmpty: capCfg.hideWhenEmpty,
+              }
+            : {}),
           startFrame,
           transitionStartFrame,
           endFrame,
@@ -2692,9 +2613,6 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
     compiledScenes.push({
       solvedScene,
       resolvedPlan,
-      ...(sceneCaptionStyles[solvedScene.sceneIndex] !== undefined
-        ? { captionStyle: sceneCaptionStyles[solvedScene.sceneIndex] }
-        : {}),
       entrances,
       chartSpotlightsByNode: coupleMap(chartSpotlightsRaw),
       tableRowSpotlightsByNode: coupleMap(tableRowSpotlightsRaw),
@@ -2755,16 +2673,6 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
       const fromState = evaluateSceneFrameState(scData, sc.transitionStartSec, undefined);
       const toState = evaluateSceneFrameState(nextData, nextData.solvedScene.startSec, undefined);
 
-      const bothOuterBar =
-        sc.burnedCaptionMode === "outerBar" &&
-        nextData.solvedScene.burnedCaptionMode === "outerBar";
-      const transitionCaption: CaptionOverlay | undefined = bothOuterBar
-        ? {
-            mode: "outerBar",
-            ...(scData.captionStyle !== undefined ? { style: scData.captionStyle } : {}),
-          }
-        : undefined;
-
       const kind: TransitionSpec["kind"] =
         sc.transition.type === "fade"
           ? { type: "fade" }
@@ -2775,7 +2683,6 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
         progress,
         ...(!isEmptyFrameState(fromState) ? { fromState } : {}),
         ...(!isEmptyFrameState(toState) ? { toState } : {}),
-        ...(transitionCaption !== undefined ? { caption: transitionCaption } : {}),
       };
 
       return {
@@ -2800,22 +2707,7 @@ export function analyzeVideoTimeline(input: SolveVideoTimelineInput): AnalyzedVi
       }
     }
 
-    let captionOverlay: CaptionOverlay | undefined;
-    if (sc.burnedCaptionMode === "outerBar") {
-      captionOverlay = {
-        mode: "outerBar",
-        ...(activeBeat?.captionText !== undefined ? { text: activeBeat.captionText } : {}),
-        ...(scData.captionStyle !== undefined ? { style: scData.captionStyle } : {}),
-      };
-    } else if (sc.burnedCaptionMode === "safeZone" && activeBeat?.captionText !== undefined) {
-      captionOverlay = {
-        mode: "safeZone",
-        text: activeBeat.captionText,
-        ...(scData.captionStyle !== undefined ? { style: scData.captionStyle } : {}),
-      };
-    }
-
-    const state = evaluateSceneFrameState(scData, t, captionOverlay);
+    const state = evaluateSceneFrameState(scData, t, activeBeat?.captionText);
     return {
       type: "frame",
       page: sc.page,

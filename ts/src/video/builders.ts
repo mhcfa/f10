@@ -6,23 +6,9 @@
  * lookups, malformed values, non-finite numbers, or cyclic inputs.
  */
 
-import type {
-  ArrowheadReveal,
-  CaptionStyle,
-  ChartMarkKind,
-  ChartPart,
-  ChartRole,
-  MarkerReveal,
-  Rect,
-  SafeZoneRect,
-  SlideDirection,
-  StrokeRevealMode,
-  TextCursor,
-  TextRevealUnit,
-  WipeDirection,
-} from "../audit.js";
+import type { ChartMarkKind, Rect } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
-import type { StrokeStyle, TextAlign } from "../spec.js";
+import type { StrokeStyle } from "../spec.js";
 import {
   assertAllowedKeys,
   assertArrayInput,
@@ -37,7 +23,19 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
-import { MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
+import type {
+  ArrowheadReveal,
+  ChartPart,
+  ChartRole,
+  MarkerReveal,
+  SlideDirection,
+  StrokeRevealMode,
+  TextCursor,
+  TextFillFit,
+  TextRevealUnit,
+  WipeDirection,
+} from "./runtime.js";
+import { DEFAULT_CAPTION_MAX_LINES, MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
 import type {
   ActionSpec,
   AttentionUntil,
@@ -116,13 +114,12 @@ export type DiagramLabelSelectorInput =
 const HEX_COLOR_RE = /^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
 
 const STORYBOARD_CAPTION_MODES: ReadonlySet<StoryboardCaptionMode> = new Set([
-  "outerBar",
-  "safeZone",
   "sidecar",
+  "slot",
   "none",
 ]);
 
-const TEXT_ALIGNS: ReadonlySet<TextAlign> = new Set(["start", "center", "end"]);
+const TEXT_FILL_FITS: ReadonlySet<TextFillFit> = new Set(["fixed", "hug"]);
 const STROKE_STYLES: ReadonlySet<StrokeStyle> = new Set(["solid", "dashed", "dotted"]);
 const SLIDE_DIRECTIONS: ReadonlySet<SlideDirection> = new Set(["left", "right", "up", "down"]);
 const REVEAL_DIRECTIONS: ReadonlySet<RevealDirection> = new Set([
@@ -192,36 +189,12 @@ const BEAT_KEYS = keysOf<BeatSpec>({
   actions: true,
 });
 
-const STORYBOARD_CAPTIONS_KEYS = keysOf<StoryboardCaptionsSpec>({
+const CAPTIONS_SPEC_KEYS = keysOf<StoryboardCaptionsSpec & SceneCaptionsSpec>({
   mode: true,
-  style: true,
+  target: true,
+  fit: true,
+  hideWhenEmpty: true,
   maxLines: true,
-});
-
-const SCENE_CAPTIONS_KEYS = keysOf<SceneCaptionsSpec>({
-  mode: true,
-  style: true,
-});
-
-const CAPTION_STYLE_KEYS = keysOf<CaptionStyle>({
-  fontFamilies: true,
-  fontSize: true,
-  fontWeight: true,
-  italic: true,
-  leading: true,
-  textColor: true,
-  backgroundColor: true,
-  borderColor: true,
-  align: true,
-  barHeightRatio: true,
-  safeZone: true,
-});
-
-const SAFE_ZONE_RECT_KEYS = keysOf<SafeZoneRect>({
-  x: true,
-  y: true,
-  width: true,
-  height: true,
 });
 
 const STORYBOARD_DEFAULTS_KEYS = keysOf<StoryboardDefaultsSpec>({
@@ -661,7 +634,7 @@ const LABEL_SHORTHAND_ELEMENT_ID_KEYS = keysOf<
 });
 
 // ---------------------------------------------------------------------------
-// Primitive validation helpers (1:1 with Rust frame.rs & caption.rs bounds)
+// Primitive validation helpers (1:1 with Rust frame.rs & text_fill.rs bounds)
 // ---------------------------------------------------------------------------
 
 function fail(message: string, astPath?: string): never {
@@ -1460,143 +1433,8 @@ function normalizeTargetSelector(
 }
 
 // ---------------------------------------------------------------------------
-// Normalizers for Voice, CaptionStyle, Defaults, Transition, Action, Beat, Scene, Storyboard
+// Normalizers for Voice, Captions, Defaults, Transition, Action, Beat, Scene, Storyboard
 // ---------------------------------------------------------------------------
-
-function normalizeSafeZoneRect(raw: unknown, astPath: string, seen: Set<object>): SafeZoneRect {
-  assertObjectWithKeys(raw, SAFE_ZONE_RECT_KEYS, "SafeZoneRect", astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const x = assertRangeF32(
-      getOwnProperty(raw, "x"),
-      0,
-      1,
-      { maxExclusive: true },
-      joinAstPath(astPath, "x"),
-    );
-    const y = assertRangeF32(
-      getOwnProperty(raw, "y"),
-      0,
-      1,
-      { maxExclusive: true },
-      joinAstPath(astPath, "y"),
-    );
-    const width = assertRangeF32(
-      getOwnProperty(raw, "width"),
-      0,
-      1,
-      { minExclusive: true },
-      joinAstPath(astPath, "width"),
-    );
-    const height = assertRangeF32(
-      getOwnProperty(raw, "height"),
-      0,
-      1,
-      { minExclusive: true },
-      joinAstPath(astPath, "height"),
-    );
-    if (x + width > 1.0 || Math.fround(x) + Math.fround(width) > 1.0) {
-      fail(`safeZone.x + safeZone.width (${x} + ${width}) exceeds 1.0`, astPath);
-    }
-    if (y + height > 1.0 || Math.fround(y) + Math.fround(height) > 1.0) {
-      fail(`safeZone.y + safeZone.height (${y} + ${height}) exceeds 1.0`, astPath);
-    }
-    return { x, y, width, height };
-  });
-}
-
-function normalizeCaptionStyle(
-  raw: unknown,
-  astPath: string,
-  seen: Set<object> = new Set(),
-): CaptionStyle {
-  assertObjectWithKeys(raw, CAPTION_STYLE_KEYS, "CaptionStyle", astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const rawFamilies = getOwnProperty(raw, "fontFamilies");
-    let fontFamilies: readonly string[] | undefined;
-    if (rawFamilies !== undefined) {
-      const famPath = joinAstPath(astPath, "fontFamilies");
-      const arr = assertDenseArray(rawFamilies, famPath);
-      if (arr.length === 0) {
-        fail("fontFamilies must not be empty", famPath);
-      }
-      const families: string[] = [];
-      for (let i = 0; i < arr.length; i += 1) {
-        families.push(assertNonEmptyString(arr[i], `${famPath}[${i}]`));
-      }
-      fontFamilies = families;
-    }
-    const rawFontSize = getOwnProperty(raw, "fontSize");
-    const fontSize =
-      rawFontSize !== undefined
-        ? assertPositiveF32(rawFontSize, joinAstPath(astPath, "fontSize"))
-        : undefined;
-    const rawFontWeight = getOwnProperty(raw, "fontWeight");
-    const fontWeight =
-      rawFontWeight !== undefined
-        ? assertPositiveInteger(rawFontWeight, joinAstPath(astPath, "fontWeight"), 1000)
-        : undefined;
-    const rawItalic = getOwnProperty(raw, "italic");
-    const italic =
-      rawItalic !== undefined
-        ? assertBoolean(rawItalic, joinAstPath(astPath, "italic"))
-        : undefined;
-    const rawLeading = getOwnProperty(raw, "leading");
-    const leading =
-      rawLeading !== undefined
-        ? assertPositiveF32(rawLeading, joinAstPath(astPath, "leading"))
-        : undefined;
-    const rawTextColor = getOwnProperty(raw, "textColor");
-    const textColor =
-      rawTextColor !== undefined
-        ? assertHexColor(rawTextColor, joinAstPath(astPath, "textColor"))
-        : undefined;
-    const rawBgColor = getOwnProperty(raw, "backgroundColor");
-    const backgroundColor =
-      rawBgColor !== undefined
-        ? assertHexColor(rawBgColor, joinAstPath(astPath, "backgroundColor"))
-        : undefined;
-    const rawBorderColor = getOwnProperty(raw, "borderColor");
-    const borderColor =
-      rawBorderColor !== undefined
-        ? assertHexColor(rawBorderColor, joinAstPath(astPath, "borderColor"))
-        : undefined;
-    const rawAlign = getOwnProperty(raw, "align");
-    const align =
-      rawAlign !== undefined
-        ? assertEnumValue(rawAlign, TEXT_ALIGNS, joinAstPath(astPath, "align"))
-        : undefined;
-    const rawRatio = getOwnProperty(raw, "barHeightRatio");
-    const barHeightRatio =
-      rawRatio !== undefined
-        ? assertRangeF32(
-            rawRatio,
-            0,
-            0.5,
-            { minExclusive: true },
-            joinAstPath(astPath, "barHeightRatio"),
-          )
-        : undefined;
-    const rawSafeZone = getOwnProperty(raw, "safeZone");
-    const safeZone =
-      rawSafeZone !== undefined
-        ? normalizeSafeZoneRect(rawSafeZone, joinAstPath(astPath, "safeZone"), seen)
-        : undefined;
-
-    return {
-      ...(fontFamilies !== undefined ? { fontFamilies } : {}),
-      ...(fontSize !== undefined ? { fontSize } : {}),
-      ...(fontWeight !== undefined ? { fontWeight } : {}),
-      ...(italic !== undefined ? { italic } : {}),
-      ...(leading !== undefined ? { leading } : {}),
-      ...(textColor !== undefined ? { textColor } : {}),
-      ...(backgroundColor !== undefined ? { backgroundColor } : {}),
-      ...(borderColor !== undefined ? { borderColor } : {}),
-      ...(align !== undefined ? { align } : {}),
-      ...(barHeightRatio !== undefined ? { barHeightRatio } : {}),
-      ...(safeZone !== undefined ? { safeZone } : {}),
-    };
-  });
-}
 
 /**
  * Normalizes and validates a `VoiceSpec` object (strict own-key checks, finite f32 speed bounds,
@@ -1767,36 +1605,137 @@ function normalizePronunciations(
   });
 }
 
+/**
+ * Effective caption configuration for a single scene after applying storyboard defaults.
+ *
+ * @internal
+ */
+export type ResolvedSceneCaptionConfig =
+  | { readonly mode: "sidecar" | "none" }
+  | {
+      readonly mode: "slot";
+      readonly target?: string;
+      readonly fit: TextFillFit;
+      readonly hideWhenEmpty: boolean;
+      readonly maxLines: number;
+    };
+
+/**
+ * Single source of truth for scene caption inheritance (`mode`, `target`, `fit`, `hideWhenEmpty`,
+ * `maxLines`) shared across builders, target resolver, timeline solver, and audit.
+ *
+ * @internal
+ */
+export function resolveSceneCaptionConfig(
+  storyboardCaptions: StoryboardCaptionsSpec | undefined,
+  sceneCaptions: SceneCaptionsSpec | undefined,
+): ResolvedSceneCaptionConfig {
+  const mode: StoryboardCaptionMode = sceneCaptions?.mode ?? storyboardCaptions?.mode ?? "sidecar";
+  if (mode !== "slot") {
+    return { mode };
+  }
+  const target = sceneCaptions?.target ?? storyboardCaptions?.target;
+  const fit: TextFillFit = sceneCaptions?.fit ?? storyboardCaptions?.fit ?? "fixed";
+  const hideWhenEmpty =
+    fit === "hug"
+      ? true
+      : (sceneCaptions?.hideWhenEmpty ?? storyboardCaptions?.hideWhenEmpty ?? false);
+  const maxLines =
+    sceneCaptions?.maxLines ?? storyboardCaptions?.maxLines ?? DEFAULT_CAPTION_MAX_LINES;
+  return {
+    mode: "slot",
+    ...(target !== undefined ? { target } : {}),
+    fit,
+    hideWhenEmpty,
+    maxLines,
+  };
+}
+
+function hasSlotCaptionFields(captions: StoryboardCaptionsSpec | SceneCaptionsSpec): boolean {
+  return (
+    captions.target !== undefined ||
+    captions.fit !== undefined ||
+    captions.hideWhenEmpty !== undefined ||
+    captions.maxLines !== undefined
+  );
+}
+
+function normalizeCaptionsSpec(
+  raw: unknown,
+  scope: "storyboard" | "scene",
+  astPath: string,
+  seen: Set<object>,
+): StoryboardCaptionsSpec {
+  const label = scope === "storyboard" ? "StoryboardCaptionsSpec" : "SceneCaptionsSpec";
+  assertObjectWithKeys(raw, CAPTIONS_SPEC_KEYS, label, astPath);
+  return withCycleGuard(raw, astPath, seen, () => {
+    const rawMode = getOwnProperty(raw, "mode");
+    const rawTarget = getOwnProperty(raw, "target");
+    const rawFit = getOwnProperty(raw, "fit");
+    const rawHideWhenEmpty = getOwnProperty(raw, "hideWhenEmpty");
+    const rawMaxLines = getOwnProperty(raw, "maxLines");
+
+    const mode =
+      rawMode !== undefined
+        ? assertEnumValue(rawMode, STORYBOARD_CAPTION_MODES, joinAstPath(astPath, "mode"))
+        : undefined;
+    const target =
+      rawTarget !== undefined
+        ? assertNonEmptyString(rawTarget, joinAstPath(astPath, "target"))
+        : undefined;
+    const fit =
+      rawFit !== undefined
+        ? assertEnumValue(rawFit, TEXT_FILL_FITS, joinAstPath(astPath, "fit"))
+        : undefined;
+    const hideWhenEmpty =
+      rawHideWhenEmpty !== undefined
+        ? assertBoolean(rawHideWhenEmpty, joinAstPath(astPath, "hideWhenEmpty"))
+        : undefined;
+    const maxLines =
+      rawMaxLines !== undefined
+        ? assertPositiveInteger(rawMaxLines, joinAstPath(astPath, "maxLines"), 0xffff_ffff)
+        : undefined;
+
+    const out: StoryboardCaptionsSpec = {
+      ...(mode !== undefined ? { mode } : {}),
+      ...(target !== undefined ? { target } : {}),
+      ...(fit !== undefined ? { fit } : {}),
+      ...(hideWhenEmpty !== undefined ? { hideWhenEmpty } : {}),
+      ...(maxLines !== undefined ? { maxLines } : {}),
+    };
+
+    if (hasSlotCaptionFields(out)) {
+      if (mode === "sidecar" || mode === "none") {
+        fail(
+          `caption slot fields (target, fit, hideWhenEmpty, maxLines) are invalid when mode is "${mode}"`,
+          astPath,
+        );
+      }
+      if (scope === "storyboard" && mode === undefined) {
+        fail(
+          'caption slot fields (target, fit, hideWhenEmpty, maxLines) require explicit mode: "slot"',
+          astPath,
+        );
+      }
+    }
+
+    if (fit === "hug" && hideWhenEmpty === false) {
+      fail(
+        'captions.hideWhenEmpty cannot be false when captions.fit is "hug"',
+        joinAstPath(astPath, "hideWhenEmpty"),
+      );
+    }
+
+    return out;
+  });
+}
+
 function normalizeStoryboardCaptions(
   raw: unknown,
   astPath: string,
   seen: Set<object>,
 ): StoryboardCaptionsSpec {
-  assertObjectWithKeys(raw, STORYBOARD_CAPTIONS_KEYS, "StoryboardCaptionsSpec", astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const rawMode = getOwnProperty(raw, "mode");
-    const rawStyle = getOwnProperty(raw, "style");
-    const rawMaxLines = getOwnProperty(raw, "maxLines");
-    return {
-      ...(rawMode !== undefined
-        ? {
-            mode: assertEnumValue(rawMode, STORYBOARD_CAPTION_MODES, joinAstPath(astPath, "mode")),
-          }
-        : {}),
-      ...(rawStyle !== undefined
-        ? { style: normalizeCaptionStyle(rawStyle, joinAstPath(astPath, "style"), seen) }
-        : {}),
-      ...(rawMaxLines !== undefined
-        ? {
-            maxLines: assertPositiveInteger(
-              rawMaxLines,
-              joinAstPath(astPath, "maxLines"),
-              0xffff_ffff,
-            ),
-          }
-        : {}),
-    };
-  });
+  return normalizeCaptionsSpec(raw, "storyboard", astPath, seen);
 }
 
 function normalizeSceneCaptions(
@@ -1804,21 +1743,7 @@ function normalizeSceneCaptions(
   astPath: string,
   seen: Set<object>,
 ): SceneCaptionsSpec {
-  assertObjectWithKeys(raw, SCENE_CAPTIONS_KEYS, "SceneCaptionsSpec", astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const rawMode = getOwnProperty(raw, "mode");
-    const rawStyle = getOwnProperty(raw, "style");
-    return {
-      ...(rawMode !== undefined
-        ? {
-            mode: assertEnumValue(rawMode, STORYBOARD_CAPTION_MODES, joinAstPath(astPath, "mode")),
-          }
-        : {}),
-      ...(rawStyle !== undefined
-        ? { style: normalizeCaptionStyle(rawStyle, joinAstPath(astPath, "style"), seen) }
-        : {}),
-    };
-  });
+  return normalizeCaptionsSpec(raw, "scene", astPath, seen);
 }
 
 function normalizeStoryboardDefaults(
@@ -2534,10 +2459,42 @@ export function normalizeStoryboardSpec(
     const rawTargetDuration = getOwnProperty(raw, "targetDurationSec");
     const rawScenes = assertDenseArray(getOwnProperty(raw, "scenes"), "scenes");
 
+    const normalizedCaptions =
+      rawCaptions !== undefined
+        ? normalizeStoryboardCaptions(rawCaptions, "captions", seen)
+        : undefined;
+
     const scenes: SceneSpec[] = [];
     const seenBeatIds = new Set<string>();
     for (let s = 0; s < rawScenes.length; s += 1) {
       const normalizedScene = normalizeSceneSpec(rawScenes[s], `scenes[${s}]`, seen);
+      const sceneCaptions = normalizedScene.captions;
+      if (
+        sceneCaptions !== undefined &&
+        sceneCaptions.mode === undefined &&
+        hasSlotCaptionFields(sceneCaptions) &&
+        normalizedCaptions?.mode !== "slot"
+      ) {
+        fail(
+          'scene caption slot fields (target, fit, hideWhenEmpty, maxLines) require mode: "slot" on the scene or storyboard',
+          `scenes[${s}].captions`,
+        );
+      }
+      const resolvedCaptions = resolveSceneCaptionConfig(normalizedCaptions, sceneCaptions);
+      if (resolvedCaptions.mode === "slot") {
+        if (resolvedCaptions.target === undefined) {
+          fail(
+            'captions.target is required when effective caption mode is "slot"',
+            sceneCaptions !== undefined ? `scenes[${s}].captions` : "captions",
+          );
+        }
+        if (resolvedCaptions.fit === "hug" && sceneCaptions?.hideWhenEmpty === false) {
+          fail(
+            'captions.hideWhenEmpty cannot be false when effective captions.fit is "hug"',
+            `scenes[${s}].captions.hideWhenEmpty`,
+          );
+        }
+      }
       if (options?.allowDuplicateBeatIds !== true) {
         for (let b = 0; b < normalizedScene.beats.length; b += 1) {
           const id = normalizedScene.beats[b]?.id;
@@ -2557,9 +2514,7 @@ export function normalizeStoryboardSpec(
       ...(rawPronunciations !== undefined
         ? { pronunciations: normalizePronunciations(rawPronunciations, "pronunciations", seen) }
         : {}),
-      ...(rawCaptions !== undefined
-        ? { captions: normalizeStoryboardCaptions(rawCaptions, "captions", seen) }
-        : {}),
+      ...(normalizedCaptions !== undefined ? { captions: normalizedCaptions } : {}),
       ...(rawDefaults !== undefined
         ? { defaults: normalizeStoryboardDefaults(rawDefaults, "defaults", seen) }
         : {}),

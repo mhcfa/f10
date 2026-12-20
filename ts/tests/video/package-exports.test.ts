@@ -109,8 +109,8 @@ afterAll(() => {
   }
 });
 
-describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser/root isolation', () => {
-  it("resolves Node 'f10-engine/video' to dist/node/video/index.js with exact Object.is parity on all 45 pure symbols, zero internal leaks, and lazy WASM init", async () => {
+describe('Scenario 5: "f10-engine/video" conditional subpath exports, Node trim, and browser/root isolation', () => {
+  it("resolves Node 'f10-engine/video' to dist/node/video/index.js with exact Object.is parity on all 49 browser-safe symbols, trimmed Node surface, zero internal leaks, and lazy WASM init", async () => {
     const nodeBarrelSrc = readFileSync(resolve(REPO_ROOT, "ts/src/node/video/index.ts"), "utf8");
     expect(nodeBarrelSrc).not.toMatch(/\bexport\s+\*/);
 
@@ -123,55 +123,71 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
         `import * as distBrowserVideo from ${JSON.stringify(DIST_VIDEO_BROWSER_URL)};`,
         `import * as distNodeVideo from ${JSON.stringify(DIST_VIDEO_NODE_URL)};`,
         `assert.strictEqual(pkgRoot.isInitialized(), false);`,
-        `const pureKeys = Object.keys(distBrowserVideo).sort();`,
-        `assert.strictEqual(pureKeys.length, 45, \`expected 45 pure runtime exports, got \${pureKeys.length}\`);`,
+        `const browserKeys = Object.keys(distBrowserVideo).sort();`,
+        `assert.strictEqual(browserKeys.length, 49, \`expected 49 browser-safe video exports, got \${browserKeys.length}\`);`,
         `const nodeKeys = Object.keys(distNodeVideo).sort();`,
         `const pkgKeys = Object.keys(pkgVideo).sort();`,
         `assert.deepStrictEqual(pkgKeys, nodeKeys);`,
-        `for (const key of pureKeys) {`,
+        `assert.strictEqual(nodeKeys.length, 60, \`expected 49 browser + 11 Node video exports = 60, got \${nodeKeys.length}\`);`,
+        `for (const key of browserKeys) {`,
         `  assert.strictEqual(Object.is(pkgVideo[key], distBrowserVideo[key]), true, \`Object.is mismatch for \${key}\`);`,
+        `}`,
+        `for (const expectedRuntimeExport of [`,
+        `  "TEXT_FILL_DIAGNOSTIC_CODES",`,
+        `  "isTextFillDiagnosticCode",`,
+        `  "checkTextFills",`,
+        `  "openRasterSession",`,
+        `  "RasterSession",`,
+        `]) {`,
+        `  assert.strictEqual(expectedRuntimeExport in distBrowserVideo, true, \`missing browser \${expectedRuntimeExport}\`);`,
+        `  assert.strictEqual(expectedRuntimeExport in pkgVideo, true, \`missing node \${expectedRuntimeExport}\`);`,
+        `  assert.strictEqual(expectedRuntimeExport in pkgRoot, false, \`leaked root \${expectedRuntimeExport}\`);`,
         `}`,
         `for (const expectedNodeExport of [`,
         `  "VIDEO_ERROR_CODES",`,
         `  "VideoError",`,
         `  "isVideoErrorCode",`,
         `  "isVideoError",`,
-        `  "DEFAULT_TRIM_OPTIONS",`,
-        `  "parseWavHeader",`,
-        `  "parseWav",`,
-        `  "encodeWavPcm16",`,
-        `  "wrapPcm16AsWav",`,
-        `  "createSilenceWavPcm16",`,
-        `  "trimAndLevelWav",`,
-        `  "DEFAULT_TTS_TIMEOUT_MS",`,
-        `  "DEFAULT_TTS_MAX_RETRIES",`,
-        `  "DEFAULT_TTS_RETRY_BASE_DELAY_MS",`,
-        `  "DEFAULT_ELEVENLABS_TTS_MODEL",`,
-        `  "DEFAULT_OPENAI_TTS_MODEL",`,
-        `  "DEFAULT_OPENAI_BASE_URL",`,
         `  "synthesizeBeat",`,
         `  "createDefaultTtsSynthesizer",`,
-        `  "TTS_CACHE_SCHEMA_VERSION",`,
-        `  "DEFAULT_TTS_CACHE_SUBDIR",`,
-        `  "DEFAULT_TTS_CONCURRENCY",`,
-        `  "computeTtsCacheKey",`,
         `  "resolveStoryboardAudio",`,
-        `  "DEFAULT_MASTER_SAMPLE_RATE",`,
-        `  "DEFAULT_LOUDNESS_TARGET_LUFS",`,
-        `  "DEFAULT_TRUE_PEAK_DBTP",`,
-        `  "DEFAULT_LRA_LU",`,
-        `  "assembleTimelineWav",`,
         `  "masterNarrationAudio",`,
         `  "checkVideo",`,
-        `  "DEFAULT_RASTER_WORKERS",`,
-        `  "DEFAULT_MAX_IN_FLIGHT",`,
         `  "deriveDraftVideoConfig",`,
-        `  "BT709_VIDEO_FILTER",`,
         `  "renderVideo",`,
         `]) {`,
         `  assert.strictEqual(expectedNodeExport in pkgVideo, true, \`missing \${expectedNodeExport}\`);`,
         `}`,
-        `for (const forbiddenInternal of [`,
+        `for (const trimmedOrInternal of [`,
+        `  // 25 trimmed internal Node video values`,
+        `  "DEFAULT_TRIM_OPTIONS",`,
+        `  "createSilenceWavPcm16",`,
+        `  "encodeWavPcm16",`,
+        `  "parseWav",`,
+        `  "parseWavHeader",`,
+        `  "trimAndLevelWav",`,
+        `  "wrapPcm16AsWav",`,
+        `  "DEFAULT_ELEVENLABS_TTS_MODEL",`,
+        `  "DEFAULT_OPENAI_BASE_URL",`,
+        `  "DEFAULT_OPENAI_TTS_MODEL",`,
+        `  "DEFAULT_TTS_MAX_RETRIES",`,
+        `  "DEFAULT_TTS_RETRY_BASE_DELAY_MS",`,
+        `  "DEFAULT_TTS_TIMEOUT_MS",`,
+        `  "DEFAULT_TTS_CACHE_SUBDIR",`,
+        `  "DEFAULT_TTS_CONCURRENCY",`,
+        `  "TTS_CACHE_SCHEMA_VERSION",`,
+        `  "computeTtsCacheKey",`,
+        `  "DEFAULT_LOUDNESS_TARGET_LUFS",`,
+        `  "DEFAULT_LRA_LU",`,
+        `  "DEFAULT_MASTER_SAMPLE_RATE",`,
+        `  "DEFAULT_TRUE_PEAK_DBTP",`,
+        `  "assembleTimelineWav",`,
+        `  "DEFAULT_MAX_IN_FLIGHT",`,
+        `  "DEFAULT_RASTER_WORKERS",`,
+        `  "BT709_VIDEO_FILTER",`,
+        `  // Removed caption helper & internal helpers`,
+        `  "resolveDefaultCaptionMode",`,
+        `  "decodeTextFillCheckReport",`,
         `  "rehydrateVideoError",`,
         `  "normalizeStoryboardSpec",`,
         `  "normalizeVoiceSpec",`,
@@ -193,7 +209,8 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
         `  "snapshotImageAssets",`,
         `  "compileSpecJson",`,
         `]) {`,
-        `  assert.strictEqual(forbiddenInternal in pkgVideo, false, \`leaked internal \${forbiddenInternal}\`);`,
+        `  assert.strictEqual(trimmedOrInternal in pkgVideo, false, \`leaked \${trimmedOrInternal} in node/video\`);`,
+        `  assert.strictEqual(trimmedOrInternal in distBrowserVideo, false, \`leaked \${trimmedOrInternal} in video\`);`,
         `}`,
         `// Importing f10-engine/video must NOT initialize WASM eagerly`,
         `assert.strictEqual(pkgRoot.isInitialized(), false);`,
@@ -271,13 +288,13 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
       expect(binGraph.specifiers).not.toContain(builtin);
     }
 
-    // Root entrypoints & error code counts remain untouched
+    // Root entrypoints & error code counts remain clean and video-free
     const rootBrowserGraph = collectTransitiveGraph(resolve(DIST_DIR, "index.js"));
     const rootNodeGraph = collectTransitiveGraph(resolve(DIST_DIR, "node/root.js"));
     expect(rootBrowserGraph.files.some((f) => f.includes("/video/"))).toBe(false);
     expect(rootNodeGraph.files.some((f) => f.includes("/video/"))).toBe(false);
-    expect(CORE_ERROR_CODES).toHaveLength(43);
-    expect(ERROR_CODES).toHaveLength(47);
+    expect(CORE_ERROR_CODES).toHaveLength(42);
+    expect(ERROR_CODES).toHaveLength(46);
   });
 
   it("validates checkVideo ownership, option conflicts, and runs caption check before TTS", async () => {
@@ -364,7 +381,9 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
       expect(res.hasErrors).toBe(false);
       expect(res.durationSource).toBe("estimate");
       expect(Object.hasOwn(res, "audio")).toBe(false);
-      expect(Object.hasOwn(res, "captionReport")).toBe(true);
+      // Omitted captions.mode defaults to "sidecar", so captionReport is omitted.
+      expect(Object.hasOwn(res, "captionReport")).toBe(false);
+      expect(res.videoReport.defaultCaptionMode).toBe("sidecar");
       // Caller-owned CompiledDocument must still be live after checkVideo
       expect(compiled.summary().pageCount).toBe(1);
     } finally {
@@ -373,7 +392,7 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
       compiled.dispose();
     }
 
-    // Caption check fails BEFORE burning TTS calls (e.g. unknown caption font / invalid caption options)
+    // Invalid caption options fail BEFORE burning TTS calls.
     let ttsCalled = false;
     await expect(
       checkVideo(
@@ -381,8 +400,8 @@ describe('Scenario 7: "f10-engine/video" conditional subpath exports and browser
         {
           voice: { provider: "openai", voiceId: "alloy" },
           captions: {
-            mode: "outerBar",
-            style: { fontFamilies: ["DefinitelyMissingCaptionFont"] },
+            mode: "sidecar",
+            target: "hero",
           },
           scenes: [scene({ pageId: "slide1", beats: [beat({ id: "b0", caption: "Hi" })] })],
         },

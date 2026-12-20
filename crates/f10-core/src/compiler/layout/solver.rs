@@ -1876,7 +1876,7 @@ fn clamp_to_constraint(size: Pt, constraint: AxisConstraint) -> Pt {
     }
 }
 
-pub(super) fn align_offset(align: Align, slot: Pt, child: Pt) -> Pt {
+pub(crate) fn align_offset(align: Align, slot: Pt, child: Pt) -> Pt {
     let free = pt_sub_non_neg(slot, child);
     match align {
         Align::Start | Align::Stretch => Pt::ZERO,
@@ -1965,7 +1965,7 @@ fn pt_max() -> Pt {
     Pt::non_negative("layout", f32::MAX).unwrap_or(Pt::ZERO)
 }
 
-pub(super) fn pt_non_neg_f64(value: f64) -> Pt {
+pub(crate) fn pt_non_neg_f64(value: f64) -> Pt {
     if value.is_nan() || value <= 0.0 {
         Pt::ZERO
     } else if value >= f64::from(f32::MAX) {
@@ -1987,7 +1987,7 @@ pub(super) fn pt_coord_f64(value: f64) -> Pt {
     }
 }
 
-fn pt_add_non_neg(a: Pt, b: Pt) -> Pt {
+pub(crate) fn pt_add_non_neg(a: Pt, b: Pt) -> Pt {
     a.checked_add(b)
         .unwrap_or_else(|| {
             let sum = f64::from(a.get()) + f64::from(b.get());
@@ -2000,7 +2000,7 @@ pub(super) fn pt_sub_non_neg(a: Pt, b: Pt) -> Pt {
     a.checked_sub(b).map_or(Pt::ZERO, |diff| diff.max(Pt::ZERO))
 }
 
-pub(super) fn pt_add_coord(a: Pt, b: Pt) -> Pt {
+pub(crate) fn pt_add_coord(a: Pt, b: Pt) -> Pt {
     a.checked_add(b).unwrap_or_else(|| {
         let sum = f64::from(a.get()) + f64::from(b.get());
         if sum >= 0.0 {
@@ -2015,6 +2015,6 @@ fn pt_half(value: Pt) -> Pt {
     value.checked_mul(0.5).unwrap_or(Pt::ZERO)
 }
 
-pub(super) fn size_non_neg(width: Pt, height: Pt) -> Size {
+pub(crate) fn size_non_neg(width: Pt, height: Pt) -> Size {
     Size::new(width.max(Pt::ZERO), height.max(Pt::ZERO)).unwrap_or(Size::ZERO)
 }

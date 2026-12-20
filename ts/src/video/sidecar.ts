@@ -260,8 +260,8 @@ function isTimelineInput(
 
 /**
  * Extracts ordered 1-based `CaptionCue` entries from a solved timeline,
- * omitting `"none"`-caption scenes and silent beats while including `"sidecar"`,
- * `"outerBar"`, and `"safeZone"` scenes.
+ * omitting `"none"`-caption scenes and silent beats while including `"sidecar"`
+ * and `"slot"` scenes.
  */
 export function extractCaptionCues(timeline: SolvedVideoTimeline): readonly CaptionCue[] {
   const cues: CaptionCue[] = [];

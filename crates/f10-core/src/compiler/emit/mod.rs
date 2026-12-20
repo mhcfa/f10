@@ -49,6 +49,7 @@ pub(crate) const DEFAULT_RASTER_SCALE: f32 = 2.0;
 pub(crate) const MAX_RASTER_SCALE: f32 = 64.0;
 
 /// Maximum pixel dimension along either axis (`16,384px`).
+#[cfg(feature = "raster")]
 pub(crate) const MAX_RASTER_EDGE_PX: u32 = 16_384;
 
 /// Maximum RGBA8 canvas buffer budget (`256 MiB`).

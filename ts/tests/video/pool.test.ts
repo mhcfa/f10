@@ -30,6 +30,7 @@ import { renderUnitsWithPool } from "../../src/node/video/pool.js";
 import { compileSpecJson, snapshotFontSet, snapshotImageAssets } from "../../src/runtime.js";
 import { serializeDocumentValue } from "../../src/validate.js";
 import { beat, nodeTarget, scene, storyboard } from "../../src/video/builders.js";
+import { openRasterSession } from "../../src/video/runtime.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline.js";
 
@@ -129,7 +130,7 @@ function buildTwoSceneAnimatedFixture() {
   });
 
   const sb = storyboard({
-    captions: { mode: "outerBar" },
+    captions: { mode: "sidecar" },
     scenes: [
       scene({
         pageId: "scene1",
@@ -265,10 +266,10 @@ describe("Scenario 1: FontSet/ImageAssets snapshotting, compileSpecJson fidelity
     try {
       expect(clonedCompiled.summary()).toEqual(origCompiled.summary());
       expect(clonedCompiled.targets()).toEqual(origCompiled.targets());
-      const origSess = origCompiled.rasterSession({
+      const origSess = openRasterSession(origCompiled, {
         size: { type: "canvas", width: 320, height: 180 },
       });
-      const clonedSess = clonedCompiled.rasterSession({
+      const clonedSess = openRasterSession(clonedCompiled, {
         size: { type: "canvas", width: 320, height: 180 },
       });
       try {

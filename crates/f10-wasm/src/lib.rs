@@ -8,9 +8,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 use crate::bridge::{
-    PixelSizePayload, format_number_value, format_signed_delta_value, parse_caption_check_request,
-    parse_debug_pdf_options, parse_frame_state, parse_markdown_options, parse_markdown_view,
-    parse_page_selector, parse_pptx_options, parse_raster_options, parse_transition_spec,
+    PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
+    parse_frame_state, parse_markdown_options, parse_markdown_view, parse_page_selector,
+    parse_pptx_options, parse_raster_options, parse_text_fill_check_request, parse_transition_spec,
     serialize_json,
 };
 use crate::error::WasmErrorPayload;
@@ -282,7 +282,7 @@ pub fn compile(
     Ok(CompiledDocument { inner })
 }
 
-/// Opaque compiled document handle exposing the audit, target inventory, caption verification,
+/// Opaque compiled document handle exposing the audit, target inventory, text-fill verification,
 /// PDF, PPTX, and raster facade.
 #[wasm_bindgen]
 pub struct CompiledDocument {
@@ -359,20 +359,20 @@ impl CompiledDocument {
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())
     }
 
-    /// Verifies caption cues hermetically against this compiled document's `FontSet` and `defaultTheme`;
-    /// works unconditionally regardless of `raster`/`svg`/`pptx` feature flags.
-    #[wasm_bindgen(js_name = checkCaptions)]
-    pub fn check_captions(
+    /// Verifies dynamic `TextFill` strings hermetically against authored `box -> text` slots
+    /// and this compiled document's `FontSet`; works unconditionally regardless of Cargo features.
+    #[wasm_bindgen(js_name = checkTextFills)]
+    pub fn check_text_fills(
         &self,
         #[wasm_bindgen(js_name = requestJson)] request_json: &str,
     ) -> Result<String, JsValue> {
         let request =
-            parse_caption_check_request(request_json).map_err(WasmErrorPayload::into_js_error)?;
+            parse_text_fill_check_request(request_json).map_err(WasmErrorPayload::into_js_error)?;
         let report = self
             .inner
-            .check_captions(&request)
+            .check_text_fills(&request)
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
-        serialize_json(&report, "caption check report").map_err(WasmErrorPayload::into_js_error)
+        serialize_json(&report, "text fill check report").map_err(WasmErrorPayload::into_js_error)
     }
 
     /// Creates an owned stateful `RasterSession` for deterministic RGBA8 and PNG frame rendering;
@@ -605,10 +605,16 @@ mod tests {
                 "type": "page",
                 "id": "p1",
                 "root": {
-                    "type": "text",
-                    "id": "hello",
-                    "textStyle": "body",
-                    "runs": [{ "type": "text", "text": "Hello WASM" }]
+                    "type": "box",
+                    "id": "hello-slot",
+                    "width": 360.0,
+                    "height": 40.0,
+                    "child": {
+                        "type": "text",
+                        "id": "hello",
+                        "textStyle": "body",
+                        "runs": [{ "type": "text", "text": "Hello WASM" }]
+                    }
                 }
             }]
         })
@@ -699,22 +705,21 @@ mod tests {
             assert_ne!(wasm_pptx, wasm_mapped_pptx);
         }
 
-        let cap_req_json = r#"{"canvasWidth":1280,"canvasHeight":720,"mode":"outerBar","entries":[{"id":"c1","text":"Hello WASM captions"}]}"#;
-        let Ok(wasm_cap) = wasm_doc.check_captions(cap_req_json) else {
-            panic!("wasm check_captions() should succeed");
+        let tf_req_json = r#"{"maxLines":2,"entries":[{"id":"c1","page":1,"target":"hello-slot","text":"Hello WASM slot"}]}"#;
+        let Ok(wasm_tf) = wasm_doc.check_text_fills(tf_req_json) else {
+            panic!("wasm check_text_fills() should succeed");
         };
-        let Ok(parsed_cap_req) =
-            serde_json::from_str::<f10_core::CaptionCheckRequest>(cap_req_json)
+        let Ok(parsed_tf_req) = serde_json::from_str::<f10_core::TextFillCheckRequest>(tf_req_json)
         else {
-            panic!("caption request should parse");
+            panic!("text fill request should parse");
         };
-        let Ok(core_cap_report) = core_doc.check_captions(&parsed_cap_req) else {
-            panic!("core check_captions() should succeed");
+        let Ok(core_tf_report) = core_doc.check_text_fills(&parsed_tf_req) else {
+            panic!("core check_text_fills() should succeed");
         };
-        let Ok(core_cap) = serde_json::to_string(&core_cap_report) else {
-            panic!("core caption report should serialize");
+        let Ok(core_tf) = serde_json::to_string(&core_tf_report) else {
+            panic!("core text fill report should serialize");
         };
-        assert_eq!(wasm_cap, core_cap);
+        assert_eq!(wasm_tf, core_tf);
 
         #[cfg(feature = "raster")]
         {

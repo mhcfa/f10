@@ -170,7 +170,7 @@ describe("VideoError contract", () => {
         errorCount: 0,
         warningCount: 0,
         video: { widthPx: 1920, heightPx: 1080, fps: 30 },
-        defaultCaptionMode: "outerBar" as const,
+        defaultCaptionMode: "sidecar" as const,
         scenes: [],
         unreferencedTargets: [],
         diagnostics: [],

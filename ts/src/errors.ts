@@ -44,7 +44,6 @@ export const CORE_ERROR_CODES = [
   "RASTER_EMIT_FAILED",
   "INVALID_RASTER_OPTIONS",
   "INVALID_FRAME_STATE",
-  "INVALID_CAPTION_OPTIONS",
 ] as const;
 
 /**
@@ -58,7 +57,7 @@ export const RUNTIME_ERROR_CODES = [
 ] as const;
 
 /**
- * Unified list of all `f10` core (43) and host runtime (4) fail-fast error codes.
+ * Unified list of all `f10` core (42) and host runtime (4) fail-fast error codes.
  */
 export const ERROR_CODES = [...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES] as const;
 

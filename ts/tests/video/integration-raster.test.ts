@@ -54,10 +54,12 @@ import {
   auditVideoTimeline,
   barTarget,
   buildCaptionCheckRequest,
+  checkTextFills,
   diagramBusBranchTarget,
   groupedBarTarget,
   markTarget,
   nodeTarget,
+  openRasterSession,
   scene,
   seriesTarget,
   solveVideoTimeline,
@@ -96,6 +98,7 @@ function buildIntegrationDoc() {
       title: { fontRole: "sans", size: 22, weight: 700, leading: 26, color: "ink" },
       body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
       small: { fontRole: "sans", size: 9, weight: 500, leading: 12, color: "muted" },
+      caption: { fontRole: "sans", size: 11, weight: 500, leading: 14, color: "bg" },
     },
     tableStyles: {
       clean: {
@@ -232,6 +235,19 @@ function buildIntegrationDoc() {
                 ),
               ]),
             ),
+            box(
+              {
+                id: "cap-slot",
+                width: 912,
+                height: 36,
+                fill: "ink",
+                padding: [6, 12],
+                radius: 4,
+                align: "stretch",
+                valign: "center",
+              },
+              text("caption", "", { align: "center" }),
+            ),
           ]),
         ),
       ),
@@ -352,6 +368,19 @@ function buildIntegrationDoc() {
                 ),
               ]),
             ),
+            box(
+              {
+                id: "cap-slot",
+                width: 912,
+                height: 36,
+                fill: "ink",
+                padding: [6, 12],
+                radius: 4,
+                align: "stretch",
+                valign: "center",
+              },
+              text("caption", "", { align: "center" }),
+            ),
           ]),
         ),
       ),
@@ -433,12 +462,12 @@ function greenExcess(r: number, g: number, b: number): number {
   return g > r + 10 && g > b + 10 ? g - Math.max(r, b) : 0;
 }
 
-describe("end-to-end Increment 3 WASM RasterSession & checkCaptions integration + browser isolation (Scenario 10)", () => {
+describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integration + browser isolation (Scenario 5 & 6)", () => {
   beforeAll(() => {
     initNode();
   });
 
-  it("audits, solves, and renders every FrameRun across all 14 actions + fade/slide transitions with zero WASM errors and byte-identical resting frames", () => {
+  it("audits, solves, and renders every FrameRun across all 14 actions + slot captions + fade/slide transitions with zero WASM errors and byte-identical resting frames", () => {
     using compiled = compile(buildIntegrationDoc());
     expect(compiled.hasErrors()).toBe(false);
 
@@ -446,7 +475,7 @@ describe("end-to-end Increment 3 WASM RasterSession & checkCaptions integration 
     const video = { widthPx: 480, heightPx: 270, fps: 10 };
 
     const sb = storyboard({
-      captions: { mode: "outerBar", maxLines: 2 },
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed", maxLines: 2 },
       scenes: [
         scene({
           pageId: "overview",
@@ -621,16 +650,16 @@ describe("end-to-end Increment 3 WASM RasterSession & checkCaptions integration 
       ],
     });
 
-    // 1. Hermetic caption check via real CompiledDocument.checkCaptions()
-    const capReq = buildCaptionCheckRequest(sb, video);
+    // 1. Hermetic caption check via real checkTextFills()
+    const capReq = buildCaptionCheckRequest(sb, targets);
     expect(capReq).toBeDefined();
     if (capReq === undefined) {
-      throw new Error("expected caption check request");
+      throw new Error("expected text-fill check request");
     }
-    const capReport = compiled.checkCaptions(capReq);
+    const capReport = checkTextFills(compiled, capReq);
     expect(capReport.hasErrors).toBe(false);
 
-    // 2. Temporal audit integrating CaptionCheckReport
+    // 2. Temporal audit integrating TextFillCheckReport
     const auditReport = auditVideoTimeline({
       storyboard: sb,
       targets,
@@ -644,8 +673,8 @@ describe("end-to-end Increment 3 WASM RasterSession & checkCaptions integration 
     expect(timeline.totalFrames).toBeGreaterThan(0);
     expect(timeline.uniqueRenderUnits).toBeLessThan(timeline.totalFrames);
 
-    // 4. Render EVERY unique FrameRun through real Increment 3 WASM RasterSession
-    using session = compiled.rasterSession({
+    // 4. Render EVERY unique FrameRun through real Increment 3 WASM openRasterSession
+    using session = openRasterSession(compiled, {
       size: { type: "canvas", width: video.widthPx, height: video.heightPx },
     });
 
@@ -878,7 +907,7 @@ describe("end-to-end Increment 3 WASM RasterSession & checkCaptions integration 
     expect(compiled.hasErrors()).toBe(false);
     const targets = compiled.targets();
     const video = { widthPx: 480, heightPx: 270, fps: 10 };
-    using session = compiled.rasterSession({
+    using session = openRasterSession(compiled, {
       size: { type: "canvas", width: video.widthPx, height: video.heightPx },
     });
 

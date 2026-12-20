@@ -30,6 +30,9 @@ pub(crate) fn layout_document(
     solver::layout_document(doc, fonts)
 }
 
+#[cfg(any(feature = "raster", test))]
+pub(crate) use solver::{align_offset, pt_add_coord, pt_add_non_neg, pt_non_neg_f64, size_non_neg};
+
 /// Typed single-axis constraint encoding Core Law 3 (`Tight`, `Loose`, `Unbounded`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AxisConstraint {

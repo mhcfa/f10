@@ -167,7 +167,7 @@ function spawnBin(argv: readonly string[]): Promise<{
 describe("Example: examples/narrated-briefing/ end-to-end showcase", () => {
   it("contains only source text files with zero committed binary media artifacts", () => {
     const entries = readdirSync(EXAMPLE_DIR)
-      .filter((name) => name !== "out")
+      .filter((name) => name !== "out" && name !== ".f10-cache")
       .toSorted();
     expect(entries).toStrictEqual(["README.md", "slides.ts", "storyboard.ts", "tsconfig.json"]);
   });
@@ -243,7 +243,8 @@ describe("Example: examples/narrated-briefing/ end-to-end showcase", () => {
       "platform-flow",
     ]);
     for (const scene of report.video.scenes) {
-      expect(scene.captionMode).toBe("outerBar");
+      expect(scene.captionMode).toBe("slot");
+      expect(scene.captionTarget).toBe("caption-slot");
     }
     expect(report.video.scenes[0]?.transition).toEqual({ type: "fade" });
     expect(report.video.scenes[1]?.transition).toEqual({ type: "slide", direction: "left" });

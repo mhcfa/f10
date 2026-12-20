@@ -1,6 +1,6 @@
 # Helios Cloud Systems — 4-Scene Narrated Operating Briefing
 
-End-to-end 4-scene `16:9` (`960x540pt`) narrated briefing showing how a single `f10` slide deck (`slides.ts`) compiles into print-grade PDF, editable PPTX, and an audio-driven MP4 with burned-in `outerBar` captions and `.srt`/`.vtt` sidecars via a declarative storyboard (`storyboard.ts`, zero hardcoded timestamps).
+End-to-end 4-scene `16:9` (`960x540pt`) narrated briefing showing how a single `f10` slide deck (`slides.ts`) compiles into print-grade PDF, editable PPTX, and an audio-driven MP4 with author-owned `slot` captions (`caption-slot`) and `.srt`/`.vtt` sidecars via a declarative storyboard (`storyboard.ts`, zero hardcoded timestamps).
 
 Uses strictly bundled Latin variable fonts (`Instrument Sans`, `Newsreader`, `JetBrains Mono`) and zero external image or audio fixtures, so layout checks, temporal checks, and draft MP4 renders run completely offline.
 

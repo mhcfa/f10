@@ -1,6 +1,6 @@
 //! Integration tests for Increment 3 animated `FrameState` overrides, progressive stroke reveal,
 //! RTL/BiDi-safe typewriter, table vertical-rule Y-band clipping, cross-page `render_transition`,
-//! and hermetic burned-in captions + `check_captions` (Scenarios 1–10).
+//! and dynamic `TextFill` slots + unconditional `check_text_fills`.
 
 use std::num::NonZeroU32;
 
@@ -12,12 +12,6 @@ use super::{
     base_themes, build_synthetic_arabic_font, build_synthetic_cjk_font, default_latin_fonts,
 };
 use crate::compile;
-#[cfg(feature = "raster")]
-use crate::compiler::caption::CaptionOverlay;
-use crate::compiler::caption::{
-    CaptionCheckEntry, CaptionCheckRequest, CaptionDiagnosticCode, CaptionMode, CaptionStyle,
-    SafeZoneRect,
-};
 #[cfg(not(feature = "raster"))]
 use crate::compiler::emit::RasterOptions;
 #[cfg(feature = "raster")]
@@ -29,18 +23,21 @@ use crate::compiler::emit::frame::{
 };
 #[cfg(feature = "raster")]
 use crate::compiler::emit::{RasterOptions, RasterSize};
-#[cfg(feature = "raster")]
 use crate::compiler::inspect::PageSelector;
+#[cfg(feature = "raster")]
+use crate::compiler::text_fill::{TextFill, TextFillFit};
+use crate::compiler::text_fill::{
+    TextFillCheckEntry, TextFillCheckRequest, TextFillDiagnosticCode,
+};
 use crate::diagnostic::Severity;
 use crate::error::ErrorCode;
 use crate::images::ImageAssets;
 #[cfg(feature = "raster")]
-use crate::{ChartPart, ChartRole, ChartTarget, RasterFrame, StrokeStyle, TextAlign};
+use crate::{ChartPart, ChartRole, ChartTarget, RasterFrame, StrokeStyle};
 
 #[cfg(feature = "raster")]
 use crate::test_support::image_fixtures::{JpegColorMode, TiffByteOrder, make_asymmetric_jpeg};
 
-#[cfg(feature = "raster")]
 fn p1() -> PageSelector {
     PageSelector::Number(NonZeroU32::new(1).unwrap())
 }
@@ -60,6 +57,7 @@ fn ov(target: FrameTarget) -> TargetOverride {
         stroke_reveal: None,
         text_reveal: None,
         image_transform: None,
+        text_fill: None,
     }
 }
 
@@ -583,11 +581,6 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             },
         ],
         emphasis_boxes: Vec::new(),
-        caption: Some(CaptionOverlay {
-            mode: CaptionMode::None,
-            text: Some("Ignored in None mode".to_owned()),
-            style: CaptionStyle::default(),
-        }),
     };
 
     let identity_frame = session
@@ -1462,7 +1455,6 @@ fn inc3_scenario_4_directional_wipes_ken_burns_and_emphasis_box_overlays() {
                 scale: 1.0,
             },
         ],
-        caption: None,
     };
     let emph_frame = session.render_frame(&p1(), Some(&emphasis_state)).unwrap();
     assert_all_opaque(&emph_frame);
@@ -2614,12 +2606,12 @@ fn inc3_scenario_7_table_subtargets_and_vertical_rule_yband_clipping() {
 }
 
 // ============================================================================
-// Scenario 8: Cross-page `render_transition` with stationary `outerBar` chrome
+// Scenario 8: Full-canvas cross-page `render_transition` (`Fade` & `Slide`)
 // ============================================================================
 
 #[cfg(feature = "raster")]
 #[test]
-fn inc3_scenario_8_cross_page_transitions_with_stationary_outer_bar() {
+fn inc3_scenario_8_cross_page_transitions_full_canvas() {
     let fonts = default_latin_fonts();
     let images = ImageAssets::new();
 
@@ -2665,11 +2657,6 @@ fn inc3_scenario_8_cross_page_transitions_with_stationary_outer_bar() {
         })
         .unwrap();
 
-    let caption = CaptionOverlay {
-        mode: CaptionMode::OuterBar,
-        text: Some("Stationary lower-third caption across slide transition.".to_owned()),
-        style: CaptionStyle::default(),
-    };
     let from_state = FrameState {
         overrides: vec![TargetOverride {
             opacity: Some(0.8),
@@ -2689,19 +2676,10 @@ fn inc3_scenario_8_cross_page_transitions_with_stationary_outer_bar() {
         ..Default::default()
     };
 
-    let mut from_with_cap = from_state.clone();
-    from_with_cap.caption = Some(caption.clone());
-    let mut to_with_cap = to_state.clone();
-    to_with_cap.caption = Some(caption.clone());
-
-    let expected_start = session.render_frame(&p1(), Some(&from_with_cap)).unwrap();
-    let expected_start_png = session.render_png(&p1(), Some(&from_with_cap)).unwrap();
-    let expected_end = session.render_frame(&p2(), Some(&to_with_cap)).unwrap();
-    let expected_end_png = session.render_png(&p2(), Some(&to_with_cap)).unwrap();
-
-    // Default `bar_height_ratio = 112 / 1080` on 720px -> `bar_h = 75px` -> `bar_y = 645`.
-    let bar_h = (720.0_f64 * (112.0_f64 / 1080.0_f64)).round() as u32;
-    let bar_y = 720 - bar_h;
+    let expected_start = session.render_frame(&p1(), Some(&from_state)).unwrap();
+    let expected_start_png = session.render_png(&p1(), Some(&from_state)).unwrap();
+    let expected_end = session.render_frame(&p2(), Some(&to_state)).unwrap();
+    let expected_end_png = session.render_png(&p2(), Some(&to_state)).unwrap();
 
     for kind in [
         TransitionKind::Fade {},
@@ -2723,21 +2701,18 @@ fn inc3_scenario_8_cross_page_transitions_with_stationary_outer_bar() {
             progress: 0.0,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
-            caption: Some(caption.clone()),
         };
         let t50 = TransitionSpec {
             kind,
             progress: 0.5,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
-            caption: Some(caption.clone()),
         };
         let t100 = TransitionSpec {
             kind,
             progress: 1.0,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
-            caption: Some(caption.clone()),
         };
 
         let f0 = session.render_transition(&p1(), &p2(), &t0).unwrap();
@@ -2754,41 +2729,18 @@ fn inc3_scenario_8_cross_page_transitions_with_stationary_outer_bar() {
         assert_eq!(f100, expected_end, "{kind:?} p=1.0 RGBA8 mismatch");
         assert_eq!(png100, expected_end_png, "{kind:?} p=1.0 PNG mismatch");
 
-        assert!(
-            rect_pixels_equal(&f0, &f50, 0, bar_y, 1280, 720),
-            "{kind:?}: outerBar pixels changed at p=0.5"
-        );
-        assert!(
-            rect_pixels_equal(&f0, &f100, 0, bar_y, 1280, 720),
-            "{kind:?}: outerBar pixels changed at p=1.0"
-        );
-        assert!(!rect_pixels_equal(&f50, &f0, 0, 0, 1280, bar_y));
-        assert!(!rect_pixels_equal(&f50, &f100, 0, 0, 1280, bar_y));
+        assert!(!rect_pixels_equal(&f50, &f0, 0, 0, 1280, 720));
+        assert!(!rect_pixels_equal(&f50, &f100, 0, 0, 1280, 720));
         if matches!(kind, TransitionKind::Slide { .. }) {
             for x in 638..642 {
                 assert_ne!(
-                    px(&f50, x, bar_y / 2),
+                    px(&f50, x, 360),
                     [255, 255, 255, 255],
-                    "{kind:?} Slide left white seam at ({x}, {})",
-                    bar_y / 2
+                    "{kind:?} Slide left white seam at ({x}, 360)"
                 );
             }
         }
     }
-
-    // `from_state.caption` rejected with `InvalidFrameState` even at boundary `progress = 0.0`.
-    let bad_from_cap = TransitionSpec {
-        kind: TransitionKind::Fade {},
-        progress: 0.0,
-        from_state: Some(from_with_cap),
-        to_state: None,
-        caption: Some(caption),
-    };
-    let err = session
-        .render_transition(&p1(), &p2(), &bad_from_cap)
-        .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidFrameState);
-    assert_eq!(err.ast_path(), None);
 
     // Mixed-size 2-page doc under `RasterSize::Scale` fails fast with `RasterEmitFailed`.
     let mixed_spec = json!({
@@ -2811,7 +2763,6 @@ fn inc3_scenario_8_cross_page_transitions_with_stationary_outer_bar() {
         progress: 0.5,
         from_state: None,
         to_state: None,
-        caption: None,
     };
     for err in [
         mixed_sess
@@ -2827,223 +2778,805 @@ fn inc3_scenario_8_cross_page_transitions_with_stationary_outer_bar() {
 }
 
 // ============================================================================
-// Scenario 9: Burned-in caption rendering (`OuterBar` / `SafeZone`) & `check_captions`
+// Scenario 1 (TextFill): Pixel-identical `fit: "fixed"` across alignments,
+// multi-line, placeholder clearing, multi-slot frames & clip/opacity/transform
 // ============================================================================
 
 #[cfg(feature = "raster")]
 #[test]
-fn inc3_scenario_9_burned_in_outer_bar_mattes_and_safe_zone_portrait_landscape() {
+fn text_fill_scenario_1_fixed_bit_for_bit_parity_placeholder_clearing_and_multi_slot() {
     let fonts = default_latin_fonts();
     let images = ImageAssets::new();
 
-    let spec = json!({
-        "defaultPageSize": { "width": 640.0, "height": 360.0 },
-        "themes": chart_themes(),
-        "defaultTheme": "light",
-        "pages": [{
-            "type": "page",
-            "id": "p1",
-            "fill": { "type": "solid", "color": "#0f172a" },
-            "root": {
-                "type": "box",
-                "width": 640.0,
-                "height": 360.0,
-                "fill": { "type": "solid", "color": "#e2e8f0" }
-            }
-        }]
-    });
-    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let alignments = ["start", "center", "end", "stretch"];
+    let valignments = ["start", "center", "end"];
+    let text_aligns = ["start", "center", "end"];
 
-    // 1. `OuterBar` under BOTH `Scale { 1.0 }` AND `Canvas { 640, 360 }`:
-    //    `Page.fill`-matched (#0f172a) side mattes + light caption glyph ink inside dark `#111827` bar!
-    let outer_state = FrameState {
-        caption: Some(CaptionOverlay {
-            mode: CaptionMode::OuterBar,
-            text: Some("Key takeaway rendered in outerBar".to_owned()),
-            style: CaptionStyle {
-                align: Some(TextAlign::Center),
-                ..Default::default()
-            },
-        }),
-        ..Default::default()
-    };
-    for size in [
-        RasterSize::Scale { scale: 1.0 },
-        RasterSize::Canvas {
-            width: 640,
-            height: 360,
-        },
-    ] {
-        let mut sess = compiled.raster_session(&RasterOptions { size }).unwrap();
-        let frame = sess.render_frame(&p1(), Some(&outer_state)).unwrap();
-        assert_all_opaque(&frame);
-        assert_eq!(px(&frame, 5, 150), [0x0f, 0x17, 0x2a, 255]);
-        assert_eq!(px(&frame, 634, 150), [0x0f, 0x17, 0x2a, 255]);
-        assert_eq!(px(&frame, 320, 150), [0xe2, 0xe8, 0xf0, 255]);
-        // Default `OuterBar` bar_h on 360px is `(360 * 112 / 1080).round() = 37` -> `bar_y = 323..360`.
-        // Default text color is `#F9FAFB` over dark `#111827` bar.
-        let light_caption_ink = count_color_in_rect(&frame, 80, 325, 560, 359, |p| {
-            p[0] > 180 && p[1] > 180 && p[2] > 180
-        });
-        assert!(
-            light_caption_ink > 30,
-            "{size:?}: expected rendered light caption glyph ink inside dark outerBar, got {light_caption_ink}"
+    let mut pages = Vec::new();
+    let mut combos = Vec::new();
+    for align in alignments {
+        for valign in valignments {
+            for t_align in text_aligns {
+                let id_base = format!("{align}-{valign}-{t_align}");
+                let make_box = |id: &str, content: &str| {
+                    json!({
+                        "type": "box",
+                        "id": id,
+                        "width": 220.0,
+                        "height": 68.0,
+                        "padding": { "top": 8.0, "right": 12.0, "bottom": 8.0, "left": 12.0 },
+                        "align": align,
+                        "valign": valign,
+                        "radius": 6.0,
+                        "fill": { "type": "solid", "color": "#111827" },
+                        "stroke": {
+                            "top": { "weight": 1.0, "color": "#374151" },
+                            "right": { "weight": 1.0, "color": "#374151" },
+                            "bottom": { "weight": 1.0, "color": "#374151" },
+                            "left": { "weight": 1.0, "color": "#374151" }
+                        },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "align": t_align,
+                            "runs": [{ "type": "text", "text": content }]
+                        }
+                    })
+                };
+                pages.push(json!({
+                    "type": "page",
+                    "id": format!("static-{id_base}"),
+                    "root": make_box("slot", "Hello world")
+                }));
+                pages.push(json!({
+                    "type": "page",
+                    "id": format!("static-ml-{id_base}"),
+                    "root": make_box("slot", "Line 1\nLine 2")
+                }));
+                pages.push(json!({
+                    "type": "page",
+                    "id": format!("empty-{id_base}"),
+                    "root": make_box("slot", "")
+                }));
+                pages.push(json!({
+                    "type": "page",
+                    "id": format!("placeholder-{id_base}"),
+                    "root": make_box("slot", "Sample placeholder text")
+                }));
+                combos.push(id_base);
+            }
+        }
+    }
+
+    let mut themes = base_themes();
+    themes["light"]["colors"]["onDark"] = json!("#f9fafb");
+    themes["light"]["textStyles"]["body"]["color"] = json!("onDark");
+
+    let spec = json!({
+        "defaultPageSize": { "width": 220.0, "height": 68.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": pages
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    for id_base in &combos {
+        let static_sel = PageSelector::Id(format!("static-{id_base}"));
+        let static_ml_sel = PageSelector::Id(format!("static-ml-{id_base}"));
+        let empty_sel = PageSelector::Id(format!("empty-{id_base}"));
+        let placeholder_sel = PageSelector::Id(format!("placeholder-{id_base}"));
+
+        let expected_single = sess.render_frame(&static_sel, None).unwrap();
+        let expected_ml = sess.render_frame(&static_ml_sel, None).unwrap();
+        let expected_empty = sess.render_frame(&empty_sel, None).unwrap();
+
+        let filled_single = sess
+            .render_frame(
+                &empty_sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: "Hello world".to_owned(),
+                            fit: TextFillFit::Fixed,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            filled_single, expected_single,
+            "fit:fixed single-line mismatch for {id_base}"
+        );
+
+        let filled_ml = sess
+            .render_frame(
+                &empty_sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: "Line 1\nLine 2".to_owned(),
+                            fit: TextFillFit::Fixed,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            filled_ml, expected_ml,
+            "fit:fixed multi-line mismatch for {id_base}"
+        );
+
+        let cleared = sess
+            .render_frame(
+                &placeholder_sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: String::new(),
+                            fit: TextFillFit::Fixed,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            cleared, expected_empty,
+            "placeholder clearing with empty textFill mismatch for {id_base}"
         );
     }
 
-    // 2. `SafeZone` on landscape (640x360) and portrait (360x640), plus `text: None` & whitespace-only omission.
-    for (w, h, pill_check_y0, pill_check_y1) in [(640, 360, 260, 355), (360, 640, 400, 520)] {
-        let mut sess = compiled
-            .raster_session(&RasterOptions {
-                size: RasterSize::Canvas {
-                    width: w,
-                    height: h,
-                },
-            })
-            .unwrap();
-        let resting = sess.render_frame(&p1(), None).unwrap();
+    // Multi-slot page + box.clip + opacity + transform composition + emit_png / emit_frame parity.
+    let multi_spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 140.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "multi",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "id": "slot-a",
+                            "width": 300.0,
+                            "height": 44.0,
+                            "padding": { "top": 6.0, "right": 10.0, "bottom": 6.0, "left": 10.0 },
+                            "clip": true,
+                            "fill": { "type": "solid", "color": "#111827" },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "" }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "id": "slot-b",
+                            "width": 300.0,
+                            "height": 44.0,
+                            "padding": { "top": 6.0, "right": 10.0, "bottom": 6.0, "left": 10.0 },
+                            "fill": { "type": "solid", "color": "#1e3a8a" },
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "" }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let multi_doc = compile(&multi_spec.to_string(), &fonts, &images).unwrap();
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+    let mut multi_sess = multi_doc.raster_session(&opts).unwrap();
+    let resting = multi_sess.render_frame(&p1(), None).unwrap();
+    assert_eq!(multi_doc.emit_frame(&p1(), &opts).unwrap(), resting);
+    assert_eq!(
+        multi_doc.emit_png(&p1(), &opts).unwrap(),
+        multi_sess.render_png(&p1(), None).unwrap()
+    );
 
-        let sz_text = FrameState {
-            caption: Some(CaptionOverlay {
-                mode: CaptionMode::SafeZone,
-                text: Some("SafeZone pill subtitle".to_owned()),
-                style: CaptionStyle::default(),
-            }),
-            ..Default::default()
-        };
-        let sz_frame = sess.render_frame(&p1(), Some(&sz_text)).unwrap();
-        assert_all_opaque(&sz_frame);
-        assert!(
-            !rect_pixels_equal(&resting, &sz_frame, 0, pill_check_y0, w, pill_check_y1),
-            "SafeZone ({w}x{h}) must paint pill + text inside safe-zone band"
+    let both_state = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.6),
+                transform: Some(Transform2D {
+                    translate_x: 6.0,
+                    ..Default::default()
+                }),
+                text_fill: Some(TextFill {
+                    text: "Slot A dynamic text".to_owned(),
+                    fit: TextFillFit::Fixed,
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "slot-a".to_owned(),
+                })
+            },
+            TargetOverride {
+                text_fill: Some(TextFill {
+                    text: "Slot B dynamic text".to_owned(),
+                    fit: TextFillFit::Fixed,
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "slot-b".to_owned(),
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let frame1 = multi_sess.render_frame(&p1(), Some(&both_state)).unwrap();
+    let frame2 = multi_sess.render_frame(&p1(), Some(&both_state)).unwrap();
+    assert_eq!(
+        frame1, frame2,
+        "multi-slot repeated frame must be cached & deterministic"
+    );
+    assert!(!rect_pixels_equal(&resting, &frame1, 0, 0, 320, 44));
+    assert!(!rect_pixels_equal(&resting, &frame1, 0, 56, 320, 100));
+}
+
+// ============================================================================
+// Scenario 2 (TextFill): Content-hugging `fit: "hug"` sizing, anchoring,
+// clamping & zero-paint empty state (including EmphasisBox skip)
+// ============================================================================
+
+#[cfg(feature = "raster")]
+#[test]
+fn text_fill_scenario_2_hug_pills_lower_third_full_width_bar_and_empty_zero_paint() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let mut themes = base_themes();
+    themes["light"]["colors"]["onDark"] = json!("#ffffff");
+    themes["light"]["textStyles"]["caption"] = json!({
+        "fontRole": "sans",
+        "size": 12.0,
+        "weight": 500,
+        "leading": 16.0,
+        "color": "onDark"
+    });
+
+    let make_page = |id: &str, align: &str, valign: &str, text_align: &str| {
+        json!({
+            "type": "page",
+            "id": id,
+            "fill": { "type": "solid", "color": "#f8fafc" },
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "child": {
+                    "type": "box",
+                    "id": "slot",
+                    "width": 320.0,
+                    "height": 68.0,
+                    "padding": { "top": 8.0, "right": 12.0, "bottom": 8.0, "left": 12.0 },
+                    "align": align,
+                    "valign": valign,
+                    "radius": 6.0,
+                    "clip": true,
+                    "fill": { "type": "solid", "color": "#111827" },
+                    "stroke": {
+                        "top": { "weight": 1.0, "color": "#2563eb" },
+                        "right": { "weight": 1.0, "color": "#2563eb" },
+                        "bottom": { "weight": 1.0, "color": "#2563eb" },
+                        "left": { "weight": 1.0, "color": "#2563eb" }
+                    },
+                    "child": {
+                        "type": "text",
+                        "textStyle": "caption",
+                        "align": text_align,
+                        "runs": [{ "type": "text", "text": "" }]
+                    }
+                }
+            }
+        })
+    };
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 108.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            make_page("shorts", "center", "end", "center"),
+            make_page("lower-third", "start", "end", "start"),
+            make_page("full-bar", "stretch", "end", "center")
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let find_non_bg_bbox = |frame: &RasterFrame| -> Option<(u32, u32, u32, u32)> {
+        let bg = [0xf8, 0xfa, 0xfc, 255];
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0_u32;
+        let mut max_y = 0_u32;
+        let mut any = false;
+        for y in 0..frame.height() {
+            for x in 0..frame.width() {
+                let p = px(frame, x, y);
+                let diff = p[0]
+                    .abs_diff(bg[0])
+                    .max(p[1].abs_diff(bg[1]))
+                    .max(p[2].abs_diff(bg[2]))
+                    .max(p[3].abs_diff(bg[3]));
+                if diff > 4 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    any = true;
+                }
+            }
+        }
+        any.then_some((min_x, min_y, max_x, max_y))
+    };
+
+    for page_id in ["shorts", "lower-third", "full-bar"] {
+        let sel = PageSelector::Id(page_id.to_owned());
+
+        // Hidden box reference (`opacity: 0`)
+        let hidden = sess
+            .render_frame(
+                &sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(find_non_bg_bbox(&hidden), None);
+
+        // Empty `text == ""` with `fit: "hug"` paints zero pixels and skips `EmphasisBox`.
+        let empty_hug = sess
+            .render_frame(
+                &sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: String::new(),
+                            fit: TextFillFit::Hug,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    emphasis_boxes: vec![EmphasisBox {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "slot".to_owned(),
+                            },
+                        },
+                        stroke_color: "#dc2626".to_owned(),
+                        stroke_width: 2.0,
+                        stroke_style: StrokeStyle::Solid,
+                        fill_color: None,
+                        padding: 4.0,
+                        radius: 4.0,
+                        opacity: 1.0,
+                        scale: 1.0,
+                    }],
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            empty_hug, hidden,
+            "{page_id}: empty hug must paint zero pixels and skip EmphasisBox"
         );
 
-        for empty_text in [None, Some("     ".to_owned())] {
-            let sz_empty = FrameState {
-                caption: Some(CaptionOverlay {
-                    mode: CaptionMode::SafeZone,
-                    text: empty_text.clone(),
-                    style: CaptionStyle::default(),
+        let one_line = sess
+            .render_frame(
+                &sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: "Hi".to_owned(),
+                            fit: TextFillFit::Hug,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    ..Default::default()
                 }),
-                ..Default::default()
-            };
-            let empty_frame = sess.render_frame(&p1(), Some(&sz_empty)).unwrap();
-            assert_eq!(
-                empty_frame, resting,
-                "SafeZone ({w}x{h}) with text={empty_text:?} must omit pill cleanly"
+            )
+            .unwrap();
+        let two_line = sess
+            .render_frame(
+                &sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: "Line one\nLine two".to_owned(),
+                            fit: TextFillFit::Hug,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let overflow_hug = sess
+            .render_frame(
+                &sel,
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: "Line 1\nLine 2\nLine 3\nLine 4\nLine 5".to_owned(),
+                            fit: TextFillFit::Hug,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "slot".to_owned(),
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        let b1 = find_non_bg_bbox(&one_line).expect("1-line hug must paint");
+        let b2 = find_non_bg_bbox(&two_line).expect("2-line hug must paint");
+        let bo = find_non_bg_bbox(&overflow_hug).expect("overflow hug must paint");
+
+        // All hugged surfaces stay strictly inside outer_rect [20..340, 20..88].
+        for b in [b1, b2, bo] {
+            assert!(
+                b.0 >= 20 && b.2 < 340,
+                "{page_id}: x out of outer_rect: {b:?}"
             );
+            assert!(
+                b.1 >= 20 && b.3 < 88,
+                "{page_id}: y out of outer_rect: {b:?}"
+            );
+        }
+        // Bottom edge is identical across 1-line and 2-line cues (`valign: "end"`).
+        assert_eq!(b1.3, b2.3, "{page_id}: bottom edge must stay anchored");
+        assert!(
+            b2.1 < b1.1,
+            "{page_id}: 2-line cue must grow upward from bottom"
+        );
+
+        match page_id {
+            "shorts" => {
+                // Centered pill strictly narrower than full 320pt width.
+                assert!(
+                    b1.0 > 100 && b1.2 < 260,
+                    "shorts pill should be centered: {b1:?}"
+                );
+            }
+            "lower-third" => {
+                // Anchored at left edge (`x = 20`) and narrower than full width.
+                assert_eq!(b1.0, 20, "lower-third must start at x=20: {b1:?}");
+                assert!(
+                    b1.2 < 120,
+                    "lower-third 1-line pill should hug width: {b1:?}"
+                );
+            }
+            "full-bar" => {
+                // Full width (`20..339`) with hugged height.
+                assert_eq!(b1.0, 20, "full-bar must span left edge: {b1:?}");
+                assert_eq!(b1.2, 339, "full-bar must span right edge: {b1:?}");
+                assert!(b1.1 > 30, "full-bar 1-line must hug height: {b1:?}");
+            }
+            _ => unreachable!(),
         }
     }
 }
 
 // ============================================================================
-// Scenario 9 (unconditional) & Scenario 10 (validation + disabled raster feature)
+// Scenario 3 & 4: `NodeTargetInfo.textFillSlot`, target/child-conflict/payload
+// validation, unconditional `check_text_fills` & `--no-default-features` matrix
 // ============================================================================
 
 #[test]
-fn inc3_scenario_9_and_10_unconditional_check_captions_and_feature_matrix() {
+fn text_fill_scenario_3_and_4_targets_validation_and_unconditional_check_text_fills() {
     let latin = default_latin_fonts();
     let mut multi_fonts = default_latin_fonts();
     multi_fonts.register(build_synthetic_cjk_font()).unwrap();
     multi_fonts.register(build_synthetic_arabic_font()).unwrap();
     let images = ImageAssets::new();
 
-    let latin_spec = json!({
-        "defaultPageSize": { "width": 320.0, "height": 180.0 },
-        "themes": base_themes(),
-        "defaultTheme": "light",
-        "pages": [{ "type": "page", "id": "p1" }]
-    });
+    let make_spec = |themes: serde_json::Value| {
+        json!({
+            "defaultPageSize": { "width": 320.0, "height": 200.0 },
+            "themes": themes,
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "stack",
+                    "gap": 6.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "valid-slot",
+                                "width": 200.0,
+                                "height": 40.0,
+                                "padding": { "top": 6.0, "right": 10.0, "bottom": 6.0, "left": 10.0 },
+                                "child": {
+                                    "type": "text",
+                                    "id": "valid-slot-child",
+                                    "textStyle": "body",
+                                    "runs": [{ "type": "text", "text": "" }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "childless-box",
+                                "width": 100.0,
+                                "height": 20.0
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "stack-box",
+                                "width": 100.0,
+                                "height": 20.0,
+                                "child": {
+                                    "type": "stack",
+                                    "children": []
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "text",
+                                "id": "leaf-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "leaf" }]
+                            }
+                        }
+                    ]
+                }
+            }]
+        })
+    };
 
-    let mut themes = base_themes();
-    themes["light"]["fonts"]["multi"] = json!(["Instrument Sans", "Test CJK", "Test Arabic"]);
-    let multi_spec = json!({
-        "defaultPageSize": { "width": 320.0, "height": 180.0 },
-        "themes": themes,
-        "defaultTheme": "light",
-        "pages": [{ "type": "page", "id": "p1" }]
-    });
+    let latin_doc = compile(&make_spec(base_themes()).to_string(), &latin, &images).unwrap();
 
-    let latin_doc = compile(&latin_spec.to_string(), &latin, &images).unwrap();
-    let req = CaptionCheckRequest {
-        canvas_width: 1280,
-        canvas_height: 720,
-        mode: CaptionMode::OuterBar,
-        style: CaptionStyle::default(),
-        max_lines: NonZeroU32::new(2).unwrap(),
+    // Verify `NodeTargetInfo.text_fill_slot` exclusively on valid `box -> text`.
+    let targets = latin_doc.targets();
+    let nodes = &targets.pages[0].nodes;
+    let find_node = |id: &str| nodes.iter().find(|n| n.id == id).unwrap();
+    let valid_info = find_node("valid-slot");
+    let slot_meta = valid_info
+        .text_fill_slot
+        .as_ref()
+        .expect("valid-slot must expose textFillSlot");
+    assert_eq!(slot_meta.child_id.as_deref(), Some("valid-slot-child"));
+    assert_eq!(slot_meta.inner_rect.width().get(), 180.0);
+    assert_eq!(slot_meta.inner_rect.height().get(), 28.0);
+    assert_eq!(find_node("valid-slot-child").text_fill_slot, None);
+    assert_eq!(find_node("childless-box").text_fill_slot, None);
+    assert_eq!(find_node("stack-box").text_fill_slot, None);
+    assert_eq!(find_node("leaf-text").text_fill_slot, None);
+
+    // Unconditional `check_text_fills` (runs under `--no-default-features` too!).
+    let req = TextFillCheckRequest {
+        max_lines: NonZeroU32::new(1),
         entries: vec![
-            CaptionCheckEntry {
+            TextFillCheckEntry {
                 id: Some("clean".to_owned()),
-                text: "Short clean Latin subtitle.".to_owned(),
-                mode: None,
-                style: None,
+                page: p1(),
+                target: "valid-slot".to_owned(),
+                text: "Short cue.".to_owned(),
+                max_lines: None,
             },
-            CaptionCheckEntry {
-                id: Some("cjk".to_owned()),
+            TextFillCheckEntry {
+                id: Some("missing-glyphs".to_owned()),
+                page: p1(),
+                target: "valid-slot".to_owned(),
                 text: "\u{4E2D}\u{6587} \u{0627}\u{0628}\u{062A}".to_owned(),
-                mode: None,
-                style: None,
+                max_lines: None,
+            },
+            TextFillCheckEntry {
+                id: Some("two-lines-fits".to_owned()),
+                page: p1(),
+                target: "valid-slot".to_owned(),
+                text: "Line 1\nLine 2".to_owned(),
+                max_lines: None,
+            },
+            TextFillCheckEntry {
+                id: Some("vertical-overflow".to_owned()),
+                page: p1(),
+                target: "valid-slot".to_owned(),
+                text: "Line 1\nLine 2\nLine 3".to_owned(),
+                max_lines: NonZeroU32::new(3),
+            },
+            TextFillCheckEntry {
+                id: Some("horizontal-overflow".to_owned()),
+                page: p1(),
+                target: "valid-slot".to_owned(),
+                text: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW".to_owned(),
+                max_lines: None,
             },
         ],
     };
-    let latin_report = latin_doc.check_captions(&req).unwrap();
-    assert!(latin_report.has_errors);
-    assert_eq!(latin_report.error_count, 1);
-    assert_eq!(latin_report.entries[0].missing_glyph_count, 0);
-    assert!(latin_report.entries[1].missing_glyph_count >= 5);
-    assert!(latin_report.diagnostics.iter().any(|d| {
-        d.code == CaptionDiagnosticCode::MissingGlyph
+    let report = latin_doc.check_text_fills(&req).unwrap();
+    assert!(report.has_errors);
+    assert_eq!(report.error_count, 3);
+    assert_eq!(report.warning_count, 1);
+    assert_eq!(report.entries[0].missing_glyph_count, 0);
+    assert!(report.entries[1].missing_glyph_count >= 5);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.code == TextFillDiagnosticCode::MissingGlyph
             && d.severity == Severity::Error
             && d.entry_index == 1
     }));
+    assert!(!report.entries[2].overflows_box);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.code == TextFillDiagnosticCode::LineLimitExceeded
+            && d.severity == Severity::Warning
+            && d.entry_index == 2
+    }));
+    assert!(report.entries[3].overflows_box);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.code == TextFillDiagnosticCode::Overflow
+            && d.severity == Severity::Error
+            && d.entry_index == 3
+    }));
+    assert!(report.entries[4].overflows_box);
+    assert!(report.diagnostics.iter().any(|d| {
+        d.code == TextFillDiagnosticCode::Overflow
+            && d.severity == Severity::Error
+            && d.entry_index == 4
+    }));
 
-    let multi_doc = compile(&multi_spec.to_string(), &multi_fonts, &images).unwrap();
-    let mut multi_req = req;
-    multi_req.style.font_families = Some(vec![
-        "Instrument Sans".to_owned(),
-        "Test CJK".to_owned(),
-        "Test Arabic".to_owned(),
-    ]);
-    let multi_report = multi_doc.check_captions(&multi_req).unwrap();
+    // `max_lines: None` disables line-limit warnings while still checking glyphs & overflow.
+    let no_limit_report = latin_doc
+        .check_text_fills(&TextFillCheckRequest {
+            max_lines: None,
+            entries: vec![
+                TextFillCheckEntry {
+                    id: Some("two-lines-no-limit".to_owned()),
+                    page: p1(),
+                    target: "valid-slot".to_owned(),
+                    text: "Line 1\nLine 2".to_owned(),
+                    max_lines: None,
+                },
+                TextFillCheckEntry {
+                    id: Some("overflow-no-limit".to_owned()),
+                    page: p1(),
+                    target: "valid-slot".to_owned(),
+                    text: "Line 1\nLine 2\nLine 3".to_owned(),
+                    max_lines: None,
+                },
+            ],
+        })
+        .unwrap();
+    assert!(no_limit_report.has_errors);
+    assert_eq!(no_limit_report.error_count, 1);
+    assert_eq!(no_limit_report.warning_count, 0);
+    assert!(!no_limit_report.entries[0].overflows_box);
+    assert!(no_limit_report.entries[1].overflows_box);
+
+    // Multi-script fonts clear missing glyphs.
+    let mut multi_themes = base_themes();
+    multi_themes["light"]["fonts"]["sans"] = json!(["Instrument Sans", "Test CJK", "Test Arabic"]);
+    let multi_doc = compile(&make_spec(multi_themes).to_string(), &multi_fonts, &images).unwrap();
+    let multi_report = multi_doc
+        .check_text_fills(&TextFillCheckRequest {
+            max_lines: None,
+            entries: vec![TextFillCheckEntry {
+                id: Some("multi".to_owned()),
+                page: p1(),
+                target: "valid-slot".to_owned(),
+                text: "\u{4E2D}\u{6587} \u{0627}\u{0628}\u{062A}".to_owned(),
+                max_lines: None,
+            }],
+        })
+        .unwrap();
     assert!(!multi_report.has_errors);
     assert_eq!(multi_report.error_count, 0);
-    assert_eq!(multi_report.entries[1].missing_glyph_count, 0);
+    assert_eq!(multi_report.warning_count, 0);
+    assert_eq!(multi_report.entries[0].missing_glyph_count, 0);
 
-    let overflow_req = CaptionCheckRequest {
-        canvas_width: 1280,
-        canvas_height: 720,
-        mode: CaptionMode::SafeZone,
-        style: CaptionStyle {
-            safe_zone: Some(SafeZoneRect {
-                x: 0.45,
-                y: 0.45,
-                width: 0.1,
-                height: 0.04,
-            }),
-            ..Default::default()
-        },
-        max_lines: NonZeroU32::new(2).unwrap(),
-        entries: vec![CaptionCheckEntry {
-            id: Some("tight".to_owned()),
-            text: "Very long caption text that overflows a tiny safe zone box cleanly.".to_owned(),
-            mode: None,
-            style: None,
-        }],
-    };
-    let overflow_report = latin_doc.check_captions(&overflow_req).unwrap();
-    assert!(!overflow_report.has_errors);
-    assert!(overflow_report.entries[0].overflows_box);
-    assert!(overflow_report.diagnostics.iter().any(|d| {
-        d.code == CaptionDiagnosticCode::CaptionOverflow && d.severity == Severity::Warning
-    }));
+    // Invalid targets, control characters & bad page on `check_text_fills`.
+    for bad_target in ["childless-box", "stack-box", "leaf-text", "unknown-id"] {
+        let err = latin_doc
+            .check_text_fills(&TextFillCheckRequest {
+                max_lines: None,
+                entries: vec![TextFillCheckEntry {
+                    id: None,
+                    page: p1(),
+                    target: bad_target.to_owned(),
+                    text: "Hello".to_owned(),
+                    max_lines: None,
+                }],
+            })
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+    }
+    let bad_ctrl = latin_doc
+        .check_text_fills(&TextFillCheckRequest {
+            max_lines: None,
+            entries: vec![TextFillCheckEntry {
+                id: None,
+                page: p1(),
+                target: "valid-slot".to_owned(),
+                text: "bad\u{0007}ctrl".to_owned(),
+                max_lines: None,
+            }],
+        })
+        .unwrap_err();
+    assert_eq!(bad_ctrl.code(), ErrorCode::InvalidFrameState);
+
+    let bad_page = latin_doc
+        .check_text_fills(&TextFillCheckRequest {
+            max_lines: None,
+            entries: vec![TextFillCheckEntry {
+                id: None,
+                page: PageSelector::Id("missing-page".to_owned()),
+                target: "valid-slot".to_owned(),
+                text: "ok".to_owned(),
+                max_lines: None,
+            }],
+        })
+        .unwrap_err();
+    assert_eq!(bad_page.code(), ErrorCode::InvalidPageSelector);
 
     #[cfg(not(feature = "raster"))]
     {
-        let err = latin_doc
-            .raster_session(&RasterOptions::default())
-            .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
-        assert_eq!(err.ast_path(), None);
+        for err in [
+            latin_doc
+                .raster_session(&RasterOptions::default())
+                .unwrap_err(),
+            latin_doc
+                .emit_png(&p1(), &RasterOptions::default())
+                .unwrap_err(),
+            latin_doc
+                .emit_frame(&p1(), &RasterOptions::default())
+                .unwrap_err(),
+        ] {
+            assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
+            assert_eq!(err.ast_path(), None);
+        }
     }
 
     #[cfg(feature = "raster")]
@@ -3053,40 +3586,150 @@ fn inc3_scenario_9_and_10_unconditional_check_captions_and_feature_matrix() {
                 size: RasterSize::Scale { scale: 1.0 },
             })
             .unwrap();
-        let bad_frame = FrameState {
-            overrides: vec![TargetOverride {
-                opacity: Some(0.5),
-                ..ov(FrameTarget::Node {
-                    id: "nonexistent".to_owned(),
-                })
-            }],
-            ..Default::default()
-        };
-        for err in [
-            sess.render_frame(&p1(), Some(&bad_frame)).unwrap_err(),
-            sess.render_png(&p1(), Some(&bad_frame)).unwrap_err(),
-        ] {
-            assert_eq!(err.code(), ErrorCode::InvalidFrameState);
-            assert_eq!(err.ast_path(), None);
+        let baseline = sess.render_frame(&p1(), None).unwrap();
+
+        let invalid_frames = vec![
+            // Unknown node ID
+            FrameState {
+                overrides: vec![TargetOverride {
+                    text_fill: Some(TextFill {
+                        text: "hi".to_owned(),
+                        fit: TextFillFit::Fixed,
+                    }),
+                    ..ov(FrameTarget::Node {
+                        id: "nonexistent".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            },
+            // Childless box
+            FrameState {
+                overrides: vec![TargetOverride {
+                    text_fill: Some(TextFill {
+                        text: "hi".to_owned(),
+                        fit: TextFillFit::Fixed,
+                    }),
+                    ..ov(FrameTarget::Node {
+                        id: "childless-box".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            },
+            // Box -> Stack
+            FrameState {
+                overrides: vec![TargetOverride {
+                    text_fill: Some(TextFill {
+                        text: "hi".to_owned(),
+                        fit: TextFillFit::Fixed,
+                    }),
+                    ..ov(FrameTarget::Node {
+                        id: "stack-box".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            },
+            // Text leaf
+            FrameState {
+                overrides: vec![TargetOverride {
+                    text_fill: Some(TextFill {
+                        text: "hi".to_owned(),
+                        fit: TextFillFit::Fixed,
+                    }),
+                    ..ov(FrameTarget::Node {
+                        id: "leaf-text".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            },
+            // Forbidden control character `\u{0007}`
+            FrameState {
+                overrides: vec![TargetOverride {
+                    text_fill: Some(TextFill {
+                        text: "bad\u{0007}ctrl".to_owned(),
+                        fit: TextFillFit::Fixed,
+                    }),
+                    ..ov(FrameTarget::Node {
+                        id: "valid-slot".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            },
+            // Child override conflict: `textFill` on box + direct override on its child text
+            FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        text_fill: Some(TextFill {
+                            text: "conflict".to_owned(),
+                            fit: TextFillFit::Fixed,
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "valid-slot".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.5),
+                        ..ov(FrameTarget::Node {
+                            id: "valid-slot-child".to_owned(),
+                        })
+                    },
+                ],
+                ..Default::default()
+            },
+        ];
+
+        for bad_frame in &invalid_frames {
+            for err in [
+                sess.render_frame(&p1(), Some(bad_frame)).unwrap_err(),
+                sess.render_png(&p1(), Some(bad_frame)).unwrap_err(),
+            ] {
+                assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+                assert_eq!(err.ast_path(), None);
+            }
         }
 
-        let bad_caption_frame = FrameState {
-            caption: Some(CaptionOverlay {
-                mode: CaptionMode::OuterBar,
-                text: Some("bad\x07ctrl".to_owned()),
-                style: CaptionStyle::default(),
-            }),
-            ..Default::default()
+        // Subsequent clean render matches baseline bit-for-bit (zero pixel corruption).
+        assert_eq!(sess.render_frame(&p1(), None).unwrap(), baseline);
+
+        // `emit_png` / `emit_frame` reject invalid options (`INVALID_RASTER_OPTIONS`) and Pass 3 errors (`EMIT_BLOCKED`).
+        let bad_opts = RasterOptions {
+            size: RasterSize::Scale { scale: 0.0 },
         };
-        for err in [
-            sess.render_frame(&p1(), Some(&bad_caption_frame))
-                .unwrap_err(),
-            sess.render_png(&p1(), Some(&bad_caption_frame))
-                .unwrap_err(),
-        ] {
-            assert_eq!(err.code(), ErrorCode::InvalidCaptionOptions);
-            assert_eq!(err.ast_path(), None);
-        }
+        assert_eq!(
+            latin_doc.emit_png(&p1(), &bad_opts).unwrap_err().code(),
+            ErrorCode::InvalidRasterOptions
+        );
+        assert_eq!(
+            latin_doc.emit_frame(&p1(), &bad_opts).unwrap_err().code(),
+            ErrorCode::InvalidRasterOptions
+        );
+
+        let blocked_spec = json!({
+            "defaultPageSize": { "width": 100.0, "height": 40.0 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 80.0
+                }
+            }]
+        });
+        let blocked_doc = compile(&blocked_spec.to_string(), &latin, &images).unwrap();
+        assert!(blocked_doc.has_errors());
+        let ok_opts = RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        };
+        assert_eq!(
+            blocked_doc.emit_png(&p1(), &ok_opts).unwrap_err().code(),
+            ErrorCode::EmitBlocked
+        );
+        assert_eq!(
+            blocked_doc.emit_frame(&p1(), &ok_opts).unwrap_err().code(),
+            ErrorCode::EmitBlocked
+        );
     }
 }
 

@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import type { CaptionCheckReport, DocumentTargets } from "../../src/audit.js";
+import type { DocumentTargets } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
 import {
   VIDEO_AUDIT_DIAGNOSTIC_CODES,
-  VIDEO_PRESETS,
   auditVideoTimeline,
   barTarget,
   buildCaptionCheckRequest,
@@ -19,7 +18,7 @@ import {
   solveVideoTimeline,
   storyboard,
 } from "../../src/video/index.js";
-import type { CaptionCue, VideoAuditReport } from "../../src/video/index.js";
+import type { CaptionCue, TextFillCheckReport, VideoAuditReport } from "../../src/video/index.js";
 
 const RECT = { x: 0, y: 0, width: 200, height: 100 };
 
@@ -33,6 +32,22 @@ function makeAuditTargets(): DocumentTargets {
         nodes: [
           { id: "hero", kind: "box", astPath: "hero", rect: RECT },
           { id: "photo", kind: "image", astPath: "photo", rect: RECT },
+          {
+            id: "cap-slot",
+            kind: "box",
+            astPath: "cap-slot",
+            rect: { x: 0, y: 486, width: 960, height: 54 },
+            textFillSlot: {
+              innerRect: { x: 24, y: 492, width: 912, height: 42 },
+              childId: "cap-text",
+            },
+          },
+          {
+            id: "cap-text",
+            kind: "text",
+            astPath: "cap-slot.child",
+            rect: { x: 24, y: 492, width: 912, height: 42 },
+          },
           { id: "unused-on-p1", kind: "text", astPath: "unused", rect: RECT },
           {
             id: "bars",
@@ -67,7 +82,18 @@ function makeAuditTargets(): DocumentTargets {
         page: 2,
         pageId: "p2",
         size: { width: 960, height: 540 },
-        nodes: [{ id: "p2-title", kind: "text", astPath: "p2-title", rect: RECT }],
+        nodes: [
+          { id: "p2-title", kind: "text", astPath: "p2-title", rect: RECT },
+          {
+            id: "cap-slot-p2",
+            kind: "box",
+            astPath: "cap-slot-p2",
+            rect: { x: 0, y: 486, width: 960, height: 54 },
+            textFillSlot: {
+              innerRect: { x: 24, y: 492, width: 912, height: 42 },
+            },
+          },
+        ],
       },
       {
         page: 3,
@@ -240,21 +266,22 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
   });
 });
 
-describe("temporal audit, CaptionCheckReport integration & text/JSON formatters (Scenario 9)", () => {
+describe("temporal audit, TextFillCheckReport integration & text/JSON formatters (Scenario 6 & 7)", () => {
   const targets = makeAuditTargets();
 
-  it("enumerates all 22 VIDEO_AUDIT_DIAGNOSTIC_CODES and validates via isVideoAuditDiagnosticCode", () => {
-    expect(VIDEO_AUDIT_DIAGNOSTIC_CODES).toHaveLength(22);
+  it("enumerates all 21 VIDEO_AUDIT_DIAGNOSTIC_CODES and validates via isVideoAuditDiagnosticCode", () => {
+    expect(VIDEO_AUDIT_DIAGNOSTIC_CODES).toHaveLength(21);
     for (const code of VIDEO_AUDIT_DIAGNOSTIC_CODES) {
       expect(isVideoAuditDiagnosticCode(code)).toBe(true);
     }
+    expect(isVideoAuditDiagnosticCode("TRANSITION_CAPTION_MODE_MISMATCH")).toBe(false);
     expect(isVideoAuditDiagnosticCode("NOT_A_CODE")).toBe(false);
     expect(isVideoAuditDiagnosticCode(123)).toBe(false);
   });
 
-  it("builds CaptionCheckRequest accurately across default/sidecar/per-scene overrides and returns undefined on invalid video or zero burned-in cues", () => {
+  it("builds TextFillCheckRequest across slot/sidecar/per-scene overrides, inherits maxLines (default 2), and skips invalid slots cleanly", () => {
     const sb = storyboard({
-      captions: { mode: "sidecar", maxLines: 2 },
+      captions: { mode: "sidecar" },
       scenes: [
         scene({
           pageId: "p1",
@@ -262,49 +289,108 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
         }),
         scene({
           pageId: "p2",
-          captions: { mode: "outerBar", style: { fontSize: 16 } },
+          captions: { mode: "slot", target: "cap-slot-p2", maxLines: 3 },
           beats: [
-            { id: "burned-in", caption: "Visible burned-in cue" },
+            { id: "slot-cue", caption: "Visible slot cue" },
             { id: "silent-beat", pauseAfter: 0.5 },
           ],
         }),
       ],
     });
 
-    const req = buildCaptionCheckRequest(sb, VIDEO_PRESETS["1080p"]);
+    const req = buildCaptionCheckRequest(sb, targets);
     expect(req).toEqual({
-      canvasWidth: 1920,
-      canvasHeight: 1080,
-      mode: "none",
       maxLines: 2,
       entries: [
         {
-          id: "burned-in",
-          text: "Visible burned-in cue",
-          mode: "outerBar",
-          style: { fontSize: 16 },
+          id: "slot-cue",
+          page: 2,
+          target: "cap-slot-p2",
+          text: "Visible slot cue",
+          maxLines: 3,
         },
       ],
     });
 
-    // Invalid video returns undefined
-    expect(
-      buildCaptionCheckRequest(sb, { widthPx: 1921, heightPx: 1080, fps: 30 }),
-    ).toBeUndefined();
-
-    // All-sidecar storyboard returns undefined
-    const sidecarOnly = storyboard({
-      captions: { mode: "sidecar" },
-      scenes: [scene({ pageId: "p1", beats: [{ caption: "No burn" }] })],
+    // Storyboard-level maxLines inherits, omitted defaults to 2, and invalid pages / non-slot targets are skipped cleanly
+    const mixedSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [{ id: "default-max-lines", caption: "Uses default 2 lines" }],
+        }),
+        scene({
+          pageId: "p1",
+          captions: { target: "hero" }, // box without textFillSlot -> skipped cleanly
+          beats: [{ id: "non-slot-skipped", caption: "Skipped" }],
+        }),
+        scene({
+          pageId: "missing-page",
+          beats: [{ id: "missing-page-skipped", caption: "Skipped" }],
+        }),
+      ],
     });
-    expect(buildCaptionCheckRequest(sidecarOnly, VIDEO_PRESETS["1080p"])).toBeUndefined();
+    expect(buildCaptionCheckRequest(mixedSb, targets)).toEqual({
+      maxLines: 2,
+      entries: [
+        {
+          id: "default-max-lines",
+          page: 1,
+          target: "cap-slot",
+          text: "Uses default 2 lines",
+        },
+      ],
+    });
+
+    // Storyboard-level maxLines inherited by scene unless overridden
+    const inheritedSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot", maxLines: 4 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [{ id: "inherited", caption: "Inherits 4" }],
+        }),
+        scene({
+          pageId: "p2",
+          captions: { target: "cap-slot-p2", maxLines: 1 },
+          beats: [{ id: "overridden", caption: "Overrides to 1" }],
+        }),
+      ],
+    });
+    expect(buildCaptionCheckRequest(inheritedSb, targets)).toEqual({
+      maxLines: 4,
+      entries: [
+        { id: "inherited", page: 1, target: "cap-slot", text: "Inherits 4" },
+        {
+          id: "overridden",
+          page: 2,
+          target: "cap-slot-p2",
+          text: "Overrides to 1",
+          maxLines: 1,
+        },
+      ],
+    });
+
+    // All-sidecar (including omitted captions) returns undefined
+    const omittedCaptions = storyboard({
+      scenes: [scene({ pageId: "p1", beats: [{ caption: "Defaults to sidecar" }] })],
+    });
+    expect(buildCaptionCheckRequest(omittedCaptions, targets)).toBeUndefined();
+
+    // Only invalid non-slot targets returns undefined
+    const onlyInvalidSlot = storyboard({
+      captions: { mode: "slot", target: "hero" },
+      scenes: [scene({ pageId: "p1", beats: [{ caption: "Invalid slot" }] })],
+    });
+    expect(buildCaptionCheckRequest(onlyInvalidSlot, targets)).toBeUndefined();
   });
 
-  it("distinguishes advisory warnings (hasErrors: false) from hard errors (hasErrors: true) and formats text & JSON deterministically", () => {
+  it("distinguishes advisory warnings (hasErrors: false) from hard errors (CAPTION_OVERFLOW, CAPTION_MISSING_GLYPH) and formats text & JSON deterministically", () => {
     // 1. Advisory-warnings-only storyboard -> hasErrors MUST be false!
     const warnSb = storyboard({
       targetDurationSec: 5.0,
-      captions: { mode: "outerBar" },
+      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
       scenes: [
         scene({
           pageId: "p1",
@@ -335,47 +421,42 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
         }),
         scene({
           pageId: "p2",
-          captions: { mode: "none" }, // fade from outerBar -> none => TRANSITION_CAPTION_MODE_MISMATCH
+          captions: { mode: "none" }, // fade from slot -> none is valid with zero TRANSITION_CAPTION_MODE_MISMATCH
           beats: [
             {
               id: "end-beat",
               pauseAfter: 0.5,
-              actions: [{ effect: "reveal", target: nodeTarget("p2-title") }],
+              actions: [
+                { effect: "reveal", target: nodeTarget("p2-title") },
+                { effect: "reveal", target: nodeTarget("cap-slot-p2") },
+              ],
             },
           ],
         }),
       ],
     });
 
-    const captionWarnings: CaptionCheckReport = {
+    const captionWarnings: TextFillCheckReport = {
       hasErrors: false,
       errorCount: 0,
-      warningCount: 2,
+      warningCount: 1,
       entries: [
         {
           entryIndex: 0,
           entryId: "fast-beat",
           lineCount: 3,
-          overflowsBox: true,
+          overflowsBox: false,
           missingGlyphCount: 0,
         },
       ],
       diagnostics: [
         {
-          code: "CAPTION_LINE_LIMIT_EXCEEDED",
+          code: "LINE_LIMIT_EXCEEDED",
           severity: "warning",
           entryIndex: 0,
           entryId: "fast-beat",
           lineCount: 3,
-          message: "caption wraps to 3 lines, exceeding maxLines (2)",
-        },
-        {
-          code: "CAPTION_OVERFLOW",
-          severity: "warning",
-          entryIndex: 0,
-          entryId: "fast-beat",
-          lineCount: 3,
-          message: "caption text overflows outerBar box",
+          message: "text wraps to 3 lines, exceeding maxLines (2)",
         },
       ],
     };
@@ -389,34 +470,38 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
 
     expect(warnReport.hasErrors).toBe(false);
     expect(warnReport.errorCount).toBe(0);
+    expect(warnReport.scenes[0]?.captionMode).toBe("slot");
+    expect(warnReport.scenes[0]?.captionTarget).toBe("cap-slot");
+    expect(warnReport.scenes[1]?.captionMode).toBe("none");
+    expect(warnReport.scenes[1]?.captionTarget).toBeUndefined();
     const warnCodes = new Set(warnReport.diagnostics.map((d) => d.code));
     expect(warnCodes).toEqual(
       new Set([
         "UNREFERENCED_TARGET",
         "CAPTION_LINE_LIMIT_EXCEEDED",
-        "CAPTION_OVERFLOW",
         "HIGH_SPEECH_PACE",
         "LONG_STATIC_HOLD",
         "DURATION_BUDGET_EXCEEDED",
         "ACTION_EXCEEDS_BEAT",
         "ATTENTION_BEFORE_ENTRANCE",
-        "TRANSITION_CAPTION_MODE_MISMATCH",
       ]),
     );
-    // Unreferenced page "unreferenced-page" must NOT appear in unreferencedTargets
+    // cap-slot AND its named child cap-text are marked referenced; only unused-on-p1 remains unreferenced
     expect(warnReport.unreferencedTargets).toEqual([{ pageId: "p1", nodeId: "unused-on-p1" }]);
 
     // Verify text and JSON formatting
     const text = formatVideoAuditText(warnReport);
     expect(text).toContain("Video Audit [OK] 1280x720 @ 10fps");
+    expect(text).toContain("captions=slot(cap-slot)");
     expect(text).toContain("Timeline:");
     expect(text).toContain('beat "fast-beat"');
     expect(text).toContain("WARN [HIGH_SPEECH_PACE]");
     expect(text).toContain("WARN [LONG_STATIC_HOLD]");
     expect(JSON.parse(formatVideoAuditJson(warnReport))).toEqual(warnReport);
 
-    // 2. Hard errors: odd canvas width, finalPause < transitionDuration, CAPTION_MISSING_GLYPH -> hasErrors: true!
+    // 2. Hard errors: odd canvas width, finalPause < transitionDuration, CAPTION_MISSING_GLYPH, CAPTION_OVERFLOW -> hasErrors: true!
     const errSb = storyboard({
+      captions: { mode: "slot", target: "cap-slot" },
       scenes: [
         scene({
           pageId: "p1",
@@ -425,20 +510,21 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
         }),
         scene({
           pageId: "p2",
+          captions: { mode: "none" },
           beats: [{ id: "b-ok", pauseAfter: 0.5 }],
         }),
       ],
     });
-    const captionErrReport: CaptionCheckReport = {
+    const captionErrReport: TextFillCheckReport = {
       hasErrors: true,
-      errorCount: 1,
+      errorCount: 2,
       warningCount: 0,
       entries: [
         {
           entryIndex: 0,
           entryId: "b-err",
-          lineCount: 1,
-          overflowsBox: false,
+          lineCount: 3,
+          overflowsBox: true,
           missingGlyphCount: 1,
         },
       ],
@@ -448,8 +534,16 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
           severity: "error",
           entryIndex: 0,
           entryId: "b-err",
-          lineCount: 1,
+          lineCount: 3,
           message: "missing glyph U+4E2D",
+        },
+        {
+          code: "OVERFLOW",
+          severity: "error",
+          entryIndex: 0,
+          entryId: "b-err",
+          lineCount: 3,
+          message: "text overflows slot inner box",
         },
       ],
     };
@@ -461,15 +555,21 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
       captionReport: captionErrReport,
     });
     expect(errReport.hasErrors).toBe(true);
-    expect(errReport.errorCount).toBe(3);
+    expect(errReport.errorCount).toBe(4);
     const errCodes = new Set(
       errReport.diagnostics.filter((d) => d.severity === "error").map((d) => d.code),
     );
     expect(errCodes).toEqual(
-      new Set(["INVALID_VIDEO_CONFIG", "INVALID_TRANSITION_DURATION", "CAPTION_MISSING_GLYPH"]),
+      new Set([
+        "INVALID_VIDEO_CONFIG",
+        "INVALID_TRANSITION_DURATION",
+        "CAPTION_MISSING_GLYPH",
+        "CAPTION_OVERFLOW",
+      ]),
     );
     expect(formatVideoAuditText(errReport)).toContain("Video Audit [FAIL]");
     expect(formatVideoAuditText(errReport)).toContain("ERROR [CAPTION_MISSING_GLYPH]");
+    expect(formatVideoAuditText(errReport)).toContain("ERROR [CAPTION_OVERFLOW]");
   });
 
   it("handles sparse solvedScene.beats indexing and partial-failure transitionStartFrame without misattribution or bogus warnings", () => {
@@ -570,7 +670,7 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
       errorCount: 0,
       warningCount: 0,
       video: { widthPx: 1920, heightPx: 1080, fps: 30 },
-      defaultCaptionMode: "outerBar",
+      defaultCaptionMode: "sidecar",
       totalDurationSec: 59.996,
       totalFrames: 1800,
       uniqueRenderUnits: 2,
@@ -582,7 +682,7 @@ describe("temporal audit, CaptionCheckReport integration & text/JSON formatters 
           sceneIndex: 0,
           page: 1,
           pageId: "p1",
-          captionMode: "outerBar",
+          captionMode: "sidecar",
           startSec: 0,
           endSec: 59.996,
           transition: { type: "cut" },
