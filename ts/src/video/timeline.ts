@@ -10,6 +10,7 @@ import type {
   ChartTarget,
   ChartTargets,
   DiagramTargets,
+  NodeTargetInfo,
   Rect,
   Size,
 } from "../audit.js";
@@ -89,6 +90,7 @@ export { beatKey };
 const TIMING_EPS_SEC = 1e-6;
 const WEIGHT_UNIT_EPS = 1e-12;
 const CHART_OPACITY_EPS = 1e-6;
+const RECT_CONTAIN_EPS_PT = 1e-3;
 
 function assertExhaustive(value: never, context: string): never {
   throw new F10Error("INVALID_VALUE", `unexpected ${context}: ${String(value)}`);
@@ -479,16 +481,22 @@ function computeReleaseWindow(
   return { relStart, relEnd };
 }
 
+interface CoupledSpotlightEntry<T extends SpotlightTimingBase> {
+  readonly action: T & { readonly effectiveRampInSec: number };
+  readonly coupledToOutgoing: boolean;
+}
+
 function coupleConsecutiveSpotlights<T extends SpotlightTimingBase>(
   rawList: readonly T[],
-): readonly (T & { readonly effectiveRampInSec: number })[] {
-  const out: (T & { readonly effectiveRampInSec: number })[] = [];
+): readonly CoupledSpotlightEntry<T>[] {
+  const out: CoupledSpotlightEntry<T>[] = [];
   for (let i = 0; i < rawList.length; i += 1) {
     const cur = rawList[i];
     if (cur === undefined) {
       continue;
     }
     let effectiveRampInSec = cur.rampInSec;
+    let coupledToOutgoing = false;
     // Find the latest outgoing action in the same pool from an earlier beat whose release window
     // contains or coincides with `cur.tStart`.
     for (let j = i - 1; j >= 0; j -= 1) {
@@ -501,12 +509,161 @@ function coupleConsecutiveSpotlights<T extends SpotlightTimingBase>(
         cur.tStart < prev.relEnd - TIMING_EPS_SEC
       ) {
         effectiveRampInSec = Math.max(0, prev.relEnd - cur.tStart);
+        coupledToOutgoing = true;
         break;
       }
     }
-    out.push({ ...cur, effectiveRampInSec });
+    out.push({ action: { ...cur, effectiveRampInSec }, coupledToOutgoing });
   }
   return out;
+}
+
+function resolveSpotlightRegionRect(
+  region: EmphasisBox["region"],
+  nodeById: ReadonlyMap<string, NodeTargetInfo>,
+): Rect | undefined {
+  if (region.type === "rect") {
+    return { x: region.x, y: region.y, width: region.width, height: region.height };
+  }
+  if (region.target.type === "node") {
+    return nodeById.get(region.target.id)?.rect;
+  }
+  return undefined;
+}
+
+function spotlightCutoutCoversNode(
+  region: EmphasisBox["region"],
+  padding: number,
+  ownerNodeId: string,
+  nodeById: ReadonlyMap<string, NodeTargetInfo>,
+): boolean {
+  if (
+    region.type === "target" &&
+    region.target.type === "node" &&
+    region.target.id === ownerNodeId
+  ) {
+    return true;
+  }
+  const ownerRect = nodeById.get(ownerNodeId)?.rect;
+  const cutRect = resolveSpotlightRegionRect(region, nodeById);
+  if (ownerRect === undefined || cutRect === undefined) {
+    return false;
+  }
+  const pad = Math.max(0, padding);
+  const cx0 = cutRect.x - pad;
+  const cy0 = cutRect.y - pad;
+  const cx1 = cutRect.x + cutRect.width + pad;
+  const cy1 = cutRect.y + cutRect.height + pad;
+  const ox0 = ownerRect.x;
+  const oy0 = ownerRect.y;
+  const ox1 = ownerRect.x + ownerRect.width;
+  const oy1 = ownerRect.y + ownerRect.height;
+  return (
+    cx0 <= ox0 + RECT_CONTAIN_EPS_PT &&
+    cy0 <= oy0 + RECT_CONTAIN_EPS_PT &&
+    cx1 >= ox1 - RECT_CONTAIN_EPS_PT &&
+    cy1 >= oy1 - RECT_CONTAIN_EPS_PT
+  );
+}
+
+/**
+ * Aligns an incoming sub-target spotlight's ramp-in duration with its enclosing page-level
+ * spotlight cutout when the page cutout is cross-fading in against an earlier beat's page cutout.
+ */
+function coupleSubTargetSpotlightsWithPage(
+  subEntries: readonly CoupledSpotlightEntry<Omit<TimedSpotlightAction, "effectiveRampInSec">>[],
+  pageEntries: readonly CoupledSpotlightEntry<
+    Omit<TimedPageSpotlightAction, "effectiveRampInSec">
+  >[],
+  nodeById: ReadonlyMap<string, NodeTargetInfo>,
+): readonly TimedSpotlightAction[] {
+  return subEntries.map((entry) => {
+    const act = entry.action;
+    if (entry.coupledToOutgoing) {
+      return act;
+    }
+    for (const pageEntry of pageEntries) {
+      if (!pageEntry.coupledToOutgoing) {
+        continue;
+      }
+      const pageAct = pageEntry.action;
+      if (
+        pageAct.beatIndex === act.beatIndex &&
+        Math.abs(pageAct.tStart - act.tStart) <= TIMING_EPS_SEC &&
+        spotlightCutoutCoversNode(pageAct.region, pageAct.padding, act.ownerNodeId, nodeById)
+      ) {
+        return { ...act, effectiveRampInSec: pageAct.effectiveRampInSec };
+      }
+    }
+    return act;
+  });
+}
+
+interface PageSpotlightCoverage {
+  /** Sum of active cutout weights covering the node, clamped to `[0, 1]`. */
+  readonly cutoutWeight: number;
+  /** Effective page-wash visibility over the node: `1 - (1 - cutoutWeight) * W_p * (1 - d_p)`. */
+  readonly pageVisibility: number;
+}
+
+function evaluateNodePageSpotlightCoverage(
+  ownerNodeId: string,
+  spotlight: SpotlightSpec | undefined,
+  nodeById: ReadonlyMap<string, NodeTargetInfo>,
+): PageSpotlightCoverage | undefined {
+  if (spotlight === undefined) {
+    return undefined;
+  }
+  const washOpacity = clamp01(spotlight.opacity ?? 1);
+  const dimOpacity = clamp01(spotlight.dimOpacity);
+  if (washOpacity <= 0 || dimOpacity >= 1) {
+    return undefined;
+  }
+  let rawWeight = 0;
+  for (const cutout of spotlight.cutouts) {
+    const w = clamp01(cutout.weight ?? 1);
+    if (w <= 0) {
+      continue;
+    }
+    if (spotlightCutoutCoversNode(cutout.region, cutout.padding ?? 0, ownerNodeId, nodeById)) {
+      rawWeight += w;
+    }
+  }
+  const cutoutWeight = snapUnitWeight(rawWeight);
+  // Only compensate when the node is inside an actively opening or closing cutout (`0 < c < 1`).
+  // At `0` the node is outside all cutouts; at `1` the page wash is zero over the node (`V_page = 1`).
+  if (cutoutWeight <= 0 || cutoutWeight >= 1) {
+    return undefined;
+  }
+  const pageVisibility = normalizeZero(
+    clamp01(1 - (1 - cutoutWeight) * washOpacity * (1 - dimOpacity)),
+  );
+  return { cutoutWeight, pageVisibility };
+}
+
+/**
+ * Compensates sub-target peer opacity for concurrent page-spotlight wash so effective ink
+ * visibility (`V_page * O_peer`) transitions monotonically between `d_page` and `d_sub` without
+ * multiplicative midpoint brightening bumps or dark dips, while remaining continuous across all
+ * `(cutoutWeight, W_sub)` boundaries (including `until: "sceneEnd"` under a closing cutout).
+ */
+function compensatePoolDim(
+  pool: PoolDimSummary,
+  coverage: PageSpotlightCoverage | undefined,
+): number {
+  if (coverage === undefined || pool.W <= 0 || pool.effDim >= 1) {
+    return pool.dimLevel;
+  }
+  const { cutoutWeight, pageVisibility } = coverage;
+  if (pageVisibility <= 0 || cutoutWeight <= 0 || cutoutWeight >= 1) {
+    return pool.dimLevel;
+  }
+  const dimDrop = 1 - pool.effDim;
+  const wCoupled = Math.min(pool.W, cutoutWeight);
+  const wExcess = pool.W - wCoupled;
+  const coupledFactor = clamp01(1 - (wCoupled * dimDrop) / pageVisibility);
+  const excessFactor = 1 - wExcess * dimDrop;
+  return normalizeZero(clamp01(coupledFactor * excessFactor));
 }
 
 function evaluateAttentionWeight(
@@ -946,6 +1103,7 @@ function chartEntranceFactor(
 function evaluateChartSpotlightState(
   actions: readonly TimedSpotlightAction[],
   t: number,
+  pageCoverage?: PageSpotlightCoverage,
 ): ChartSpotlightState | undefined {
   const activeActions: ActiveSpotlightSample[] = [];
   const activeMarkActions: ActiveSpotlightSample[] = [];
@@ -975,9 +1133,9 @@ function evaluateChartSpotlightState(
     activeActions,
     activeMarkActions,
     Wdata: dataPool.W,
-    dataDimLevel: dataPool.dimLevel,
+    dataDimLevel: compensatePoolDim(dataPool, pageCoverage),
     Wmark: markPool.W,
-    markDimLevel: markPool.dimLevel,
+    markDimLevel: compensatePoolDim(markPool, pageCoverage),
   };
 }
 
@@ -1777,7 +1935,60 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     }
   }
 
-  // 2. Unified 5-tier chart opacity resolution across all affected charts
+  // 2. Evaluate page-level spotlight dimming first (pooled mask wash) so sub-target pools can
+  //    apply monotonic cross-pool effective-visibility compensation during cutout entry/exit.
+  let spotlight: SpotlightSpec | undefined;
+  if (sceneData.pageSpotlights.length > 0) {
+    const active: ActiveSpotlightSample<TimedPageSpotlightAction>[] = [];
+    for (const act of sceneData.pageSpotlights) {
+      const w = evaluateAttentionWeight(
+        t,
+        act.tStart,
+        act.effectiveRampInSec,
+        act.until,
+        act.relStart,
+        act.relEnd,
+      );
+      if (w > 0) {
+        active.push({ act, w });
+      }
+    }
+    if (active.length > 0) {
+      const pool = computePoolDim(active);
+      if (pool.W > 0 && pool.effDim < 1) {
+        const seenKeys = new Set<string>();
+        const cutouts: SpotlightCutout[] = [];
+        for (const { act } of active) {
+          if (seenKeys.has(act.cutoutKey)) {
+            continue;
+          }
+          seenKeys.add(act.cutoutKey);
+          const share = computeMembershipShare(
+            active,
+            pool.W,
+            (candidate) => candidate.cutoutKey === act.cutoutKey,
+          );
+          if (share > 0) {
+            cutouts.push({
+              region: act.region,
+              padding: act.padding,
+              radius: act.radius,
+              weight: normalizeZero(share),
+            });
+          }
+        }
+        if (cutouts.length > 0) {
+          spotlight = {
+            cutouts,
+            dimOpacity: pool.effDim,
+            opacity: normalizeZero(pool.W),
+          };
+        }
+      }
+    }
+  }
+
+  // 3. Unified 5-tier chart opacity resolution across all affected charts
   const affectedChartIds = new Set<string>(chartEntrances.keys());
   for (const chartId of sceneData.chartSpotlightsByNode.keys()) {
     affectedChartIds.add(chartId);
@@ -1787,11 +1998,16 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     const chart = chartNode?.detail?.type === "chart" ? chartNode.detail : undefined;
     const entrance = chartEntrances.get(chartId);
     const spotActs = sceneData.chartSpotlightsByNode.get(chartId);
-    const spotlight = spotActs !== undefined ? evaluateChartSpotlightState(spotActs, t) : undefined;
-    emitChartOpacitiesForNode(chartId, chart, entrance, spotlight, composer);
+    const pageCoverage =
+      spotActs !== undefined
+        ? evaluateNodePageSpotlightCoverage(chartId, spotlight, resolvedPlan.nodeById)
+        : undefined;
+    const chartSpotlight =
+      spotActs !== undefined ? evaluateChartSpotlightState(spotActs, t, pageCoverage) : undefined;
+    emitChartOpacitiesForNode(chartId, chart, entrance, chartSpotlight, composer);
   }
 
-  // 3. Apply table row spotlights (multiplicative, body rows vs header rows)
+  // 4. Apply table row spotlights (multiplicative, body rows vs header rows)
   for (const [tableId, acts] of sceneData.tableRowSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(tableId);
     if (node?.detail?.type !== "table") {
@@ -1822,14 +2038,20 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       continue;
     }
 
+    const pageCoverage = evaluateNodePageSpotlightCoverage(
+      tableId,
+      spotlight,
+      resolvedPlan.nodeById,
+    );
     const bodyPool = computePoolDim(active);
+    const bodyDimLevel = compensatePoolDim(bodyPool, pageCoverage);
     for (const br of tbl.bodyRows) {
       const share = computeMembershipShare(
         active,
         bodyPool.W,
         (act) => act.target.type === "tableBodyRow" && act.target.index === br.index,
       );
-      const op = lerp(bodyPool.dimLevel, 1, share);
+      const op = lerp(bodyDimLevel, 1, share);
       if (op < 1) {
         composer.multiplyOpacity({ type: "tableBodyRow", id: tableId, index: br.index }, op);
       }
@@ -1837,13 +2059,14 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
 
     if (activeHeader.length > 0) {
       const headerPool = computePoolDim(activeHeader);
+      const headerDimLevel = compensatePoolDim(headerPool, pageCoverage);
       for (const hr of tbl.headerRows) {
         const share = computeMembershipShare(
           activeHeader,
           headerPool.W,
           (act) => act.target.type === "tableHeaderRow" && act.target.index === hr.index,
         );
-        const op = lerp(headerPool.dimLevel, 1, share);
+        const op = lerp(headerDimLevel, 1, share);
         if (op < 1) {
           composer.multiplyOpacity({ type: "tableHeaderRow", id: tableId, index: hr.index }, op);
         }
@@ -1851,7 +2074,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     }
   }
 
-  // 4. Apply table column spotlights (independent dim pool)
+  // 5. Apply table column spotlights (independent dim pool)
   for (const [tableId, acts] of sceneData.tableColSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(tableId);
     if (node?.detail?.type !== "table") {
@@ -1874,21 +2097,27 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     if (active.length === 0) {
       continue;
     }
+    const pageCoverage = evaluateNodePageSpotlightCoverage(
+      tableId,
+      spotlight,
+      resolvedPlan.nodeById,
+    );
     const pool = computePoolDim(active);
+    const dimLevel = compensatePoolDim(pool, pageCoverage);
     for (const col of node.detail.columns) {
       const share = computeMembershipShare(
         active,
         pool.W,
         (act) => act.target.type === "tableColumn" && act.target.index === col.index,
       );
-      const op = lerp(pool.dimLevel, 1, share);
+      const op = lerp(dimLevel, 1, share);
       if (op < 1) {
         composer.multiplyOpacity({ type: "tableColumn", id: tableId, index: col.index }, op);
       }
     }
   }
 
-  // 5. Apply list item spotlights
+  // 6. Apply list item spotlights
   for (const [listId, acts] of sceneData.listSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(listId);
     if (node?.detail?.type !== "list") {
@@ -1911,21 +2140,27 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     if (active.length === 0) {
       continue;
     }
+    const pageCoverage = evaluateNodePageSpotlightCoverage(
+      listId,
+      spotlight,
+      resolvedPlan.nodeById,
+    );
     const pool = computePoolDim(active);
+    const dimLevel = compensatePoolDim(pool, pageCoverage);
     for (const item of node.detail.items) {
       const share = computeMembershipShare(
         active,
         pool.W,
         (act) => act.target.type === "listItem" && act.target.index === item.index,
       );
-      const op = lerp(pool.dimLevel, 1, share);
+      const op = lerp(dimLevel, 1, share);
       if (op < 1) {
         composer.multiplyOpacity({ type: "listItem", id: listId, index: item.index }, op);
       }
     }
   }
 
-  // 6. Apply diagram connector / bus-branch spotlights (multiplicative connector x bus-branch)
+  // 7. Apply diagram connector / bus-branch spotlights (multiplicative connector x bus-branch)
   for (const [diagId, acts] of sceneData.diagramSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(diagId);
     if (node?.detail?.type !== "diagram") {
@@ -1949,8 +2184,13 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     if (active.length === 0) {
       continue;
     }
+    const pageCoverage = evaluateNodePageSpotlightCoverage(
+      diagId,
+      spotlight,
+      resolvedPlan.nodeById,
+    );
     const pool = computePoolDim(active);
-    const dimLevel = pool.dimLevel;
+    const dimLevel = compensatePoolDim(pool, pageCoverage);
 
     const dimLabel = (
       connIndex: number,
@@ -2038,58 +2278,6 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
           for (const lbl of br.labels) {
             dimLabel(conn.index, br.index, lbl.index, lbl.elementId, desiredBranchOp);
           }
-        }
-      }
-    }
-  }
-
-  // 7. Evaluate page-level spotlight dimming (pooled mask wash, independent of sub-target pools)
-  let spotlight: SpotlightSpec | undefined;
-  if (sceneData.pageSpotlights.length > 0) {
-    const active: ActiveSpotlightSample<TimedPageSpotlightAction>[] = [];
-    for (const act of sceneData.pageSpotlights) {
-      const w = evaluateAttentionWeight(
-        t,
-        act.tStart,
-        act.effectiveRampInSec,
-        act.until,
-        act.relStart,
-        act.relEnd,
-      );
-      if (w > 0) {
-        active.push({ act, w });
-      }
-    }
-    if (active.length > 0) {
-      const pool = computePoolDim(active);
-      if (pool.W > 0 && pool.effDim < 1) {
-        const seenKeys = new Set<string>();
-        const cutouts: SpotlightCutout[] = [];
-        for (const { act } of active) {
-          if (seenKeys.has(act.cutoutKey)) {
-            continue;
-          }
-          seenKeys.add(act.cutoutKey);
-          const share = computeMembershipShare(
-            active,
-            pool.W,
-            (candidate) => candidate.cutoutKey === act.cutoutKey,
-          );
-          if (share > 0) {
-            cutouts.push({
-              region: act.region,
-              padding: act.padding,
-              radius: act.radius,
-              weight: normalizeZero(share),
-            });
-          }
-        }
-        if (cutouts.length > 0) {
-          spotlight = {
-            cutouts,
-            dimOpacity: pool.effDim,
-            opacity: normalizeZero(pool.W),
-          };
         }
       }
     }
@@ -2835,12 +3023,20 @@ export function analyzeResolvedVideoTimeline(
       }
     }
 
+    const coupledPageSpotlights = coupleConsecutiveSpotlights(pageSpotlightsRaw);
     const coupleMap = (
       raw: Map<string, Omit<TimedSpotlightAction, "effectiveRampInSec">[]>,
     ): ReadonlyMap<string, readonly TimedSpotlightAction[]> => {
       const res = new Map<string, readonly TimedSpotlightAction[]>();
       for (const [id, list] of raw.entries()) {
-        res.set(id, coupleConsecutiveSpotlights(list));
+        res.set(
+          id,
+          coupleSubTargetSpotlightsWithPage(
+            coupleConsecutiveSpotlights(list),
+            coupledPageSpotlights,
+            resolvedPlan.nodeById,
+          ),
+        );
       }
       return res;
     };
@@ -2860,7 +3056,7 @@ export function analyzeResolvedVideoTimeline(
       tableColSpotlightsByNode: coupleMap(tableColSpotlightsRaw),
       listSpotlightsByNode: coupleMap(listSpotlightsRaw),
       diagramSpotlightsByNode: coupleMap(diagramSpotlightsRaw),
-      pageSpotlights: coupleConsecutiveSpotlights(pageSpotlightsRaw),
+      pageSpotlights: coupledPageSpotlights.map((entry) => entry.action),
       emphasisBoxes,
       ...(fullPageRect !== undefined ? { fullPageRect } : {}),
       cameraSegments,

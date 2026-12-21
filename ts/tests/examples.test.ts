@@ -950,15 +950,19 @@ describe("examples/meridian-grid E2E showcase", () => {
       }
     }
 
-    // Scene 0 (Page 1): Beat 2 -> Beat 3 continuous zoom pan & zero-flash spotlight cross-fade, then clean release before slide(left)
+    // Scene 0 (Page 1): Beat 2 -> Beat 3 -> Beat 4 continuous zoom pan & zero-flash cross-pool
+    // spotlight handoffs (no 0.40 brightening bump on p1-chart-rev entry/exit or p1-pnl-table entry),
+    // then calm `until: "sceneEnd"` focus hold across the outgoing `slide(left)` page turn.
     const scene0 = tl.scenes[0];
     expect(scene0).toBeDefined();
     if (scene0 !== undefined) {
       const b2 = scene0.beats[1];
       const b3 = scene0.beats[2];
+      const b4 = scene0.beats[3];
       expect(b2).toBeDefined();
       expect(b3).toBeDefined();
-      if (b2 !== undefined && b3 !== undefined) {
+      expect(b4).toBeDefined();
+      if (b2 !== undefined && b3 !== undefined && b4 !== undefined) {
         const b2Mid = Math.floor((b2.startFrame + b2.endFrame) / 2);
         const b3Settled = Math.min(b3.startFrame + 24, b3.endFrame - 1);
         let sawCrossFade = false;
@@ -974,15 +978,108 @@ describe("examples/meridian-grid E2E showcase", () => {
           }
         }
         expect(sawCrossFade).toBe(true);
+
+        // Verify monotonic zero-flash effective peer ink visibility (`V_page * O_peer`) across
+        // p1-chart-rev entry (0.24 -> 0.30) and exit (0.30 -> 0.24).
+        const p1Nodes = new Map((compiled.targets().pages[0]?.nodes ?? []).map((n) => [n.id, n]));
+        const p1ChartVisibility = (state: {
+          readonly spotlight?: {
+            readonly dimOpacity: number;
+            readonly opacity?: number;
+            readonly cutouts: readonly {
+              readonly region:
+                | {
+                    readonly type: "target";
+                    readonly target: { readonly type: string; readonly id?: string };
+                  }
+                | {
+                    readonly type: "rect";
+                    readonly x: number;
+                    readonly y: number;
+                    readonly width: number;
+                    readonly height: number;
+                  };
+              readonly padding?: number;
+              readonly weight?: number;
+            }[];
+          };
+          readonly overrides?: readonly {
+            readonly target: {
+              readonly type: string;
+              readonly id?: string;
+              readonly role?: string;
+            };
+            readonly opacity?: number;
+          }[];
+        }): number => {
+          const sp = state.spotlight;
+          const chartRect = p1Nodes.get("p1-chart-rev")?.rect;
+          let vPage = 1;
+          if (sp !== undefined && chartRect !== undefined) {
+            let cutW = 0;
+            for (const c of sp.cutouts) {
+              const pad = c.padding ?? 0;
+              const r =
+                c.region.type === "rect"
+                  ? c.region
+                  : c.region.target.type === "node" && c.region.target.id !== undefined
+                    ? p1Nodes.get(c.region.target.id)?.rect
+                    : undefined;
+              if (
+                r !== undefined &&
+                r.x - pad <= chartRect.x + 1e-3 &&
+                r.y - pad <= chartRect.y + 1e-3 &&
+                r.x + r.width + pad >= chartRect.x + chartRect.width - 1e-3 &&
+                r.y + r.height + pad >= chartRect.y + chartRect.height - 1e-3
+              ) {
+                cutW = Math.min(1, cutW + (c.weight ?? 1));
+              }
+            }
+            vPage = 1 - (1 - cutW) * (sp.opacity ?? 1) * (1 - sp.dimOpacity);
+          }
+          const dataOv = (state.overrides ?? []).find(
+            (o) =>
+              o.target.type === "chartRole" &&
+              o.target.id === "p1-chart-rev" &&
+              o.target.role === "data",
+          );
+          return vPage * (dataOv?.opacity ?? 1);
+        };
+
+        let prevEntry = 0.24;
+        for (let f = b3.startFrame; f <= b3.startFrame + 12; f += 1) {
+          const u = tl.stateAt(f);
+          expect(u.type).toBe("frame");
+          if (u.type === "frame") {
+            const eff = p1ChartVisibility(u.state);
+            expect(eff).toBeGreaterThanOrEqual(prevEntry - 1e-6);
+            expect(eff).toBeLessThanOrEqual(0.3 + 1e-6);
+            prevEntry = eff;
+          }
+        }
+        let prevExit = 0.3;
+        for (let f = b4.startFrame; f <= b4.startFrame + 12; f += 1) {
+          const u = tl.stateAt(f);
+          expect(u.type).toBe("frame");
+          if (u.type === "frame") {
+            const eff = p1ChartVisibility(u.state);
+            expect(eff).toBeLessThanOrEqual(prevExit + 1e-6);
+            expect(eff).toBeGreaterThanOrEqual(0.24 - 1e-6);
+            prevExit = eff;
+          }
+        }
       }
 
-      // Final beat (`until: "nextBeat"`) eases back to full US Letter resting view before slide(left) page turn
+      // Final beat (`until: "sceneEnd"`) holds calm spotlight + zoom across outgoing slide(left)
+      // without an un-dim bounce, while Page 2 enters cleanly at full US Letter resting view.
       expect(scene0.transitionFrames).toBeGreaterThan(0);
       const tr0 = tl.stateAt(scene0.transitionStartFrame);
       expect(tr0.type).toBe("transition");
       if (tr0.type === "transition") {
         expect(tr0.transition.kind).toEqual({ type: "slide", direction: "left" });
-        expect(tr0.transition.fromState).toBeUndefined();
+        expect(tr0.transition.fromState?.spotlight?.opacity).toBe(1);
+        expect(tr0.transition.fromState?.camera?.rect.width).toBeLessThan(612);
+        expect(tr0.transition.toState).toBeUndefined();
       }
     }
 
