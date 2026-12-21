@@ -133,7 +133,7 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
   </tr>
 </table>
 
-For a narrated video example, see `examples/narrated-briefing/` (`slides.ts` and `storyboard.ts`), a single-source 4-scene 16:9 executive briefing exercising all seven `"f10-engine/video"` motion actions, page-level spotlight dimming with camera zoom, custom pronunciations, and `.mp4`/`.srt`/`.vtt` output using only bundled fonts.
+For a narrated video example, see `examples/meridian-grid/` (`tearsheet-letter.ts` + `tearsheet-storyboard.ts`), a 5-scene printed-memo walkthrough directly on the US Letter equity research tearsheet—auto-deriving native `1080×1398` US Letter video from the same single-source PDF/PPTX document with page-level spotlight dimming, continuous camera zoom, sub-target chart/table/list/diagram highlights, custom pronunciations, and `.srt`/`.vtt` sidecars.
 
 ## License
 

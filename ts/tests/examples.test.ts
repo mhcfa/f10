@@ -17,9 +17,12 @@ import {
   theme,
 } from "../src/index.js";
 import type { BuiltDocument, DocumentSpec, PageSpec } from "../src/index.js";
-import { loadDocumentInput } from "../src/node/cli/input.js";
+import { loadDocumentInput, loadStoryboardInput } from "../src/node/cli/input.js";
 import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts, savePptx } from "../src/node/index.js";
+import { checkVideo, formatSrt, formatVtt } from "../src/node/video/index.js";
+import { solveVideoTimeline } from "../src/video/timeline.js";
+import { assertFaststartMoovBeforeMdat, probeMp4 } from "./helpers/mp4.js";
 import { extractPdfPageText } from "./helpers/pdf.js";
 import { parseZip } from "./helpers/zip.js";
 import type { ParsedZip } from "./helpers/zip.js";
@@ -49,16 +52,31 @@ function makeTempDir(): string {
   return dir;
 }
 
-function runCli(args: readonly string[]): {
+function runCli(
+  args: readonly string[],
+  env?: Readonly<Record<string, string | undefined>>,
+): {
   readonly status: number | null;
   readonly stdout: string;
   readonly stderr: string;
 } {
   const result = spawnSync(process.execPath, [DIST_BIN_PATH, ...args], {
     cwd: REPO_ROOT,
+    ...(env !== undefined ? { env } : {}),
     encoding: "utf8",
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function envWithoutTtsKeys(): Readonly<Record<string, string | undefined>> {
+  const filtered: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key === "GEMINI_API_KEY" || key === "OPENAI_API_KEY" || key === "ELEVENLABS_API_KEY") {
+      continue;
+    }
+    filtered[key] = value;
+  }
+  return filtered;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -720,7 +738,7 @@ describe("examples/meridian-grid E2E showcase", () => {
           ),
         );
         expect(layout.stdout).toMatch(
-          /`diagram` \(`p5-arch-diagram`\) \[[^\]]+\] \| connectors: 9 \| anchors: 10$/m,
+          /`diagram` \(`p5-arch-diagram`\) \[[^\]]+\] \| id=p5-arch-diagram \| connectors: 9 \| anchors: 10$/m,
         );
         expect(layout.stdout).not.toContain("collisions:");
         expect(layout.stdout).toContain("| corridor(14pt) |");
@@ -863,6 +881,176 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(debug.status, debug.stderr).toBe(0);
     expect(readFileSync(debugPath).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
   });
+
+  it("audits and renders the 5-page tearsheet-letter.ts printed-memo video walkthrough (native US Letter + sidecars)", async () => {
+    const tearsheetPath = resolve(EXAMPLE_DIR, "tearsheet-letter.ts");
+    const storyboardPath = resolve(EXAMPLE_DIR, "tearsheet-storyboard.ts");
+    const io = {
+      cwd: REPO_ROOT,
+      readStdin: () => Promise.resolve(""),
+    };
+
+    const { doc, baseDir } = await loadExampleBuiltDocument(tearsheetPath);
+    const { storyboard } = await loadStoryboardInput(storyboardPath, undefined, io);
+
+    // Pure printed-memo tour: zero entrance actions across all 5 scenes / 17 beats
+    const allActions = storyboard.scenes.flatMap((sc) => sc.beats.flatMap((b) => b.actions ?? []));
+    expect(storyboard.scenes.map((sc) => sc.pageId)).toEqual(["p1", "p2", "p3", "p4", "p5"]);
+    expect(storyboard.scenes.flatMap((sc) => sc.beats)).toHaveLength(17);
+    const seenEffects = new Set(allActions.map((a) => a.effect));
+    expect([...seenEffects].toSorted()).toEqual(["emphasisBox", "highlight", "zoom"]);
+
+    // Programmatic checkVideo: zero errors/warnings, auto-derived US Letter 1080x1398 @ 30fps
+    using compiled = compile(doc, { baseDir });
+    const checkResult = await checkVideo(compiled, storyboard, { estimate: true });
+    expect(checkResult.hasErrors).toBe(false);
+    expect(checkResult.durationSource).toBe("estimate");
+    expect(checkResult.spatialDiagnostics).toEqual([]);
+    expect(checkResult.videoReport.errorCount).toBe(0);
+    expect(checkResult.videoReport.warningCount).toBe(0);
+    expect(checkResult.videoReport.unreferencedTargets).toEqual([]);
+    expect(checkResult.videoReport.video).toEqual({ widthPx: 1080, heightPx: 1398, fps: 30 });
+
+    // Sidecar captions: 17 cues with VTT entity escaping for `GridOS & O&M`
+    const cues = checkResult.captionCues;
+    expect(cues).toBeDefined();
+    if (cues === undefined) {
+      return;
+    }
+    expect(cues).toHaveLength(17);
+    const srt = formatSrt(cues);
+    const vtt = formatVtt(cues);
+    expect(srt).toContain("GridOS & O&M");
+    expect(vtt.startsWith("WEBVTT\n\n")).toBe(true);
+    expect(vtt).toContain("GridOS &amp; O&amp;M");
+    expect(vtt).not.toContain("GridOS & O&M");
+
+    // Pronunciations expansion vs verbatim `say` escape hatch (`p2-bridge`)
+    const p1Call = checkResult.videoReport.scenes[0]?.beats[0];
+    expect(p1Call?.beatId).toBe("p1-call");
+    expect(p1Call?.captionText).toContain("FY26E");
+    expect(p1Call?.spokenText).toContain("fiscal year twenty-six");
+    const p2Bridge = checkResult.videoReport.scenes[1]?.beats[1];
+    expect(p2Bridge?.beatId).toBe("p2-bridge");
+    expect(p2Bridge?.spokenText).toBe(storyboard.scenes[1]?.beats[1]?.say);
+
+    // Timeline invariants: resting full-page entry on every scene, continuous zoom & zero-flash spotlight cross-fades
+    const tl = solveVideoTimeline({
+      storyboard,
+      targets: compiled.targets(),
+      video: checkResult.videoReport.video,
+      estimateMissingDurations: true,
+    });
+    expect(tl.scenes).toHaveLength(5);
+    for (const sc of tl.scenes) {
+      const opening = tl.stateAt(sc.startFrame);
+      expect(opening.type).toBe("frame");
+      if (opening.type === "frame") {
+        expect(opening.state).toEqual({});
+      }
+    }
+
+    // Scene 0 (Page 1): Beat 2 -> Beat 3 continuous zoom pan & zero-flash spotlight cross-fade, then clean release before slide(left)
+    const scene0 = tl.scenes[0];
+    expect(scene0).toBeDefined();
+    if (scene0 !== undefined) {
+      const b2 = scene0.beats[1];
+      const b3 = scene0.beats[2];
+      expect(b2).toBeDefined();
+      expect(b3).toBeDefined();
+      if (b2 !== undefined && b3 !== undefined) {
+        const b2Mid = Math.floor((b2.startFrame + b2.endFrame) / 2);
+        const b3Settled = Math.min(b3.startFrame + 24, b3.endFrame - 1);
+        let sawCrossFade = false;
+        for (let f = b2Mid; f <= b3Settled; f += 1) {
+          const unit = tl.stateAt(f);
+          expect(unit.type).toBe("frame");
+          if (unit.type === "frame") {
+            expect(unit.state.camera?.rect.width).toBeLessThan(612);
+            expect(unit.state.spotlight?.opacity).toBe(1);
+            if ((unit.state.spotlight?.cutouts.length ?? 0) === 2) {
+              sawCrossFade = true;
+            }
+          }
+        }
+        expect(sawCrossFade).toBe(true);
+      }
+
+      // Final beat (`until: "nextBeat"`) eases back to full US Letter resting view before slide(left) page turn
+      expect(scene0.transitionFrames).toBeGreaterThan(0);
+      const tr0 = tl.stateAt(scene0.transitionStartFrame);
+      expect(tr0.type).toBe("transition");
+      if (tr0.type === "transition") {
+        expect(tr0.transition.kind).toEqual({ type: "slide", direction: "left" });
+        expect(tr0.transition.fromState).toBeUndefined();
+      }
+    }
+
+    // FFmpeg-free CLI `f10 video check --estimate` passes cleanly with PATH=""
+    const cliCheck = runCli(
+      ["video", "check", tearsheetPath, storyboardPath, "--estimate", "-f", "json"],
+      { PATH: "" },
+    );
+    expect(cliCheck.status, cliCheck.stderr).toBe(0);
+    expect(cliCheck.stderr).toBe("");
+    const cliCheckJson = expectRecord(JSON.parse(cliCheck.stdout), "meridian video check JSON");
+    const cliVideo = expectRecord(cliCheckJson.video, "meridian video check report");
+    expect(cliCheckJson.hasErrors).toBe(false);
+    expect(cliVideo.errorCount).toBe(0);
+    expect(cliVideo.warningCount).toBe(0);
+    expect(cliVideo.unreferencedTargets).toEqual([]);
+    expect(cliVideo.video).toEqual({ widthPx: 1080, heightPx: 1398, fps: 30 });
+
+    // CLI draft MP4 + .srt/.vtt render derives 720x932 @ 15fps BT.709 H.264/AAC CFR +faststart
+    const outDir = makeTempDir();
+    const mp4Path = join(outDir, "tearsheet-tour.mp4");
+    const srtPath = join(outDir, "tearsheet-tour.srt");
+    const vttPath = join(outDir, "tearsheet-tour.vtt");
+    const cliRender = runCli(
+      [
+        "video",
+        "render",
+        tearsheetPath,
+        storyboardPath,
+        "--draft",
+        "--estimate",
+        "-o",
+        mp4Path,
+        "--srt",
+        srtPath,
+        "--vtt",
+        vttPath,
+        "-f",
+        "json",
+        "-q",
+      ],
+      envWithoutTtsKeys(),
+    );
+    expect(cliRender.status, cliRender.stderr).toBe(0);
+    expect(cliRender.stderr).toBe("");
+    const renderJson = expectRecord(JSON.parse(cliRender.stdout), "meridian video render JSON");
+    expect(renderJson.quality).toBe("draft");
+    expect(renderJson.video).toEqual({ widthPx: 720, heightPx: 932, fps: 15 });
+    expect(renderJson.warningCount).toBe(0);
+    expect(renderJson.captionCueCount).toBe(17);
+
+    assertFaststartMoovBeforeMdat(mp4Path);
+    const probe = await probeMp4(mp4Path);
+    expect(probe.video.codecName).toBe("h264");
+    expect(probe.video.pixFmt).toBe("yuv420p");
+    expect(probe.video.width).toBe(720);
+    expect(probe.video.height).toBe(932);
+    expect(probe.video.rFrameRate).toBe("15/1");
+    expect(probe.video.colorPrimaries).toBe("bt709");
+    expect(probe.video.colorTransfer).toBe("bt709");
+    expect(probe.video.colorSpace).toBe("bt709");
+    expect(probe.audio.codecName).toBe("aac");
+    expect(probe.audio.sampleRate).toBe(48_000);
+    expect(probe.audio.channels).toBe(2);
+
+    expect(readFileSync(srtPath, "utf8")).toContain("GridOS & O&M");
+    expect(readFileSync(vttPath, "utf8")).toContain("GridOS &amp; O&amp;M");
+  }, 60_000);
 });
 
 describe("examples/meridian-grid-zh E2E showcase", () => {

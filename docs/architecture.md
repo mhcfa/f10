@@ -187,9 +187,8 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 ├── examples/
 │   ├── boarding-pass/              # Bilingual EN/Arabic RTL IATA boarding passes & baggage tag
 │   ├── client-onboarding-form/     # Static A4 KYC / corporate onboarding form
-│   ├── meridian-grid/              # Showcase spreads (16:9 deck, 4:5 brief, Letter tearsheet, X-ray)
+│   ├── meridian-grid/              # Showcase spreads (16:9 deck, 4:5 brief, Letter tearsheet + narrated storyboard, X-ray)
 │   ├── meridian-grid-zh/           # Self-contained Simplified Chinese showcase with local CJK subsets
-│   ├── narrated-briefing/          # Single-source 4-scene 16:9 narrated briefing (`slides.ts` + `storyboard.ts`)
 │   ├── red-header-notice-zh/       # Simplified Chinese A4 red-header official notice with vector seal
 │   ├── restaurant-menus/           # Narrow tasting menu & Traditional Chinese dim sum tick sheet
 │   └── rpg-character-sheet/        # Dark-fantasy A4 character ledger with vector art & charts
