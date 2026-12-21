@@ -4,9 +4,13 @@ import type { DocumentTargets, NodeTargetInfo, PageTargets } from "../../src/aud
 import { F10Error, isF10Error } from "../../src/errors.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import { scene, storyboard, target } from "../../src/video/builders.js";
-import { resolveStoryboard, resolveTargetSelector } from "../../src/video/resolver.js";
+import {
+  frameTargetKey,
+  resolveStoryboard,
+  resolveTargetSelector,
+} from "../../src/video/resolver.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
-import type { ActionSpec } from "../../src/video/spec.js";
+import type { ActionSpec, StoryboardSpec } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline.js";
 
 const RECT = { x: 0, y: 0, width: 100, height: 50 };
@@ -854,7 +858,7 @@ describe("target selector resolution across all 17 chart presets + tables, lists
     for (const [sel, expected] of cases) {
       const res = resolveTargetSelector(sel, nodeById);
       expect(res.ok).toBe(true);
-      if (res.ok) {
+      if (res.ok && res.selectorType !== "sankeyPath") {
         expect(res.frameTarget).toEqual(expected);
       }
     }
@@ -1480,8 +1484,10 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     expect(actionFor("c-timeline")?.autoChartMarks).toHaveLength(9);
     expect(actionFor("c-scatter")?.autoChartMarks).toHaveLength(4);
     expect(actionFor("c-pie")?.autoChartMarks).toEqual([]);
-    expect(actionFor("c-stacked")?.ownsStackedCategories).toBe(true);
-    expect(actionFor("c-hstacked")?.ownsStackedCategories).toBe(false);
+    expect(actionFor("c-stacked")?.stackedCategoryOwners).toEqual([
+      { ownerNodeId: "c-stacked", targetIndex: 0 },
+    ]);
+    expect(actionFor("c-hstacked")?.stackedCategoryOwners).toEqual([]);
 
     // 2. All 15 non-mark chart sub-target kinds accepted (part === undefined);
     //    target.treemapGroup expands into [TreemapGroup, ...visualOrderChildTiles];
@@ -2005,7 +2011,11 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     const zoomAct = validRes.scenes[0]?.actions.find(
       (a) => a.beatIndex === 0 && a.action.effect === "zoom",
     );
-    expect(zoomAct?.resolvedTarget?.rect).toEqual({ x: 32, y: 100, width: 248, height: 24 });
+    expect(
+      zoomAct?.resolvedTarget !== undefined && zoomAct.resolvedTarget.selectorType !== "sankeyPath"
+        ? zoomAct.resolvedTarget.rect
+        : undefined,
+    ).toEqual({ x: 32, y: 100, width: 248, height: 24 });
     // Unnamed-owner span leaves ownerNode undefined.
     const orphanAct = validRes.scenes[0]?.actions.find(
       (a) => a.beatIndex === 1 && a.action.effect === "emphasisBox",
@@ -2427,6 +2437,998 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
         VIDEO_PRESETS["1080p"],
       );
       expect(res.diagnostics.some((d) => d.code === "DUPLICATE_ENTRANCE")).toBe(true);
+    }
+  });
+
+  it("resolves target.sankeyPath, enforces compatibility matrix, DAG-frontier anchor skipping, multi-target entrances, and highlight deduplication (Scenarios 3-7)", () => {
+    // Rich branching & merging Sankey DAG with skip-stage links and duplicate label for ambiguity tests
+    const dagTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "card-a", kind: "box", astPath: "a", rect: RECT },
+            { id: "card-b", kind: "box", astPath: "b", rect: RECT },
+            {
+              id: "divider",
+              kind: "rule",
+              astPath: "div",
+              rect: { x: 0, y: 10, width: 400, height: 2 },
+            },
+            {
+              id: "art",
+              kind: "image",
+              astPath: "art",
+              rect: RECT,
+              detail: {
+                type: "image",
+                format: "svg",
+                svgElements: [
+                  { id: "ring", kind: "path", rect: { x: 10, y: 10, width: 40, height: 40 } },
+                  { id: "dot", kind: "path", rect: { x: 60, y: 10, width: 10, height: 10 } },
+                ],
+              },
+            },
+            {
+              id: "tbl",
+              kind: "table",
+              astPath: "tbl",
+              rect: RECT,
+              detail: {
+                type: "table",
+                headerRows: [{ index: 0, firstCellText: "Metric", rect: RECT, cells: [] }],
+                bodyRows: [
+                  { index: 0, kind: "data", firstCellText: "Rev", rect: RECT, cells: [] },
+                  { index: 1, kind: "data", firstCellText: "GP", rect: RECT, cells: [] },
+                ],
+                columns: [{ index: 0, headerText: "Metric", rect: RECT }],
+              },
+            },
+            {
+              id: "lst",
+              kind: "list",
+              astPath: "lst",
+              rect: RECT,
+              detail: {
+                type: "list",
+                items: [
+                  { index: 0, depth: 0, text: "First bullet", rect: RECT },
+                  { index: 1, depth: 0, text: "Second bullet", rect: RECT },
+                ],
+              },
+            },
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "diag",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "a", rect: RECT },
+                  { name: "b", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    index: 0,
+                    kind: "edge",
+                    fromAnchor: "a",
+                    toAnchor: "b",
+                    labels: [{ index: 0, elementId: "conn-lbl", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "conn-lbl", kind: "text", astPath: "conn-lbl", rect: RECT },
+            {
+              id: "bars",
+              kind: "chart",
+              astPath: "bars",
+              rect: RECT,
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1", "Q2"],
+                series: [],
+                marks: [{ markIndex: 0, kind: "callout", label: "Peak" }],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    label: "Q2",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "mark", markIndex: 0 },
+                    label: "Peak",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "stacked",
+              kind: "chart",
+              astPath: "stacked",
+              rect: RECT,
+              detail: {
+                type: "chart",
+                preset: "stackedTimelineBars",
+                categories: ["Q1"],
+                series: ["A", "B"],
+                marks: [{ markIndex: 0, kind: "referenceLine", label: "Goal" }],
+                targets: [
+                  {
+                    target: { kind: "stackCategory", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 0 },
+                    label: "A",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 1 },
+                    label: "B",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "mark", markIndex: 0 },
+                    label: "Goal",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "gtm",
+              kind: "chart",
+              astPath: "gtm",
+              rect: RECT,
+              detail: {
+                type: "chart",
+                preset: "groupedTreemap",
+                categories: [],
+                series: ["G0"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "treemapGroup", groupIndex: 0 },
+                    label: "G0",
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                  },
+                  {
+                    target: { kind: "tile", groupIndex: 0, itemIndex: 0 },
+                    label: "T0",
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                  },
+                ],
+              },
+            },
+            {
+              id: "sk",
+              kind: "chart",
+              astPath: "sk",
+              rect: RECT,
+              detail: {
+                type: "chart",
+                preset: "sankey",
+                categories: [],
+                series: [],
+                marks: [],
+                sankeyStages: [
+                  { stageIndex: 0, label: "Input", nodeIds: ["rev", "alt"] },
+                  { stageIndex: 1, label: "Gross", nodeIds: ["gp"] },
+                  { stageIndex: 2, label: "Op", nodeIds: ["ebitda", "rd", "sga"] },
+                  { stageIndex: 3, label: "Cash", nodeIds: ["fcf", "tax"] },
+                ],
+                targets: [
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rev" },
+                    label: "Revenue",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "alt" },
+                    label: "Alt In",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "gp" },
+                    label: "Gross Profit",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "ebitda" },
+                    label: "EBITDA",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rd" },
+                    label: "Opex",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "sga" },
+                    label: "Opex",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "fcf" },
+                    label: "FCF",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "tax" },
+                    label: "Tax",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "alt", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "alt", targetId: "ebitda" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "ebitda" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "ebitda" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "rd" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "sga" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "ebitda", targetId: "fcf" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "ebitda", targetId: "tax" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                ],
+              },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const dagNodeMap = new Map((dagTargets.pages[0]?.nodes ?? []).map((n) => [n.id, n]));
+
+    // --- Scenario 3: target.sankeyPath resolution (adjacent, skip-stage, labels, errors) ---
+    const adjRes = resolveTargetSelector(
+      target.sankeyPath("sk", ["rev", { label: "Gross Profit" }, { nodeId: "ebitda" }, "fcf"]),
+      dagNodeMap,
+    );
+    expect(adjRes.ok).toBe(true);
+    if (adjRes.ok && adjRes.selectorType === "sankeyPath") {
+      expect(adjRes.ownerNode.id).toBe("sk");
+      expect(adjRes.nodeIds).toEqual(["rev", "gp", "ebitda", "fcf"]);
+      expect(adjRes.pathTargets).toEqual([
+        { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "rev" } },
+        {
+          type: "chart",
+          id: "sk",
+          target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
+        },
+        { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "gp" } },
+        {
+          type: "chart",
+          id: "sk",
+          target: { kind: "sankeyLink", sourceId: "gp", targetId: "ebitda" },
+        },
+        { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "ebitda" } },
+        {
+          type: "chart",
+          id: "sk",
+          target: { kind: "sankeyLink", sourceId: "ebitda", targetId: "fcf" },
+        },
+        { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "fcf" } },
+      ]);
+    }
+
+    // Skip-stage link (`rev -> ebitda -> fcf`) resolves cleanly
+    const skipRes = resolveTargetSelector(
+      target.sankeyPath("sk", ["rev", "ebitda", "fcf"]),
+      dagNodeMap,
+    );
+    expect(skipRes.ok).toBe(true);
+    if (skipRes.ok && skipRes.selectorType === "sankeyPath") {
+      expect(skipRes.nodeIds).toEqual(["rev", "ebitda", "fcf"]);
+      expect(skipRes.pathTargets).toHaveLength(5);
+    }
+
+    // UNKNOWN_TARGET cases: non-Sankey chart, non-chart, unknown node/label, missing/reversed/self link
+    for (const sel of [
+      target.sankeyPath("bars", ["Q1", "Q2"]),
+      target.sankeyPath("card-a", ["a", "b"]),
+      target.sankeyPath("sk", ["missing", "gp"]),
+      target.sankeyPath("sk", ["rev", { label: "Nope" }]),
+      target.sankeyPath("sk", ["rev", "rd"]), // missing consecutive link
+      target.sankeyPath("sk", ["gp", "rev"]), // reversed edge
+      target.sankeyPath("sk", ["rev", "rev"]), // self edge
+    ]) {
+      const r = resolveTargetSelector(sel, dagNodeMap);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.code).toBe("UNKNOWN_TARGET");
+      }
+    }
+
+    // AMBIGUOUS_TARGET for duplicate Sankey node label ("Opex" matches both rd and sga)
+    const ambRes = resolveTargetSelector(
+      target.sankeyPath("sk", ["gp", { label: "Opex" }]),
+      dagNodeMap,
+    );
+    expect(ambRes.ok).toBe(false);
+    if (!ambRes.ok) {
+      expect(ambRes.code).toBe("AMBIGUOUS_TARGET");
+    }
+
+    // --- Scenario 4: target.sankeyPath action compatibility matrix ---
+    const validPath = target.sankeyPath("sk", ["rev", "gp"]);
+    for (const effect of ["revealChart", "reveal", "highlight"] as const) {
+      const okRes = resolveStoryboard(
+        storyboard({
+          scenes: [scene({ pageId: "p1", beats: [{ actions: [{ effect, target: validPath }] }] })],
+        }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(
+        okRes.diagnostics.filter((d) => d.severity === "error"),
+        effect,
+      ).toEqual([]);
+    }
+    for (const effect of ["draw", "revealRows", "emphasisBox", "zoom"] as const) {
+      const badRes = resolveStoryboard(
+        storyboard({
+          scenes: [scene({ pageId: "p1", beats: [{ actions: [{ effect, target: validPath }] }] })],
+        }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(
+        badRes.diagnostics.some((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+        effect,
+      ).toBe(true);
+    }
+
+    // --- Scenario 5: targets[] on all 4 entrances (empty, heterogeneous, option guards, intra-action dupes) ---
+    for (const effect of ["reveal", "revealRows", "revealChart", "draw"] as const) {
+      const emptyRes = resolveStoryboard(
+        storyboard({
+          scenes: [scene({ pageId: "p1", beats: [{ actions: [{ effect, targets: [] }] }] })],
+        }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(
+        emptyRes.diagnostics.some((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+        `${effect} empty targets`,
+      ).toBe(true);
+    }
+
+    // Heterogeneous draw.targets[] + per-item metadata + running autoConnectorLabels slot & ownerNodeId
+    const heteroDrawRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  {
+                    effect: "draw",
+                    targets: [
+                      target.node("divider"),
+                      target.svgElement("art", "ring"),
+                      target.mark("bars", { kind: "callout", index: 0 }),
+                      target.diagramConnector("diag", 0),
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      dagTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(heteroDrawRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const hdAct = heteroDrawRes.scenes[0]?.actions[0];
+    expect(
+      hdAct?.entranceItems.map((i) => [
+        i.ownerNodeId,
+        i.staggerSlot,
+        i.targetIndex,
+        i.chartMarkKind,
+      ]),
+    ).toEqual([
+      ["divider", 0, 0, undefined],
+      ["art", 1, 1, undefined],
+      ["bars", 2, 2, "callout"],
+      ["diag", 3, 3, undefined],
+    ]);
+    expect(hdAct?.autoConnectorLabels).toEqual([
+      {
+        frameTarget: { type: "node", id: "conn-lbl" },
+        targetKey: frameTargetKey({ type: "node", id: "conn-lbl" }),
+        ownerNodeId: "diag",
+        labelElementId: "conn-lbl",
+        staggerSlot: 3,
+      },
+    ]);
+
+    // Multi-target revealRows.targets[] advances sequential staggerSlot across rows and list items
+    const multiRowsRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  {
+                    effect: "revealRows",
+                    targets: [
+                      target.tableBodyRow("tbl", 0),
+                      target.tableBodyRow("tbl", 1),
+                      target.listItem("lst", 0),
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      dagTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(multiRowsRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(
+      multiRowsRes.scenes[0]?.actions[0]?.entranceItems.map((i) => [
+        i.ownerNodeId,
+        i.staggerSlot,
+        i.targetIndex,
+        i.frameTarget,
+      ]),
+    ).toEqual([
+      ["tbl", 0, 0, { type: "tableBodyRow", id: "tbl", index: 0 }],
+      ["tbl", 1, 1, { type: "tableBodyRow", id: "tbl", index: 1 }],
+      ["lst", 2, 2, { type: "listItem", id: "lst", index: 0 }],
+    ]);
+
+    // Option guards require EVERY element in targets[] to satisfy draw fillMode/order and revealChart order
+    for (const badDrawAction of [
+      {
+        effect: "draw" as const,
+        targets: [target.svgElement("art", "ring"), target.node("divider")],
+        fillMode: "fade" as const,
+      },
+      {
+        effect: "draw" as const,
+        targets: [target.svgElement("art", "ring"), target.node("divider")],
+        order: "parallel" as const,
+      },
+    ]) {
+      const badDrawOptRes = resolveStoryboard(
+        storyboard({
+          scenes: [scene({ pageId: "p1", beats: [{ actions: [badDrawAction] }] })],
+        }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(badDrawOptRes.diagnostics.some((d) => d.code === "INCOMPATIBLE_ACTION_TARGET")).toBe(
+        true,
+      );
+    }
+
+    const badChartOrderRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  {
+                    effect: "revealChart",
+                    targets: [target.node("stacked"), target.node("bars")],
+                    order: "series",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      dagTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(badChartOrderRes.diagnostics.some((d) => d.code === "INCOMPATIBLE_ACTION_TARGET")).toBe(
+      true,
+    );
+
+    // Multi-chart revealChart.targets[] tracks per-target autoChartMarks & stackedCategoryOwners
+    const multiChartRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  {
+                    effect: "revealChart",
+                    targets: [target.node("bars"), target.node("stacked")],
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      dagTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(multiChartRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(multiChartRes.scenes[0]?.actions[0]?.autoChartMarks).toEqual([
+      {
+        frameTarget: { type: "chart", id: "bars", target: { kind: "mark", markIndex: 0 } },
+        targetKey: frameTargetKey({
+          type: "chart",
+          id: "bars",
+          target: { kind: "mark", markIndex: 0 },
+        }),
+        ownerNodeId: "bars",
+        targetIndex: 0,
+      },
+      {
+        frameTarget: { type: "chart", id: "stacked", target: { kind: "mark", markIndex: 0 } },
+        targetKey: frameTargetKey({
+          type: "chart",
+          id: "stacked",
+          target: { kind: "mark", markIndex: 0 },
+        }),
+        ownerNodeId: "stacked",
+        targetIndex: 1,
+      },
+    ]);
+
+    // Intra-action overlap across distinct targetIndex emits DUPLICATE_ENTRANCE; single-target treemapGroup succeeds
+    const intraDupCases: readonly ActionSpec[] = [
+      { effect: "reveal", targets: [target.node("card-a"), target.node("card-a")] },
+      { effect: "revealRows", targets: [target.node("tbl"), target.tableBodyRow("tbl", 0)] },
+      {
+        effect: "revealChart",
+        targets: [target.treemapGroup("gtm", 0), target.tile("gtm", { group: 0, item: 0 })],
+      },
+      { effect: "draw", targets: [target.node("art"), target.svgElement("art", "ring")] },
+    ];
+    for (const act of intraDupCases) {
+      const r = resolveStoryboard(
+        storyboard({ scenes: [scene({ pageId: "p1", beats: [{ actions: [act] }] })] }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(
+        r.diagnostics.some((d) => d.code === "DUPLICATE_ENTRANCE"),
+        act.effect,
+      ).toBe(true);
+    }
+    const singleGroupRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { actions: [{ effect: "revealChart", targets: [target.treemapGroup("gtm", 0)] }] },
+            ],
+          }),
+        ],
+      }),
+      dagTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(singleGroupRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // --- Scenario 6: DAG-frontier shared-node anchor skipping & strict rejections ---
+    const dagSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.sankeyPath("sk", ["rev", "gp", "ebitda", "fcf"]),
+                },
+              ],
+            },
+            {
+              actions: [
+                {
+                  effect: "revealChart",
+                  targets: [
+                    target.sankeyPath("sk", ["gp", "rd"]),
+                    target.sankeyPath("sk", ["gp", "sga"]),
+                  ],
+                  staggerSec: 0,
+                },
+              ],
+            },
+            {
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.sankeyPath("sk", ["alt", "ebitda", "tax"]),
+                },
+              ],
+            },
+            {
+              // Bridge link between two already-entered nodes (`alt` in beat 2, `gp` in beat 0)
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.sankeyPath("sk", ["alt", "gp"]),
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const dagRes = resolveStoryboard(dagSb, dagTargets, VIDEO_PRESETS["1080p"]);
+    expect(dagRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const beat0Items = dagRes.scenes[0]?.actions[0]?.entranceItems ?? [];
+    expect(beat0Items.map((i) => [i.targetKey, i.sankeyPathHopIndex])).toHaveLength(7);
+    expect(beat0Items.map((i) => i.sankeyPathHopIndex)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+
+    // Beat 1 skips `gp` on BOTH branches, assigning hop indices [0, 1] per branch
+    const beat1Items = dagRes.scenes[0]?.actions[1]?.entranceItems ?? [];
+    expect(beat1Items.map((i) => [i.targetIndex, i.sankeyPathHopIndex, i.frameTarget])).toEqual([
+      [
+        0,
+        0,
+        { type: "chart", id: "sk", target: { kind: "sankeyLink", sourceId: "gp", targetId: "rd" } },
+      ],
+      [0, 1, { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "rd" } }],
+      [
+        1,
+        0,
+        {
+          type: "chart",
+          id: "sk",
+          target: { kind: "sankeyLink", sourceId: "gp", targetId: "sga" },
+        },
+      ],
+      [1, 1, { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "sga" } }],
+    ]);
+
+    // Beat 2 skips interior anchor `ebitda` -> [alt (0), alt->ebitda (1), ebitda->tax (2), tax (3)]
+    const beat2Items = dagRes.scenes[0]?.actions[2]?.entranceItems ?? [];
+    expect(beat2Items.map((i) => [i.sankeyPathHopIndex, i.frameTarget])).toEqual([
+      [0, { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "alt" } }],
+      [
+        1,
+        {
+          type: "chart",
+          id: "sk",
+          target: { kind: "sankeyLink", sourceId: "alt", targetId: "ebitda" },
+        },
+      ],
+      [
+        2,
+        {
+          type: "chart",
+          id: "sk",
+          target: { kind: "sankeyLink", sourceId: "ebitda", targetId: "tax" },
+        },
+      ],
+      [3, { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "tax" } }],
+    ]);
+
+    // Beat 3 skips both `alt` and `gp` -> single bridge link [alt->gp (0)]
+    const beat3Items = dagRes.scenes[0]?.actions[3]?.entranceItems ?? [];
+    expect(beat3Items.map((i) => [i.sankeyPathHopIndex, i.frameTarget])).toEqual([
+      [
+        0,
+        {
+          type: "chart",
+          id: "sk",
+          target: { kind: "sankeyLink", sourceId: "alt", targetId: "gp" },
+        },
+      ],
+    ]);
+
+    // Earlier-beat sankeyNode and sankeyStage also permit subsequent-beat sankeyPath anchor skipping
+    for (const beat0Action of [
+      { effect: "revealChart" as const, target: target.sankeyNode("sk", "gp") },
+      { effect: "revealChart" as const, target: target.sankeyStage("sk", 1) },
+    ]) {
+      const anchorRes = resolveStoryboard(
+        storyboard({
+          scenes: [
+            scene({
+              pageId: "p1",
+              beats: [
+                { actions: [beat0Action] },
+                { actions: [{ effect: "reveal", target: target.sankeyPath("sk", ["gp", "rd"]) }] },
+              ],
+            }),
+          ],
+        }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(anchorRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      expect(anchorRes.scenes[0]?.actions[1]?.entranceItems.map((i) => i.frameTarget)).toEqual([
+        { type: "chart", id: "sk", target: { kind: "sankeyLink", sourceId: "gp", targetId: "rd" } },
+        { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId: "rd" } },
+      ]);
+    }
+
+    // DAG-frontier DUPLICATE_ENTRANCE rejections
+    const dagDupStoryboards: readonly StoryboardSpec[] = [
+      // Re-entering a sankeyLink
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "revealChart", target: target.sankeyPath("sk", ["rev", "gp"]) },
+                ],
+              },
+              {
+                actions: [
+                  { effect: "revealChart", target: target.sankeyPath("sk", ["rev", "gp", "rd"]) },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      // Sharing unentered sankeyNode within same beat across targets[]
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  {
+                    effect: "revealChart",
+                    targets: [
+                      target.sankeyPath("sk", ["gp", "rd"]),
+                      target.sankeyPath("sk", ["gp", "sga"]),
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      // Sharing unentered sankeyNode within same beat across two separate actions
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "revealChart", target: target.sankeyPath("sk", ["gp", "rd"]) },
+                  { effect: "revealChart", target: target.sankeyPath("sk", ["gp", "sga"]) },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      // Earlier-beat part-scoped sankeyNode(..., "shape") does NOT skip
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { actions: [{ effect: "reveal", target: target.sankeyNode("sk", "gp", "shape") }] },
+              {
+                actions: [{ effect: "revealChart", target: target.sankeyPath("sk", ["gp", "rd"]) }],
+              },
+            ],
+          }),
+        ],
+      }),
+      // Direct non-path sankeyNode never skips earlier beat
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "revealChart", target: target.sankeyPath("sk", ["rev", "gp"]) },
+                ],
+              },
+              { actions: [{ effect: "revealChart", target: target.sankeyNode("sk", "gp") }] },
+            ],
+          }),
+        ],
+      }),
+      // Direct non-path sankeyStage never skips earlier beat
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "revealChart", target: target.sankeyPath("sk", ["rev", "gp"]) },
+                ],
+              },
+              { actions: [{ effect: "revealChart", target: target.sankeyStage("sk", 1) }] },
+            ],
+          }),
+        ],
+      }),
+    ];
+    for (const badSb of dagDupStoryboards) {
+      const r = resolveStoryboard(badSb, dagTargets, VIDEO_PRESETS["1080p"]);
+      expect(r.diagnostics.some((d) => d.code === "DUPLICATE_ENTRANCE")).toBe(true);
+    }
+
+    // --- Scenario 7: highlight on sankeyPath & branching targets[] deduplication ---
+    const okHighlights: readonly ActionSpec[][] = [
+      // Shared prefix paths in single highlight.targets[] -> zero CONFLICTING_ACTION
+      [
+        {
+          effect: "highlight",
+          targets: [
+            target.sankeyPath("sk", ["rev", "gp", "rd"]),
+            target.sankeyPath("sk", ["rev", "gp", "sga"]),
+          ],
+        },
+      ],
+      // Path + member node in single highlight.targets[] -> zero CONFLICTING_ACTION
+      [
+        {
+          effect: "highlight",
+          targets: [target.sankeyPath("sk", ["rev", "gp", "rd"]), target.sankeyNode("sk", "gp")],
+        },
+      ],
+      // Non-overlapping fractional windows sharing junction node `gp` -> zero CONFLICTING_ACTION
+      [
+        {
+          effect: "highlight",
+          target: target.sankeyPath("sk", ["rev", "gp"]),
+          at: 0,
+          untilAt: 0.5,
+        },
+        {
+          effect: "highlight",
+          target: target.sankeyPath("sk", ["gp", "ebitda"]),
+          at: 0.5,
+          untilAt: 1,
+        },
+      ],
+    ];
+    for (const actions of okHighlights) {
+      const r = resolveStoryboard(
+        storyboard({ scenes: [scene({ pageId: "p1", beats: [{ actions }] })] }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(r.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    }
+
+    const conflictHighlights: readonly ActionSpec[][] = [
+      // Duplicate identical sankeyPath (including label-aliased equivalent)
+      [
+        {
+          effect: "highlight",
+          targets: [
+            target.sankeyPath("sk", ["rev", "gp"]),
+            target.sankeyPath("sk", [{ label: "Revenue" }, { label: "Gross Profit" }]),
+          ],
+        },
+      ],
+      // Duplicate non-path selector inside targets[]
+      [
+        {
+          effect: "highlight",
+          targets: [
+            target.sankeyNode("sk", "gp"),
+            target.sankeyNode("sk", { label: "Gross Profit" }),
+          ],
+        },
+      ],
+      // Overlapping same-beat highlight actions sharing an expanded node (`gp`)
+      [
+        {
+          effect: "highlight",
+          target: target.sankeyPath("sk", ["rev", "gp"]),
+          at: 0,
+          untilAt: 0.6,
+        },
+        {
+          effect: "highlight",
+          target: target.sankeyPath("sk", ["gp", "rd"]),
+          at: 0.4,
+          untilAt: 0.9,
+        },
+      ],
+      // Overlapping same-beat highlight actions sharing an expanded link (`rev->gp`)
+      [
+        { effect: "highlight", target: target.sankeyPath("sk", ["rev", "gp"]) },
+        {
+          effect: "highlight",
+          target: target.sankeyLink("sk", { sourceId: "rev", targetId: "gp" }),
+        },
+      ],
+    ];
+    for (const actions of conflictHighlights) {
+      const r = resolveStoryboard(
+        storyboard({ scenes: [scene({ pageId: "p1", beats: [{ actions }] })] }),
+        dagTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(r.diagnostics.some((d) => d.code === "CONFLICTING_ACTION")).toBe(true);
     }
   });
 });

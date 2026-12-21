@@ -637,4 +637,115 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
     expect(formatted).toContain("highlight(rect:100,100,300x180)");
     expect(formatted).toContain("ACTION_EXCEEDS_BEAT");
   });
+
+  it("formats multi-target entrances, sankeyPath actions, and sankeyPath timing warnings in auditVideoTimeline", () => {
+    const sankeyAuditTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "kpi-1", kind: "box", astPath: "kpi-1", rect: RECT },
+            { id: "kpi-2", kind: "box", astPath: "kpi-2", rect: RECT },
+            {
+              id: "sk",
+              kind: "chart",
+              astPath: "sk",
+              rect: RECT,
+              detail: {
+                type: "chart",
+                preset: "sankey",
+                categories: [],
+                series: [],
+                marks: [],
+                sankeyStages: [
+                  { stageIndex: 0, label: "S0", nodeIds: ["rev"] },
+                  { stageIndex: 1, label: "S1", nodeIds: ["gp"] },
+                  { stageIndex: 2, label: "S2", nodeIds: ["fcf"] },
+                ],
+                targets: [
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rev" },
+                    label: "Rev",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "gp" },
+                    label: "GP",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "fcf" },
+                    label: "FCF",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "fcf" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                ],
+              },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // 5 hops at 0.3s = 1.5s > beat 0 duration 1.0s -> ACTION_EXCEEDS_BEAT;
+    // highlight at t=0.1s precedes final hop `fcf` at t=1.2s -> ATTENTION_BEFORE_ENTRANCE.
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                id: "b0",
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "reveal",
+                    targets: [target.node("kpi-1"), target.node("kpi-2")],
+                    staggerSec: 0.1,
+                    durationSec: 0.3,
+                  },
+                  {
+                    effect: "revealChart",
+                    target: target.sankeyPath("sk", ["rev", "gp", "fcf"]),
+                    durationSec: 0.3,
+                  },
+                  {
+                    effect: "highlight",
+                    target: target.sankeyPath("sk", ["rev", "gp", "fcf"]),
+                    delaySec: 0.1,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: sankeyAuditTargets,
+      video: { widthPx: 960, heightPx: 540, fps: 10 },
+    });
+    expect(report.hasErrors).toBe(false);
+    expect(report.diagnostics.some((d) => d.code === "ACTION_EXCEEDS_BEAT")).toBe(true);
+    expect(report.diagnostics.some((d) => d.code === "ATTENTION_BEFORE_ENTRANCE")).toBe(true);
+    const formatted = formatVideoAuditText(report);
+    expect(formatted).toContain("reveal([kpi-1, kpi-2])");
+    expect(formatted).toContain('revealChart(sk.sankeyPath("rev"->"gp"->"fcf"))');
+    expect(formatted).toContain('highlight(sk.sankeyPath("rev"->"gp"->"fcf"))');
+  });
 });

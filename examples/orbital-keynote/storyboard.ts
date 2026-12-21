@@ -148,19 +148,15 @@ export default storyboard({
           id: "cover-kpis",
           caption: "12.8 Tbps rings, 14 ms latency, and 0.38 pJ/bit link energy.",
           actions: [
-            { effect: "reveal", target: target.node("cover-kpi-bw"), from: "up", durationSec: 0.4 },
             {
               effect: "reveal",
-              target: target.node("cover-kpi-lat"),
+              targets: [
+                target.node("cover-kpi-bw"),
+                target.node("cover-kpi-lat"),
+                target.node("cover-kpi-eff"),
+              ],
               from: "up",
-              delaySec: 0.28,
-              durationSec: 0.4,
-            },
-            {
-              effect: "reveal",
-              target: target.node("cover-kpi-eff"),
-              from: "up",
-              delaySec: 0.56,
+              staggerSec: 0.28,
               durationSec: 0.4,
             },
             {
@@ -408,14 +404,7 @@ export default storyboard({
             },
             {
               effect: "highlight",
-              targets: [
-                target.sankeyNode("chart-energy-sankey", "solar"),
-                target.sankeyLink("chart-energy-sankey", {
-                  sourceId: "solar",
-                  targetId: "dc_bus",
-                }),
-                target.sankeyNode("chart-energy-sankey", "dc_bus"),
-              ],
+              target: target.sankeyPath("chart-energy-sankey", ["solar", "dc_bus"]),
               dimOpacity: 0.26,
               at: 0,
               untilAt: 0.42,
@@ -423,18 +412,8 @@ export default storyboard({
             {
               effect: "highlight",
               targets: [
-                target.sankeyNode("chart-energy-sankey", "ai_rack"),
-                target.sankeyLink("chart-energy-sankey", {
-                  sourceId: "ai_rack",
-                  targetId: "training",
-                }),
-                target.sankeyNode("chart-energy-sankey", "training"),
-                target.sankeyNode("chart-energy-sankey", "opt_core"),
-                target.sankeyLink("chart-energy-sankey", {
-                  sourceId: "opt_core",
-                  targetId: "interlink",
-                }),
-                target.sankeyNode("chart-energy-sankey", "interlink"),
+                target.sankeyPath("chart-energy-sankey", ["ai_rack", "training"]),
+                target.sankeyPath("chart-energy-sankey", ["opt_core", "interlink"]),
               ],
               dimOpacity: 0.26,
               at: 0.42,
@@ -564,23 +543,14 @@ export default storyboard({
             { effect: "reveal", target: target.node("arch-header"), from: "up", durationSec: 0.38 },
             {
               effect: "reveal",
-              target: target.node("arch-tier-ground"),
+              targets: [
+                target.node("arch-tier-ground"),
+                target.node("arch-tier-core"),
+                target.node("arch-tier-pods"),
+              ],
               from: "up",
               delaySec: 0.1,
-              durationSec: 0.38,
-            },
-            {
-              effect: "reveal",
-              target: target.node("arch-tier-core"),
-              from: "up",
-              delaySec: 0.28,
-              durationSec: 0.38,
-            },
-            {
-              effect: "reveal",
-              target: target.node("arch-tier-pods"),
-              from: "up",
-              delaySec: 0.46,
+              staggerSec: 0.18,
               durationSec: 0.38,
             },
             {

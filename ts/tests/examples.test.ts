@@ -2136,11 +2136,12 @@ describe("examples/orbital-keynote E2E showcase", () => {
     // Exercises whole-SVG draw + svgElement draw (both fillModes & orders), reveal, highlight, emphasisBox, zoom.
     const svgDrawActions = allActions
       .filter((a) => a.effect === "draw")
-      .filter(
-        (a) =>
-          a.target.type === "svgElement" ||
-          (a.target.type === "node" && a.target.id === "cover-mark"),
-      );
+      .filter((a) => {
+        const targets = a.targets ?? (a.target !== undefined ? [a.target] : []);
+        return targets.some(
+          (t) => t.type === "svgElement" || (t.type === "node" && t.id === "cover-mark"),
+        );
+      });
     expect(svgDrawActions.length).toBeGreaterThanOrEqual(8);
     expect(new Set(svgDrawActions.map((a) => a.fillMode))).toEqual(
       new Set(["traceThenFill", "fade"]),

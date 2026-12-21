@@ -68,6 +68,7 @@ import {
   DEFAULT_REVEAL_CHART_TIMING,
   DEFAULT_REVEAL_DISTANCE_PT,
   DEFAULT_REVEAL_DURATION_SEC,
+  DEFAULT_REVEAL_STAGGER_SEC,
   DEFAULT_REVEAL_ROWS_DISTANCE_PT,
   DEFAULT_REVEAL_ROWS_DURATION_SEC,
   DEFAULT_REVEAL_ROWS_STAGGER_SEC,
@@ -118,17 +119,6 @@ function isAutoChartMarkOwned(
   return !resolvedPlan.explicitEntranceTargets.some((et) =>
     frameTargetsOverlapForEntrance(autoMark.frameTarget, et, resolvedPlan.nodeById),
   );
-}
-
-function isWholeSankeyRevealChart(entry: ResolvedActionEntry): ChartTargets | undefined {
-  if (entry.action.effect !== "revealChart" || entry.resolvedTarget?.frameTarget.type !== "node") {
-    return undefined;
-  }
-  const owner = entry.resolvedTarget.ownerNode;
-  if (owner?.detail?.type === "chart" && owner.detail.preset === "sankey") {
-    return owner.detail;
-  }
-  return undefined;
 }
 
 interface WholeSankeyTiming {
@@ -283,12 +273,25 @@ interface TimedEmphasisAction {
   readonly relEnd: number;
 }
 
+interface TimedRevealChartTarget {
+  readonly targetIndex: number;
+  readonly ownerNodeId: string;
+  readonly preset: ChartPreset;
+  readonly isSankeyPath: boolean;
+  readonly targetStartSec: number;
+  readonly itemDurationSec: number;
+  readonly internalStaggerSec: number;
+  readonly targetEndSec: number;
+  readonly wholeSankeyTiming?: WholeSankeyTiming;
+}
+
 interface TimedEntranceRecord {
   readonly entry: ResolvedActionEntry;
   readonly tStart: number;
   readonly itemDurationSec: number;
   readonly staggerSec: number;
   readonly maxEndSec: number;
+  readonly revealChartTargets?: ReadonlyMap<number, TimedRevealChartTarget>;
 }
 
 interface CameraViewport {
@@ -354,6 +357,9 @@ function computeUnionRect(resolvedList: readonly ResolvedTargetResult[]): Rect |
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const rt of resolvedList) {
+    if (rt.selectorType === "sankeyPath") {
+      return undefined;
+    }
     const r = rt.rect;
     if (r === undefined) {
       return undefined;
@@ -591,7 +597,12 @@ function compileCameraSegments(
 
   const restPose = restingCameraPose(vp);
   const segments: CameraSegment[] = [];
-  const pushSegment = (segStart: number, segEnd: number, toPose: CameraPose): void => {
+  const pushSegment = (
+    segStart: number,
+    segEnd: number,
+    toPose: CameraPose,
+    explicitFromPose?: CameraPose,
+  ): void => {
     while (segments.length > 0) {
       const last = segments[segments.length - 1];
       if (last !== undefined && last.startSec >= segStart - TIMING_EPS_SEC) {
@@ -600,7 +611,7 @@ function compileCameraSegments(
         break;
       }
     }
-    const fromPose = evaluateCameraSegments(segments, vp, segStart);
+    const fromPose = explicitFromPose ?? evaluateCameraSegments(segments, vp, segStart);
     if (!cameraPosesEqual(fromPose, toPose)) {
       segments.push({
         startSec: normalizeZero(segStart),
@@ -612,10 +623,24 @@ function compileCameraSegments(
   };
 
   for (const z of activeZooms) {
-    pushSegment(z.tStart, z.tStart + z.durationSec, z.targetPose);
-    if (Number.isFinite(z.relStart)) {
-      const effRelStart = Math.max(z.tStart, z.relStart);
-      pushSegment(effRelStart, z.relEnd, restPose);
+    const effRelStart = Number.isFinite(z.relStart)
+      ? Math.max(z.tStart, z.relStart)
+      : Number.POSITIVE_INFINITY;
+    if (
+      z.durationSec === 0 &&
+      Number.isFinite(effRelStart) &&
+      effRelStart <= z.tStart + TIMING_EPS_SEC
+    ) {
+      if (!cameraPosesEqual(z.targetPose, restPose)) {
+        pushSegment(z.tStart, z.relEnd, restPose, z.targetPose);
+      } else {
+        pushSegment(z.tStart, z.tStart, restPose);
+      }
+    } else {
+      pushSegment(z.tStart, z.tStart + z.durationSec, z.targetPose);
+      if (Number.isFinite(effRelStart)) {
+        pushSegment(effRelStart, z.relEnd, restPose);
+      }
     }
   }
 
@@ -1725,40 +1750,39 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
 
     switch (action.effect) {
       case "reveal": {
-        const item = entry.entranceItems[0];
-        if (item === undefined) {
-          break;
-        }
-        const tEnd = tStart + itemDurationSec;
-        if (t < tStart - TIMING_EPS_SEC) {
-          markUnentered(item);
-        } else if (t < tEnd - TIMING_EPS_SEC) {
-          const u = (t - tStart) / itemDurationSec;
-          const e = easeOutCubic(u);
-          if (item.frameTarget.type === "chart") {
-            recordChartEntrance(
-              item.frameTarget.id,
-              item.frameTarget.target,
-              item.frameTarget.part,
-              e,
-            );
-          } else if (item.frameTarget.type === "chartRole") {
-            recordChartRoleEntrance(item.frameTarget.id, item.frameTarget.role, e);
-          } else {
-            composer.multiplyOpacity(item.frameTarget, e);
-          }
-          const from = action.from ?? "up";
-          const dist = from === "none" ? 0 : DEFAULT_REVEAL_DISTANCE_PT;
-          const offset = normalizeZero((1 - e) * dist);
-          if (offset !== 0 && from !== "none") {
-            if (from === "up") {
-              composer.addTransform(item.frameTarget, { translateY: offset });
-            } else if (from === "down") {
-              composer.addTransform(item.frameTarget, { translateY: -offset });
-            } else if (from === "left") {
-              composer.addTransform(item.frameTarget, { translateX: -offset });
+        const from = action.from ?? "up";
+        const dist = from === "none" ? 0 : DEFAULT_REVEAL_DISTANCE_PT;
+        for (const item of entry.entranceItems) {
+          const itemStart = tStart + item.staggerSlot * staggerSec;
+          const itemEnd = itemStart + itemDurationSec;
+          if (t < itemStart - TIMING_EPS_SEC) {
+            markUnentered(item);
+          } else if (t < itemEnd - TIMING_EPS_SEC) {
+            const u = (t - itemStart) / itemDurationSec;
+            const e = easeOutCubic(u);
+            if (item.frameTarget.type === "chart") {
+              recordChartEntrance(
+                item.frameTarget.id,
+                item.frameTarget.target,
+                item.frameTarget.part,
+                e,
+              );
+            } else if (item.frameTarget.type === "chartRole") {
+              recordChartRoleEntrance(item.frameTarget.id, item.frameTarget.role, e);
             } else {
-              composer.addTransform(item.frameTarget, { translateX: offset });
+              composer.multiplyOpacity(item.frameTarget, e);
+            }
+            const offset = normalizeZero((1 - e) * dist);
+            if (offset !== 0 && from !== "none") {
+              if (from === "up") {
+                composer.addTransform(item.frameTarget, { translateY: offset });
+              } else if (from === "down") {
+                composer.addTransform(item.frameTarget, { translateY: -offset });
+              } else if (from === "left") {
+                composer.addTransform(item.frameTarget, { translateX: -offset });
+              } else {
+                composer.addTransform(item.frameTarget, { translateX: offset });
+              }
             }
           }
         }
@@ -1766,35 +1790,38 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       }
 
       case "revealChart": {
-        const owner = entry.resolvedTarget?.ownerNode;
-        const chart = owner?.detail?.type === "chart" ? owner.detail : undefined;
-        if (chart === undefined) {
+        const targetsMap = rec.revealChartTargets;
+        if (targetsMap === undefined) {
           break;
         }
-        const wholeSankeyChart = isWholeSankeyRevealChart(entry);
-        const sankeyTiming =
-          wholeSankeyChart !== undefined
-            ? createWholeSankeyTiming(wholeSankeyChart, tStart, itemDurationSec, staggerSec)
-            : undefined;
 
         for (const item of entry.entranceItems) {
           if (item.frameTarget.type !== "chart") {
             continue;
           }
+          const targetInfo = targetsMap.get(item.targetIndex);
+          if (targetInfo === undefined) {
+            continue;
+          }
           const ct = item.frameTarget.target;
           const cid = item.frameTarget.id;
+          const preset = item.chartPreset ?? targetInfo.preset;
+          const itemDur = targetInfo.itemDurationSec;
 
-          if (sankeyTiming !== undefined) {
+          if (targetInfo.wholeSankeyTiming !== undefined) {
             if (ct.kind === "sankeyStage") {
-              const { start, end } = sankeyTiming.stageWindow(ct.stageIndex);
+              const { start, end } = targetInfo.wholeSankeyTiming.stageWindow(ct.stageIndex);
               if (t < start - TIMING_EPS_SEC) {
                 markUnentered(item);
               } else if (t < end - TIMING_EPS_SEC) {
-                const u = (t - start) / itemDurationSec;
+                const u = (t - start) / itemDur;
                 applySankeyNodeParts(cid, ct, u, easeOutCubic(u));
               }
             } else if (ct.kind === "sankeyLink") {
-              const { start, end } = sankeyTiming.linkWindow(ct.sourceId, ct.targetId);
+              const { start, end } = targetInfo.wholeSankeyTiming.linkWindow(
+                ct.sourceId,
+                ct.targetId,
+              );
               if (t < start - TIMING_EPS_SEC) {
                 markUnentered(item);
               } else if (end > start + TIMING_EPS_SEC && t < end - TIMING_EPS_SEC) {
@@ -1808,16 +1835,18 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
             continue;
           }
 
-          const itemStart = tStart + item.staggerSlot * staggerSec;
-          const itemEnd = itemStart + itemDurationSec;
+          const itemStart = targetInfo.isSankeyPath
+            ? targetInfo.targetStartSec + (item.sankeyPathHopIndex ?? 0) * itemDur
+            : targetInfo.targetStartSec + item.staggerSlot * targetInfo.internalStaggerSec;
+          const itemEnd = itemStart + itemDur;
 
           if (t < itemStart - TIMING_EPS_SEC) {
             markUnentered(item);
           } else if (t < itemEnd - TIMING_EPS_SEC) {
-            const u = (t - itemStart) / itemDurationSec;
+            const u = (t - itemStart) / itemDur;
             const e = easeOutCubic(u);
 
-            switch (chart.preset) {
+            switch (preset) {
               case "timelineBars":
               case "groupedBars":
               case "stackedTimelineBars": {
@@ -1933,7 +1962,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
               }
               case "scatter":
               case "bubble": {
-                const bodyPart: ChartPart = chart.preset === "scatter" ? "marker" : "shape";
+                const bodyPart: ChartPart = preset === "scatter" ? "marker" : "shape";
                 composer.addTransform(
                   { type: "chart", id: cid, target: ct, part: bodyPart },
                   { scaleX: e, scaleY: e },
@@ -2008,65 +2037,75 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
                 break;
               }
               default:
-                assertExhaustive(chart.preset, "ChartPreset");
+                assertExhaustive(preset, "ChartPreset");
             }
           }
         }
 
         // Stacked chart `order: "series"` holds StackCategory separators (stroke) & totals (label/backdrop)
-        // hidden until late-fading [0.6, 1.0] with the final series S - 1.
-        if (entry.ownsStackedCategories && owner !== undefined) {
+        // hidden until late-fading [0.6, 1.0] with each chart's final series S - 1.
+        for (const sco of entry.stackedCategoryOwners) {
+          const ownerNode = resolvedPlan.nodeById.get(sco.ownerNodeId);
+          const targetInfo = targetsMap.get(sco.targetIndex);
+          if (ownerNode?.detail?.type !== "chart" || targetInfo === undefined) {
+            continue;
+          }
+          const chart = ownerNode.detail;
           const finalSeriesSlot = Math.max(0, chart.series.length - 1);
-          const finalStart = tStart + finalSeriesSlot * staggerSec;
-          const finalEnd = finalStart + itemDurationSec;
+          const finalStart =
+            targetInfo.targetStartSec + finalSeriesSlot * targetInfo.internalStaggerSec;
+          const finalEnd = finalStart + targetInfo.itemDurationSec;
 
           if (t < finalEnd - TIMING_EPS_SEC) {
             const fade =
               t < finalStart - TIMING_EPS_SEC
                 ? 0
-                : lateFade((t - finalStart) / itemDurationSec, 0.6, 1.0);
+                : lateFade((t - finalStart) / targetInfo.itemDurationSec, 0.6, 1.0);
             for (let c = 0; c < chart.categories.length; c += 1) {
               const catTarget: ChartTarget = { kind: "stackCategory", categoryIndex: c };
-              recordChartEntrance(owner.id, catTarget, "stroke", fade);
-              recordChartEntrance(owner.id, catTarget, "label", fade);
-              recordChartEntrance(owner.id, catTarget, "backdrop", fade);
+              recordChartEntrance(sco.ownerNodeId, catTarget, "stroke", fade);
+              recordChartEntrance(sco.ownerNodeId, catTarget, "label", fade);
+              recordChartEntrance(sco.ownerNodeId, catTarget, "backdrop", fade);
             }
           }
         }
 
-        // Whole-chart `revealChart` auto-late-fades unowned overlay marks over
-        // `[max(tStart, maxEndSec - 0.4 * itemDurationSec), maxEndSec]`.
-        if (entry.autoChartMarks.length > 0) {
-          const fadeStart = normalizeZero(Math.max(tStart, rec.maxEndSec - 0.4 * itemDurationSec));
-          const fadeDur = rec.maxEndSec - fadeStart;
-          for (const autoMark of entry.autoChartMarks) {
-            if (!isAutoChartMarkOwned(autoMark, resolvedPlan)) {
-              continue;
-            }
-            if (autoMark.frameTarget.type !== "chart") {
-              continue;
-            }
-            if (t < fadeStart - TIMING_EPS_SEC) {
-              markUnentered(autoMark);
-            } else if (t < rec.maxEndSec - TIMING_EPS_SEC) {
-              const alpha = fadeDur > TIMING_EPS_SEC ? clamp01((t - fadeStart) / fadeDur) : 1;
-              recordChartEntrance(
-                autoMark.frameTarget.id,
-                autoMark.frameTarget.target,
-                undefined,
-                alpha,
-              );
-            }
+        // Whole-chart `revealChart` auto-late-fades unowned overlay marks over each chart's own
+        // `[max(targetStart_k, targetEnd_k - 0.4 * itemDur_k), targetEnd_k]`.
+        for (const autoMark of entry.autoChartMarks) {
+          if (!isAutoChartMarkOwned(autoMark, resolvedPlan)) {
+            continue;
+          }
+          if (autoMark.frameTarget.type !== "chart") {
+            continue;
+          }
+          const targetInfo = targetsMap.get(autoMark.targetIndex);
+          if (targetInfo === undefined) {
+            continue;
+          }
+          const fadeStart = normalizeZero(
+            Math.max(
+              targetInfo.targetStartSec,
+              targetInfo.targetEndSec - 0.4 * targetInfo.itemDurationSec,
+            ),
+          );
+          const fadeDur = targetInfo.targetEndSec - fadeStart;
+          if (t < fadeStart - TIMING_EPS_SEC) {
+            markUnentered(autoMark);
+          } else if (t < targetInfo.targetEndSec - TIMING_EPS_SEC) {
+            const alpha = fadeDur > TIMING_EPS_SEC ? clamp01((t - fadeStart) / fadeDur) : 1;
+            recordChartEntrance(
+              autoMark.frameTarget.id,
+              autoMark.frameTarget.target,
+              undefined,
+              alpha,
+            );
           }
         }
         break;
       }
 
       case "draw": {
-        const owner = entry.resolvedTarget?.ownerNode;
-        const chart = owner?.detail?.type === "chart" ? owner.detail : undefined;
-        const markKind = entry.resolvedTarget?.chartMarkKind;
-
         for (const item of entry.entranceItems) {
           const itemStart = tStart + item.staggerSlot * staggerSec;
           const itemEnd = itemStart + itemDurationSec;
@@ -2083,7 +2122,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
               const ct = item.frameTarget.target;
               const explicitPart = item.frameTarget.part;
 
-              if (ct.kind === "mark" && markKind === "callout") {
+              if (ct.kind === "mark" && item.chartMarkKind === "callout") {
                 composer.setStrokeReveal(
                   { type: "chart", id: cid, target: ct, part: "leader" },
                   { progress: p },
@@ -2102,7 +2141,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
                 if (explicitPart === undefined) {
                   recordChartEntrance(cid, ct, "label", lblFade);
                   recordChartEntrance(cid, ct, "backdrop", lblFade);
-                  if (ct.kind === "series" && chart?.preset === "multiScenarioLines") {
+                  if (ct.kind === "series" && item.chartPreset === "multiScenarioLines") {
                     recordChartEntrance(cid, ct, "leader", lblFade);
                   }
                 }
@@ -3034,30 +3073,199 @@ export function analyzeResolvedVideoTimeline(
       if (entry.entranceItems.length > 0) {
         let itemDur = 0;
         let stagger = 0;
+        let maxEndSec = tStart;
+        let revealChartTargets: Map<number, TimedRevealChartTarget> | undefined;
+
         switch (action.effect) {
-          case "reveal":
+          case "reveal": {
             itemDur = action.durationSec ?? DEFAULT_REVEAL_DURATION_SEC;
-            break;
-          case "revealChart": {
-            const owner = entry.resolvedTarget?.ownerNode;
-            const preset: ChartPreset | undefined =
-              owner?.detail?.type === "chart" ? owner.detail.preset : undefined;
-            const defaults =
-              preset !== undefined
-                ? DEFAULT_REVEAL_CHART_TIMING[preset]
-                : DEFAULT_REVEAL_CHART_TIMING.timelineBars;
-            itemDur = action.durationSec ?? defaults.durationSec;
-            stagger = action.staggerSec ?? defaults.staggerSec;
+            stagger = action.staggerSec ?? DEFAULT_REVEAL_STAGGER_SEC;
+            let maxSlot = 0;
+            for (const item of entry.entranceItems) {
+              if (item.staggerSlot > maxSlot) {
+                maxSlot = item.staggerSlot;
+              }
+              entranceSpans.push({
+                frameTarget: item.frameTarget,
+                targetKey: item.targetKey,
+                ownerNodeId: item.ownerNodeId,
+                tStart: normalizeZero(tStart + item.staggerSlot * stagger),
+              });
+            }
+            maxEndSec = normalizeZero(tStart + maxSlot * stagger + itemDur);
             break;
           }
-          case "draw":
+          case "revealChart": {
+            const resolvedList = actionResolvedTargets(entry);
+            const firstOwner = resolvedList[0]?.ownerNode;
+            const firstPreset: ChartPreset =
+              firstOwner?.detail?.type === "chart" ? firstOwner.detail.preset : "timelineBars";
+            const firstDefaults = DEFAULT_REVEAL_CHART_TIMING[firstPreset];
+            const targetStagger = action.staggerSec ?? firstDefaults.staggerSec;
+            itemDur = action.durationSec ?? firstDefaults.durationSec;
+            stagger = targetStagger;
+            revealChartTargets = new Map<number, TimedRevealChartTarget>();
+            maxEndSec = tStart;
+
+            for (let k = 0; k < resolvedList.length; k += 1) {
+              const rt = resolvedList[k];
+              const owner = rt?.ownerNode;
+              if (rt === undefined || owner?.detail?.type !== "chart") {
+                continue;
+              }
+              const chart = owner.detail;
+              const preset = chart.preset;
+              const defaults = DEFAULT_REVEAL_CHART_TIMING[preset];
+              const itemDurK = action.durationSec ?? defaults.durationSec;
+              const internalStaggerK = action.staggerSec ?? defaults.staggerSec;
+              const targetStartK = normalizeZero(tStart + k * targetStagger);
+              const isWholeSankey = rt.selectorType === "node" && preset === "sankey";
+              const isSankeyPath = rt.selectorType === "sankeyPath";
+              const wholeSankeyTiming = isWholeSankey
+                ? createWholeSankeyTiming(chart, targetStartK, itemDurK, internalStaggerK)
+                : undefined;
+
+              let targetEndK = normalizeZero(targetStartK + itemDurK);
+              if (wholeSankeyTiming !== undefined) {
+                for (const item of entry.entranceItems) {
+                  if (item.targetIndex !== k) {
+                    continue;
+                  }
+                  let itemStart = targetStartK;
+                  if (item.frameTarget.type === "chart") {
+                    if (item.frameTarget.target.kind === "sankeyStage") {
+                      itemStart = wholeSankeyTiming.stageWindow(
+                        item.frameTarget.target.stageIndex,
+                      ).start;
+                    } else if (item.frameTarget.target.kind === "sankeyLink") {
+                      itemStart = wholeSankeyTiming.linkWindow(
+                        item.frameTarget.target.sourceId,
+                        item.frameTarget.target.targetId,
+                      ).start;
+                    }
+                  }
+                  entranceSpans.push({
+                    frameTarget: item.frameTarget,
+                    targetKey: item.targetKey,
+                    ownerNodeId: item.ownerNodeId,
+                    tStart: itemStart,
+                  });
+                }
+                targetEndK = wholeSankeyTiming.maxEndSec;
+              } else if (isSankeyPath) {
+                let maxHopEnd = targetStartK;
+                for (const item of entry.entranceItems) {
+                  if (item.targetIndex !== k) {
+                    continue;
+                  }
+                  const hop = item.sankeyPathHopIndex ?? 0;
+                  const itemStart = normalizeZero(targetStartK + hop * itemDurK);
+                  const itemEnd = normalizeZero(itemStart + itemDurK);
+                  if (itemEnd > maxHopEnd) {
+                    maxHopEnd = itemEnd;
+                  }
+                  entranceSpans.push({
+                    frameTarget: item.frameTarget,
+                    targetKey: item.targetKey,
+                    ownerNodeId: item.ownerNodeId,
+                    tStart: itemStart,
+                  });
+                }
+                targetEndK = maxHopEnd;
+              } else {
+                let maxSlotK = 0;
+                for (const item of entry.entranceItems) {
+                  if (item.targetIndex !== k) {
+                    continue;
+                  }
+                  if (item.staggerSlot > maxSlotK) {
+                    maxSlotK = item.staggerSlot;
+                  }
+                  entranceSpans.push({
+                    frameTarget: item.frameTarget,
+                    targetKey: item.targetKey,
+                    ownerNodeId: item.ownerNodeId,
+                    tStart: normalizeZero(targetStartK + item.staggerSlot * internalStaggerK),
+                  });
+                }
+                targetEndK = normalizeZero(targetStartK + maxSlotK * internalStaggerK + itemDurK);
+              }
+
+              revealChartTargets.set(k, {
+                targetIndex: k,
+                ownerNodeId: owner.id,
+                preset,
+                isSankeyPath,
+                targetStartSec: targetStartK,
+                itemDurationSec: itemDurK,
+                internalStaggerSec: internalStaggerK,
+                targetEndSec: targetEndK,
+                ...(wholeSankeyTiming !== undefined ? { wholeSankeyTiming } : {}),
+              });
+              if (targetEndK > maxEndSec) {
+                maxEndSec = targetEndK;
+              }
+            }
+
+            for (const autoMark of entry.autoChartMarks) {
+              if (isAutoChartMarkOwned(autoMark, resolvedPlan)) {
+                const targetInfo = revealChartTargets.get(autoMark.targetIndex);
+                entranceSpans.push({
+                  frameTarget: autoMark.frameTarget,
+                  targetKey: autoMark.targetKey,
+                  ownerNodeId: autoMark.ownerNodeId,
+                  tStart: targetInfo?.targetStartSec ?? tStart,
+                });
+              }
+            }
+            break;
+          }
+          case "draw": {
             itemDur = action.durationSec ?? DEFAULT_DRAW_DURATION_SEC;
             stagger = action.staggerSec ?? DEFAULT_DRAW_STAGGER_SEC;
+            let maxSlot = 0;
+            for (const item of entry.entranceItems) {
+              if (item.staggerSlot > maxSlot) {
+                maxSlot = item.staggerSlot;
+              }
+              entranceSpans.push({
+                frameTarget: item.frameTarget,
+                targetKey: item.targetKey,
+                ownerNodeId: item.ownerNodeId,
+                tStart: normalizeZero(tStart + item.staggerSlot * stagger),
+              });
+            }
+            maxEndSec = normalizeZero(tStart + maxSlot * stagger + itemDur);
+            for (const autoLbl of entry.autoConnectorLabels) {
+              if (!resolvedPlan.explicitEntranceKeys.has(autoLbl.targetKey)) {
+                entranceSpans.push({
+                  frameTarget: autoLbl.frameTarget,
+                  targetKey: autoLbl.targetKey,
+                  ownerNodeId: autoLbl.ownerNodeId,
+                  tStart: normalizeZero(tStart + autoLbl.staggerSlot * stagger),
+                });
+              }
+            }
             break;
-          case "revealRows":
+          }
+          case "revealRows": {
             itemDur = action.durationSec ?? DEFAULT_REVEAL_ROWS_DURATION_SEC;
             stagger = action.staggerSec ?? DEFAULT_REVEAL_ROWS_STAGGER_SEC;
+            let maxSlot = 0;
+            for (const item of entry.entranceItems) {
+              if (item.staggerSlot > maxSlot) {
+                maxSlot = item.staggerSlot;
+              }
+              entranceSpans.push({
+                frameTarget: item.frameTarget,
+                targetKey: item.targetKey,
+                ownerNodeId: item.ownerNodeId,
+                tStart: normalizeZero(tStart + item.staggerSlot * stagger),
+              });
+            }
+            maxEndSec = normalizeZero(tStart + maxSlot * stagger + itemDur);
             break;
+          }
           case "highlight":
           case "emphasisBox":
           case "zoom":
@@ -3068,66 +3276,6 @@ export function analyzeResolvedVideoTimeline(
           }
         }
 
-        const wholeSankeyChart = isWholeSankeyRevealChart(entry);
-        let maxEndSec: number;
-        if (wholeSankeyChart !== undefined) {
-          const sankeyTiming = createWholeSankeyTiming(wholeSankeyChart, tStart, itemDur, stagger);
-          for (const item of entry.entranceItems) {
-            let itemStart = tStart;
-            if (item.frameTarget.type === "chart") {
-              if (item.frameTarget.target.kind === "sankeyStage") {
-                itemStart = sankeyTiming.stageWindow(item.frameTarget.target.stageIndex).start;
-              } else if (item.frameTarget.target.kind === "sankeyLink") {
-                itemStart = sankeyTiming.linkWindow(
-                  item.frameTarget.target.sourceId,
-                  item.frameTarget.target.targetId,
-                ).start;
-              }
-            }
-            entranceSpans.push({
-              frameTarget: item.frameTarget,
-              targetKey: item.targetKey,
-              ownerNodeId: item.ownerNodeId,
-              tStart: itemStart,
-            });
-          }
-          maxEndSec = sankeyTiming.maxEndSec;
-        } else {
-          let maxSlot = 0;
-          for (const item of entry.entranceItems) {
-            if (item.staggerSlot > maxSlot) {
-              maxSlot = item.staggerSlot;
-            }
-            entranceSpans.push({
-              frameTarget: item.frameTarget,
-              targetKey: item.targetKey,
-              ownerNodeId: item.ownerNodeId,
-              tStart: normalizeZero(tStart + item.staggerSlot * stagger),
-            });
-          }
-          maxEndSec = normalizeZero(tStart + maxSlot * stagger + itemDur);
-        }
-
-        for (const autoLbl of entry.autoConnectorLabels) {
-          if (!resolvedPlan.explicitEntranceKeys.has(autoLbl.targetKey)) {
-            entranceSpans.push({
-              frameTarget: autoLbl.frameTarget,
-              targetKey: autoLbl.targetKey,
-              ownerNodeId: entry.resolvedTarget?.ownerNode?.id ?? "",
-              tStart: normalizeZero(tStart + autoLbl.staggerSlot * stagger),
-            });
-          }
-        }
-        for (const autoMark of entry.autoChartMarks) {
-          if (isAutoChartMarkOwned(autoMark, resolvedPlan)) {
-            entranceSpans.push({
-              frameTarget: autoMark.frameTarget,
-              targetKey: autoMark.targetKey,
-              ownerNodeId: entry.resolvedTarget?.ownerNode?.id ?? "",
-              tStart,
-            });
-          }
-        }
         const beatLimit = Math.min(solvedBeat.endSec, solvedScene.transitionStartSec);
         if (maxEndSec > beatLimit + TIMING_EPS_SEC) {
           diagnostics.push({
@@ -3147,6 +3295,7 @@ export function analyzeResolvedVideoTimeline(
           itemDurationSec: itemDur,
           staggerSec: stagger,
           maxEndSec,
+          ...(revealChartTargets !== undefined ? { revealChartTargets } : {}),
         });
       }
     }
@@ -3159,21 +3308,24 @@ export function analyzeResolvedVideoTimeline(
 
       let latestEntranceStart: number | undefined;
       for (const rt of resolvedList) {
-        const targetFt = rt.frameTarget;
-        const targetKey = frameTargetKey(targetFt);
+        const targetFts: readonly FrameTarget[] =
+          rt.selectorType === "sankeyPath" ? rt.pathTargets : [rt.frameTarget];
         const ownerId = rt.ownerNode?.id;
 
-        for (const span of entranceSpans) {
-          const matchesDirectly =
-            span.targetKey === targetKey ||
-            frameTargetsOverlapForEntrance(targetFt, span.frameTarget, resolvedPlan.nodeById);
-          const matchesOwnerContainer =
-            ownerId !== undefined &&
-            span.frameTarget.type === "node" &&
-            span.frameTarget.id === ownerId;
-          if (matchesDirectly || matchesOwnerContainer) {
-            if (latestEntranceStart === undefined || span.tStart > latestEntranceStart) {
-              latestEntranceStart = span.tStart;
+        for (const targetFt of targetFts) {
+          const targetKey = frameTargetKey(targetFt);
+          for (const span of entranceSpans) {
+            const matchesDirectly =
+              span.targetKey === targetKey ||
+              frameTargetsOverlapForEntrance(targetFt, span.frameTarget, resolvedPlan.nodeById);
+            const matchesOwnerContainer =
+              ownerId !== undefined &&
+              span.frameTarget.type === "node" &&
+              span.frameTarget.id === ownerId;
+            if (matchesDirectly || matchesOwnerContainer) {
+              if (latestEntranceStart === undefined || span.tStart > latestEntranceStart) {
+                latestEntranceStart = span.tStart;
+              }
             }
           }
         }
@@ -3328,7 +3480,35 @@ export function analyzeResolvedVideoTimeline(
             map.set(id, list);
           };
 
+          const seenChartTargetKeys = new Set<string>();
           for (const rt of resolvedList) {
+            if (rt.selectorType === "sankeyPath") {
+              const ownerNodeId = rt.ownerNode.id;
+              for (const pt of rt.pathTargets) {
+                const targetKey = frameTargetKey(pt);
+                if (seenChartTargetKeys.has(targetKey)) {
+                  continue;
+                }
+                seenChartTargetKeys.add(targetKey);
+                pushToPool(chartSpotlightsRaw, ownerNodeId, {
+                  actionIndex: entry.actionIndex,
+                  beatIndex: entry.beatIndex,
+                  cohortKey,
+                  target: pt,
+                  targetKey,
+                  ownerNodeId,
+                  isMarkHighlight: false,
+                  dimOpacity,
+                  tStart,
+                  rampInSec,
+                  releaseDurationSec,
+                  relStart,
+                  relEnd,
+                });
+              }
+              continue;
+            }
+
             if (
               rt.selectorType === "node" ||
               rt.selectorType === "span" ||
@@ -3363,12 +3543,19 @@ export function analyzeResolvedVideoTimeline(
               continue;
             }
             const ownerNodeId = rt.ownerNode.id;
+            const targetKey = frameTargetKey(rt.frameTarget);
+            if (rt.frameTarget.type === "chart") {
+              if (seenChartTargetKeys.has(targetKey)) {
+                continue;
+              }
+              seenChartTargetKeys.add(targetKey);
+            }
             const rawSpot: Omit<TimedSpotlightAction, "effectiveRampInSec"> = {
               actionIndex: entry.actionIndex,
               beatIndex: entry.beatIndex,
               cohortKey,
               target: rt.frameTarget,
-              targetKey: frameTargetKey(rt.frameTarget),
+              targetKey,
               ownerNodeId,
               isMarkHighlight:
                 rt.frameTarget.type === "chart" && rt.frameTarget.target.kind === "mark",
@@ -3440,7 +3627,7 @@ export function analyzeResolvedVideoTimeline(
           }
 
           const region: EmphasisBox["region"] | undefined =
-            entry.resolvedTarget !== undefined
+            entry.resolvedTarget !== undefined && entry.resolvedTarget.selectorType !== "sankeyPath"
               ? { type: "target", target: entry.resolvedTarget.frameTarget }
               : action.rect !== undefined
                 ? {

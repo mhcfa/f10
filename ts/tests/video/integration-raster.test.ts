@@ -3344,6 +3344,316 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       expect(fEnd.data).toEqual(restingFrame.data);
     }
   });
+
+  it("Scenario 8: renders pre-framed zoom(durationSec: 0) transitions and Sankey path hop/reveal/highlight frames cleanly through Rust RasterSession", () => {
+    const doc = document({
+      defaultPageSize: { width: 960, height: 540 },
+      defaultTheme: "base",
+      themes: {
+        base: theme({
+          colors: {
+            bg: "#E2E8F0",
+            darkBg: "#0F172A",
+            ink: "#0F172A",
+            white: "#FFFFFF",
+            muted: "#64748B",
+            border: "#CBD5E1",
+            red: "#DC2626",
+            blue: "#2563EB",
+            green: "#16A34A",
+            amber: "#D97706",
+          },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            title: { fontRole: "sans", size: 22, weight: 700, leading: 26, color: "white" },
+            head: { fontRole: "sans", size: 16, weight: 700, leading: 20, color: "ink" },
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 13, color: "ink" },
+          },
+          chart: {
+            fontRole: "sans",
+            series: ["blue", "green", "red", "amber"],
+            actualColor: "blue",
+            forecastColor: "green",
+            positiveColor: "green",
+            negativeColor: "red",
+            mutedBarColor: "muted",
+            axisColor: "ink",
+            gridColor: "border",
+            labelColor: "ink",
+            mutedLabelColor: "muted",
+            forecastZoneFill: "bg",
+            legendCardFill: "white",
+            legendCardBorder: "border",
+            calloutFill: "bg",
+            referenceLineColor: "muted",
+            markerHaloColor: "white",
+            compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+            minPlotSize: { width: 80, height: 50 },
+            typography: {
+              regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+              compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+            },
+          },
+        }),
+      },
+      pages: [
+        page(
+          { id: "intro", size: { width: 960, height: 540 }, fill: "darkBg" },
+          box(
+            { id: "intro-card", padding: 32, align: "center", valign: "center" },
+            text("title", "Quarterly Flow"),
+          ),
+        ),
+        page(
+          { id: "flow", size: { width: 612, height: 792 }, fill: "bg" },
+          box(
+            { padding: 24, align: "stretch", valign: "stretch" },
+            stack({ gap: 16, align: "stretch" }, [
+              box(
+                {
+                  id: "hero-band",
+                  padding: 16,
+                  fill: "white",
+                  height: 280,
+                  align: "stretch",
+                  valign: "stretch",
+                },
+                chart(
+                  sankey({
+                    stages: [
+                      sankeyStage([sankeyNode("rev", "Revenue", { color: "red" })], {
+                        label: "In",
+                      }),
+                      sankeyStage([sankeyNode("gp", "Gross Profit", { color: "green" })], {
+                        label: "Mid",
+                      }),
+                      sankeyStage(
+                        [
+                          sankeyNode("rd", "R&D", { color: "blue" }),
+                          sankeyNode("sga", "SG&A", { color: "amber" }),
+                        ],
+                        { label: "Out" },
+                      ),
+                    ],
+                    links: [
+                      sankeyLink("rev", "gp", 100),
+                      sankeyLink("gp", "rd", 60),
+                      sankeyLink("gp", "sga", 40),
+                    ],
+                    valueFmt: "${:.0f}M",
+                    nodeLabels: "nameAndValue",
+                    linkColorMode: "source",
+                    fillOpacity: 0.65,
+                  }),
+                  { id: "sk" },
+                ),
+              ),
+              box(
+                { id: "footer-card", padding: 12, fill: "white", height: 80 },
+                text("head", "Margin Breakdown"),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const targets = compiled.targets();
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "intro",
+          transition: { type: "slide", direction: "left", durationSec: 0.3 },
+          beats: [{ id: "b-intro", durationSec: 0.2, pauseAfter: 0.4 }],
+        }),
+        scene({
+          pageId: "flow",
+          beats: [
+            {
+              // Beat 0: pre-framed zoom(durationSec: 0) + spine revealChart
+              id: "b-spine",
+              durationSec: 1.2,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("hero-band"),
+                  paddingPt: 6,
+                  delaySec: 0,
+                  durationSec: 0,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "revealChart",
+                  target: target.sankeyPath("sk", ["rev", "gp"]),
+                  durationSec: 0.3,
+                },
+              ],
+            },
+            {
+              // Beat 1: concurrent branches (`staggerSec: 0`) skipping `gp` + reveal on footer
+              id: "b-branches",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  targets: [
+                    target.sankeyPath("sk", ["gp", "rd"]),
+                    target.sankeyPath("sk", ["gp", "sga"]),
+                  ],
+                  staggerSec: 0,
+                  durationSec: 0.3,
+                },
+              ],
+            },
+            {
+              // Beat 2: highlight on branching sankeyPath targets[]
+              id: "b-focus",
+              durationSec: 0.8,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.sankeyPath("sk", ["rev", "gp", "rd"]),
+                    target.sankeyNode("sk", "gp"),
+                  ],
+                  dimOpacity: 0.2,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const video = { widthPx: 480, heightPx: 270, fps: 10 } as const;
+    const audit = auditVideoTimeline({ storyboard: sb, targets, video });
+    expect(audit.hasErrors).toBe(false);
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    const sc0 = tl.scenes[0];
+    const sc1 = tl.scenes[1];
+    expect(sc0).toBeDefined();
+    expect(sc1).toBeDefined();
+    if (sc0 === undefined || sc1 === undefined) {
+      return;
+    }
+
+    // 1. Cross-page transition validates & renders cleanly, and `toState` pixels match Scene 1 frame 0 bit-for-bit
+    const trUnit = tl.stateAt(sc0.transitionStartFrame);
+    const sc1F0Unit = tl.stateAt(sc1.startFrame);
+    expect(trUnit.type).toBe("transition");
+    expect(sc1F0Unit.type).toBe("frame");
+    if (trUnit.type === "transition" && sc1F0Unit.type === "frame") {
+      const trFrame = session.renderTransition(trUnit.fromPage, trUnit.toPage, trUnit.transition);
+      expect(trFrame.width).toBe(480);
+      expect(trFrame.height).toBe(270);
+
+      const toFrame = session.renderFrame(trUnit.toPage, trUnit.transition.toState);
+      const sc1F0 = session.renderFrame(sc1F0Unit.page, sc1F0Unit.state);
+      expect(Buffer.from(toFrame.data).equals(Buffer.from(sc1F0.data))).toBe(true);
+
+      // Pre-framed zoomed portrait page replaces the resting left pillarbox matte (`#E2E8F0`) at
+      // (x=40, y=135) with the zoomed `#FFFFFF` hero-band card across the 16:9 canvas.
+      const restPage2 = session.renderFrame(2);
+      const matteIdx = (135 * 480 + 40) * 4;
+      expect([
+        restPage2.data[matteIdx],
+        restPage2.data[matteIdx + 1],
+        restPage2.data[matteIdx + 2],
+      ]).toEqual([0xe2, 0xe8, 0xf0]);
+      expect([
+        toFrame.data[matteIdx],
+        toFrame.data[matteIdx + 1],
+        toFrame.data[matteIdx + 2],
+      ]).toEqual([0xff, 0xff, 0xff]);
+      expect(diffRgbPixels(toFrame.data, restPage2.data)).toBeGreaterThan(20_000);
+    }
+
+    // 2. Sankey path hop reveal progression & spotlight pixel deltas pass Rust validate_frame_state
+    const b0 = sc1.beats[0];
+    const b1 = sc1.beats[1];
+    const b2 = sc1.beats[2];
+    expect(b0).toBeDefined();
+    expect(b1).toBeDefined();
+    expect(b2).toBeDefined();
+    if (b0 !== undefined && b1 !== undefined && b2 !== undefined) {
+      const uStart = tl.stateAt(b0.startFrame); // t=0 into beat 0: rev & gp hidden
+      const uSpineDone = tl.stateAt(b0.endFrame - 1); // spine settled, rd/sga hidden
+      const uBranchMid = tl.stateAt(b1.startFrame + 1); // t=0.1s into beat 1: links wiping immediately
+      const uBranchDone = tl.stateAt(b1.endFrame - 1); // all nodes & links settled
+      const uSpotlight = tl.stateAt(b2.endFrame - 1); // rev->gp->rd spotlighted, gp->sga & sga dimmed
+
+      expect(uStart.type).toBe("frame");
+      expect(uSpineDone.type).toBe("frame");
+      expect(uBranchMid.type).toBe("frame");
+      expect(uBranchDone.type).toBe("frame");
+      expect(uSpotlight.type).toBe("frame");
+
+      if (
+        uStart.type === "frame" &&
+        uSpineDone.type === "frame" &&
+        uBranchMid.type === "frame" &&
+        uBranchDone.type === "frame" &&
+        uSpotlight.type === "frame"
+      ) {
+        const fStart = session.renderFrame(uStart.page, uStart.state);
+        const fSpineDone = session.renderFrame(uSpineDone.page, uSpineDone.state);
+        const fBranchMid = session.renderFrame(uBranchMid.page, uBranchMid.state);
+        const fBranchDone = session.renderFrame(uBranchDone.page, uBranchDone.state);
+        const fSpotlight = session.renderFrame(uSpotlight.page, uSpotlight.state);
+
+        expect(diffRgbPixels(fStart.data, fSpineDone.data)).toBeGreaterThan(500);
+        expect(diffRgbPixels(fSpineDone.data, fBranchMid.data)).toBeGreaterThan(100);
+        expect(diffRgbPixels(fBranchMid.data, fBranchDone.data)).toBeGreaterThan(500);
+        expect(diffRgbPixels(fBranchDone.data, fSpotlight.data)).toBeGreaterThan(300);
+      }
+    }
+
+    // 3. `reveal` on `sankeyPath` (opacity + translateY) also validates & renders cleanly in Rust
+    const revealPathSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "flow",
+          beats: [
+            {
+              durationSec: 0.6,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "reveal",
+                  target: target.sankeyPath("sk", ["rev", "gp", "rd"]),
+                  from: "up",
+                  durationSec: 0.4,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const revealPathTl = solveVideoTimeline({ storyboard: revealPathSb, targets, video });
+    const rpU0 = revealPathTl.stateAt(0);
+    const rpUMid = revealPathTl.stateAt(2);
+    const rpUEnd = revealPathTl.stateAt(5);
+    if (rpU0.type === "frame" && rpUMid.type === "frame" && rpUEnd.type === "frame") {
+      const f0 = session.renderFrame(rpU0.page, rpU0.state);
+      const fMid = session.renderFrame(rpUMid.page, rpUMid.state);
+      const fEnd = session.renderFrame(rpUEnd.page, rpUEnd.state);
+      expect(diffRgbPixels(f0.data, fMid.data)).toBeGreaterThan(100);
+      expect(diffRgbPixels(fMid.data, fEnd.data)).toBeGreaterThan(100);
+    }
+  });
 });
 
 function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {

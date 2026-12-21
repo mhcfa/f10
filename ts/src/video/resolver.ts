@@ -305,36 +305,35 @@ export function describeTargetSelector(selector: TargetSelector): string {
     }
     case "svgElement":
       return `${selector.id}.svgElement(${JSON.stringify(selector.elementId)})`;
+    case "sankeyPath": {
+      const hops = selector.nodes
+        .map((n) => ("nodeId" in n ? JSON.stringify(n.nodeId) : `label=${JSON.stringify(n.label)}`))
+        .join("->");
+      return `${selector.id}.sankeyPath(${hops})`;
+    }
     default:
       return assertExhaustive(selector, "TargetSelector");
   }
 }
 
 export function describeAction(action: ActionSpec): string {
-  if (
-    action.effect === "highlight" ||
-    action.effect === "emphasisBox" ||
-    action.effect === "zoom"
-  ) {
-    if (action.target !== undefined) {
-      return `${action.effect}(${describeTargetSelector(action.target)})`;
-    }
-    if ("targets" in action && action.targets !== undefined) {
-      return `${action.effect}([${action.targets.map(describeTargetSelector).join(", ")}])`;
-    }
-    if (action.rect !== undefined) {
-      return `${action.effect}(rect:${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`;
-    }
-    return action.effect;
+  if (action.target !== undefined) {
+    return `${action.effect}(${describeTargetSelector(action.target)})`;
   }
-  return `${action.effect}(${describeTargetSelector(action.target)})`;
+  if ("targets" in action && action.targets !== undefined) {
+    return `${action.effect}([${action.targets.map(describeTargetSelector).join(", ")}])`;
+  }
+  if ("rect" in action && action.rect !== undefined) {
+    return `${action.effect}(rect:${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`;
+  }
+  return action.effect;
 }
 
 // ---------------------------------------------------------------------------
 // Resolved intermediate representations consumed by timeline.ts & audit.ts
 // ---------------------------------------------------------------------------
 
-export interface ResolvedTargetResult {
+export interface ResolvedSingleTargetResult {
   readonly ok: true;
   readonly frameTarget: FrameTarget;
   /** Owning top-level named node (e.g., the chart/table/list/diagram, the node itself, or nearest named ancestor for spans). */
@@ -344,7 +343,7 @@ export interface ResolvedTargetResult {
   /** For `diagramConnectorLabel` or `diagramAnchor` with `elementId`, the resolved `NodeTargetInfo`. */
   readonly aliasNode?: NodeTargetInfo;
   /** Original selector type preserved even after `diagramConnectorLabel` / `diagramAnchor` -> `node` normalization. */
-  readonly selectorType: TargetSelector["type"];
+  readonly selectorType: Exclude<TargetSelector["type"], "sankeyPath">;
   /** Resolved chart mark kind when targeting a chart `mark`. */
   readonly chartMarkKind?: ChartMarkKind;
   /** Resolved diagram connector info when targeting a diagram connector / bus branch. */
@@ -353,9 +352,19 @@ export interface ResolvedTargetResult {
   readonly diagramBranchIndex?: number;
   /** Resolved diagram anchor name when targeting `diagramAnchor`. */
   readonly diagramAnchorName?: string;
-  /** Page-space bounding rect for targets that expose layout geometry (`node`, `span`, `diagramAnchor`, `table*`, `listItem`, `diagramConnectorLabel`). */
+  /** Page-space bounding rect for targets that expose layout geometry (`node`, `span`, `diagramAnchor`, `table*`, `listItem`, `diagramConnectorLabel`, `svgElement`). */
   readonly rect?: Rect;
 }
+
+export interface ResolvedSankeyPathTargetResult {
+  readonly ok: true;
+  readonly selectorType: "sankeyPath";
+  readonly ownerNode: NodeTargetInfo;
+  readonly nodeIds: readonly string[];
+  readonly pathTargets: readonly Extract<FrameTarget, { readonly type: "chart" }>[];
+}
+
+export type ResolvedTargetResult = ResolvedSingleTargetResult | ResolvedSankeyPathTargetResult;
 
 export interface TargetResolutionFailure {
   readonly ok: false;
@@ -370,6 +379,30 @@ export interface EntranceOwnershipEntry {
   readonly targetKey: string;
   readonly ownerNodeId: string;
   readonly staggerSlot: number;
+  readonly targetIndex: number;
+  readonly chartPreset?: ChartPreset;
+  readonly chartMarkKind?: ChartMarkKind;
+  readonly sankeyPathHopIndex?: number;
+}
+
+export interface AutoConnectorLabelEntry {
+  readonly frameTarget: FrameTarget;
+  readonly targetKey: string;
+  readonly ownerNodeId: string;
+  readonly labelElementId?: string;
+  readonly staggerSlot: number;
+}
+
+export interface AutoChartMarkEntry {
+  readonly frameTarget: FrameTarget;
+  readonly targetKey: string;
+  readonly ownerNodeId: string;
+  readonly targetIndex: number;
+}
+
+export interface StackedCategoryOwnerEntry {
+  readonly ownerNodeId: string;
+  readonly targetIndex: number;
 }
 
 export interface ResolvedActionEntry {
@@ -384,24 +417,16 @@ export interface ResolvedActionEntry {
   readonly entranceItems: readonly EntranceOwnershipEntry[];
   /**
    * Populated for `draw` on diagram targets: attached label targets
-   * paired with their parent stagger slot, filtered later to exclude labels with explicit entrances.
+   * paired with their parent owner & stagger slot, filtered later to exclude labels with explicit entrances.
    */
-  readonly autoConnectorLabels: readonly {
-    readonly frameTarget: FrameTarget;
-    readonly targetKey: string;
-    readonly labelElementId?: string;
-    readonly staggerSlot: number;
-  }[];
+  readonly autoConnectorLabels: readonly AutoConnectorLabelEntry[];
   /**
    * Populated for whole-chart `revealChart`: every authored mark in `chart.marks`,
    * filtered during timing & evaluation to yield to any overlapping explicit entrance.
    */
-  readonly autoChartMarks: readonly {
-    readonly frameTarget: FrameTarget;
-    readonly targetKey: string;
-  }[];
-  /** True for whole-chart `revealChart` with `order: "series"` on stacked bar presets (owns StackCategory totals/separators). */
-  readonly ownsStackedCategories: boolean;
+  readonly autoChartMarks: readonly AutoChartMarkEntry[];
+  /** Whole-chart `revealChart` with `order: "series"` on stacked bar presets (owns StackCategory totals/separators). */
+  readonly stackedCategoryOwners: readonly StackedCategoryOwnerEntry[];
 }
 
 export interface ResolvedScenePlan {
@@ -546,6 +571,50 @@ function resolveIndexOrName(
   return unique.ok ? { ok: true, index: unique.match } : unique;
 }
 
+type SankeyNodeIdResolution =
+  | { readonly ok: true; readonly nodeId: string }
+  | TargetResolutionFailure;
+
+function resolveSankeyNodeId(
+  ownerId: string,
+  nodes: readonly { readonly nodeId: string; readonly label?: string }[],
+  nodeSel: SankeyNodeSelector,
+): SankeyNodeIdResolution {
+  if ("nodeId" in nodeSel) {
+    const found = nodes.find((n) => n.nodeId === nodeSel.nodeId);
+    if (found === undefined) {
+      return {
+        ok: false,
+        code: "UNKNOWN_TARGET",
+        message: `unknown sankeyNode id ${JSON.stringify(nodeSel.nodeId)} on "${ownerId}"`,
+      };
+    }
+    return { ok: true, nodeId: found.nodeId };
+  }
+  const unique = resolveUniqueMatch(
+    nodes.filter((n) => n.label === nodeSel.label),
+    `unknown sankeyNode label ${JSON.stringify(nodeSel.label)} on "${ownerId}"`,
+    (m) =>
+      `ambiguous sankeyNode label ${JSON.stringify(nodeSel.label)} on "${ownerId}" matches nodeIds [${m.map((n) => JSON.stringify(n.nodeId)).join(", ")}]`,
+  );
+  return unique.ok ? { ok: true, nodeId: unique.match.nodeId } : unique;
+}
+
+function collectSankeyNodes(
+  chart: ChartTargets,
+): readonly { readonly nodeId: string; readonly label?: string }[] {
+  const nodes: { readonly nodeId: string; readonly label?: string }[] = [];
+  for (const entry of chart.targets) {
+    if (entry.target.kind === "sankeyNode") {
+      nodes.push({
+        nodeId: entry.target.nodeId,
+        ...(entry.label !== undefined ? { label: entry.label } : {}),
+      });
+    }
+  }
+  return nodes;
+}
+
 function resolveChartSelector(
   ownerNode: NodeTargetInfo,
   chart: ChartTargets,
@@ -553,7 +622,10 @@ function resolveChartSelector(
   part: ChartPart | undefined,
 ): TargetResolution {
   const id = ownerNode.id;
-  const makeOk = (target: ChartTarget, chartMarkKind?: ChartMarkKind): ResolvedTargetResult => ({
+  const makeOk = (
+    target: ChartTarget,
+    chartMarkKind?: ChartMarkKind,
+  ): ResolvedSingleTargetResult => ({
     ok: true,
     frameTarget:
       part !== undefined ? { type: "chart", id, target, part } : { type: "chart", id, target },
@@ -900,37 +972,11 @@ function resolveChartSelector(
           message: `sankeyNode target is not valid for chart "${id}" (preset "${chart.preset}")`,
         };
       }
-      const nodes: { readonly nodeId: string; readonly label?: string }[] = [];
-      for (const entry of chart.targets) {
-        if (entry.target.kind === "sankeyNode") {
-          nodes.push({
-            nodeId: entry.target.nodeId,
-            ...(entry.label !== undefined ? { label: entry.label } : {}),
-          });
-        }
+      const res = resolveSankeyNodeId(id, collectSankeyNodes(chart), sel.node);
+      if (!res.ok) {
+        return res;
       }
-      const nodeSel = sel.node;
-      if ("nodeId" in nodeSel) {
-        const found = nodes.find((n) => n.nodeId === nodeSel.nodeId);
-        if (found === undefined) {
-          return {
-            ok: false,
-            code: "UNKNOWN_TARGET",
-            message: `unknown sankeyNode id ${JSON.stringify(nodeSel.nodeId)} on "${id}"`,
-          };
-        }
-        return makeOk({ kind: "sankeyNode", nodeId: found.nodeId });
-      }
-      const unique = resolveUniqueMatch(
-        nodes.filter((n) => n.label === nodeSel.label),
-        `unknown sankeyNode label ${JSON.stringify(nodeSel.label)} on "${id}"`,
-        (m) =>
-          `ambiguous sankeyNode label ${JSON.stringify(nodeSel.label)} on "${id}" matches nodeIds [${m.map((n) => JSON.stringify(n.nodeId)).join(", ")}]`,
-      );
-      if (!unique.ok) {
-        return unique;
-      }
-      return makeOk({ kind: "sankeyNode", nodeId: unique.match.nodeId });
+      return makeOk({ kind: "sankeyNode", nodeId: res.nodeId });
     }
     case "sankeyLink": {
       if (chart.preset !== "sankey") {
@@ -1580,6 +1626,79 @@ export function resolveTargetSelector(
         rect: elem.rect,
       };
     }
+    case "sankeyPath": {
+      if (ownerNode.kind !== "chart" || ownerNode.detail?.type !== "chart") {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `sankeyPath target "${ownerNode.id}" references a "${ownerNode.kind}" node, expected a sankey "chart"`,
+        };
+      }
+      const chart = ownerNode.detail;
+      if (chart.preset !== "sankey") {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `sankeyPath target is not valid for chart "${ownerNode.id}" (preset "${chart.preset}")`,
+        };
+      }
+      if (selector.nodes.length < 2) {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `sankeyPath on "${ownerNode.id}" requires at least 2 nodes`,
+        };
+      }
+      const sankeyNodes = collectSankeyNodes(chart);
+      const nodeIds: string[] = [];
+      for (const nodeSel of selector.nodes) {
+        const res = resolveSankeyNodeId(ownerNode.id, sankeyNodes, nodeSel);
+        if (!res.ok) {
+          return res;
+        }
+        nodeIds.push(res.nodeId);
+      }
+      const pathTargets: Extract<FrameTarget, { readonly type: "chart" }>[] = [];
+      for (let i = 0; i < nodeIds.length; i += 1) {
+        const nid = nodeIds[i];
+        if (nid === undefined) {
+          continue;
+        }
+        pathTargets.push({
+          type: "chart",
+          id: ownerNode.id,
+          target: { kind: "sankeyNode", nodeId: nid },
+        });
+        const nextId = nodeIds[i + 1];
+        if (nextId !== undefined) {
+          const linkExists = chart.targets.some(
+            (entry) =>
+              entry.target.kind === "sankeyLink" &&
+              entry.target.sourceId === nid &&
+              entry.target.targetId === nextId,
+          );
+          if (!linkExists) {
+            return {
+              ok: false,
+              code: "UNKNOWN_TARGET",
+              message: `unknown sankeyLink ${JSON.stringify(nid)} -> ${JSON.stringify(nextId)} in sankeyPath on "${ownerNode.id}"`,
+            };
+          }
+          pathTargets.push({
+            type: "chart",
+            id: ownerNode.id,
+            target: { kind: "sankeyLink", sourceId: nid, targetId: nextId },
+          });
+        }
+      }
+      return {
+        ok: true,
+        selectorType: "sankeyPath",
+        ownerNode,
+        nodeIds,
+        pathTargets,
+      };
+    }
     default:
       return assertExhaustive(selector, "TargetSelector");
   }
@@ -1617,17 +1736,9 @@ function makeLabelFrameTarget(
 interface ActionCompatibilityResult {
   readonly ok: true;
   readonly entranceItems: readonly EntranceOwnershipEntry[];
-  readonly autoConnectorLabels: readonly {
-    readonly frameTarget: FrameTarget;
-    readonly targetKey: string;
-    readonly labelElementId?: string;
-    readonly staggerSlot: number;
-  }[];
-  readonly autoChartMarks: readonly {
-    readonly frameTarget: FrameTarget;
-    readonly targetKey: string;
-  }[];
-  readonly ownsStackedCategories: boolean;
+  readonly autoConnectorLabels: readonly AutoConnectorLabelEntry[];
+  readonly autoChartMarks: readonly AutoChartMarkEntry[];
+  readonly stackedCategoryOwners: readonly StackedCategoryOwnerEntry[];
 }
 
 interface ActionCompatibilityError {
@@ -1653,16 +1764,9 @@ function checkAndExpandAction(
   resolvedTargets: readonly ResolvedTargetResult[] | undefined,
   pageSize: Size,
 ): ActionCompatibilityResult | ActionCompatibilityError {
-  const emptyAuto: readonly {
-    readonly frameTarget: FrameTarget;
-    readonly targetKey: string;
-    readonly labelElementId?: string;
-    readonly staggerSlot: number;
-  }[] = [];
-  const emptyAutoMarks: readonly {
-    readonly frameTarget: FrameTarget;
-    readonly targetKey: string;
-  }[] = [];
+  const emptyAuto: readonly AutoConnectorLabelEntry[] = [];
+  const emptyAutoMarks: readonly AutoChartMarkEntry[] = [];
+  const emptyStackedOwners: readonly StackedCategoryOwnerEntry[] = [];
 
   if (action.effect === "highlight") {
     const hasTarget = action.target !== undefined;
@@ -1694,7 +1798,7 @@ function checkAndExpandAction(
         entranceItems: [],
         autoConnectorLabels: emptyAuto,
         autoChartMarks: emptyAutoMarks,
-        ownsStackedCategories: false,
+        stackedCategoryOwners: emptyStackedOwners,
       };
     }
     if (hasTargets && action.targets.length === 0) {
@@ -1729,6 +1833,9 @@ function checkAndExpandAction(
       };
     }
     for (const item of resolvedList) {
+      if (item.selectorType === "sankeyPath") {
+        continue;
+      }
       if (item.selectorType === "node") {
         const r = item.ownerNode?.rect;
         if (!isPositiveFiniteRect(r)) {
@@ -1777,7 +1884,7 @@ function checkAndExpandAction(
       }
       return {
         ok: false,
-        message: `highlight requires target.node(id), target.span(id), target.svgElement(id, elementId), explicit rect, chart sub-target, table row/column/cell, listItem, diagramAnchor, diagramConnector, or diagramBusBranch (got "${item.selectorType}")`,
+        message: `highlight requires target.node(id), target.span(id), target.svgElement(id, elementId), explicit rect, chart sub-target, sankeyPath, table row/column/cell, listItem, diagramAnchor, diagramConnector, or diagramBusBranch (got "${item.selectorType}")`,
       };
     }
     return {
@@ -1785,7 +1892,7 @@ function checkAndExpandAction(
       entranceItems: [],
       autoConnectorLabels: emptyAuto,
       autoChartMarks: emptyAutoMarks,
-      ownsStackedCategories: false,
+      stackedCategoryOwners: emptyStackedOwners,
     };
   }
 
@@ -1796,6 +1903,12 @@ function checkAndExpandAction(
       return {
         ok: false,
         message: "emphasisBox requires exactly one of `target` or `rect`",
+      };
+    }
+    if (resolved !== undefined && resolved.selectorType === "sankeyPath") {
+      return {
+        ok: false,
+        message: `emphasisBox does not support "sankeyPath" target on "${resolved.ownerNode.id}"`,
       };
     }
     if (action.rect !== undefined) {
@@ -1841,7 +1954,7 @@ function checkAndExpandAction(
       entranceItems: [],
       autoConnectorLabels: emptyAuto,
       autoChartMarks: emptyAutoMarks,
-      ownsStackedCategories: false,
+      stackedCategoryOwners: emptyStackedOwners,
     };
   }
 
@@ -1870,10 +1983,14 @@ function checkAndExpandAction(
         };
       }
       for (const item of resolvedList) {
-        if (!ZOOMABLE_SELECTOR_TYPES.has(item.selectorType)) {
+        if (item.selectorType === "sankeyPath" || !ZOOMABLE_SELECTOR_TYPES.has(item.selectorType)) {
+          const itemId =
+            item.selectorType === "sankeyPath"
+              ? item.ownerNode.id
+              : (item.ownerNode?.id ?? item.frameTarget.id);
           return {
             ok: false,
-            message: `zoom does not support "${item.selectorType}" target on "${item.ownerNode?.id ?? item.frameTarget.id}" (supported: node, span, svgElement, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
+            message: `zoom does not support "${item.selectorType}" target on "${itemId}" (supported: node, span, svgElement, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
           };
         }
         const r = item.rect;
@@ -1913,85 +2030,110 @@ function checkAndExpandAction(
       entranceItems: [],
       autoConnectorLabels: emptyAuto,
       autoChartMarks: emptyAutoMarks,
-      ownsStackedCategories: false,
+      stackedCategoryOwners: emptyStackedOwners,
     };
   }
 
-  if (resolved === undefined) {
+  // All 4 entrance actions (`reveal`, `revealRows`, `revealChart`, `draw`) accept `target` or non-empty `targets[]`
+  const hasTarget = action.target !== undefined;
+  const hasTargets = action.targets !== undefined;
+  if ((hasTarget ? 1 : 0) + (hasTargets ? 1 : 0) !== 1) {
+    return {
+      ok: false,
+      message: `${action.effect} requires exactly one of \`target\` or \`targets\``,
+    };
+  }
+  if (hasTargets && action.targets.length === 0) {
+    return {
+      ok: false,
+      message: `${action.effect} \`targets\` must not be empty`,
+    };
+  }
+  const resolvedList = resolvedTargets ?? (resolved !== undefined ? [resolved] : []);
+  const selectorList = action.targets ?? (action.target !== undefined ? [action.target] : []);
+  if (resolvedList.length === 0) {
     return {
       ok: false,
       message: `missing target for ${action.effect}`,
     };
   }
-
-  if (resolved.selectorType === "span" || resolved.ownerNode === undefined) {
-    return {
-      ok: false,
-      message: `${action.effect} does not support inline span target "${describeTargetSelector(action.target)}"`,
-    };
-  }
-
-  const ft = resolved.frameTarget;
-  const owner = resolved.ownerNode;
-  const singleEntrance = (): ActionCompatibilityResult => ({
-    ok: true,
-    entranceItems: [
-      {
-        frameTarget: ft,
-        targetKey: frameTargetKey(ft),
-        ownerNodeId: owner.id,
-        staggerSlot: 0,
-      },
-    ],
-    autoConnectorLabels: emptyAuto,
-    autoChartMarks: emptyAutoMarks,
-    ownsStackedCategories: false,
-  });
+  const describeAt = (idx: number): string => {
+    const sel = selectorList[idx];
+    return sel !== undefined ? describeTargetSelector(sel) : action.effect;
+  };
 
   switch (action.effect) {
-    case "reveal":
-      return singleEntrance();
+    case "reveal": {
+      const items: EntranceOwnershipEntry[] = [];
+      for (let targetIndex = 0; targetIndex < resolvedList.length; targetIndex += 1) {
+        const item = resolvedList[targetIndex];
+        if (item === undefined) {
+          continue;
+        }
+        if (item.selectorType === "sankeyPath") {
+          for (const pt of item.pathTargets) {
+            items.push({
+              frameTarget: pt,
+              targetKey: frameTargetKey(pt),
+              ownerNodeId: item.ownerNode.id,
+              staggerSlot: targetIndex,
+              targetIndex,
+              chartPreset: "sankey",
+            });
+          }
+          continue;
+        }
+        if (item.selectorType === "span" || item.ownerNode === undefined) {
+          return {
+            ok: false,
+            message: `reveal does not support inline span target "${describeAt(targetIndex)}"`,
+          };
+        }
+        const owner = item.ownerNode;
+        items.push({
+          frameTarget: item.frameTarget,
+          targetKey: frameTargetKey(item.frameTarget),
+          ownerNodeId: owner.id,
+          staggerSlot: targetIndex,
+          targetIndex,
+          ...(owner.detail?.type === "chart" ? { chartPreset: owner.detail.preset } : {}),
+          ...(item.chartMarkKind !== undefined ? { chartMarkKind: item.chartMarkKind } : {}),
+        });
+      }
+      return {
+        ok: true,
+        entranceItems: items,
+        autoConnectorLabels: emptyAuto,
+        autoChartMarks: emptyAutoMarks,
+        stackedCategoryOwners: emptyStackedOwners,
+      };
+    }
 
     case "revealChart": {
-      if (owner.kind !== "chart" || owner.detail?.type !== "chart") {
-        return {
-          ok: false,
-          message: `revealChart requires a chart node or chart data sub-target (got "${owner.kind}")`,
-        };
-      }
-      const chart = owner.detail;
-      if (ft.type === "chartRole") {
-        return {
-          ok: false,
-          message: `revealChart does not support chartRole target "${describeTargetSelector(action.target)}"; use reveal instead`,
-        };
-      }
-      if (
-        action.order !== undefined &&
-        (ft.type !== "node" || !GROUPED_OR_STACKED_BAR_PRESETS.has(chart.preset))
-      ) {
-        return {
-          ok: false,
-          message: `revealChart "order" option is valid only on whole-chart grouped or stacked bar presets (got "${describeTargetSelector(action.target)}" on preset "${chart.preset}")`,
-        };
-      }
+      const items: EntranceOwnershipEntry[] = [];
+      const autoChartMarks: AutoChartMarkEntry[] = [];
+      const stackedCategoryOwners: StackedCategoryOwnerEntry[] = [];
 
       const expandGroupedTreemapGroup = (
+        ownerId: string,
+        chart: ChartTargets,
         groupIndex: number,
         startSlot: number,
-        out: EntranceOwnershipEntry[],
+        targetIndex: number,
       ): number => {
         let slot = startSlot;
         const groupFt: FrameTarget = {
           type: "chart",
-          id: owner.id,
+          id: ownerId,
           target: { kind: "treemapGroup", groupIndex },
         };
-        out.push({
+        items.push({
           frameTarget: groupFt,
           targetKey: frameTargetKey(groupFt),
-          ownerNodeId: owner.id,
+          ownerNodeId: ownerId,
           staggerSlot: slot,
+          targetIndex,
+          chartPreset: chart.preset,
         });
         slot += 1;
 
@@ -2009,161 +2151,576 @@ function checkAndExpandAction(
               a.target.itemIndex - b.target.itemIndex,
           );
         for (const tile of childTiles) {
-          const tileFt: FrameTarget = { type: "chart", id: owner.id, target: tile.target };
-          out.push({
+          const tileFt: FrameTarget = { type: "chart", id: ownerId, target: tile.target };
+          items.push({
             frameTarget: tileFt,
             targetKey: frameTargetKey(tileFt),
-            ownerNodeId: owner.id,
+            ownerNodeId: ownerId,
             staggerSlot: slot,
+            targetIndex,
+            chartPreset: chart.preset,
           });
           slot += 1;
         }
         return slot;
       };
 
-      if (ft.type === "node") {
-        const autoChartMarks = chart.marks.map((m) => {
-          const mft: FrameTarget = {
-            type: "chart",
-            id: owner.id,
-            target: { kind: "mark", markIndex: m.markIndex },
+      for (let targetIndex = 0; targetIndex < resolvedList.length; targetIndex += 1) {
+        const item = resolvedList[targetIndex];
+        if (item === undefined) {
+          continue;
+        }
+        if (item.selectorType === "sankeyPath") {
+          const owner = item.ownerNode;
+          if (action.order !== undefined) {
+            return {
+              ok: false,
+              message: `revealChart "order" option is valid only on whole-chart grouped or stacked bar presets (got "${describeAt(targetIndex)}" on preset "sankey")`,
+            };
+          }
+          for (const pt of item.pathTargets) {
+            items.push({
+              frameTarget: pt,
+              targetKey: frameTargetKey(pt),
+              ownerNodeId: owner.id,
+              staggerSlot: 0,
+              targetIndex,
+              chartPreset: "sankey",
+            });
+          }
+          continue;
+        }
+        if (item.selectorType === "span" || item.ownerNode === undefined) {
+          return {
+            ok: false,
+            message: `revealChart does not support inline span target "${describeAt(targetIndex)}"`,
           };
-          return { frameTarget: mft, targetKey: frameTargetKey(mft) };
-        });
-        const items: EntranceOwnershipEntry[] = [];
-        let ownsStackedCategories = false;
+        }
+        const owner = item.ownerNode;
+        const ft = item.frameTarget;
+        if (owner.kind !== "chart" || owner.detail?.type !== "chart") {
+          return {
+            ok: false,
+            message: `revealChart requires a chart node or chart data sub-target (got "${owner.kind}")`,
+          };
+        }
+        const chart = owner.detail;
+        if (ft.type === "chartRole") {
+          return {
+            ok: false,
+            message: `revealChart does not support chartRole target "${describeAt(targetIndex)}"; use reveal instead`,
+          };
+        }
+        if (
+          action.order !== undefined &&
+          (ft.type !== "node" || !GROUPED_OR_STACKED_BAR_PRESETS.has(chart.preset))
+        ) {
+          return {
+            ok: false,
+            message: `revealChart "order" option is valid only on whole-chart grouped or stacked bar presets (got "${describeAt(targetIndex)}" on preset "${chart.preset}")`,
+          };
+        }
 
-        switch (chart.preset) {
-          case "timelineBars":
-          case "horizontalBars": {
-            if (chart.categories.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no categories` };
-            }
-            for (let c = 0; c < chart.categories.length; c += 1) {
-              const target: FrameTarget = {
-                type: "chart",
-                id: owner.id,
-                target: { kind: "bar", categoryIndex: c },
-              };
-              items.push({
-                frameTarget: target,
-                targetKey: frameTargetKey(target),
-                ownerNodeId: owner.id,
-                staggerSlot: c,
-              });
-            }
-            break;
+        if (ft.type === "node") {
+          for (const m of chart.marks) {
+            const mft: FrameTarget = {
+              type: "chart",
+              id: owner.id,
+              target: { kind: "mark", markIndex: m.markIndex },
+            };
+            autoChartMarks.push({
+              frameTarget: mft,
+              targetKey: frameTargetKey(mft),
+              ownerNodeId: owner.id,
+              targetIndex,
+            });
           }
-          case "groupedBars":
-          case "groupedHorizontalBars": {
-            if (chart.categories.length === 0 || chart.series.length === 0) {
-              return {
-                ok: false,
-                message: `revealChart grouped chart "${owner.id}" has no categories or series`,
-              };
-            }
-            const order = action.order ?? "category";
-            if (order === "series") {
-              for (let s = 0; s < chart.series.length; s += 1) {
-                const target: FrameTarget = {
-                  type: "chart",
-                  id: owner.id,
-                  target: { kind: "series", seriesIndex: s },
-                };
-                items.push({
-                  frameTarget: target,
-                  targetKey: frameTargetKey(target),
-                  ownerNodeId: owner.id,
-                  staggerSlot: s,
-                });
+
+          switch (chart.preset) {
+            case "timelineBars":
+            case "horizontalBars": {
+              if (chart.categories.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no categories` };
               }
-            } else {
-              for (let c = 0; c < chart.categories.length; c += 1) {
-                for (let s = 0; s < chart.series.length; s += 1) {
-                  const target: FrameTarget = {
-                    type: "chart",
-                    id: owner.id,
-                    target: { kind: "groupedBar", categoryIndex: c, seriesIndex: s },
-                  };
-                  items.push({
-                    frameTarget: target,
-                    targetKey: frameTargetKey(target),
-                    ownerNodeId: owner.id,
-                    staggerSlot: c,
-                  });
-                }
-              }
-            }
-            break;
-          }
-          case "stackedTimelineBars":
-          case "stackedHorizontalBars": {
-            if (chart.categories.length === 0 || chart.series.length === 0) {
-              return {
-                ok: false,
-                message: `revealChart stacked chart "${owner.id}" has no categories or series`,
-              };
-            }
-            const order = action.order ?? "category";
-            if (order === "series") {
-              for (let s = 0; s < chart.series.length; s += 1) {
-                const target: FrameTarget = {
-                  type: "chart",
-                  id: owner.id,
-                  target: { kind: "series", seriesIndex: s },
-                };
-                items.push({
-                  frameTarget: target,
-                  targetKey: frameTargetKey(target),
-                  ownerNodeId: owner.id,
-                  staggerSlot: s,
-                });
-              }
-              ownsStackedCategories = true;
-            } else {
               for (let c = 0; c < chart.categories.length; c += 1) {
                 const target: FrameTarget = {
                   type: "chart",
                   id: owner.id,
-                  target: { kind: "stackCategory", categoryIndex: c },
+                  target: { kind: "bar", categoryIndex: c },
                 };
                 items.push({
                   frameTarget: target,
                   targetKey: frameTargetKey(target),
                   ownerNodeId: owner.id,
                   staggerSlot: c,
+                  targetIndex,
+                  chartPreset: chart.preset,
                 });
               }
+              break;
             }
-            break;
+            case "groupedBars":
+            case "groupedHorizontalBars": {
+              if (chart.categories.length === 0 || chart.series.length === 0) {
+                return {
+                  ok: false,
+                  message: `revealChart grouped chart "${owner.id}" has no categories or series`,
+                };
+              }
+              const order = action.order ?? "category";
+              if (order === "series") {
+                for (let s = 0; s < chart.series.length; s += 1) {
+                  const target: FrameTarget = {
+                    type: "chart",
+                    id: owner.id,
+                    target: { kind: "series", seriesIndex: s },
+                  };
+                  items.push({
+                    frameTarget: target,
+                    targetKey: frameTargetKey(target),
+                    ownerNodeId: owner.id,
+                    staggerSlot: s,
+                    targetIndex,
+                    chartPreset: chart.preset,
+                  });
+                }
+              } else {
+                for (let c = 0; c < chart.categories.length; c += 1) {
+                  for (let s = 0; s < chart.series.length; s += 1) {
+                    const target: FrameTarget = {
+                      type: "chart",
+                      id: owner.id,
+                      target: { kind: "groupedBar", categoryIndex: c, seriesIndex: s },
+                    };
+                    items.push({
+                      frameTarget: target,
+                      targetKey: frameTargetKey(target),
+                      ownerNodeId: owner.id,
+                      staggerSlot: c,
+                      targetIndex,
+                      chartPreset: chart.preset,
+                    });
+                  }
+                }
+              }
+              break;
+            }
+            case "stackedTimelineBars":
+            case "stackedHorizontalBars": {
+              if (chart.categories.length === 0 || chart.series.length === 0) {
+                return {
+                  ok: false,
+                  message: `revealChart stacked chart "${owner.id}" has no categories or series`,
+                };
+              }
+              const order = action.order ?? "category";
+              if (order === "series") {
+                for (let s = 0; s < chart.series.length; s += 1) {
+                  const target: FrameTarget = {
+                    type: "chart",
+                    id: owner.id,
+                    target: { kind: "series", seriesIndex: s },
+                  };
+                  items.push({
+                    frameTarget: target,
+                    targetKey: frameTargetKey(target),
+                    ownerNodeId: owner.id,
+                    staggerSlot: s,
+                    targetIndex,
+                    chartPreset: chart.preset,
+                  });
+                }
+                stackedCategoryOwners.push({ ownerNodeId: owner.id, targetIndex });
+              } else {
+                for (let c = 0; c < chart.categories.length; c += 1) {
+                  const target: FrameTarget = {
+                    type: "chart",
+                    id: owner.id,
+                    target: { kind: "stackCategory", categoryIndex: c },
+                  };
+                  items.push({
+                    frameTarget: target,
+                    targetKey: frameTargetKey(target),
+                    ownerNodeId: owner.id,
+                    staggerSlot: c,
+                    targetIndex,
+                    chartPreset: chart.preset,
+                  });
+                }
+              }
+              break;
+            }
+            case "varianceBridge": {
+              if (chart.categories.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no bridge steps` };
+              }
+              for (let i = 0; i < chart.categories.length; i += 1) {
+                const target: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "bridgeStep", stepIndex: i },
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: i,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+              }
+              break;
+            }
+            case "multiScenarioLines":
+            case "stackedArea":
+            case "scatter":
+            case "bubble": {
+              if (chart.series.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no series` };
+              }
+              for (let s = 0; s < chart.series.length; s += 1) {
+                const target: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "series", seriesIndex: s },
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: s,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+              }
+              break;
+            }
+            case "footballField": {
+              if (chart.categories.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no ranges` };
+              }
+              for (let r = 0; r < chart.categories.length; r += 1) {
+                const target: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "range", rangeIndex: r },
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: r,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+              }
+              break;
+            }
+            case "pie":
+            case "donut": {
+              if (chart.categories.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no slices` };
+              }
+              for (let k = 0; k < chart.categories.length; k += 1) {
+                const target: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "slice", sliceIndex: k },
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: k,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+              }
+              if (
+                chart.preset === "donut" &&
+                chart.targets.some((e) => e.target.kind === "donutCenter")
+              ) {
+                const centerTarget: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "donutCenter" },
+                };
+                items.push({
+                  frameTarget: centerTarget,
+                  targetKey: frameTargetKey(centerTarget),
+                  ownerNodeId: owner.id,
+                  staggerSlot: chart.categories.length,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+              }
+              break;
+            }
+            case "treemap": {
+              const tiles = chart.targets
+                .filter(
+                  (
+                    e,
+                  ): e is typeof e & {
+                    readonly target: Extract<ChartTarget, { readonly kind: "tile" }>;
+                  } => e.target.kind === "tile" && e.target.groupIndex === undefined,
+                )
+                .toSorted(
+                  (a, b) =>
+                    (a.layoutOrder ?? a.target.itemIndex) - (b.layoutOrder ?? b.target.itemIndex) ||
+                    a.target.itemIndex - b.target.itemIndex,
+                );
+              if (tiles.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no tiles` };
+              }
+              for (let rank = 0; rank < tiles.length; rank += 1) {
+                const tile = tiles[rank];
+                if (tile === undefined) {
+                  continue;
+                }
+                const target: FrameTarget = { type: "chart", id: owner.id, target: tile.target };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: rank,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+              }
+              break;
+            }
+            case "groupedTreemap": {
+              const groups = chart.targets
+                .filter(
+                  (
+                    e,
+                  ): e is typeof e & {
+                    readonly target: Extract<ChartTarget, { readonly kind: "treemapGroup" }>;
+                  } => e.target.kind === "treemapGroup",
+                )
+                .toSorted(
+                  (a, b) =>
+                    (a.layoutOrder ?? a.target.groupIndex) -
+                      (b.layoutOrder ?? b.target.groupIndex) ||
+                    a.target.groupIndex - b.target.groupIndex,
+                );
+              if (groups.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no groups` };
+              }
+              let slot = 0;
+              for (const grp of groups) {
+                slot = expandGroupedTreemapGroup(
+                  owner.id,
+                  chart,
+                  grp.target.groupIndex,
+                  slot,
+                  targetIndex,
+                );
+              }
+              break;
+            }
+            case "sankey": {
+              const stages = chart.sankeyStages ?? [];
+              if (stages.length === 0) {
+                return { ok: false, message: `revealChart "${owner.id}" has no sankey stages` };
+              }
+              const nodeToStage = new Map<string, number>();
+              for (const st of stages) {
+                const stageFt: FrameTarget = {
+                  type: "chart",
+                  id: owner.id,
+                  target: { kind: "sankeyStage", stageIndex: st.stageIndex },
+                };
+                items.push({
+                  frameTarget: stageFt,
+                  targetKey: frameTargetKey(stageFt),
+                  ownerNodeId: owner.id,
+                  staggerSlot: st.stageIndex,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+                for (const nodeId of st.nodeIds) {
+                  nodeToStage.set(nodeId, st.stageIndex);
+                }
+              }
+              for (const entry of chart.targets) {
+                if (entry.target.kind !== "sankeyLink") {
+                  continue;
+                }
+                const linkFt: FrameTarget = { type: "chart", id: owner.id, target: entry.target };
+                items.push({
+                  frameTarget: linkFt,
+                  targetKey: frameTargetKey(linkFt),
+                  ownerNodeId: owner.id,
+                  staggerSlot: nodeToStage.get(entry.target.sourceId) ?? 0,
+                  targetIndex,
+                  chartPreset: chart.preset,
+                });
+              }
+              break;
+            }
+            default:
+              return assertExhaustive(chart.preset, "ChartPreset");
           }
-          case "varianceBridge": {
-            if (chart.categories.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no bridge steps` };
-            }
-            for (let i = 0; i < chart.categories.length; i += 1) {
-              const target: FrameTarget = {
-                type: "chart",
-                id: owner.id,
-                target: { kind: "bridgeStep", stepIndex: i },
+          continue;
+        }
+
+        if (ft.type === "chart") {
+          if (ft.part !== undefined) {
+            return {
+              ok: false,
+              message: `revealChart requires a chart data target without explicit part (got "${ft.part}")`,
+            };
+          }
+          switch (ft.target.kind) {
+            case "mark":
+              return {
+                ok: false,
+                message: `revealChart does not support mark target "${describeAt(targetIndex)}"; use draw or reveal instead`,
               };
+            case "treemapGroup":
+              expandGroupedTreemapGroup(owner.id, chart, ft.target.groupIndex, 0, targetIndex);
+              break;
+            case "bar":
+            case "groupedBar":
+            case "stackedSegment":
+            case "stackCategory":
+            case "bridgeStep":
+            case "series":
+            case "range":
+            case "xyPoint":
+            case "slice":
+            case "donutCenter":
+            case "tile":
+            case "sankeyStage":
+            case "sankeyNode":
+            case "sankeyLink":
               items.push({
-                frameTarget: target,
-                targetKey: frameTargetKey(target),
+                frameTarget: ft,
+                targetKey: frameTargetKey(ft),
                 ownerNodeId: owner.id,
-                staggerSlot: i,
+                staggerSlot: 0,
+                targetIndex,
+                chartPreset: chart.preset,
               });
-            }
-            break;
+              break;
+            default:
+              return assertExhaustive(ft.target, "ChartTarget");
           }
-          case "multiScenarioLines":
-          case "stackedArea":
-          case "scatter":
-          case "bubble": {
-            if (chart.series.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no series` };
+          continue;
+        }
+
+        return {
+          ok: false,
+          message: `revealChart does not support target "${describeAt(targetIndex)}"`,
+        };
+      }
+
+      return {
+        ok: true,
+        entranceItems: items,
+        autoConnectorLabels: emptyAuto,
+        autoChartMarks,
+        stackedCategoryOwners,
+      };
+    }
+
+    case "draw": {
+      const items: EntranceOwnershipEntry[] = [];
+      const autoLabels: AutoConnectorLabelEntry[] = [];
+      let slot = 0;
+
+      const pushDiagramLabels = (
+        ownerId: string,
+        connIdx: number,
+        branchIdx: number | undefined,
+        labels: readonly DiagramConnectorLabelTargetInfo[],
+        labelSlot: number,
+      ): void => {
+        for (const lbl of labels) {
+          const lft = makeLabelFrameTarget(ownerId, connIdx, branchIdx, lbl);
+          autoLabels.push({
+            frameTarget: lft,
+            targetKey: frameTargetKey(lft),
+            ownerNodeId: ownerId,
+            ...(lbl.elementId !== undefined ? { labelElementId: lbl.elementId } : {}),
+            staggerSlot: labelSlot,
+          });
+        }
+      };
+
+      const hasSvgDrawOptions = action.fillMode !== undefined || action.order !== undefined;
+
+      for (let targetIndex = 0; targetIndex < resolvedList.length; targetIndex += 1) {
+        const item = resolvedList[targetIndex];
+        if (item === undefined) {
+          continue;
+        }
+        if (item.selectorType === "sankeyPath") {
+          return {
+            ok: false,
+            message: `draw does not support "sankeyPath" target "${describeAt(targetIndex)}"`,
+          };
+        }
+        if (item.selectorType === "span" || item.ownerNode === undefined) {
+          return {
+            ok: false,
+            message: `draw does not support inline span target "${describeAt(targetIndex)}"`,
+          };
+        }
+
+        const ft = item.frameTarget;
+        const owner = item.ownerNode;
+        const isSvgNodeTarget =
+          item.selectorType === "node" &&
+          owner.kind === "image" &&
+          owner.detail?.type === "image" &&
+          owner.detail.format === "svg";
+
+        if (ft.type === "svgElement" || isSvgNodeTarget) {
+          items.push({
+            frameTarget: ft,
+            targetKey: frameTargetKey(ft),
+            ownerNodeId: owner.id,
+            staggerSlot: slot,
+            targetIndex,
+          });
+          slot += 1;
+          continue;
+        }
+
+        if (hasSvgDrawOptions) {
+          return {
+            ok: false,
+            message: `draw "fillMode"/"order" options are valid only on SVG image nodes or target.svgElement(...) (got "${describeAt(targetIndex)}")`,
+          };
+        }
+
+        if (item.selectorType === "node") {
+          if (owner.kind === "rule") {
+            items.push({
+              frameTarget: ft,
+              targetKey: frameTargetKey(ft),
+              ownerNodeId: owner.id,
+              staggerSlot: slot,
+              targetIndex,
+            });
+            slot += 1;
+            continue;
+          }
+          if (
+            owner.kind === "chart" &&
+            owner.detail?.type === "chart" &&
+            owner.detail.preset === "multiScenarioLines"
+          ) {
+            if (owner.detail.series.length === 0) {
+              return {
+                ok: false,
+                message: `draw chart "${owner.id}" has no series`,
+              };
             }
-            for (let s = 0; s < chart.series.length; s += 1) {
+            for (let s = 0; s < owner.detail.series.length; s += 1) {
               const target: FrameTarget = {
                 type: "chart",
                 id: owner.id,
@@ -2173,520 +2730,269 @@ function checkAndExpandAction(
                 frameTarget: target,
                 targetKey: frameTargetKey(target),
                 ownerNodeId: owner.id,
-                staggerSlot: s,
+                staggerSlot: slot,
+                targetIndex,
+                chartPreset: "multiScenarioLines",
               });
+              slot += 1;
             }
-            break;
+            continue;
           }
-          case "footballField": {
-            if (chart.categories.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no ranges` };
+          if (owner.kind === "diagram" && owner.detail?.type === "diagram") {
+            const diagram = owner.detail;
+            if (diagram.connectors.length === 0) {
+              return {
+                ok: false,
+                message: `draw requires diagram "${owner.id}" to have at least 1 connector`,
+              };
             }
-            for (let r = 0; r < chart.categories.length; r += 1) {
+            for (const conn of diagram.connectors) {
               const target: FrameTarget = {
-                type: "chart",
+                type: "diagramConnector",
                 id: owner.id,
-                target: { kind: "range", rangeIndex: r },
-              };
-              items.push({
-                frameTarget: target,
-                targetKey: frameTargetKey(target),
-                ownerNodeId: owner.id,
-                staggerSlot: r,
-              });
-            }
-            break;
-          }
-          case "pie":
-          case "donut": {
-            if (chart.categories.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no slices` };
-            }
-            for (let k = 0; k < chart.categories.length; k += 1) {
-              const target: FrameTarget = {
-                type: "chart",
-                id: owner.id,
-                target: { kind: "slice", sliceIndex: k },
-              };
-              items.push({
-                frameTarget: target,
-                targetKey: frameTargetKey(target),
-                ownerNodeId: owner.id,
-                staggerSlot: k,
-              });
-            }
-            if (
-              chart.preset === "donut" &&
-              chart.targets.some((e) => e.target.kind === "donutCenter")
-            ) {
-              const centerTarget: FrameTarget = {
-                type: "chart",
-                id: owner.id,
-                target: { kind: "donutCenter" },
-              };
-              items.push({
-                frameTarget: centerTarget,
-                targetKey: frameTargetKey(centerTarget),
-                ownerNodeId: owner.id,
-                staggerSlot: chart.categories.length,
-              });
-            }
-            break;
-          }
-          case "treemap": {
-            const tiles = chart.targets
-              .filter(
-                (
-                  e,
-                ): e is typeof e & {
-                  readonly target: Extract<ChartTarget, { readonly kind: "tile" }>;
-                } => e.target.kind === "tile" && e.target.groupIndex === undefined,
-              )
-              .toSorted(
-                (a, b) =>
-                  (a.layoutOrder ?? a.target.itemIndex) - (b.layoutOrder ?? b.target.itemIndex) ||
-                  a.target.itemIndex - b.target.itemIndex,
-              );
-            if (tiles.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no tiles` };
-            }
-            for (let rank = 0; rank < tiles.length; rank += 1) {
-              const tile = tiles[rank];
-              if (tile === undefined) {
-                continue;
-              }
-              const target: FrameTarget = { type: "chart", id: owner.id, target: tile.target };
-              items.push({
-                frameTarget: target,
-                targetKey: frameTargetKey(target),
-                ownerNodeId: owner.id,
-                staggerSlot: rank,
-              });
-            }
-            break;
-          }
-          case "groupedTreemap": {
-            const groups = chart.targets
-              .filter(
-                (
-                  e,
-                ): e is typeof e & {
-                  readonly target: Extract<ChartTarget, { readonly kind: "treemapGroup" }>;
-                } => e.target.kind === "treemapGroup",
-              )
-              .toSorted(
-                (a, b) =>
-                  (a.layoutOrder ?? a.target.groupIndex) - (b.layoutOrder ?? b.target.groupIndex) ||
-                  a.target.groupIndex - b.target.groupIndex,
-              );
-            if (groups.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no groups` };
-            }
-            let slot = 0;
-            for (const grp of groups) {
-              slot = expandGroupedTreemapGroup(grp.target.groupIndex, slot, items);
-            }
-            break;
-          }
-          case "sankey": {
-            const stages = chart.sankeyStages ?? [];
-            if (stages.length === 0) {
-              return { ok: false, message: `revealChart "${owner.id}" has no sankey stages` };
-            }
-            const nodeToStage = new Map<string, number>();
-            for (const st of stages) {
-              const stageFt: FrameTarget = {
-                type: "chart",
-                id: owner.id,
-                target: { kind: "sankeyStage", stageIndex: st.stageIndex },
-              };
-              items.push({
-                frameTarget: stageFt,
-                targetKey: frameTargetKey(stageFt),
-                ownerNodeId: owner.id,
-                staggerSlot: st.stageIndex,
-              });
-              for (const nodeId of st.nodeIds) {
-                nodeToStage.set(nodeId, st.stageIndex);
-              }
-            }
-            for (const entry of chart.targets) {
-              if (entry.target.kind !== "sankeyLink") {
-                continue;
-              }
-              const linkFt: FrameTarget = { type: "chart", id: owner.id, target: entry.target };
-              items.push({
-                frameTarget: linkFt,
-                targetKey: frameTargetKey(linkFt),
-                ownerNodeId: owner.id,
-                staggerSlot: nodeToStage.get(entry.target.sourceId) ?? 0,
-              });
-            }
-            break;
-          }
-          default:
-            return assertExhaustive(chart.preset, "ChartPreset");
-        }
-
-        return {
-          ok: true,
-          entranceItems: items,
-          autoConnectorLabels: emptyAuto,
-          autoChartMarks,
-          ownsStackedCategories,
-        };
-      }
-
-      if (ft.type === "chart") {
-        if (ft.part !== undefined) {
-          return {
-            ok: false,
-            message: `revealChart requires a chart data target without explicit part (got "${ft.part}")`,
-          };
-        }
-        switch (ft.target.kind) {
-          case "mark":
-            return {
-              ok: false,
-              message: `revealChart does not support mark target "${describeTargetSelector(action.target)}"; use draw or reveal instead`,
-            };
-          case "treemapGroup": {
-            const items: EntranceOwnershipEntry[] = [];
-            expandGroupedTreemapGroup(ft.target.groupIndex, 0, items);
-            return {
-              ok: true,
-              entranceItems: items,
-              autoConnectorLabels: emptyAuto,
-              autoChartMarks: emptyAutoMarks,
-              ownsStackedCategories: false,
-            };
-          }
-          case "bar":
-          case "groupedBar":
-          case "stackedSegment":
-          case "stackCategory":
-          case "bridgeStep":
-          case "series":
-          case "range":
-          case "xyPoint":
-          case "slice":
-          case "donutCenter":
-          case "tile":
-          case "sankeyStage":
-          case "sankeyNode":
-          case "sankeyLink":
-            return singleEntrance();
-          default:
-            return assertExhaustive(ft.target, "ChartTarget");
-        }
-      }
-
-      return {
-        ok: false,
-        message: `revealChart does not support target "${describeTargetSelector(action.target)}"`,
-      };
-    }
-
-    case "draw": {
-      const autoLabels: {
-        readonly frameTarget: FrameTarget;
-        readonly targetKey: string;
-        readonly labelElementId?: string;
-        readonly staggerSlot: number;
-      }[] = [];
-
-      const pushDiagramLabels = (
-        connIdx: number,
-        branchIdx: number | undefined,
-        labels: readonly DiagramConnectorLabelTargetInfo[],
-        slot: number,
-      ): void => {
-        for (const lbl of labels) {
-          const lft = makeLabelFrameTarget(owner.id, connIdx, branchIdx, lbl);
-          autoLabels.push({
-            frameTarget: lft,
-            targetKey: frameTargetKey(lft),
-            ...(lbl.elementId !== undefined ? { labelElementId: lbl.elementId } : {}),
-            staggerSlot: slot,
-          });
-        }
-      };
-
-      const hasSvgDrawOptions = action.fillMode !== undefined || action.order !== undefined;
-      const isSvgNodeTarget =
-        resolved.selectorType === "node" &&
-        owner.kind === "image" &&
-        owner.detail?.type === "image" &&
-        owner.detail.format === "svg";
-
-      if (ft.type === "svgElement" || isSvgNodeTarget) {
-        return singleEntrance();
-      }
-
-      if (hasSvgDrawOptions) {
-        return {
-          ok: false,
-          message: `draw "fillMode"/"order" options are valid only on SVG image nodes or target.svgElement(...) (got "${describeTargetSelector(action.target)}")`,
-        };
-      }
-
-      if (resolved.selectorType === "node") {
-        if (owner.kind === "rule") {
-          return singleEntrance();
-        }
-        if (
-          owner.kind === "chart" &&
-          owner.detail?.type === "chart" &&
-          owner.detail.preset === "multiScenarioLines"
-        ) {
-          if (owner.detail.series.length === 0) {
-            return {
-              ok: false,
-              message: `draw chart "${owner.id}" has no series`,
-            };
-          }
-          const items: EntranceOwnershipEntry[] = [];
-          for (let s = 0; s < owner.detail.series.length; s += 1) {
-            const target: FrameTarget = {
-              type: "chart",
-              id: owner.id,
-              target: { kind: "series", seriesIndex: s },
-            };
-            items.push({
-              frameTarget: target,
-              targetKey: frameTargetKey(target),
-              ownerNodeId: owner.id,
-              staggerSlot: s,
-            });
-          }
-          return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: emptyAuto,
-            autoChartMarks: emptyAutoMarks,
-            ownsStackedCategories: false,
-          };
-        }
-        if (owner.kind === "diagram" && owner.detail?.type === "diagram") {
-          const diagram = owner.detail;
-          if (diagram.connectors.length === 0) {
-            return {
-              ok: false,
-              message: `draw requires diagram "${owner.id}" to have at least 1 connector`,
-            };
-          }
-          const items: EntranceOwnershipEntry[] = [];
-          for (let i = 0; i < diagram.connectors.length; i += 1) {
-            const conn = diagram.connectors[i];
-            if (conn === undefined) {
-              continue;
-            }
-            const target: FrameTarget = {
-              type: "diagramConnector",
-              id: owner.id,
-              index: conn.index,
-            };
-            items.push({
-              frameTarget: target,
-              targetKey: frameTargetKey(target),
-              ownerNodeId: owner.id,
-              staggerSlot: i,
-            });
-            pushDiagramLabels(conn.index, undefined, conn.labels, i);
-            if (conn.kind === "bus") {
-              for (const br of conn.branches) {
-                pushDiagramLabels(conn.index, br.index, br.labels, i);
-              }
-            }
-          }
-          return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: autoLabels,
-            autoChartMarks: emptyAutoMarks,
-            ownsStackedCategories: false,
-          };
-        }
-        return {
-          ok: false,
-          message: `draw on a node requires "rule", SVG "image", "multiScenarioLines" chart, or "diagram" (got "${owner.kind}")`,
-        };
-      }
-
-      if (ft.type === "chart" && owner.detail?.type === "chart") {
-        if (
-          ft.target.kind === "series" &&
-          owner.detail.preset === "multiScenarioLines" &&
-          (ft.part === undefined || ft.part === "stroke")
-        ) {
-          return singleEntrance();
-        }
-        if (ft.target.kind === "mark" && resolved.chartMarkKind !== undefined) {
-          if (
-            DRAW_STROKE_MARKS.has(resolved.chartMarkKind) &&
-            (ft.part === undefined || ft.part === "stroke")
-          ) {
-            return singleEntrance();
-          }
-          if (
-            resolved.chartMarkKind === "callout" &&
-            (ft.part === undefined || ft.part === "leader")
-          ) {
-            return singleEntrance();
-          }
-        }
-      }
-
-      if (ft.type === "diagramConnector" && resolved.diagramConnector !== undefined) {
-        const conn = resolved.diagramConnector;
-        pushDiagramLabels(conn.index, undefined, conn.labels, 0);
-        if (conn.kind === "bus") {
-          for (const br of conn.branches) {
-            pushDiagramLabels(conn.index, br.index, br.labels, 0);
-          }
-        }
-        return {
-          ok: true,
-          entranceItems: [
-            {
-              frameTarget: ft,
-              targetKey: frameTargetKey(ft),
-              ownerNodeId: owner.id,
-              staggerSlot: 0,
-            },
-          ],
-          autoConnectorLabels: autoLabels,
-          autoChartMarks: emptyAutoMarks,
-          ownsStackedCategories: false,
-        };
-      }
-
-      if (
-        ft.type === "diagramBusBranch" &&
-        resolved.diagramConnector !== undefined &&
-        resolved.diagramConnector.kind === "bus"
-      ) {
-        const branch = resolved.diagramConnector.branches.find((b) => b.index === ft.branchIndex);
-        if (branch !== undefined) {
-          pushDiagramLabels(resolved.diagramConnector.index, branch.index, branch.labels, 0);
-        }
-        return {
-          ok: true,
-          entranceItems: [
-            {
-              frameTarget: ft,
-              targetKey: frameTargetKey(ft),
-              ownerNodeId: owner.id,
-              staggerSlot: 0,
-            },
-          ],
-          autoConnectorLabels: autoLabels,
-          autoChartMarks: emptyAutoMarks,
-          ownsStackedCategories: false,
-        };
-      }
-
-      return {
-        ok: false,
-        message: `draw does not support target "${describeTargetSelector(action.target)}"`,
-      };
-    }
-
-    case "revealRows": {
-      if (resolved.selectorType === "node") {
-        if (owner.kind === "table" && owner.detail?.type === "table") {
-          const tbl: TableTargets = owner.detail;
-          const items: EntranceOwnershipEntry[] = [];
-          let slot = 0;
-          if (action.includeHeader === true) {
-            for (const hr of tbl.headerRows) {
-              const target: FrameTarget = {
-                type: "tableHeaderRow",
-                id: owner.id,
-                index: hr.index,
+                index: conn.index,
               };
               items.push({
                 frameTarget: target,
                 targetKey: frameTargetKey(target),
                 ownerNodeId: owner.id,
                 staggerSlot: slot,
+                targetIndex,
+              });
+              pushDiagramLabels(owner.id, conn.index, undefined, conn.labels, slot);
+              if (conn.kind === "bus") {
+                for (const br of conn.branches) {
+                  pushDiagramLabels(owner.id, conn.index, br.index, br.labels, slot);
+                }
+              }
+              slot += 1;
+            }
+            continue;
+          }
+          return {
+            ok: false,
+            message: `draw on a node requires "rule", SVG "image", "multiScenarioLines" chart, or "diagram" (got "${owner.kind}")`,
+          };
+        }
+
+        if (ft.type === "chart" && owner.detail?.type === "chart") {
+          if (
+            ft.target.kind === "series" &&
+            owner.detail.preset === "multiScenarioLines" &&
+            (ft.part === undefined || ft.part === "stroke")
+          ) {
+            items.push({
+              frameTarget: ft,
+              targetKey: frameTargetKey(ft),
+              ownerNodeId: owner.id,
+              staggerSlot: slot,
+              targetIndex,
+              chartPreset: owner.detail.preset,
+            });
+            slot += 1;
+            continue;
+          }
+          if (ft.target.kind === "mark" && item.chartMarkKind !== undefined) {
+            if (
+              (DRAW_STROKE_MARKS.has(item.chartMarkKind) &&
+                (ft.part === undefined || ft.part === "stroke")) ||
+              (item.chartMarkKind === "callout" && (ft.part === undefined || ft.part === "leader"))
+            ) {
+              items.push({
+                frameTarget: ft,
+                targetKey: frameTargetKey(ft),
+                ownerNodeId: owner.id,
+                staggerSlot: slot,
+                targetIndex,
+                chartPreset: owner.detail.preset,
+                chartMarkKind: item.chartMarkKind,
+              });
+              slot += 1;
+              continue;
+            }
+          }
+        }
+
+        if (ft.type === "diagramConnector" && item.diagramConnector !== undefined) {
+          const conn = item.diagramConnector;
+          pushDiagramLabels(owner.id, conn.index, undefined, conn.labels, slot);
+          if (conn.kind === "bus") {
+            for (const br of conn.branches) {
+              pushDiagramLabels(owner.id, conn.index, br.index, br.labels, slot);
+            }
+          }
+          items.push({
+            frameTarget: ft,
+            targetKey: frameTargetKey(ft),
+            ownerNodeId: owner.id,
+            staggerSlot: slot,
+            targetIndex,
+          });
+          slot += 1;
+          continue;
+        }
+
+        if (
+          ft.type === "diagramBusBranch" &&
+          item.diagramConnector !== undefined &&
+          item.diagramConnector.kind === "bus"
+        ) {
+          const branch = item.diagramConnector.branches.find((b) => b.index === ft.branchIndex);
+          if (branch !== undefined) {
+            pushDiagramLabels(
+              owner.id,
+              item.diagramConnector.index,
+              branch.index,
+              branch.labels,
+              slot,
+            );
+          }
+          items.push({
+            frameTarget: ft,
+            targetKey: frameTargetKey(ft),
+            ownerNodeId: owner.id,
+            staggerSlot: slot,
+            targetIndex,
+          });
+          slot += 1;
+          continue;
+        }
+
+        return {
+          ok: false,
+          message: `draw does not support target "${describeAt(targetIndex)}"`,
+        };
+      }
+
+      return {
+        ok: true,
+        entranceItems: items,
+        autoConnectorLabels: autoLabels,
+        autoChartMarks: emptyAutoMarks,
+        stackedCategoryOwners: emptyStackedOwners,
+      };
+    }
+
+    case "revealRows": {
+      const items: EntranceOwnershipEntry[] = [];
+      let slot = 0;
+
+      for (let targetIndex = 0; targetIndex < resolvedList.length; targetIndex += 1) {
+        const item = resolvedList[targetIndex];
+        if (item === undefined) {
+          continue;
+        }
+        if (item.selectorType === "sankeyPath") {
+          return {
+            ok: false,
+            message: `revealRows does not support "sankeyPath" target "${describeAt(targetIndex)}"`,
+          };
+        }
+        if (item.selectorType === "span" || item.ownerNode === undefined) {
+          return {
+            ok: false,
+            message: `revealRows does not support inline span target "${describeAt(targetIndex)}"`,
+          };
+        }
+        const ft = item.frameTarget;
+        const owner = item.ownerNode;
+        if (item.selectorType === "node") {
+          if (owner.kind === "table" && owner.detail?.type === "table") {
+            const tbl: TableTargets = owner.detail;
+            const startLen = items.length;
+            if (action.includeHeader === true) {
+              for (const hr of tbl.headerRows) {
+                const target: FrameTarget = {
+                  type: "tableHeaderRow",
+                  id: owner.id,
+                  index: hr.index,
+                };
+                items.push({
+                  frameTarget: target,
+                  targetKey: frameTargetKey(target),
+                  ownerNodeId: owner.id,
+                  staggerSlot: slot,
+                  targetIndex,
+                });
+                slot += 1;
+              }
+            }
+            for (const br of tbl.bodyRows) {
+              const target: FrameTarget = {
+                type: "tableBodyRow",
+                id: owner.id,
+                index: br.index,
+              };
+              items.push({
+                frameTarget: target,
+                targetKey: frameTargetKey(target),
+                ownerNodeId: owner.id,
+                staggerSlot: slot,
+                targetIndex,
               });
               slot += 1;
             }
+            if (items.length === startLen) {
+              return {
+                ok: false,
+                message: `revealRows on table "${owner.id}" resolved to 0 target rows`,
+              };
+            }
+            continue;
           }
-          for (const br of tbl.bodyRows) {
-            const target: FrameTarget = {
-              type: "tableBodyRow",
-              id: owner.id,
-              index: br.index,
-            };
-            items.push({
-              frameTarget: target,
-              targetKey: frameTargetKey(target),
-              ownerNodeId: owner.id,
-              staggerSlot: slot,
-            });
-            slot += 1;
-          }
-          if (items.length === 0) {
-            return {
-              ok: false,
-              message: `revealRows on table "${owner.id}" resolved to 0 target rows`,
-            };
+          if (owner.kind === "list" && owner.detail?.type === "list") {
+            const list = owner.detail;
+            if (list.items.length === 0) {
+              return {
+                ok: false,
+                message: `revealRows on list "${owner.id}" resolved to 0 items`,
+              };
+            }
+            for (const it of list.items) {
+              const target: FrameTarget = {
+                type: "listItem",
+                id: owner.id,
+                index: it.index,
+              };
+              items.push({
+                frameTarget: target,
+                targetKey: frameTargetKey(target),
+                ownerNodeId: owner.id,
+                staggerSlot: slot,
+                targetIndex,
+              });
+              slot += 1;
+            }
+            continue;
           }
           return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: emptyAuto,
-            autoChartMarks: emptyAutoMarks,
-            ownsStackedCategories: false,
+            ok: false,
+            message: `revealRows on a node requires "table" or "list" (got "${owner.kind}")`,
           };
         }
-        if (owner.kind === "list" && owner.detail?.type === "list") {
-          const list = owner.detail;
-          if (list.items.length === 0) {
-            return {
-              ok: false,
-              message: `revealRows on list "${owner.id}" resolved to 0 items`,
-            };
-          }
-          const items: EntranceOwnershipEntry[] = [];
-          for (let i = 0; i < list.items.length; i += 1) {
-            const it = list.items[i];
-            if (it === undefined) {
-              continue;
-            }
-            const target: FrameTarget = {
-              type: "listItem",
-              id: owner.id,
-              index: it.index,
-            };
-            items.push({
-              frameTarget: target,
-              targetKey: frameTargetKey(target),
-              ownerNodeId: owner.id,
-              staggerSlot: i,
-            });
-          }
-          return {
-            ok: true,
-            entranceItems: items,
-            autoConnectorLabels: emptyAuto,
-            autoChartMarks: emptyAutoMarks,
-            ownsStackedCategories: false,
-          };
+        if (ft.type === "tableHeaderRow" || ft.type === "tableBodyRow" || ft.type === "listItem") {
+          items.push({
+            frameTarget: ft,
+            targetKey: frameTargetKey(ft),
+            ownerNodeId: owner.id,
+            staggerSlot: slot,
+            targetIndex,
+          });
+          slot += 1;
+          continue;
         }
         return {
           ok: false,
-          message: `revealRows on a node requires "table" or "list" (got "${owner.kind}")`,
+          message: `revealRows does not support target "${describeAt(targetIndex)}"`,
         };
       }
-      if (ft.type === "tableHeaderRow" || ft.type === "tableBodyRow" || ft.type === "listItem") {
-        return singleEntrance();
-      }
+
       return {
-        ok: false,
-        message: `revealRows does not support target "${describeTargetSelector(action.target)}"`,
+        ok: true,
+        entranceItems: items,
+        autoConnectorLabels: emptyAuto,
+        autoChartMarks: emptyAutoMarks,
+        stackedCategoryOwners: emptyStackedOwners,
       };
     }
 
@@ -2885,6 +3191,26 @@ function isSvgElementAncestor(
   return false;
 }
 
+function isWholeSankeyNodeCoverage(
+  existing: FrameTarget,
+  chartId: string,
+  nodeId: string,
+  nodeById: ReadonlyMap<string, NodeTargetInfo>,
+): boolean {
+  if (existing.type !== "chart" || existing.id !== chartId || existing.part !== undefined) {
+    return false;
+  }
+  if (existing.target.kind === "sankeyNode") {
+    return existing.target.nodeId === nodeId;
+  }
+  if (existing.target.kind === "sankeyStage") {
+    const owner = nodeById.get(chartId);
+    const chart = owner?.detail?.type === "chart" ? owner.detail : undefined;
+    return sankeyNodeBelongsToStage(chart, existing.target.stageIndex, nodeId);
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // Whole-storyboard resolution & validation
 // ---------------------------------------------------------------------------
@@ -2893,6 +3219,12 @@ interface AttentionConflictWindow {
   readonly usesDelaySec: boolean;
   readonly start: number;
   readonly end: number;
+}
+
+interface AttentionConflictSpec {
+  readonly intraActionKeys: readonly string[];
+  readonly interActionKeys: readonly string[];
+  readonly window: AttentionConflictWindow;
 }
 
 function attentionWindowsOverlap(a: AttentionConflictWindow, b: AttentionConflictWindow): boolean {
@@ -2906,33 +3238,54 @@ function attentionConflictSpec(
   action: ActionSpec,
   resolved: ResolvedTargetResult | undefined,
   resolvedTargets: readonly ResolvedTargetResult[] | undefined,
-): { readonly keys: readonly string[]; readonly window: AttentionConflictWindow } | undefined {
+): AttentionConflictSpec | undefined {
   switch (action.effect) {
     case "highlight": {
       const list = resolvedTargets ?? (resolved !== undefined ? [resolved] : []);
-      const keys =
-        list.length > 0
-          ? list.map((r) => `highlight:target:${frameTargetKey(r.frameTarget)}`)
-          : action.rect !== undefined
-            ? [
-                `highlight:rect:${action.rect.x},${action.rect.y},${action.rect.width},${action.rect.height}`,
-              ]
-            : [];
-      if (keys.length === 0) {
-        return undefined;
+      if (list.length > 0) {
+        const intraActionKeys: string[] = [];
+        const interActionSet = new Set<string>();
+        for (const r of list) {
+          if (r.selectorType === "sankeyPath") {
+            intraActionKeys.push(
+              `highlight:sankeyPath:${JSON.stringify(r.ownerNode.id)}:${r.nodeIds.map((nid) => JSON.stringify(nid)).join("->")}`,
+            );
+            for (const pt of r.pathTargets) {
+              interActionSet.add(`highlight:target:${frameTargetKey(pt)}`);
+            }
+          } else {
+            const key = `highlight:target:${frameTargetKey(r.frameTarget)}`;
+            intraActionKeys.push(key);
+            interActionSet.add(key);
+          }
+        }
+        return {
+          intraActionKeys,
+          interActionKeys: [...interActionSet],
+          window: {
+            usesDelaySec: action.delaySec !== undefined,
+            start: action.at ?? 0,
+            end: action.untilAt ?? Number.POSITIVE_INFINITY,
+          },
+        };
       }
-      return {
-        keys,
-        window: {
-          usesDelaySec: action.delaySec !== undefined,
-          start: action.at ?? 0,
-          end: action.untilAt ?? Number.POSITIVE_INFINITY,
-        },
-      };
+      if (action.rect !== undefined) {
+        const key = `highlight:rect:${action.rect.x},${action.rect.y},${action.rect.width},${action.rect.height}`;
+        return {
+          intraActionKeys: [key],
+          interActionKeys: [key],
+          window: {
+            usesDelaySec: action.delaySec !== undefined,
+            start: action.at ?? 0,
+            end: action.untilAt ?? Number.POSITIVE_INFINITY,
+          },
+        };
+      }
+      return undefined;
     }
     case "emphasisBox": {
       const key =
-        resolved !== undefined
+        resolved !== undefined && resolved.selectorType !== "sankeyPath"
           ? `emphasisBox:target:${frameTargetKey(resolved.frameTarget)}`
           : action.rect !== undefined
             ? `emphasisBox:rect:${action.rect.x},${action.rect.y},${action.rect.width},${action.rect.height}`
@@ -2941,7 +3294,8 @@ function attentionConflictSpec(
         return undefined;
       }
       return {
-        keys: [key],
+        intraActionKeys: [key],
+        interActionKeys: [key],
         window: {
           usesDelaySec: action.delaySec !== undefined,
           start: action.at ?? 0,
@@ -2951,7 +3305,8 @@ function attentionConflictSpec(
     }
     case "zoom":
       return {
-        keys: ["zoom"],
+        intraActionKeys: ["zoom"],
+        interActionKeys: ["zoom"],
         window: {
           usesDelaySec: action.delaySec !== undefined,
           start: action.at ?? 0,
@@ -3094,17 +3449,13 @@ export function resolveNormalizedStoryboard(
         }
 
         const targetDesc =
-          action.effect === "highlight" ||
-          action.effect === "emphasisBox" ||
-          action.effect === "zoom"
-            ? action.target !== undefined
-              ? describeTargetSelector(action.target)
-              : "targets" in action && action.targets !== undefined
-                ? `[${action.targets.map(describeTargetSelector).join(", ")}]`
-                : action.rect !== undefined
-                  ? `rect(${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`
-                  : action.effect
-            : describeTargetSelector(action.target);
+          action.target !== undefined
+            ? describeTargetSelector(action.target)
+            : "targets" in action && action.targets !== undefined
+              ? `[${action.targets.map(describeTargetSelector).join(", ")}]`
+              : "rect" in action && action.rect !== undefined
+                ? `rect(${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`
+                : action.effect;
 
         if (pageTargets === undefined) {
           continue;
@@ -3112,52 +3463,7 @@ export function resolveNormalizedStoryboard(
 
         let resolvedTarget: ResolvedTargetResult | undefined;
         let resolvedTargets: ResolvedTargetResult[] | undefined;
-        if (
-          action.effect === "highlight" ||
-          action.effect === "emphasisBox" ||
-          action.effect === "zoom"
-        ) {
-          if (action.target !== undefined) {
-            const res = resolveTargetSelector(action.target, nodeById, spanById);
-            if (!res.ok) {
-              diagnostics.push({
-                code: res.code,
-                severity: "error",
-                sceneIndex,
-                beatIndex,
-                pageId: scene.pageId,
-                target: targetDesc,
-                message: res.message,
-              });
-              continue;
-            }
-            resolvedTarget = res;
-          } else if ("targets" in action && action.targets !== undefined) {
-            const list: ResolvedTargetResult[] = [];
-            let failed = false;
-            for (const sel of action.targets) {
-              const res = resolveTargetSelector(sel, nodeById, spanById);
-              if (!res.ok) {
-                diagnostics.push({
-                  code: res.code,
-                  severity: "error",
-                  sceneIndex,
-                  beatIndex,
-                  pageId: scene.pageId,
-                  target: describeTargetSelector(sel),
-                  message: res.message,
-                });
-                failed = true;
-              } else {
-                list.push(res);
-              }
-            }
-            if (failed) {
-              continue;
-            }
-            resolvedTargets = list;
-          }
-        } else {
+        if (action.target !== undefined) {
           const res = resolveTargetSelector(action.target, nodeById, spanById);
           if (!res.ok) {
             diagnostics.push({
@@ -3172,6 +3478,30 @@ export function resolveNormalizedStoryboard(
             continue;
           }
           resolvedTarget = res;
+        } else if ("targets" in action && action.targets !== undefined) {
+          const list: ResolvedTargetResult[] = [];
+          let failed = false;
+          for (const sel of action.targets) {
+            const res = resolveTargetSelector(sel, nodeById, spanById);
+            if (!res.ok) {
+              diagnostics.push({
+                code: res.code,
+                severity: "error",
+                sceneIndex,
+                beatIndex,
+                pageId: scene.pageId,
+                target: describeTargetSelector(sel),
+                message: res.message,
+              });
+              failed = true;
+            } else {
+              list.push(res);
+            }
+          }
+          if (failed) {
+            continue;
+          }
+          resolvedTargets = list;
         }
 
         // Record referenced node IDs (owner node + alias label/anchor node if present)
@@ -3182,7 +3512,7 @@ export function resolveNormalizedStoryboard(
             if (rt.ownerNode !== undefined) {
               refNodes.add(rt.ownerNode.id);
             }
-            if (rt.aliasNode !== undefined) {
+            if (rt.selectorType !== "sankeyPath" && rt.aliasNode !== undefined) {
               refNodes.add(rt.aliasNode.id);
             }
           }
@@ -3217,13 +3547,107 @@ export function resolveNormalizedStoryboard(
           }
         }
 
-        // Duplicate entrance detection
+        // Duplicate entrance detection & DAG-frontier shared-node anchor skipping for sankeyPath
         let hasDuplicateEntrance = false;
+        let finalEntranceItems: readonly EntranceOwnershipEntry[] = compat.entranceItems;
         if (compat.entranceItems.length > 0) {
+          const resolvedList =
+            resolvedTargets ?? (resolvedTarget !== undefined ? [resolvedTarget] : []);
+          const keptItems: EntranceOwnershipEntry[] = [];
+          const keptCountByTargetIndex = new Map<number, number>();
+          const hopCounters = new Map<number, number>();
+
           for (const item of compat.entranceItems) {
+            const origin = resolvedList[item.targetIndex];
+            const isFromSankeyPath = origin?.selectorType === "sankeyPath";
+            const isSankeyPathNode =
+              isFromSankeyPath &&
+              item.frameTarget.type === "chart" &&
+              item.frameTarget.target.kind === "sankeyNode" &&
+              item.frameTarget.part === undefined;
+
+            let skipAsEarlierAnchor = false;
+            let overlappingExisting: (typeof sceneEntrances)[number] | undefined;
             for (const existing of sceneEntrances) {
               if (
-                frameTargetsOverlapForEntrance(item.frameTarget, existing.frameTarget, nodeById)
+                !frameTargetsOverlapForEntrance(item.frameTarget, existing.frameTarget, nodeById)
+              ) {
+                continue;
+              }
+              if (
+                isSankeyPathNode &&
+                existing.beatIndex < beatIndex &&
+                item.frameTarget.type === "chart" &&
+                item.frameTarget.target.kind === "sankeyNode" &&
+                isWholeSankeyNodeCoverage(
+                  existing.frameTarget,
+                  item.frameTarget.id,
+                  item.frameTarget.target.nodeId,
+                  nodeById,
+                )
+              ) {
+                skipAsEarlierAnchor = true;
+                continue;
+              }
+              overlappingExisting = existing;
+              break;
+            }
+
+            if (overlappingExisting !== undefined) {
+              diagnostics.push({
+                code: "DUPLICATE_ENTRANCE",
+                severity: "error",
+                sceneIndex,
+                beatIndex,
+                pageId: scene.pageId,
+                target: targetDesc,
+                message: `duplicate entrance "${action.effect}" on "${targetDesc}" overlaps earlier "${overlappingExisting.effect}" from beat ${overlappingExisting.beatIndex}`,
+              });
+              hasDuplicateEntrance = true;
+              break;
+            }
+
+            if (skipAsEarlierAnchor) {
+              continue;
+            }
+
+            const intraOverlap = keptItems.find(
+              (prev) =>
+                prev.targetIndex !== item.targetIndex &&
+                frameTargetsOverlapForEntrance(item.frameTarget, prev.frameTarget, nodeById),
+            );
+            if (intraOverlap !== undefined) {
+              diagnostics.push({
+                code: "DUPLICATE_ENTRANCE",
+                severity: "error",
+                sceneIndex,
+                beatIndex,
+                pageId: scene.pageId,
+                target: targetDesc,
+                message: `duplicate entrance "${action.effect}" on "${targetDesc}" has overlapping targets within the same action`,
+              });
+              hasDuplicateEntrance = true;
+              break;
+            }
+
+            if (action.effect === "revealChart" && isFromSankeyPath) {
+              const hopIndex = hopCounters.get(item.targetIndex) ?? 0;
+              hopCounters.set(item.targetIndex, hopIndex + 1);
+              keptItems.push({ ...item, sankeyPathHopIndex: hopIndex });
+            } else {
+              keptItems.push(item);
+            }
+            keptCountByTargetIndex.set(
+              item.targetIndex,
+              (keptCountByTargetIndex.get(item.targetIndex) ?? 0) + 1,
+            );
+          }
+
+          if (!hasDuplicateEntrance) {
+            for (let ti = 0; ti < resolvedList.length; ti += 1) {
+              if (
+                resolvedList[ti]?.selectorType === "sankeyPath" &&
+                (keptCountByTargetIndex.get(ti) ?? 0) === 0
               ) {
                 diagnostics.push({
                   code: "DUPLICATE_ENTRANCE",
@@ -3232,18 +3656,17 @@ export function resolveNormalizedStoryboard(
                   beatIndex,
                   pageId: scene.pageId,
                   target: targetDesc,
-                  message: `duplicate entrance "${action.effect}" on "${targetDesc}" overlaps earlier "${existing.effect}" from beat ${existing.beatIndex}`,
+                  message: `duplicate entrance "${action.effect}" on "${targetDesc}" has no unentered sankeyPath elements`,
                 });
                 hasDuplicateEntrance = true;
                 break;
               }
             }
-            if (hasDuplicateEntrance) {
-              break;
-            }
           }
+
           if (!hasDuplicateEntrance) {
-            for (const item of compat.entranceItems) {
+            finalEntranceItems = keptItems;
+            for (const item of finalEntranceItems) {
               sceneEntrances.push({
                 frameTarget: item.frameTarget,
                 ownerNodeId: item.ownerNodeId,
@@ -3261,19 +3684,23 @@ export function resolveNormalizedStoryboard(
         if (conflictSpec !== undefined) {
           let hasConflict = false;
           const seenInAction = new Set<string>();
-          for (const key of conflictSpec.keys) {
+          for (const key of conflictSpec.intraActionKeys) {
             if (seenInAction.has(key)) {
               hasConflict = true;
               break;
             }
             seenInAction.add(key);
-            const existingWindows = beatAttentionWindows.get(key);
-            if (
-              existingWindows !== undefined &&
-              existingWindows.some((w) => attentionWindowsOverlap(w, conflictSpec.window))
-            ) {
-              hasConflict = true;
-              break;
+          }
+          if (!hasConflict) {
+            for (const key of conflictSpec.interActionKeys) {
+              const existingWindows = beatAttentionWindows.get(key);
+              if (
+                existingWindows !== undefined &&
+                existingWindows.some((w) => attentionWindowsOverlap(w, conflictSpec.window))
+              ) {
+                hasConflict = true;
+                break;
+              }
             }
           }
           if (hasConflict) {
@@ -3288,7 +3715,7 @@ export function resolveNormalizedStoryboard(
             });
             continue;
           }
-          for (const key of conflictSpec.keys) {
+          for (const key of conflictSpec.interActionKeys) {
             const existingWindows = beatAttentionWindows.get(key) ?? [];
             existingWindows.push(conflictSpec.window);
             beatAttentionWindows.set(key, existingWindows);
@@ -3304,10 +3731,10 @@ export function resolveNormalizedStoryboard(
             targetDescription: targetDesc,
             ...(resolvedTarget !== undefined ? { resolvedTarget } : {}),
             ...(resolvedTargets !== undefined ? { resolvedTargets } : {}),
-            entranceItems: compat.entranceItems,
+            entranceItems: finalEntranceItems,
             autoConnectorLabels: compat.autoConnectorLabels,
             autoChartMarks: compat.autoChartMarks,
-            ownsStackedCategories: compat.ownsStackedCategories,
+            stackedCategoryOwners: compat.stackedCategoryOwners,
           });
         }
       }

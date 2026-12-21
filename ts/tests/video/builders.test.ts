@@ -20,9 +20,9 @@ function expectInvalidValue(fn: () => unknown): F10Error {
 }
 
 describe("storyboard DSL, frozen target namespace, and canonical selectors (Scenarios 6 & 8)", () => {
-  it("exposes a frozen 29-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
+  it("exposes a frozen 30-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
     expect(Object.isFrozen(target)).toBe(true);
-    expect(Object.keys(target)).toHaveLength(29);
+    expect(Object.keys(target)).toHaveLength(30);
     expect(Object.keys(builders).filter((k) => k.endsWith("Target"))).toEqual([]);
 
     const selectors = [
@@ -46,6 +46,7 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       target.sankeyNode("sk", "rev_id"),
       target.sankeyNode("sk", { label: "Operating Profit" }),
       target.sankeyLink("sk", { sourceId: "a", targetId: "b" }),
+      target.sankeyPath("sk", ["a", { label: "Operating Profit" }]),
       target.mark("rev", 0),
       target.mark("rev", { kind: "growthArrow", index: 0 }, "stroke"),
       target.mark("rev", { kind: "referenceLine" }),
@@ -72,7 +73,7 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       }),
     ];
 
-    expect(selectors).toHaveLength(37);
+    expect(selectors).toHaveLength(38);
     for (const sel of selectors) {
       expect(Object.isFrozen(sel)).toBe(true);
     }
@@ -654,9 +655,9 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       { effect: "zoom", target: target.node("a"), maxZoom: 1 + 1e-12 },
       { effect: "zoom", target: target.node("a"), maxZoom: 64.1 },
       { effect: "zoom", target: target.node("a"), maxZoom: Number.POSITIVE_INFINITY },
-      // Non-positive durationSec / negative delaySec
-      { effect: "zoom", target: target.node("a"), durationSec: 0 },
+      // Negative durationSec / negative delaySec (zoom allows durationSec === 0 for instant cuts)
       { effect: "zoom", target: target.node("a"), durationSec: -0.5 },
+      { effect: "zoom", target: target.node("a"), durationSec: Number.NaN },
       { effect: "zoom", target: target.node("a"), delaySec: -0.1 },
       // Invalid until
       { effect: "zoom", target: target.node("a"), until: "forever" },
@@ -1123,6 +1124,196 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     expectInvalidValue(() =>
       Reflect.apply(beat, undefined, [
         { actions: [{ effect: "draw", target: target.node("hero"), order: "random" }] },
+      ]),
+    );
+  });
+
+  it("validates zoom durationSec: 0, target.sankeyPath, and multi-target targets[] on all 4 entrance actions (Scenarios 2, 3, 5)", () => {
+    // 1. zoom durationSec: 0 and -0 normalize cleanly to +0; negative/non-finite still fail
+    const instantZoomBeat = beat({
+      actions: [
+        { effect: "zoom", target: target.node("panel"), durationSec: 0, until: "sceneEnd" },
+        { effect: "zoom", target: target.node("panel"), durationSec: -0, at: 0.5 },
+      ],
+    });
+    expect(instantZoomBeat.actions).toEqual([
+      { effect: "zoom", target: { type: "node", id: "panel" }, durationSec: 0, until: "sceneEnd" },
+      { effect: "zoom", target: { type: "node", id: "panel" }, durationSec: 0, at: 0.5 },
+    ]);
+    const z1 = instantZoomBeat.actions?.[1];
+    if (z1?.effect === "zoom") {
+      expect(Object.is(z1.durationSec, 0)).toBe(true);
+    }
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        { actions: [{ effect: "zoom", target: target.node("panel"), durationSec: -0.01 }] },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        {
+          actions: [
+            { effect: "zoom", target: target.node("panel"), durationSec: Number.POSITIVE_INFINITY },
+          ],
+        },
+      ]),
+    );
+
+    // 2. target.sankeyPath normalizes string IDs, { nodeId }, and { label } and deep-freezes output
+    const sp = target.sankeyPath("sk", ["rev", { nodeId: "gp" }, { label: "Adj. EBITDA" }]);
+    expect(Object.isFrozen(sp)).toBe(true);
+    expect(Object.isFrozen(sp.nodes)).toBe(true);
+    expect(Object.isFrozen(sp.nodes[0])).toBe(true);
+    expect(sp).toEqual({
+      type: "sankeyPath",
+      id: "sk",
+      nodes: [{ nodeId: "rev" }, { nodeId: "gp" }, { label: "Adj. EBITDA" }],
+    });
+
+    // Canonical raw JSON round-trip succeeds for SankeyNodeSelector[]
+    const rawPathBeat = beat({
+      actions: [
+        {
+          effect: "highlight",
+          target: { type: "sankeyPath", id: "sk", nodes: [{ nodeId: "rev" }, { label: "GP" }] },
+        },
+      ],
+    });
+    expect(rawPathBeat.actions?.[0]).toEqual({
+      effect: "highlight",
+      target: { type: "sankeyPath", id: "sk", nodes: [{ nodeId: "rev" }, { label: "GP" }] },
+    });
+
+    // target.sankeyPath builder error cases
+    expectInvalidValue(() => target.sankeyPath("", ["a", "b"]));
+    expectInvalidValue(() => target.sankeyPath("   ", ["a", "b"]));
+    expectInvalidValue(() => target.sankeyPath("sk", []));
+    expectInvalidValue(() => target.sankeyPath("sk", ["only-one"]));
+    expectInvalidValue(() => target.sankeyPath("sk", ["a", ""]));
+    expectInvalidValue(() => target.sankeyPath("sk", ["a", "   "]));
+    expectInvalidValue(() =>
+      Reflect.apply(target.sankeyPath, undefined, ["sk", ["a", { nodeId: "b", label: "B" }]]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(target.sankeyPath, undefined, ["sk", ["a", { extra: 1 }]]),
+    );
+    // Sparse array hole rejected
+    const sparseNodes: string[] = [];
+    sparseNodes[0] = "a";
+    sparseNodes.length = 2;
+    expectInvalidValue(() => target.sankeyPath("sk", sparseNodes));
+
+    // Canonical raw JSON rejects bare strings, < 2 nodes, sparse holes, and extra keys
+    const invalidRawSankeyPaths: readonly unknown[] = [
+      { type: "sankeyPath", id: "sk", nodes: ["rev", "gp"] },
+      { type: "sankeyPath", id: "sk", nodes: [{ nodeId: "rev" }] },
+      { type: "sankeyPath", id: "sk", nodes: [] },
+      { type: "sankeyPath", id: "sk", nodes: sparseNodes },
+      { type: "sankeyPath", id: "sk", nodes: [{ nodeId: "rev" }, { nodeId: "gp" }], extra: 1 },
+      { type: "sankeyPath", id: "sk", nodes: [{ nodeId: "rev" }, { nodeId: "gp", label: "GP" }] },
+    ];
+    for (const badPath of invalidRawSankeyPaths) {
+      expectInvalidValue(() =>
+        Reflect.apply(beat, undefined, [{ actions: [{ effect: "highlight", target: badPath }] }]),
+      );
+    }
+
+    // highlight padding/radius still rejected on sankeyPath
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        {
+          actions: [
+            { effect: "highlight", target: target.sankeyPath("sk", ["a", "b"]), padding: 4 },
+          ],
+        },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        {
+          actions: [
+            {
+              effect: "highlight",
+              targets: [target.node("card"), target.sankeyPath("sk", ["a", "b"])],
+              radius: 4,
+            },
+          ],
+        },
+      ]),
+    );
+
+    // 3. All 4 entrance actions accept targets[] and reveal accepts non-negative staggerSec
+    const multiEntranceBeat = beat({
+      actions: [
+        {
+          effect: "reveal",
+          targets: [target.node("k1"), target.node("k2")],
+          from: "up",
+          staggerSec: -0,
+          durationSec: 0.4,
+        },
+        {
+          effect: "reveal",
+          targets: [target.node("k3"), target.node("k4")],
+          staggerSec: 0.15,
+        },
+        {
+          effect: "revealRows",
+          targets: [target.tableBodyRow("tbl", 0), target.tableBodyRow("tbl", 1)],
+          staggerSec: 0.08,
+        },
+        {
+          effect: "revealChart",
+          targets: [target.sankeyPath("sk", ["gp", "rd"]), target.sankeyPath("sk", ["gp", "sga"])],
+          staggerSec: 0,
+        },
+        {
+          effect: "draw",
+          targets: [target.node("divider"), target.svgElement("art", "ring")],
+          staggerSec: 0.12,
+        },
+        // Empty targets[] is normalized by builders and deferred to resolver (INCOMPATIBLE_ACTION_TARGET)
+        { effect: "reveal", targets: [] },
+        { effect: "revealRows", targets: [] },
+        { effect: "revealChart", targets: [] },
+        { effect: "draw", targets: [] },
+      ],
+    });
+    expect(multiEntranceBeat.actions).toHaveLength(9);
+    const rev0 = multiEntranceBeat.actions?.[0];
+    if (rev0?.effect === "reveal") {
+      expect(Object.is(rev0.staggerSec, 0)).toBe(true);
+    }
+
+    // Mutual exclusivity (both target & targets, or neither), sparse targets[], and negative reveal.staggerSec
+    const sparseTargets: unknown[] = [];
+    sparseTargets[0] = target.node("a");
+    sparseTargets.length = 2;
+    for (const effect of ["reveal", "revealRows", "revealChart", "draw"] as const) {
+      expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [{ effect }] }]));
+      expectInvalidValue(() =>
+        Reflect.apply(beat, undefined, [
+          {
+            actions: [
+              {
+                effect,
+                target: target.node("a"),
+                targets: [target.node("b")],
+              },
+            ],
+          },
+        ]),
+      );
+      expectInvalidValue(() =>
+        Reflect.apply(beat, undefined, [{ actions: [{ effect, targets: sparseTargets }] }]),
+      );
+      expectInvalidValue(() =>
+        Reflect.apply(beat, undefined, [{ actions: [{ effect, targets: "not-an-array" }] }]),
+      );
+    }
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        { actions: [{ effect: "reveal", target: target.node("a"), staggerSec: -0.1 }] },
       ]),
     );
   });

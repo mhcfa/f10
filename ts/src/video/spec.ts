@@ -45,6 +45,7 @@ export const DEFAULT_EMPHASIS_DRAW_DURATION_SEC = 0.35;
 export const DEFAULT_EMPHASIS_WASH_COLOR = "#F5C54259";
 
 export const DEFAULT_REVEAL_DISTANCE_PT = 12;
+export const DEFAULT_REVEAL_STAGGER_SEC = 0;
 export const DEFAULT_REVEAL_DURATION_SEC = 0.45;
 export const DEFAULT_DRAW_STAGGER_SEC = 0.1;
 export const DEFAULT_DRAW_DURATION_SEC = 0.55;
@@ -167,7 +168,7 @@ export const VIDEO_PRESETS = {
 } as const satisfies Readonly<Record<string, VideoConfig>>;
 
 // ---------------------------------------------------------------------------
-// Canonical target selectors (1:1 with FrameTarget's 10 variants + ChartTarget's 16)
+// Canonical target selectors (14 FrameTarget-backed + pure-TS composite sankeyPath; 16 ChartTarget kinds)
 // ---------------------------------------------------------------------------
 
 export type ChartMarkSelector =
@@ -250,6 +251,11 @@ export type TargetSelector =
       readonly type: "svgElement";
       readonly id: string;
       readonly elementId: string;
+    }
+  | {
+      readonly type: "sankeyPath";
+      readonly id: string;
+      readonly nodes: readonly SankeyNodeSelector[];
     };
 
 // ---------------------------------------------------------------------------
@@ -264,14 +270,17 @@ export type ActionSpec =
   // Entrances (4)
   | {
       readonly effect: "reveal";
-      readonly target: TargetSelector;
+      readonly target?: TargetSelector;
+      readonly targets?: readonly TargetSelector[];
       readonly from?: RevealDirection;
+      readonly staggerSec?: number;
       readonly delaySec?: number;
       readonly durationSec?: number;
     }
   | {
       readonly effect: "revealRows";
-      readonly target: TargetSelector;
+      readonly target?: TargetSelector;
+      readonly targets?: readonly TargetSelector[];
       readonly includeHeader?: boolean;
       readonly staggerSec?: number;
       readonly delaySec?: number;
@@ -279,7 +288,8 @@ export type ActionSpec =
     }
   | {
       readonly effect: "revealChart";
-      readonly target: TargetSelector;
+      readonly target?: TargetSelector;
+      readonly targets?: readonly TargetSelector[];
       readonly order?: RevealChartOrder;
       readonly staggerSec?: number;
       readonly delaySec?: number;
@@ -287,7 +297,8 @@ export type ActionSpec =
     }
   | {
       readonly effect: "draw";
-      readonly target: TargetSelector;
+      readonly target?: TargetSelector;
+      readonly targets?: readonly TargetSelector[];
       readonly fillMode?: SvgDrawFillMode;
       readonly order?: SvgDrawOrder;
       readonly staggerSec?: number;

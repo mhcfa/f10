@@ -3014,7 +3014,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).toContain("target.node(");
     expect(videoGuide).toContain("target.span(");
     expect(videoGuide).toContain("target.svgElement(");
-    expect(videoGuide).toContain("29 Methods");
+    expect(videoGuide).toContain("target.sankeyPath(");
+    expect(videoGuide).toContain("30 Methods");
     expect(videoGuide).toContain("fillMode");
     expect(videoGuide).toContain("revealChart");
     expect(videoGuide).toContain('effect: "revealChart"');

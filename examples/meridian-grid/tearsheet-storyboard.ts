@@ -412,31 +412,21 @@ export default storyboard({
             },
             {
               effect: "highlight",
-              targets: [
-                target.sankeyNode("p3-chart-pnl-sankey", "rev"),
-                target.sankeyLink("p3-chart-pnl-sankey", { sourceId: "rev", targetId: "gp" }),
-              ],
+              target: target.sankeyPath("p3-chart-pnl-sankey", ["rev", "gp"]),
               dimOpacity: 0.28,
               at: 0,
               untilAt: 0.35,
             },
             {
               effect: "highlight",
-              targets: [
-                target.sankeyNode("p3-chart-pnl-sankey", "gp"),
-                target.sankeyLink("p3-chart-pnl-sankey", { sourceId: "gp", targetId: "ebitda" }),
-                target.sankeyNode("p3-chart-pnl-sankey", "ebitda"),
-              ],
+              target: target.sankeyPath("p3-chart-pnl-sankey", ["gp", "ebitda"]),
               dimOpacity: 0.28,
               at: 0.35,
               untilAt: 0.68,
             },
             {
               effect: "highlight",
-              targets: [
-                target.sankeyLink("p3-chart-pnl-sankey", { sourceId: "ebitda", targetId: "fcf" }),
-                target.sankeyNode("p3-chart-pnl-sankey", "fcf"),
-              ],
+              target: target.sankeyPath("p3-chart-pnl-sankey", ["ebitda", "fcf"]),
               dimOpacity: 0.28,
               at: 0.68,
               until: "nextBeat",

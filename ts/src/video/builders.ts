@@ -204,13 +204,16 @@ const RECT_KEYS = keysOf<Rect>({ x: true, y: true, width: true, height: true });
 const ACTION_KEYS_REVEAL = keysOf<Extract<ActionSpec, { effect: "reveal" }>>({
   effect: true,
   target: true,
+  targets: true,
   from: true,
+  staggerSec: true,
   delaySec: true,
   durationSec: true,
 });
 const ACTION_KEYS_REVEAL_ROWS = keysOf<Extract<ActionSpec, { effect: "revealRows" }>>({
   effect: true,
   target: true,
+  targets: true,
   includeHeader: true,
   staggerSec: true,
   delaySec: true,
@@ -219,6 +222,7 @@ const ACTION_KEYS_REVEAL_ROWS = keysOf<Extract<ActionSpec, { effect: "revealRows
 const ACTION_KEYS_REVEAL_CHART = keysOf<Extract<ActionSpec, { effect: "revealChart" }>>({
   effect: true,
   target: true,
+  targets: true,
   order: true,
   staggerSec: true,
   delaySec: true,
@@ -227,6 +231,7 @@ const ACTION_KEYS_REVEAL_CHART = keysOf<Extract<ActionSpec, { effect: "revealCha
 const ACTION_KEYS_DRAW = keysOf<Extract<ActionSpec, { effect: "draw" }>>({
   effect: true,
   target: true,
+  targets: true,
   fillMode: true,
   order: true,
   staggerSec: true,
@@ -350,6 +355,11 @@ const TARGET_SVG_ELEMENT_KEYS = keysOf<Extract<TargetSelector, { type: "svgEleme
   type: true,
   id: true,
   elementId: true,
+});
+const TARGET_SANKEY_PATH_KEYS = keysOf<Extract<TargetSelector, { type: "sankeyPath" }>>({
+  type: true,
+  id: true,
+  nodes: true,
 });
 
 const CHART_BAR_KEYS = keysOf<Extract<ChartTargetSelector, { kind: "bar" }>>({
@@ -1153,6 +1163,20 @@ function normalizeTargetSelector(
             joinAstPath(astPath, "elementId"),
           ),
         };
+      case "sankeyPath": {
+        assertAllowedKeys(raw, TARGET_SANKEY_PATH_KEYS, "TargetSelector", astPath);
+        const id = assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id"));
+        const nodesPath = joinAstPath(astPath, "nodes");
+        const rawNodes = assertDenseArray(getOwnProperty(raw, "nodes"), nodesPath);
+        if (rawNodes.length < 2) {
+          fail("sankeyPath `nodes` must contain at least 2 entries", nodesPath);
+        }
+        const nodes: SankeyNodeSelector[] = [];
+        for (let i = 0; i < rawNodes.length; i += 1) {
+          nodes.push(normalizeSankeyNodeSelector(rawNodes[i], `${nodesPath}[${i}]`, seen));
+        }
+        return { type: "sankeyPath", id, nodes };
+      }
       default:
         return fail(
           `invalid TargetSelector.type ${formatUnknownValue(type)}`,
@@ -1557,36 +1581,54 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         : undefined;
     };
 
+    const normalizeEntranceTargets = (
+      effectName: "reveal" | "revealRows" | "revealChart" | "draw",
+    ): { readonly target?: TargetSelector; readonly targets?: readonly TargetSelector[] } => {
+      const rawTarget = getOwnProperty(raw, "target");
+      const rawTargets = getOwnProperty(raw, "targets");
+      const hasTarget = rawTarget !== undefined;
+      const hasTargets = rawTargets !== undefined;
+      if ((hasTarget ? 1 : 0) + (hasTargets ? 1 : 0) !== 1) {
+        fail(`${effectName} requires exactly one of \`target\` or \`targets\``, astPath);
+      }
+      if (hasTarget) {
+        return {
+          target: normalizeTargetSelector(rawTarget, joinAstPath(astPath, "target"), seen),
+        };
+      }
+      const targetsPath = joinAstPath(astPath, "targets");
+      const arr = assertDenseArray(rawTargets, targetsPath);
+      const targets: TargetSelector[] = [];
+      for (let i = 0; i < arr.length; i += 1) {
+        targets.push(normalizeTargetSelector(arr[i], `${targetsPath}[${i}]`, seen));
+      }
+      return { targets };
+    };
+
     switch (effect) {
       case "reveal": {
         assertAllowedKeys(raw, ACTION_KEYS_REVEAL, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
+        const tgt = normalizeEntranceTargets("reveal");
         const rawFrom = getOwnProperty(raw, "from");
         const from =
           rawFrom !== undefined
             ? assertEnumValue(rawFrom, REVEAL_DIRECTIONS, joinAstPath(astPath, "from"))
             : undefined;
+        const staggerSec = optNonNeg("staggerSec");
         const delaySec = optNonNeg("delaySec");
         const durationSec = optPos("durationSec");
         return {
           effect: "reveal",
-          target,
+          ...tgt,
           ...(from !== undefined ? { from } : {}),
+          ...(staggerSec !== undefined ? { staggerSec } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
           ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }
       case "revealRows": {
         assertAllowedKeys(raw, ACTION_KEYS_REVEAL_ROWS, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
+        const tgt = normalizeEntranceTargets("revealRows");
         const rawIncludeHeader = getOwnProperty(raw, "includeHeader");
         const includeHeader =
           rawIncludeHeader !== undefined
@@ -1597,7 +1639,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const durationSec = optPos("durationSec");
         return {
           effect: "revealRows",
-          target,
+          ...tgt,
           ...(includeHeader !== undefined ? { includeHeader } : {}),
           ...(staggerSec !== undefined ? { staggerSec } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
@@ -1606,11 +1648,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
       }
       case "draw": {
         assertAllowedKeys(raw, ACTION_KEYS_DRAW, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
+        const tgt = normalizeEntranceTargets("draw");
         const rawFillMode = getOwnProperty(raw, "fillMode");
         const fillMode =
           rawFillMode !== undefined
@@ -1626,7 +1664,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const durationSec = optPos("durationSec");
         return {
           effect: "draw",
-          target,
+          ...tgt,
           ...(fillMode !== undefined ? { fillMode } : {}),
           ...(order !== undefined ? { order } : {}),
           ...(staggerSec !== undefined ? { staggerSec } : {}),
@@ -1636,11 +1674,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
       }
       case "revealChart": {
         assertAllowedKeys(raw, ACTION_KEYS_REVEAL_CHART, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
+        const tgt = normalizeEntranceTargets("revealChart");
         const rawOrder = getOwnProperty(raw, "order");
         const order =
           rawOrder !== undefined
@@ -1651,7 +1685,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const durationSec = optPos("durationSec");
         return {
           effect: "revealChart",
-          target,
+          ...tgt,
           ...(order !== undefined ? { order } : {}),
           ...(staggerSec !== undefined ? { staggerSec } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
@@ -1829,7 +1863,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
               )
             : undefined;
         const timing = normalizeAttentionTiming(raw, "zoom", astPath);
-        const durationSec = optPos("durationSec");
+        const durationSec = optNonNeg("durationSec");
         return {
           effect: "zoom",
           ...(target !== undefined ? { target } : {}),
@@ -2003,7 +2037,7 @@ export function beat(input: BeatInput): BeatSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Frozen `target` selector namespace (29 typed builders, zero string heuristics)
+// Frozen `target` selector namespace (30 typed builders, zero string heuristics)
 // ---------------------------------------------------------------------------
 
 function makeChartTarget(
@@ -2244,6 +2278,29 @@ function sankeyLink(
   );
 }
 
+function sankeyPath(
+  id: string,
+  nodes: readonly (string | SankeyNodeSelector)[],
+): Extract<TargetSelector, { readonly type: "sankeyPath" }> {
+  const validId = assertNonEmptyString(id, "target.sankeyPath.id");
+  const rawNodes = assertDenseArray(nodes, "target.sankeyPath.nodes");
+  if (rawNodes.length < 2) {
+    fail("sankeyPath `nodes` must contain at least 2 entries", "target.sankeyPath.nodes");
+  }
+  const seen = new Set<object>();
+  const normalized: SankeyNodeSelector[] = [];
+  for (let i = 0; i < rawNodes.length; i += 1) {
+    const item = rawNodes[i];
+    const itemPath = `target.sankeyPath.nodes[${i}]`;
+    if (typeof item === "string") {
+      normalized.push({ nodeId: assertNonEmptyString(item, itemPath) });
+    } else {
+      normalized.push(normalizeSankeyNodeSelector(item, itemPath, seen));
+    }
+  }
+  return deepFreeze({ type: "sankeyPath", id: validId, nodes: normalized });
+}
+
 function mark(id: string, selector: ChartMarkSelector, part?: ChartPart): TargetSelector {
   return makeChartTarget(
     id,
@@ -2406,7 +2463,7 @@ function svgElement(id: string, elementId: string): TargetSelector {
   });
 }
 
-/** Frozen namespace of all 29 typed target-selector builders (zero string heuristics). */
+/** Frozen namespace of all 30 typed target-selector builders (zero string heuristics). */
 export const target = Object.freeze({
   node,
   span,
@@ -2426,6 +2483,7 @@ export const target = Object.freeze({
   sankeyStage,
   sankeyNode,
   sankeyLink,
+  sankeyPath,
   mark,
   tableHeaderRow,
   tableBodyRow,

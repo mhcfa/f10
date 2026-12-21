@@ -13,7 +13,7 @@ import { easeInOutCubic, easeOutCubic, lateFade, lerp } from "../../src/video/ea
 import { chartTargetKey, frameTargetKey } from "../../src/video/resolver.js";
 import type { ChartPart, ChartRole, FrameState } from "../../src/video/runtime.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
-import type { StoryboardSpec } from "../../src/video/spec.js";
+import type { ActionSpec, StoryboardSpec } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline.js";
 
 const RECT = { x: 0, y: 0, width: 200, height: 100 };
@@ -9411,6 +9411,1379 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       expect(u20.state.camera?.rect.height).toBeLessThan(540);
     }
   });
+
+  it("Scenario 1 & 2: solves pre-framed zoom (durationSec: 0) across transitions, mid-scene hard cuts, and immediate-release edge cases", () => {
+    const camTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "intro",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "title",
+              kind: "box",
+              astPath: "title",
+              rect: { x: 80, y: 180, width: 400, height: 120 },
+            },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "memo",
+          size: { width: 612, height: 792 },
+          nodes: [
+            {
+              id: "hero-band",
+              kind: "box",
+              astPath: "hero-band",
+              rect: { x: 36, y: 36, width: 540, height: 180 },
+            },
+            {
+              id: "lower-band",
+              kind: "box",
+              astPath: "lower-band",
+              rect: { x: 36, y: 460, width: 540, height: 180 },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const video16x9 = { widthPx: 1920, heightPx: 1080, fps: 10 } as const;
+
+    // 1. Pre-framed entry on both `slide` and `fade` transitions into portrait page on 16:9 canvas
+    for (const transition of [
+      { type: "slide" as const, direction: "left" as const, durationSec: 0.3 },
+      { type: "fade" as const, durationSec: 0.3 },
+    ]) {
+      const sb = storyboard({
+        scenes: [
+          scene({
+            pageId: "intro",
+            transition,
+            beats: [{ id: "b0", durationSec: 0.5, pauseAfter: 0.4 }],
+          }),
+          scene({
+            pageId: "memo",
+            beats: [
+              {
+                id: "b1",
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "zoom",
+                    target: target.node("hero-band"),
+                    paddingPt: 8,
+                    delaySec: 0,
+                    durationSec: 0,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      });
+      const tl = solveVideoTimeline({ storyboard: sb, targets: camTargets, video: video16x9 });
+      const sc0 = tl.scenes[0];
+      const sc1 = tl.scenes[1];
+      expect(sc0).toBeDefined();
+      expect(sc1).toBeDefined();
+      if (sc0 === undefined || sc1 === undefined) {
+        return;
+      }
+
+      const trUnit = tl.stateAt(sc0.transitionStartFrame);
+      const sc1Frame0 = tl.stateAt(sc1.startFrame);
+      expect(trUnit.type).toBe("transition");
+      expect(sc1Frame0.type).toBe("frame");
+      if (trUnit.type === "transition" && sc1Frame0.type === "frame") {
+        // transition.toState.camera matches Scene 1 frame 0's zoomed camera (NOT resting 1x)
+        expect(trUnit.transition.toState?.camera).toBeDefined();
+        expect(trUnit.transition.toState?.camera).toEqual(sc1Frame0.state.camera);
+        // Zoomed full-bleed across 16:9 canvas (width <= 612, > 2.0x zoom over portrait rest scale)
+        const cam = sc1Frame0.state.camera?.rect;
+        expect(cam).toBeDefined();
+        if (cam !== undefined) {
+          expect(cam.x).toBeGreaterThanOrEqual(0);
+          expect(cam.x + cam.width).toBeLessThanOrEqual(612 + 1e-5);
+          const restScale = Math.min(1920 / 612, 1080 / 792);
+          const effScale = Math.min(1920 / cam.width, 1080 / cam.height);
+          expect(effScale / restScale).toBeGreaterThan(2.0);
+        }
+      }
+
+      // All frames of Scene 1 coalesce into ONE static hold run
+      const sc1Runs = tl.renderPlan.filter(
+        (run) => run.unit.type === "frame" && run.unit.sceneIndex === 1,
+      );
+      expect(sc1Runs).toHaveLength(1);
+      expect(sc1Runs[0]?.isStaticHold).toBe(true);
+      expect(sc1Runs[0]?.repeatCount).toBe(sc1.endFrame - sc1.startFrame);
+    }
+
+    // 2a. Mid-scene hard camera cut (`durationSec: 0`) at Beat 1 & mid-beat `at`: zero interpolation frames
+    const hardCutSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "memo",
+          beats: [
+            {
+              id: "cut-0",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("hero-band"),
+                  durationSec: 0,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "cut-1",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("lower-band"),
+                  at: 0,
+                  untilAt: 0.5,
+                  durationSec: 0,
+                },
+                {
+                  effect: "zoom",
+                  target: target.node("hero-band"),
+                  at: 0.5,
+                  durationSec: 0,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const hardCutTl = solveVideoTimeline({
+      storyboard: hardCutSb,
+      targets: camTargets,
+      video: video16x9,
+    });
+    // 3 exact static holds: [0..9] hero-band, [10..14] lower-band, [15..19] hero-band (zero transition frames!)
+    expect(hardCutTl.renderPlan).toHaveLength(3);
+    expect(hardCutTl.renderPlan.map((r) => r.repeatCount)).toEqual([10, 5, 5]);
+    const uBeforeCut = hardCutTl.stateAt(9);
+    const uAtCut1 = hardCutTl.stateAt(10);
+    const uAtCut2 = hardCutTl.stateAt(15);
+    if (uBeforeCut.type === "frame" && uAtCut1.type === "frame" && uAtCut2.type === "frame") {
+      expect(uAtCut1.state.camera?.rect.y).toBeGreaterThan(
+        (uBeforeCut.state.camera?.rect.y ?? 0) + 200,
+      );
+      expect(uAtCut2.state.camera).toEqual(uBeforeCut.state.camera);
+    }
+
+    // 2b. Short final beat where `durationSec: 0` release begins immediately at tStart (`targetPose !== restPose`):
+    //     snaps to `targetPose` at tStart and smoothly interpolates back to `restPose` over [tStart, relEnd].
+    const shortReleaseSb = storyboard({
+      defaults: { releaseDurationSec: 0.4 },
+      scenes: [
+        scene({
+          pageId: "memo",
+          beats: [
+            {
+              id: "short-final",
+              durationSec: 0.3, // < releaseDurationSec (0.4), so effRelStart === tStart (0)
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("hero-band"),
+                  durationSec: 0,
+                  until: "nextBeat",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const shortReleaseTl = solveVideoTimeline({
+      storyboard: shortReleaseSb,
+      targets: camTargets,
+      video: { widthPx: 960, heightPx: 540, fps: 20 },
+    });
+    const sr0 = shortReleaseTl.stateAt(0); // t = 0.00 -> targetPose
+    const sr3 = shortReleaseTl.stateAt(3); // t = 0.15 -> midpoint between targetPose and restPose
+    const sr5 = shortReleaseTl.stateAt(5); // t = 0.25 -> closer to restPose than midpoint
+    expect(sr0.type).toBe("frame");
+    expect(sr3.type).toBe("frame");
+    expect(sr5.type).toBe("frame");
+    if (sr0.type === "frame" && sr3.type === "frame" && sr5.type === "frame") {
+      expect(sr0.state.camera).toBeDefined();
+      expect(sr3.state.camera).toBeDefined();
+      expect(sr5.state.camera).toBeDefined();
+      expect(sr3.state.camera?.rect.height ?? 0).toBeGreaterThan(
+        sr0.state.camera?.rect.height ?? 0,
+      );
+      expect(sr5.state.camera?.rect.height ?? 0).toBeGreaterThan(
+        sr3.state.camera?.rect.height ?? 0,
+      );
+      expect(sr5.state.camera?.rect.height ?? 9999).toBeLessThan(792);
+    }
+
+    // 2c. Zoomed Beat 0 hard-cutting back to full-page resting view (`targetPose === restPose`)
+    //     on a short final beat (`effRelStart === tStart`): must snap to resting view, NOT stay zoomed!
+    const cutToRestSb = storyboard({
+      defaults: { releaseDurationSec: 0.4 },
+      scenes: [
+        scene({
+          pageId: "memo",
+          beats: [
+            {
+              id: "zoomed-0",
+              durationSec: 0.5,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("hero-band"),
+                  durationSec: 0,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+            {
+              id: "cut-rest-short",
+              durationSec: 0.2, // < releaseDurationSec (0.4) -> effRelStart === tStart (0.5)
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  rect: { x: 0, y: 0, width: 612, height: 792 },
+                  paddingPt: 0,
+                  durationSec: 0,
+                  until: "nextBeat",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const cutToRestTl = solveVideoTimeline({
+      storyboard: cutToRestSb,
+      targets: camTargets,
+      video: video16x9,
+    });
+    const uZoomed = cutToRestTl.stateAt(4); // t = 0.4s: zoomed on hero-band
+    const uRest = cutToRestTl.stateAt(5); // t = 0.5s: hard cut back to resting full-page view
+    expect(uZoomed.type).toBe("frame");
+    expect(uRest.type).toBe("frame");
+    if (uZoomed.type === "frame" && uRest.type === "frame") {
+      expect(uZoomed.state.camera).toBeDefined();
+      expect(uRest.state.camera).toBeUndefined();
+      expect(uRest.state).toEqual({});
+    }
+  });
+
+  it("Scenario 5: guarantees single-target parity, default staggers, heterogeneous draw.targets[], and multi-chart revealChart.targets[]", () => {
+    const multiTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "k1", kind: "box", astPath: "k1", rect: { x: 0, y: 0, width: 100, height: 60 } },
+            {
+              id: "k2",
+              kind: "box",
+              astPath: "k2",
+              rect: { x: 120, y: 0, width: 100, height: 60 },
+            },
+            {
+              id: "k3",
+              kind: "box",
+              astPath: "k3",
+              rect: { x: 240, y: 0, width: 100, height: 60 },
+            },
+            {
+              id: "rule-1",
+              kind: "rule",
+              astPath: "rule-1",
+              rect: { x: 0, y: 80, width: 300, height: 2 },
+            },
+            {
+              id: "art",
+              kind: "image",
+              astPath: "art",
+              rect: { x: 0, y: 100, width: 120, height: 120 },
+              detail: {
+                type: "image",
+                format: "svg",
+                svgElements: [
+                  { id: "ring", kind: "path", rect: { x: 10, y: 110, width: 80, height: 80 } },
+                ],
+              },
+            },
+            {
+              id: "tbl",
+              kind: "table",
+              astPath: "tbl",
+              rect: { x: 0, y: 240, width: 300, height: 100 },
+              detail: {
+                type: "table",
+                headerRows: [
+                  {
+                    index: 0,
+                    firstCellText: "H",
+                    rect: { x: 0, y: 240, width: 300, height: 20 },
+                    cells: [],
+                  },
+                ],
+                bodyRows: [
+                  {
+                    index: 0,
+                    kind: "data",
+                    firstCellText: "R0",
+                    rect: { x: 0, y: 260, width: 300, height: 20 },
+                    cells: [],
+                  },
+                  {
+                    index: 1,
+                    kind: "data",
+                    firstCellText: "R1",
+                    rect: { x: 0, y: 280, width: 300, height: 20 },
+                    cells: [],
+                  },
+                ],
+                columns: [
+                  { index: 0, headerText: "H", rect: { x: 0, y: 240, width: 300, height: 100 } },
+                ],
+              },
+            },
+            {
+              id: "lst",
+              kind: "list",
+              astPath: "lst",
+              rect: { x: 0, y: 360, width: 300, height: 80 },
+              detail: {
+                type: "list",
+                items: [
+                  {
+                    index: 0,
+                    depth: 0,
+                    text: "Item 0",
+                    rect: { x: 0, y: 360, width: 300, height: 24 },
+                  },
+                  {
+                    index: 1,
+                    depth: 0,
+                    text: "Item 1",
+                    rect: { x: 0, y: 384, width: 300, height: 24 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "diag",
+              rect: { x: 400, y: 0, width: 300, height: 150 },
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "a", rect: { x: 410, y: 20, width: 60, height: 30 } },
+                  { name: "b", rect: { x: 560, y: 20, width: 60, height: 30 } },
+                ],
+                connectors: [
+                  {
+                    index: 0,
+                    kind: "edge",
+                    fromAnchor: "a",
+                    toAnchor: "b",
+                    labels: [
+                      {
+                        index: 0,
+                        elementId: "diag-lbl",
+                        rect: { x: 480, y: 10, width: 40, height: 14 },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+            {
+              id: "diag-lbl",
+              kind: "text",
+              astPath: "diag-lbl",
+              rect: { x: 480, y: 10, width: 40, height: 14 },
+            },
+            {
+              id: "bars",
+              kind: "chart",
+              astPath: "bars",
+              rect: { x: 400, y: 180, width: 240, height: 150 },
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1", "Q2"],
+                series: [],
+                marks: [{ markIndex: 0, kind: "callout", label: "Peak" }],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    label: "Q2",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "mark", markIndex: 0 },
+                    label: "Peak",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "stacked",
+              kind: "chart",
+              astPath: "stacked",
+              rect: { x: 660, y: 180, width: 240, height: 150 },
+              detail: {
+                type: "chart",
+                preset: "stackedTimelineBars",
+                categories: ["Q1"],
+                series: ["A", "B"],
+                marks: [{ markIndex: 0, kind: "referenceLine", label: "Target" }],
+                targets: [
+                  {
+                    target: { kind: "stackCategory", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 0 },
+                    label: "A",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 1 },
+                    label: "B",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "mark", markIndex: 0 },
+                    label: "Target",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "stacked4",
+              kind: "chart",
+              astPath: "stacked4",
+              rect: { x: 660, y: 340, width: 240, height: 150 },
+              detail: {
+                type: "chart",
+                preset: "stackedTimelineBars",
+                categories: ["Q1"],
+                series: ["S0", "S1", "S2", "S3"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "stackCategory", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 0 },
+                    label: "S0",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 1 },
+                    label: "S1",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 2 },
+                    label: "S2",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 3 },
+                    label: "S3",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "lines",
+              kind: "chart",
+              astPath: "lines",
+              rect: { x: 400, y: 340, width: 240, height: 150 },
+              detail: {
+                type: "chart",
+                preset: "multiScenarioLines",
+                categories: ["2025", "2026"],
+                series: ["Base", "Bull", "Bear"],
+                marks: [{ markIndex: 0, kind: "referenceLine", label: "Bench" }],
+                targets: [
+                  {
+                    target: { kind: "series", seriesIndex: 0 },
+                    label: "Base",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 1 },
+                    label: "Bull",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "series", seriesIndex: 2 },
+                    label: "Bear",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "mark", markIndex: 0 },
+                    label: "Bench",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Exact bit-for-bit parity between { target: X } and { targets: [X] } for all 4 entrance actions
+    const parityCases: readonly (readonly [ActionSpec, ActionSpec])[] = [
+      [
+        { effect: "reveal", target: target.node("k1"), from: "up", durationSec: 0.4 },
+        { effect: "reveal", targets: [target.node("k1")], from: "up", durationSec: 0.4 },
+      ],
+      [
+        { effect: "revealRows", target: target.node("tbl"), includeHeader: true, durationSec: 0.3 },
+        {
+          effect: "revealRows",
+          targets: [target.node("tbl")],
+          includeHeader: true,
+          durationSec: 0.3,
+        },
+      ],
+      [
+        {
+          effect: "revealChart",
+          target: target.node("stacked"),
+          order: "series",
+          durationSec: 0.4,
+        },
+        {
+          effect: "revealChart",
+          targets: [target.node("stacked")],
+          order: "series",
+          durationSec: 0.4,
+        },
+      ],
+      [
+        { effect: "draw", target: target.node("diag"), durationSec: 0.4 },
+        { effect: "draw", targets: [target.node("diag")], durationSec: 0.4 },
+      ],
+    ];
+    for (const [singleAct, multiAct] of parityCases) {
+      const tlSingle = solveVideoTimeline({
+        storyboard: storyboard({
+          scenes: [
+            scene({
+              pageId: "p1",
+              beats: [{ durationSec: 1.0, pauseAfter: 0, actions: [singleAct] }],
+            }),
+          ],
+        }),
+        targets: multiTargets,
+        video: fps20,
+      });
+      const tlMulti = solveVideoTimeline({
+        storyboard: storyboard({
+          scenes: [
+            scene({
+              pageId: "p1",
+              beats: [{ durationSec: 1.0, pauseAfter: 0, actions: [multiAct] }],
+            }),
+          ],
+        }),
+        targets: multiTargets,
+        video: fps20,
+      });
+      expect(tlMulti.renderPlan, singleAct.effect).toEqual(tlSingle.renderPlan);
+    }
+
+    // 2. reveal default staggerSec = 0 (parallel) vs explicit staggerSec = 0.2 (cascade)
+    const revParallel = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "reveal",
+                    targets: [target.node("k1"), target.node("k2"), target.node("k3")],
+                    durationSec: 0.4,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: multiTargets,
+      video: fps20,
+    });
+    const rpMid = revParallel.stateAt(4); // t = 0.2s: all 3 cards have identical opacity & translateY
+    if (rpMid.type === "frame") {
+      const byId = new Map((rpMid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const o1 = byId.get(frameTargetKey({ type: "node", id: "k1" }));
+      const o2 = byId.get(frameTargetKey({ type: "node", id: "k2" }));
+      const o3 = byId.get(frameTargetKey({ type: "node", id: "k3" }));
+      expect(o1?.opacity).toBeGreaterThan(0);
+      expect(o2?.opacity).toBe(o1?.opacity);
+      expect(o3?.opacity).toBe(o1?.opacity);
+    }
+
+    const revCascade = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "reveal",
+                    targets: [target.node("k1"), target.node("k2"), target.node("k3")],
+                    staggerSec: 0.2,
+                    durationSec: 0.4,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: multiTargets,
+      video: fps20,
+    });
+    const rcAt015 = revCascade.stateAt(3); // t = 0.15s: k1 animating, k2 & k3 still hidden (0)
+    const rcAt025 = revCascade.stateAt(5); // t = 0.25s: k1 & k2 animating, k3 still hidden (0)
+    if (rcAt015.type === "frame" && rcAt025.type === "frame") {
+      const m15 = new Map(
+        (rcAt015.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      const m25 = new Map(
+        (rcAt025.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      expect(m15.get(frameTargetKey({ type: "node", id: "k1" }))?.opacity).toBeGreaterThan(0);
+      expect(m15.get(frameTargetKey({ type: "node", id: "k2" }))?.opacity).toBe(0);
+      expect(m15.get(frameTargetKey({ type: "node", id: "k3" }))?.opacity).toBe(0);
+      expect(m25.get(frameTargetKey({ type: "node", id: "k2" }))?.opacity).toBeGreaterThan(0);
+      expect(m25.get(frameTargetKey({ type: "node", id: "k3" }))?.opacity).toBe(0);
+    }
+
+    // 3. Heterogeneous draw.targets[] (rule + svgElement + callout mark + diagram connector w/ auto-label)
+    const heteroDrawTl = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.5,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "draw",
+                    targets: [
+                      target.node("rule-1"),
+                      target.svgElement("art", "ring"),
+                      target.mark("bars", { kind: "callout", index: 0 }),
+                      target.diagramConnector("diag", 0),
+                    ],
+                    durationSec: 0.4,
+                    // default staggerSec = 0.1 -> slots 0 (0.0), 1 (0.1), 2 (0.2), 3 (0.3)
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: multiTargets,
+      video: fps20,
+    });
+    const hdAt035 = heteroDrawTl.stateAt(7); // t = 0.35s: all 4 items mid-stroke
+    if (hdAt035.type === "frame") {
+      const m = new Map((hdAt035.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(
+        m.get(frameTargetKey({ type: "node", id: "rule-1" }))?.strokeReveal?.progress,
+      ).toBeGreaterThan(0);
+      expect(
+        m.get(frameTargetKey({ type: "svgElement", id: "art", elementId: "ring" }))?.strokeReveal
+          ?.progress,
+      ).toBeGreaterThan(0);
+      // Callout mark uses `leader` strokeReveal (per-item chartMarkKind)
+      expect(
+        m.get(
+          frameTargetKey({
+            type: "chart",
+            id: "bars",
+            target: { kind: "mark", markIndex: 0 },
+            part: "leader",
+          }),
+        )?.strokeReveal?.progress,
+      ).toBeGreaterThan(0);
+      expect(
+        m.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 0 }))?.strokeReveal
+          ?.progress,
+      ).toBeGreaterThan(0);
+      // Auto connector label starts at slot 3 (t=0.3s) and stays 0 until lateFade [0.85, 1.0] -> u=(0.05/0.4)=0.125 -> 0
+      expect(m.get(frameTargetKey({ type: "node", id: "diag-lbl" }))?.opacity).toBe(0);
+    }
+
+    // 3b. Multi-element revealRows.targets[] uses default 0.06s sequential stagger across rows & list items
+    const fps50 = { widthPx: 960, heightPx: 540, fps: 50 } as const;
+    const multiRowsTl = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "revealRows",
+                    targets: [
+                      target.tableBodyRow("tbl", 0),
+                      target.tableBodyRow("tbl", 1),
+                      target.listItem("lst", 0),
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: multiTargets,
+      video: fps50,
+    });
+    const row0Key = frameTargetKey({ type: "tableBodyRow", id: "tbl", index: 0 });
+    const row1Key = frameTargetKey({ type: "tableBodyRow", id: "tbl", index: 1 });
+    const list0Key = frameTargetKey({ type: "listItem", id: "lst", index: 0 });
+    const mrAt004 = multiRowsTl.stateAt(2); // t = 0.04s: row 0 animating, row 1 (0.06s) & list 0 (0.12s) hidden
+    const mrAt008 = multiRowsTl.stateAt(4); // t = 0.08s: row 0 & row 1 animating, list 0 still hidden
+    const mrAt014 = multiRowsTl.stateAt(7); // t = 0.14s: list 0 animating
+    if (mrAt004.type === "frame" && mrAt008.type === "frame" && mrAt014.type === "frame") {
+      const m04 = new Map(
+        (mrAt004.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      const m08 = new Map(
+        (mrAt008.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      const m14 = new Map(
+        (mrAt014.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      expect(m04.get(row0Key)?.opacity).toBeGreaterThan(0);
+      expect(m04.get(row0Key)?.opacity).toBeLessThan(1);
+      expect(m04.get(row0Key)?.transform?.translateY).toBeGreaterThan(0);
+      expect(m04.get(row1Key)?.opacity).toBe(0);
+      expect(m04.get(list0Key)?.opacity).toBe(0);
+
+      expect(m08.get(row1Key)?.opacity).toBeGreaterThan(0);
+      expect(m08.get(row1Key)?.opacity).toBeLessThan(m08.get(row0Key)?.opacity ?? 0);
+      expect(m08.get(list0Key)?.opacity).toBe(0);
+
+      expect(m14.get(list0Key)?.opacity).toBeGreaterThan(0);
+      expect(m14.get(list0Key)?.opacity).toBeLessThan(1);
+    }
+
+    // 4a. Heterogeneous multi-chart revealChart.targets[] with omitted durationSec/staggerSec:
+    //     bars (timelineBars: dur=0.40, stag=0.06, 2 cats -> end=0.46, autoMark fade [0.30, 0.46])
+    //     lines (multiScenarioLines: start=0.06, dur=0.55, stag=0.10, 3 series -> end=0.81, autoMark fade [0.59, 0.81])
+    const heteroChartTl = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.2,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "revealChart",
+                    targets: [target.node("bars"), target.node("lines")],
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: multiTargets,
+      video: fps50,
+    });
+    const barsBar0ShapeKey = frameTargetKey({
+      type: "chart",
+      id: "bars",
+      target: { kind: "bar", categoryIndex: 0 },
+      part: "shape",
+    });
+    const linesSer0Key = frameTargetKey({
+      type: "chart",
+      id: "lines",
+      target: { kind: "series", seriesIndex: 0 },
+    });
+    const linesSer0StrokeKey = frameTargetKey({
+      type: "chart",
+      id: "lines",
+      target: { kind: "series", seriesIndex: 0 },
+      part: "stroke",
+    });
+    const barsMarkKey = frameTargetKey({
+      type: "chart",
+      id: "bars",
+      target: { kind: "mark", markIndex: 0 },
+    });
+    const linesMarkKey = frameTargetKey({
+      type: "chart",
+      id: "lines",
+      target: { kind: "mark", markIndex: 0 },
+    });
+    const hc004 = heteroChartTl.stateAt(2); // t = 0.04s: bars bar 0 animating, lines ser 0 hidden (< 0.06s targetStagger)
+    const hc010 = heteroChartTl.stateAt(5); // t = 0.10s: bars uses scaleY, lines uses strokeReveal
+    const hc038 = heteroChartTl.stateAt(19); // t = 0.38s: bars autoMark mid-fade [0.30, 0.46], lines autoMark still 0
+    const hc050 = heteroChartTl.stateAt(25); // t = 0.50s: bars autoMark settled, lines autoMark still 0 (< 0.59s)
+    const hc070 = heteroChartTl.stateAt(35); // t = 0.70s: bars autoMark settled, lines autoMark mid-fade [0.59, 0.81]
+    if (
+      hc004.type === "frame" &&
+      hc010.type === "frame" &&
+      hc038.type === "frame" &&
+      hc050.type === "frame" &&
+      hc070.type === "frame"
+    ) {
+      const m04 = new Map((hc004.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const m10 = new Map((hc010.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const m38 = new Map((hc038.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const m50 = new Map((hc050.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const m70 = new Map((hc070.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+
+      expect(m04.get(barsBar0ShapeKey)?.transform?.scaleY).toBeGreaterThan(0);
+      expect(m04.get(linesSer0Key)?.opacity).toBe(0);
+
+      expect(m10.get(barsBar0ShapeKey)?.transform?.scaleY).toBeGreaterThan(0);
+      expect(m10.get(linesSer0StrokeKey)?.strokeReveal?.progress).toBeGreaterThan(0);
+
+      // Disjoint per-chart autoChartMarks windows (would fail if global maxEndSec/itemDurationSec were used)
+      expect(m38.get(barsMarkKey)?.opacity).toBeCloseTo(0.5, 4);
+      expect(m38.get(linesMarkKey)?.opacity).toBe(0);
+      expect(m50.get(barsMarkKey)).toBeUndefined();
+      expect(m50.get(linesMarkKey)?.opacity).toBe(0);
+      expect(m70.get(barsMarkKey)).toBeUndefined();
+      expect(m70.get(linesMarkKey)?.opacity).toBeCloseTo(0.5, 4);
+    }
+
+    // 4b. Multi-chart stackedTimelineBars (order: "series") with distinct series counts (2 vs 4)
+    //     falsifiably exercises independent per-chart stackedCategoryOwners late-fade windows:
+    //     stacked  (2 series): targetStart=0.00, final series [0.10, 0.50] -> stackCategory label fades [0.34, 0.50]
+    //     stacked4 (4 series): targetStart=0.10, final series [0.40, 0.80] -> stackCategory label fades [0.64, 0.80]
+    const multiStackedTl = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.2,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "revealChart",
+                    targets: [target.node("stacked"), target.node("stacked4")],
+                    order: "series",
+                    staggerSec: 0.1,
+                    durationSec: 0.4,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: multiTargets,
+      video: fps50,
+    });
+    const stkCatLblKey = frameTargetKey({
+      type: "chart",
+      id: "stacked",
+      target: { kind: "stackCategory", categoryIndex: 0 },
+      part: "label",
+    });
+    const stk4CatLblKey = frameTargetKey({
+      type: "chart",
+      id: "stacked4",
+      target: { kind: "stackCategory", categoryIndex: 0 },
+      part: "label",
+    });
+    const ms042 = multiStackedTl.stateAt(21); // t = 0.42s: stacked mid-fade, stacked4 hidden
+    const ms054 = multiStackedTl.stateAt(27); // t = 0.54s: stacked settled, stacked4 still hidden
+    const ms072 = multiStackedTl.stateAt(36); // t = 0.72s: stacked settled, stacked4 mid-fade
+    if (ms042.type === "frame" && ms054.type === "frame" && ms072.type === "frame") {
+      const m42 = new Map((ms042.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const m54 = new Map((ms054.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const m72 = new Map((ms072.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m42.get(stkCatLblKey)?.opacity).toBeGreaterThan(0);
+      expect(m42.get(stkCatLblKey)?.opacity).toBeLessThan(1);
+      expect(m42.get(stk4CatLblKey)?.opacity).toBe(0);
+      expect(m54.get(stkCatLblKey)).toBeUndefined();
+      expect(m54.get(stk4CatLblKey)?.opacity).toBe(0);
+      expect(m72.get(stkCatLblKey)).toBeUndefined();
+      expect(m72.get(stk4CatLblKey)?.opacity).toBeGreaterThan(0);
+      expect(m72.get(stk4CatLblKey)?.opacity).toBeLessThan(1);
+    }
+  });
+
+  it("Scenario 6 & 7: animates sankeyPath hops decoupled from staggerSec, DAG-frontier anchor skipping, reveal on sankeyPath, and deduplicated highlight spotlights", () => {
+    const skTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "sk",
+              kind: "chart",
+              astPath: "sk",
+              rect: { x: 40, y: 40, width: 880, height: 420 },
+              detail: {
+                type: "chart",
+                preset: "sankey",
+                categories: [],
+                series: [],
+                marks: [],
+                sankeyStages: [
+                  { stageIndex: 0, label: "Input", nodeIds: ["rev", "alt"] },
+                  { stageIndex: 1, label: "Gross", nodeIds: ["gp"] },
+                  { stageIndex: 2, label: "Op", nodeIds: ["ebitda", "rd", "sga"] },
+                  { stageIndex: 3, label: "Cash", nodeIds: ["fcf", "tax"] },
+                ],
+                targets: [
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rev" },
+                    label: "Rev",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "alt" },
+                    label: "Alt",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "gp" },
+                    label: "GP",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "ebitda" },
+                    label: "EBITDA",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rd" },
+                    label: "R&D",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "sga" },
+                    label: "SG&A",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "fcf" },
+                    label: "FCF",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "tax" },
+                    label: "Tax",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "alt", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "alt", targetId: "ebitda" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "ebitda" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "rd" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "sga" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "ebitda", targetId: "fcf" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "ebitda", targetId: "tax" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                ],
+              },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const nodeKey = sankeyNodeKey;
+    const linkKey = sankeyLinkKey;
+
+    // 1. Multi-beat branching & merging DAG with staggerSec: 0 concurrent branch fan-out + highlight beat
+    const dagSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              // Beat 0 [0.0, 2.5]: 7 hops * 0.3s = 2.1s
+              durationSec: 2.5,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.sankeyPath("sk", ["rev", "gp", "ebitda", "fcf"]),
+                  durationSec: 0.3,
+                },
+              ],
+            },
+            {
+              // Beat 1 [2.5, 3.5]: concurrent branches (`staggerSec: 0`) skipping `gp` with zero dead delay
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  targets: [
+                    target.sankeyPath("sk", ["gp", "rd"]),
+                    target.sankeyPath("sk", ["gp", "sga"]),
+                  ],
+                  staggerSec: 0,
+                  durationSec: 0.3,
+                },
+              ],
+            },
+            {
+              // Beat 2 [3.5, 5.0]: interior-anchor merge skipping `ebitda` -> 4 hops * 0.3s = 1.2s
+              durationSec: 1.5,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.sankeyPath("sk", ["alt", "ebitda", "tax"]),
+                  durationSec: 0.3,
+                },
+              ],
+            },
+            {
+              // Beat 3 [5.0, 5.5]: bridge link skipping both `alt` and `gp` -> 1 hop [5.0, 5.3]
+              durationSec: 0.5,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.sankeyPath("sk", ["alt", "gp"]),
+                  durationSec: 0.3,
+                },
+              ],
+            },
+            {
+              // Beat 4 [5.5, 6.5]: branching highlight sharing prefix `["rev", "gp"]` + member node `gp`
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.sankeyPath("sk", ["rev", "gp", "rd"]),
+                    target.sankeyPath("sk", ["rev", "gp", "sga"]),
+                    target.sankeyNode("sk", "gp"),
+                  ],
+                  dimOpacity: 0.25,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const dagTl = solveVideoTimeline({ storyboard: dagSb, targets: skTargets, video: fps20 });
+
+    // Beat 0: t=0.15s -> rev animating (scaleY + lateFade), rev->gp hidden (0)
+    const f015 = dagTl.stateAt(3);
+    // Beat 0: t=0.45s -> rev settled, rev->gp wiping (0 < progress < 1), gp still hidden (0)
+    const f045 = dagTl.stateAt(9);
+    // Beat 1: t=2.65s (0.15s into beat 1) -> gp steady (not overridden), BOTH gp->rd and gp->sga wiping!
+    const f265 = dagTl.stateAt(53);
+    // Beat 1: t=2.95s -> gp->rd & gp->sga settled, BOTH rd & sga animating!
+    const f295 = dagTl.stateAt(59);
+    // Beat 2: t=4.25s (0.75s into beat 2: alt [3.5..3.8], alt->ebitda [3.8..4.1], ebitda skipped, ebitda->tax [4.1..4.4])
+    const f425 = dagTl.stateAt(85);
+    // Beat 3: t=5.15s -> alt & gp steady, bridge link alt->gp wiping!
+    const f515 = dagTl.stateAt(103);
+    // Beat 4: t=6.0s -> spotlight settled at dimOpacity 0.25, chrome untouched, highlighted paths at 1.0
+    const f600 = dagTl.stateAt(120);
+
+    if (
+      f015.type === "frame" &&
+      f045.type === "frame" &&
+      f265.type === "frame" &&
+      f295.type === "frame" &&
+      f425.type === "frame" &&
+      f515.type === "frame" &&
+      f600.type === "frame"
+    ) {
+      const m015 = new Map((f015.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m015.get(nodeKey("rev", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
+      expect(m015.get(nodeKey("rev", "label"))?.opacity).toBe(0);
+      expect(m015.get(linkKey("rev", "gp"))?.opacity).toBe(0);
+
+      const m045 = new Map((f045.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m045.get(nodeKey("rev", "shape"))).toBeUndefined();
+      expect(m045.get(linkKey("rev", "gp", "shape"))?.wipe?.progress).toBeGreaterThan(0);
+      expect(m045.get(linkKey("rev", "gp", "shape"))?.wipe?.progress).toBeLessThan(1);
+      expect(m045.get(nodeKey("gp"))?.opacity).toBe(0);
+
+      // Beat 1: zero dead delay on skipped `gp`, full durationSec link wipes even with staggerSec: 0!
+      const m265 = new Map((f265.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m265.get(nodeKey("gp"))).toBeUndefined();
+      expect(m265.get(nodeKey("gp", "shape"))).toBeUndefined();
+      expect(m265.get(linkKey("gp", "rd", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+      expect(m265.get(linkKey("gp", "sga", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+      expect(m265.get(nodeKey("rd"))?.opacity).toBe(0);
+      expect(m265.get(nodeKey("sga"))?.opacity).toBe(0);
+
+      const m295 = new Map((f295.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m295.get(linkKey("gp", "rd", "shape"))).toBeUndefined();
+      expect(m295.get(nodeKey("rd", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
+      expect(m295.get(nodeKey("sga", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
+
+      // Beat 2: interior anchor `ebitda` skipped with zero dead delay -> `ebitda->tax` wipes at [4.1..4.4]
+      const m425 = new Map((f425.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m425.get(nodeKey("ebitda"))).toBeUndefined();
+      expect(m425.get(nodeKey("ebitda", "shape"))).toBeUndefined();
+      expect(m425.get(linkKey("ebitda", "tax", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+
+      // Beat 3: bridge link wipes immediately at [5.0..5.3]
+      const m515 = new Map((f515.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m515.get(nodeKey("alt"))).toBeUndefined();
+      expect(m515.get(nodeKey("gp"))).toBeUndefined();
+      expect(m515.get(linkKey("alt", "gp", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+
+      // Beat 4: spotlight keeps all highlighted path members at 1.0, dims peer data to 0.25, keeps chrome untouched
+      const m600 = new Map((f600.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m600.get(frameTargetKey({ type: "chartRole", id: "sk", role: "data" }))?.opacity).toBe(
+        0.25,
+      );
+      expect(
+        m600.get(frameTargetKey({ type: "chartRole", id: "sk", role: "chrome" })),
+      ).toBeUndefined();
+      for (const expectedFull of [
+        nodeKey("rev"),
+        linkKey("rev", "gp"),
+        nodeKey("gp"),
+        linkKey("gp", "rd"),
+        nodeKey("rd"),
+        linkKey("gp", "sga"),
+        nodeKey("sga"),
+      ]) {
+        expect(m600.get(expectedFull)?.opacity, expectedFull).toBe(1);
+      }
+      // Peer nodes/links inherit 0.25 without explicit 1.0 override
+      expect(m600.get(nodeKey("ebitda"))).toBeUndefined();
+      expect(m600.get(linkKey("gp", "ebitda"))).toBeUndefined();
+    }
+
+    // 2. Branching `staggerSec: 0.2` offsets branch 1 by 0.2s while still keeping full 0.3s wipes
+    const staggeredBranchTl = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "revealChart",
+                    target: target.sankeyNode("sk", "gp"),
+                    durationSec: 0.3,
+                  },
+                ],
+              },
+              {
+                durationSec: 1.0,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "revealChart",
+                    targets: [
+                      target.sankeyPath("sk", ["gp", "rd"]),
+                      target.sankeyPath("sk", ["gp", "sga"]),
+                    ],
+                    staggerSec: 0.2,
+                    durationSec: 0.3,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: skTargets,
+      video: fps20,
+    });
+    const sbAt110 = staggeredBranchTl.stateAt(22); // t = 1.10s: gp->rd wiping, gp->sga still hidden (starts 1.2s)
+    const sbAt135 = staggeredBranchTl.stateAt(27); // t = 1.35s: gp->rd settled, gp->sga at midpoint (0.15/0.3 = 0.5)
+    if (sbAt110.type === "frame" && sbAt135.type === "frame") {
+      const m110 = new Map(
+        (sbAt110.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      const m135 = new Map(
+        (sbAt135.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      expect(m110.get(linkKey("gp", "rd", "shape"))?.wipe?.progress).toBeGreaterThan(0);
+      expect(m110.get(linkKey("gp", "sga"))?.opacity).toBe(0);
+      expect(m135.get(linkKey("gp", "rd", "shape"))).toBeUndefined();
+      expect(m135.get(linkKey("gp", "sga", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+    }
+
+    // 3. `reveal` on `sankeyPath` fades & translates all unentered members together as one unit while skipping anchor
+    const revealPathTl = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                durationSec: 0.5,
+                pauseAfter: 0,
+                actions: [
+                  { effect: "reveal", target: target.sankeyNode("sk", "gp"), durationSec: 0.3 },
+                ],
+              },
+              {
+                durationSec: 0.5,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "reveal",
+                    target: target.sankeyPath("sk", ["gp", "rd"]),
+                    from: "up",
+                    durationSec: 0.4,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: skTargets,
+      video: fps20,
+    });
+    const rpAt070 = revealPathTl.stateAt(14); // t = 0.70s (midpoint of [0.5, 0.9]): gp steady, gp->rd & rd move together
+    if (rpAt070.type === "frame") {
+      const m = new Map((rpAt070.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m.get(nodeKey("gp"))).toBeUndefined();
+      const lOv = m.get(linkKey("gp", "rd"));
+      const nOv = m.get(nodeKey("rd"));
+      expect(lOv?.opacity).toBeGreaterThan(0);
+      expect(lOv?.opacity).toBeLessThan(1);
+      expect(nOv?.opacity).toBe(lOv?.opacity);
+      expect(lOv?.transform?.translateY).toBeGreaterThan(0);
+      expect(nOv?.transform?.translateY).toBe(lOv?.transform?.translateY);
+    }
+  });
 });
 
 interface CameraScreenSample {
@@ -9504,4 +10877,20 @@ function assertStraightAndMonotonic(
     expect(sm.viewY).toBeLessThan(pageH);
     expect(sm.viewY + sm.vh).toBeGreaterThan(0);
   }
+}
+
+function sankeyNodeKey(nodeId: string, part?: ChartPart): string {
+  return frameTargetKey(
+    part !== undefined
+      ? { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId }, part }
+      : { type: "chart", id: "sk", target: { kind: "sankeyNode", nodeId } },
+  );
+}
+
+function sankeyLinkKey(sourceId: string, targetId: string, part?: ChartPart): string {
+  return frameTargetKey(
+    part !== undefined
+      ? { type: "chart", id: "sk", target: { kind: "sankeyLink", sourceId, targetId }, part }
+      : { type: "chart", id: "sk", target: { kind: "sankeyLink", sourceId, targetId } },
+  );
 }
