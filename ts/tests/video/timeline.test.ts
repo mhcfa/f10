@@ -7286,8 +7286,11 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       }
     }
 
-    // 3. Zoom-in [6..24] and release [36..54]: verify wire bounds, monotonic geometric effScale,
-    //    and exact log-scale match to easeInOutCubic (zero aspect-switch velocity kink when vw crosses 612pt).
+    // 3. Zoom-in [6..24] and release [36..54]: verify resting matte-envelope bounds & page intersection,
+    //    monotonic geometric effScale, and exact log-scale match to easeInOutCubic (zero aspect-switch kink).
+    const vwRest = vpW / restScale;
+    const restX0 = (pageW - vwRest) * 0.5;
+    const restX1 = pageW - restX0;
     const zoomInScales: number[] = [];
     for (let f = 7; f <= 24; f += 1) {
       const unit = tl.stateAt(f);
@@ -7296,12 +7299,14 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
         const r = unit.state.camera?.rect;
         expect(r).toBeDefined();
         if (r !== undefined) {
-          expect(r.x).toBeGreaterThanOrEqual(0);
-          expect(r.y).toBeGreaterThanOrEqual(0);
+          expect(r.x).toBeGreaterThanOrEqual(restX0 - 1e-6);
+          expect(r.y).toBeGreaterThanOrEqual(-1e-6);
           expect(r.width).toBeGreaterThan(0);
           expect(r.height).toBeGreaterThan(0);
-          expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
+          expect(r.x + r.width).toBeLessThanOrEqual(restX1 + 1e-6);
           expect(r.y + r.height).toBeLessThanOrEqual(pageH + 1e-6);
+          expect(r.x).toBeLessThan(pageW);
+          expect(r.x + r.width).toBeGreaterThan(0);
           const effScale = recoverEffScale(r);
           const u = (f / 30 - 0.2) / 0.6;
           const expectedZoom = Math.pow(holdZoom, easeInOutCubic(Math.min(1, Math.max(0, u))));
@@ -7327,10 +7332,12 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
         const r = unit.state.camera?.rect;
         expect(r).toBeDefined();
         if (r !== undefined) {
-          expect(r.x).toBeGreaterThanOrEqual(0);
-          expect(r.y).toBeGreaterThanOrEqual(0);
-          expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
+          expect(r.x).toBeGreaterThanOrEqual(restX0 - 1e-6);
+          expect(r.y).toBeGreaterThanOrEqual(-1e-6);
+          expect(r.x + r.width).toBeLessThanOrEqual(restX1 + 1e-6);
           expect(r.y + r.height).toBeLessThanOrEqual(pageH + 1e-6);
+          expect(r.x).toBeLessThan(pageW);
+          expect(r.x + r.width).toBeGreaterThan(0);
           const effScale = recoverEffScale(r);
           const u = (f / 30 - 1.2) / 0.6;
           const expectedZoom =
@@ -7575,4 +7582,593 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
     expect(earlyWarnings).toHaveLength(1);
     expect(earlyWarnings[0]?.target).toBe('span("kpi-span")');
   });
+
+  it("optical camera dolly tracks exact straight screen trajectories with zero page-edge overshoot across widescreen 16:9, native portrait, landscape-on-portrait, equal-zoom pans, time-reversal, and interrupted releases", () => {
+    // 1. Widescreen 16:9 (1920x1080) on US Letter (612x792):
+    //    - top-left corner zoom (`p5-stack`-like): includes `vw < pageW && viewX < 0` mid-flight,
+    //      exact straight diagonal trajectory, exact time-reversal symmetry on release
+    //    - top-band zoom (`p1-call`-like): `pageTop` stays pinned at `0.0px` on every frame
+    //    - bottom-right corner zoom: asymmetric right matte mid-flight, settled strictly in-page
+    //    - equal-zoom pan between two identical-size cards
+    //    - interrupted mid-release pan
+    {
+      const pageW = 612;
+      const pageH = 792;
+      const vpW = 1920;
+      const vpH = 1080;
+      const restScale = Math.min(vpW / pageW, vpH / pageH);
+      const vwRest = vpW / restScale;
+      const restX0 = (pageW - vwRest) * 0.5;
+      const restX1 = pageW - restX0;
+
+      const targets: DocumentTargets = {
+        pages: [
+          {
+            page: 1,
+            pageId: "p1",
+            size: { width: pageW, height: pageH },
+            nodes: [
+              {
+                id: "top-left",
+                kind: "box",
+                astPath: "tl",
+                rect: { x: 32, y: 50, width: 260, height: 156 },
+              },
+              {
+                id: "top-band",
+                kind: "box",
+                astPath: "tb",
+                rect: { x: 32, y: 20, width: 548, height: 220 },
+              },
+              {
+                id: "bot-right",
+                kind: "box",
+                astPath: "br",
+                rect: { x: 340, y: 590, width: 240, height: 170 },
+              },
+              {
+                id: "peer-left",
+                kind: "box",
+                astPath: "pl",
+                rect: { x: 32, y: 340, width: 220, height: 160 },
+              },
+              {
+                id: "peer-right",
+                kind: "box",
+                astPath: "pr",
+                rect: { x: 360, y: 340, width: 220, height: 160 },
+              },
+            ],
+            spans: [],
+          },
+        ],
+      };
+
+      const tl = solveVideoTimeline({
+        storyboard: storyboard({
+          defaults: { releaseDurationSec: 0.6 },
+          scenes: [
+            scene({
+              pageId: "p1",
+              beats: [
+                {
+                  id: "tl-zoom",
+                  durationSec: 1.0,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("top-left"),
+                      paddingPt: 14,
+                      durationSec: 0.6,
+                      until: "nextBeat",
+                    },
+                  ],
+                },
+                {
+                  id: "tl-release",
+                  durationSec: 0.8,
+                  pauseAfter: 0,
+                  actions: [],
+                },
+                {
+                  id: "tb-zoom",
+                  durationSec: 1.0,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("top-band"),
+                      paddingPt: 8,
+                      durationSec: 0.6,
+                      until: "nextBeat",
+                    },
+                  ],
+                },
+                {
+                  id: "tb-release",
+                  durationSec: 0.8,
+                  pauseAfter: 0,
+                  actions: [],
+                },
+                {
+                  id: "br-zoom",
+                  durationSec: 1.0,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("bot-right"),
+                      paddingPt: 14,
+                      durationSec: 0.6,
+                      until: "nextBeat",
+                    },
+                  ],
+                },
+                {
+                  id: "pl-zoom",
+                  durationSec: 1.0,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("peer-left"),
+                      paddingPt: 14,
+                      durationSec: 0.5,
+                      until: "nextBeat",
+                    },
+                  ],
+                },
+                {
+                  id: "pr-equal-pan",
+                  durationSec: 1.0,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("peer-right"),
+                      paddingPt: 14,
+                      durationSec: 0.5,
+                      until: "nextBeat",
+                    },
+                  ],
+                },
+                {
+                  id: "interrupted-release",
+                  durationSec: 1.0,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("top-left"),
+                      paddingPt: 14,
+                      delaySec: 0.3,
+                      durationSec: 0.5,
+                      until: "sceneEnd",
+                    },
+                  ],
+                },
+              ],
+            }),
+          ],
+        }),
+        targets,
+        video: { widthPx: vpW, heightPx: vpH, fps: 30 },
+      });
+
+      const collect = (startF: number, endF: number): CameraScreenSample[] => {
+        const out: CameraScreenSample[] = [];
+        for (let f = startF; f <= endF; f += 1) {
+          const u = tl.stateAt(f);
+          expect(u.type).toBe("frame");
+          if (u.type === "frame") {
+            const r = u.state.camera?.rect;
+            if (r !== undefined) {
+              expect(r.x).toBeGreaterThanOrEqual(restX0 - 1e-6);
+              expect(r.x + r.width).toBeLessThanOrEqual(restX1 + 1e-6);
+              expect(r.y).toBeGreaterThanOrEqual(-1e-6);
+              expect(r.y + r.height).toBeLessThanOrEqual(pageH + 1e-6);
+              expect(r.width / r.height).toBeCloseTo(vpW / vpH, 6);
+            }
+            out.push(decodeCameraSample(r, pageW, pageH, vpW, vpH));
+          }
+        }
+        return out;
+      };
+
+      // Top-left zoom [0..18] (0..0.6s) and release [30..48] (1.0..1.6s):
+      const tlIn = collect(0, 18);
+      const tlOut = collect(30, 48);
+      assertStraightAndMonotonic(
+        tlIn,
+        [
+          [0, 0],
+          [pageW, 0],
+          [0, pageH],
+          [162, 128],
+        ],
+        pageW,
+        pageH,
+        "16:9 top-left zoom-in",
+      );
+      assertStraightAndMonotonic(
+        tlOut,
+        [
+          [0, 0],
+          [pageW, 0],
+          [0, pageH],
+          [162, 128],
+        ],
+        pageW,
+        pageH,
+        "16:9 top-left release",
+      );
+      // Must include mid-flight frames where `vw < pageW` AND `viewX < 0` (no kink at vw == pageW!).
+      expect(tlIn.some((s) => s.vw < pageW && s.viewX < -1)).toBe(true);
+      // Exact time-reversal symmetry: frame `i` of zoom-in matches frame `18 - i` of release!
+      for (let i = 0; i <= 18; i += 1) {
+        const a = tlIn[i];
+        const b = tlOut[18 - i];
+        expect(a).toBeDefined();
+        expect(b).toBeDefined();
+        if (a !== undefined && b !== undefined) {
+          expect(a.effScale).toBeCloseTo(b.effScale, 6);
+          expect(a.viewX).toBeCloseTo(b.viewX, 6);
+          expect(a.viewY).toBeCloseTo(b.viewY, 6);
+        }
+      }
+
+      // Top-band zoom [54..72] (1.8..2.4s): `pageTop` stays pinned at `0.0px` on EVERY frame!
+      const tbIn = collect(54, 72);
+      assertStraightAndMonotonic(
+        tbIn,
+        [
+          [0, 0],
+          [306, 130],
+        ],
+        pageW,
+        pageH,
+        "16:9 top-band zoom",
+      );
+      for (const sm of tbIn) {
+        expect(-sm.viewY * sm.effScale).toBeCloseTo(0, 6);
+      }
+
+      // Bottom-right corner zoom [108..126] (3.6..4.2s): right matte mid-flight, settled strictly in-page.
+      const brIn = collect(108, 126);
+      assertStraightAndMonotonic(
+        brIn,
+        [
+          [0, 0],
+          [pageW, pageH],
+          [460, 675],
+        ],
+        pageW,
+        pageH,
+        "16:9 bottom-right zoom",
+      );
+      expect(brIn.some((s) => s.vw < pageW && s.viewX + s.vw > pageW + 1)).toBe(true);
+      const brSettled = brIn.at(-1);
+      expect(brSettled?.viewX).toBeGreaterThanOrEqual(0);
+      expect((brSettled?.viewX ?? 0) + (brSettled?.vw ?? 0)).toBeCloseTo(pageW, 6);
+
+      // Equal-zoom pan [168..183] (5.6..6.1s): constant scale, exact straight horizontal pan.
+      const eqPan = collect(168, 183);
+      assertStraightAndMonotonic(
+        eqPan,
+        [
+          [0, 0],
+          [306, 420],
+        ],
+        pageW,
+        pageH,
+        "16:9 equal-zoom pan",
+      );
+      for (const sm of eqPan) {
+        expect(sm.effScale).toBeCloseTo(eqPan[0]?.effScale ?? 0, 6);
+      }
+
+      // Interrupted mid-release [207..222] (6.9..7.4s): smooth optical dolly from mid-release pose.
+      const intPan = collect(207, 222);
+      assertStraightAndMonotonic(
+        intPan,
+        [
+          [0, 0],
+          [162, 128],
+        ],
+        pageW,
+        pageH,
+        "16:9 interrupted release",
+      );
+    }
+
+    // 2. Native portrait (1080x1398) on US Letter (612x792): beat-to-beat zoom change with zero overshoot.
+    {
+      const pageW = 612;
+      const pageH = 792;
+      const vpW = 1080;
+      const vpH = 1398;
+      const targets: DocumentTargets = {
+        pages: [
+          {
+            page: 1,
+            pageId: "p1",
+            size: { width: pageW, height: pageH },
+            nodes: [
+              {
+                id: "top-card",
+                kind: "box",
+                astPath: "a",
+                rect: { x: 32, y: 20, width: 260, height: 220 },
+              },
+              {
+                id: "wide-table",
+                kind: "box",
+                astPath: "b",
+                rect: { x: 32, y: 360, width: 548, height: 180 },
+              },
+            ],
+            spans: [],
+          },
+        ],
+      };
+      const tl = solveVideoTimeline({
+        storyboard: storyboard({
+          scenes: [
+            scene({
+              pageId: "p1",
+              beats: [
+                {
+                  id: "b0",
+                  durationSec: 0.8,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("top-card"),
+                      paddingPt: 14,
+                      durationSec: 0.5,
+                      until: "nextBeat",
+                    },
+                  ],
+                },
+                {
+                  id: "b1",
+                  durationSec: 0.8,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("wide-table"),
+                      paddingPt: 8,
+                      durationSec: 0.5,
+                      until: "sceneEnd",
+                    },
+                  ],
+                },
+              ],
+            }),
+          ],
+        }),
+        targets,
+        video: { widthPx: vpW, heightPx: vpH, fps: 30 },
+      });
+
+      const s0Samples: CameraScreenSample[] = [];
+      for (let f = 0; f <= 15; f += 1) {
+        const u = tl.stateAt(f);
+        if (u.type === "frame") {
+          s0Samples.push(decodeCameraSample(u.state.camera?.rect, pageW, pageH, vpW, vpH));
+        }
+      }
+      assertStraightAndMonotonic(
+        s0Samples,
+        [
+          [0, 0],
+          [pageW, pageH],
+          [162, 130],
+        ],
+        pageW,
+        pageH,
+        "portrait beat 0",
+      );
+
+      const s1Samples: CameraScreenSample[] = [];
+      for (let f = 24; f <= 39; f += 1) {
+        const u = tl.stateAt(f);
+        if (u.type === "frame") {
+          s1Samples.push(decodeCameraSample(u.state.camera?.rect, pageW, pageH, vpW, vpH));
+        }
+      }
+      assertStraightAndMonotonic(
+        s1Samples,
+        [
+          [0, 0],
+          [pageW, pageH],
+          [306, 450],
+        ],
+        pageW,
+        pageH,
+        "portrait beat 1",
+      );
+    }
+
+    // 3. Landscape page (792x612) on Portrait canvas (1080x1920): symmetric vertical letterboxing.
+    {
+      const pageW = 792;
+      const pageH = 612;
+      const vpW = 1080;
+      const vpH = 1920;
+      const restScale = Math.min(vpW / pageW, vpH / pageH);
+      const vhRest = vpH / restScale;
+      const restY0 = (pageH - vhRest) * 0.5;
+      const restY1 = pageH - restY0;
+
+      const targets: DocumentTargets = {
+        pages: [
+          {
+            page: 1,
+            pageId: "p1",
+            size: { width: pageW, height: pageH },
+            nodes: [
+              {
+                id: "top-box",
+                kind: "box",
+                astPath: "t",
+                rect: { x: 40, y: 20, width: 180, height: 180 },
+              },
+            ],
+            spans: [],
+          },
+        ],
+      };
+      const tl = solveVideoTimeline({
+        storyboard: storyboard({
+          scenes: [
+            scene({
+              pageId: "p1",
+              beats: [
+                {
+                  id: "v0",
+                  durationSec: 1.0,
+                  pauseAfter: 0,
+                  actions: [
+                    {
+                      effect: "zoom",
+                      target: target.node("top-box"),
+                      paddingPt: 10,
+                      durationSec: 0.6,
+                      until: "sceneEnd",
+                    },
+                  ],
+                },
+              ],
+            }),
+          ],
+        }),
+        targets,
+        video: { widthPx: vpW, heightPx: vpH, fps: 30 },
+      });
+
+      const vSamples: CameraScreenSample[] = [];
+      for (let f = 0; f <= 18; f += 1) {
+        const u = tl.stateAt(f);
+        if (u.type === "frame") {
+          const r = u.state.camera?.rect;
+          if (r !== undefined) {
+            expect(r.x).toBeGreaterThanOrEqual(-1e-6);
+            expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
+            expect(r.y).toBeGreaterThanOrEqual(restY0 - 1e-6);
+            expect(r.y + r.height).toBeLessThanOrEqual(restY1 + 1e-6);
+          }
+          vSamples.push(decodeCameraSample(r, pageW, pageH, vpW, vpH));
+        }
+      }
+      assertStraightAndMonotonic(
+        vSamples,
+        [
+          [0, 0],
+          [pageW, pageH],
+          [130, 110],
+        ],
+        pageW,
+        pageH,
+        "9:16 vertical letterbox",
+      );
+      expect(vSamples.some((s) => s.vh < pageH && s.viewY < -1)).toBe(true);
+    }
+  });
 });
+
+interface CameraScreenSample {
+  readonly effScale: number;
+  readonly viewX: number;
+  readonly viewY: number;
+  readonly vw: number;
+  readonly vh: number;
+}
+
+function decodeCameraSample(
+  rect:
+    | {
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+      }
+    | undefined,
+  pageW: number,
+  pageH: number,
+  vpW: number,
+  vpH: number,
+): CameraScreenSample {
+  const scaleX = vpW / pageW;
+  const scaleY = vpH / pageH;
+  const restScale = Math.min(scaleX, scaleY);
+  const vwRest = scaleX <= scaleY ? pageW : vpW / restScale;
+  const vhRest = scaleY <= scaleX ? pageH : vpH / restScale;
+  const restX0 = scaleX <= scaleY ? 0 : (pageW - vwRest) * 0.5;
+  const restY0 = scaleY <= scaleX ? 0 : (pageH - vhRest) * 0.5;
+  if (rect === undefined) {
+    return { effScale: restScale, viewX: restX0, viewY: restY0, vw: vwRest, vh: vhRest };
+  }
+  const effScale = Math.min(vpW / rect.width, vpH / rect.height);
+  const vw = vpW / effScale;
+  const vh = vpH / effScale;
+  const cx = rect.x + rect.width * 0.5;
+  const cy = rect.y + rect.height * 0.5;
+  const restX1 = pageW - restX0;
+  const restY1 = pageH - restY0;
+  const viewX = Math.min(Math.max(restX0, cx - vw * 0.5), Math.max(restX0, restX1 - vw));
+  const viewY = Math.min(Math.max(restY0, cy - vh * 0.5), Math.max(restY0, restY1 - vh));
+  return { effScale, viewX, viewY, vw, vh };
+}
+
+function assertStraightAndMonotonic(
+  samples: readonly CameraScreenSample[],
+  points: readonly (readonly [number, number])[],
+  pageW: number,
+  pageH: number,
+  label: string,
+): void {
+  const s0 = samples[0];
+  const s1 = samples.at(-1);
+  expect(s0, `${label}: missing start sample`).toBeDefined();
+  expect(s1, `${label}: missing end sample`).toBeDefined();
+  if (s0 === undefined || s1 === undefined) return;
+
+  for (const [px, py] of points) {
+    const sx0 = (px - s0.viewX) * s0.effScale;
+    const sy0 = (py - s0.viewY) * s0.effScale;
+    const sx1 = (px - s1.viewX) * s1.effScale;
+    const sy1 = (py - s1.viewY) * s1.effScale;
+    const dx = sx1 - sx0;
+    const dy = sy1 - sy0;
+    const len = Math.hypot(dx, dy);
+    const minX = Math.min(sx0, sx1);
+    const maxX = Math.max(sx0, sx1);
+    const minY = Math.min(sy0, sy1);
+    const maxY = Math.max(sy0, sy1);
+
+    for (const sm of samples) {
+      const sx = (px - sm.viewX) * sm.effScale;
+      const sy = (py - sm.viewY) * sm.effScale;
+      expect(sx, `${label} (${px},${py}) x overshoot`).toBeGreaterThanOrEqual(minX - 1e-4);
+      expect(sx, `${label} (${px},${py}) x overshoot`).toBeLessThanOrEqual(maxX + 1e-4);
+      expect(sy, `${label} (${px},${py}) y overshoot`).toBeGreaterThanOrEqual(minY - 1e-4);
+      expect(sy, `${label} (${px},${py}) y overshoot`).toBeLessThanOrEqual(maxY + 1e-4);
+      if (len > 1e-6) {
+        const perpDev = Math.abs((sx - sx0) * dy - (sy - sy0) * dx) / len;
+        expect(perpDev, `${label} (${px},${py}) straight-line deviation`).toBeLessThan(1e-4);
+      }
+    }
+  }
+
+  // Page edges [0, pageW] x [0, pageH] must intersect every sample.
+  for (const sm of samples) {
+    expect(sm.viewX).toBeLessThan(pageW);
+    expect(sm.viewX + sm.vw).toBeGreaterThan(0);
+    expect(sm.viewY).toBeLessThan(pageH);
+    expect(sm.viewY + sm.vh).toBeGreaterThan(0);
+  }
+}

@@ -70,7 +70,7 @@ import {
 import { compile, initNode } from "../../src/node/index.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import * as videoBarrel from "../../src/video/index.js";
-import { scene, storyboard, target } from "../../src/video/index.js";
+import { beat, scene, storyboard, target } from "../../src/video/index.js";
 import { openRasterSession } from "../../src/video/runtime.js";
 import { solveVideoTimeline } from "../../src/video/timeline.js";
 
@@ -2806,10 +2806,135 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       expect(washLum).toBeGreaterThan(restLum);
     }
   });
+
+  it("Optical dolly E2E WASM raster: mid-flight matte-overlapping corner zoom tracks straight screen centroid without leftward shove", () => {
+    const doc = document({
+      defaultTheme: "letter",
+      defaultPageSize: { width: 612, height: 792 },
+      themes: {
+        letter: theme({
+          colors: {
+            paper: "#FBF9F5",
+            ink: "#111827",
+            crimson: "#DC2626",
+          },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 12, weight: 400, leading: 16, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      pages: [
+        page(
+          { id: "p1", fill: "paper" },
+          layer([
+            layerItem(
+              { inset: { top: 48, left: 32 } },
+              box({ id: "corner-card", width: 220, height: 140, fill: "crimson" }),
+            ),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    const targets = compiled.targets();
+    const video = { widthPx: 480, heightPx: 270, fps: 30 };
+    const tl = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              beat({
+                id: "zoom-corner",
+                durationSec: 0.8,
+                pauseAfter: 0,
+                actions: [
+                  {
+                    effect: "zoom",
+                    target: target.node("corner-card"),
+                    paddingPt: 14,
+                    durationSec: 0.6,
+                    until: "sceneEnd",
+                  },
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+      targets,
+      video,
+    });
+
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    const centroids: (readonly [number, number])[] = [];
+    let sawMatteOverlapUnderPageWidth = false;
+    for (let f = 0; f <= 18; f += 2) {
+      const unit = tl.stateAt(f);
+      expect(unit.type).toBe("frame");
+      if (unit.type === "frame") {
+        const cam = unit.state.camera?.rect;
+        if (cam !== undefined && cam.width < 612 && cam.x < -1) {
+          sawMatteOverlapUnderPageWidth = true;
+        }
+        const frame = session.renderFrame(unit.page, unit.state);
+        centroids.push(centroidOfRed(frame.data, frame.width, frame.height));
+      }
+    }
+
+    expect(sawMatteOverlapUnderPageWidth).toBe(true);
+    const first = centroids[0];
+    const last = centroids.at(-1);
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    if (first !== undefined && last !== undefined) {
+      const dx = last[0] - first[0];
+      const dy = last[1] - first[1];
+      const len = Math.hypot(dx, dy);
+      expect(len).toBeGreaterThan(20);
+      const minX = Math.min(first[0], last[0]);
+      const maxX = Math.max(first[0], last[0]);
+      const minY = Math.min(first[1], last[1]);
+      const maxY = Math.max(first[1], last[1]);
+      for (const [cx, cy] of centroids) {
+        // Rendered pixel centroid moves monotonically along the straight diagonal (within 1.5px rasterization quantization).
+        expect(cx).toBeGreaterThanOrEqual(minX - 1.5);
+        expect(cx).toBeLessThanOrEqual(maxX + 1.5);
+        expect(cy).toBeGreaterThanOrEqual(minY - 1.5);
+        expect(cy).toBeLessThanOrEqual(maxY + 1.5);
+        const perpDev = Math.abs((cx - first[0]) * dy - (cy - first[1]) * dx) / len;
+        expect(perpDev).toBeLessThan(1.5);
+      }
+    }
+  });
 });
 
 function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {
   return page({ id: pageId, fill: "bg" }, box({ padding: 20, width: 480, height: 270 }, chartNode));
+}
+
+function centroidOfRed(rgba: Uint8Array, w: number, h: number): readonly [number, number] {
+  let sx = 0;
+  let sy = 0;
+  let n = 0;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      if (isRedRgb(rgba[idx] ?? 0, rgba[idx + 1] ?? 0, rgba[idx + 2] ?? 0)) {
+        sx += x;
+        sy += y;
+        n += 1;
+      }
+    }
+  }
+  expect(n).toBeGreaterThan(200);
+  return [sx / n, sy / n];
 }
 
 function diffRgbPixels(a: Uint8Array, b: Uint8Array): number {

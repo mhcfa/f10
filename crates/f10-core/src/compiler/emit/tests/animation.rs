@@ -7532,3 +7532,185 @@ fn diagram_bus_crossbar_subspans_dim_by_fed_branch_max_opacity_horizontal_and_ve
         "visible upper arm v0 must still reveal during simultaneous stroke_reveal + branch dimming"
     );
 }
+
+#[test]
+fn matte_aware_off_center_camera_renders_asymmetric_matte_clip_gradient_spotlight_and_emphasis() {
+    let fonts = default_latin_fonts();
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 792.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "fill": {
+                "type": "linearGradient",
+                "start": { "x": 0.0, "y": 0.5 },
+                "end": { "x": 1.0, "y": 0.5 },
+                "stops": [
+                    { "offset": 0.0, "color": "#fef3c7" },
+                    { "offset": 1.0, "color": "#dbeafe" }
+                ]
+            },
+            "root": {
+                "type": "layer",
+                "children": [
+                    {
+                        "inset": { "top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "left-panel",
+                            "width": 250.0,
+                            "height": 300.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
+                        }
+                    },
+                    {
+                        "inset": { "top": 0.0, "right": 0.0, "bottom": 0.0, "left": 350.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "right-panel",
+                            "width": 262.0,
+                            "height": 300.0,
+                            "fill": { "type": "solid", "color": "#2563eb" }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 1920,
+                height: 1080,
+            },
+        })
+        .unwrap();
+
+    // 1. Exact resting matte viewport rect `(-398, 0, 1408x792)` is byte-identical to `None`.
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let resting_matte_rect = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: -398.0,
+                        y: 0.0,
+                        width: 1408.0,
+                        height: 792.0,
+                    },
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(resting, resting_matte_rect);
+
+    // 2. One-sided left matte when `vw < page_w` (`x = -32.5, y = 13.9, 484.3 x 272.41876`):
+    //    `eff_scale ≈ 3.9645`, `pageLeft ≈ +128.8px`, `pageRight ≈ +2555px > 1920px`.
+    let one_sided_left = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Rect {
+                        x: -20.0,
+                        y: 40.0,
+                        width: 652.0,
+                        height: 100.0,
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 2.0,
+                    fill_color: Some("#f59e0b80".to_owned()),
+                    fill_blend: EmphasisFillBlend::SourceOver,
+                    padding: 0.0,
+                    radius: 0.0,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "left-panel".to_owned(),
+                            },
+                        },
+                        padding: 0.0,
+                        radius: 0.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.3,
+                    opacity: 1.0,
+                }),
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: -32.5,
+                        y: 13.9,
+                        width: 484.3,
+                        height: 272.41876,
+                    },
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&one_sided_left);
+    // Left matte [0..124] stays pixel-identical to resting gradient (zero ink/wash/emphasis spill).
+    assert!(rect_pixels_equal(
+        &resting,
+        &one_sided_left,
+        0,
+        0,
+        124,
+        1080
+    ));
+    // Left red panel begins at pageLeft ≈ 128.8px (outside emphasis band y=[103..500], check y=600).
+    assert_eq!(px(&one_sided_left, 200, 600), [0xdc, 0x26, 0x26, 255]);
+    // Right edge of canvas (x=1910, y=600) is inside the zoomed blue right panel (dimmed by spotlight, NOT resting matte!).
+    assert_ne!(px(&one_sided_left, 1910, 600), px(&resting, 1910, 600));
+
+    // 3. Asymmetric two-sided matte (`vw > page_w`, `x = -200, y = 0, 900 x 506.25`):
+    //    `eff_scale = 1920/900 = 2.1333`, `pageLeft = 426.7px`, `pageRight = 1732.3px`
+    //    (left matte 427px vs right matte 188px — strictly asymmetric).
+    let asym_two_sided = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: -200.0,
+                        y: 0.0,
+                        width: 900.0,
+                        height: 506.25,
+                    },
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&asym_two_sided);
+    assert!(rect_pixels_equal(
+        &resting,
+        &asym_two_sided,
+        0,
+        0,
+        422,
+        1080
+    ));
+    assert!(rect_pixels_equal(
+        &resting,
+        &asym_two_sided,
+        1736,
+        0,
+        1920,
+        1080
+    ));
+    // Left red panel occupies [427..960] -> check x=600, y=300.
+    assert_eq!(px(&asym_two_sided, 600, 300), [0xdc, 0x26, 0x26, 255]);
+    // Right blue panel occupies [1173..1732] -> check x=1650, y=300 (strictly right of resting pageRight=1377!).
+    assert_eq!(px(&asym_two_sided, 1650, 300), [0x25, 0x63, 0xeb, 255]);
+}

@@ -860,27 +860,60 @@ mod validated {
         let raw_w = f64::from(normalize_f32_zero(rect.width));
         let raw_h = f64::from(normalize_f32_zero(rect.height));
 
-        if rx < 0.0
-            || ry < 0.0
-            || rx >= page_w
-            || ry >= page_h
-            || raw_w <= 0.0
+        let scale_x = vp_w / page_w;
+        let scale_y = vp_h / page_h;
+        let rest_scale = scale_x.min(scale_y);
+        let vw_rest = if scale_x <= scale_y {
+            page_w
+        } else {
+            vp_w / rest_scale
+        };
+        let vh_rest = if scale_y <= scale_x {
+            page_h
+        } else {
+            vp_h / rest_scale
+        };
+        let rest_x0 = if scale_x <= scale_y {
+            0.0
+        } else {
+            normalize_f64_zero((page_w - vw_rest).min(0.0) * 0.5)
+        };
+        let rest_y0 = if scale_y <= scale_x {
+            0.0
+        } else {
+            normalize_f64_zero((page_h - vh_rest).min(0.0) * 0.5)
+        };
+        let rest_x1 = if scale_x <= scale_y {
+            page_w
+        } else {
+            page_w - rest_x0
+        };
+        let rest_y1 = if scale_y <= scale_x {
+            page_h
+        } else {
+            page_h - rest_y0
+        };
+
+        if raw_w <= 0.0
             || raw_h <= 0.0
-            || rx + raw_w > page_w + CAMERA_BOUNDS_EPS_PT
-            || ry + raw_h > page_h + CAMERA_BOUNDS_EPS_PT
+            || rx < rest_x0 - CAMERA_BOUNDS_EPS_PT
+            || ry < rest_y0 - CAMERA_BOUNDS_EPS_PT
+            || rx + raw_w > rest_x1 + CAMERA_BOUNDS_EPS_PT
+            || ry + raw_h > rest_y1 + CAMERA_BOUNDS_EPS_PT
+            || rx >= page_w
+            || rx + raw_w <= 0.0
+            || ry >= page_h
+            || ry + raw_h <= 0.0
         {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
-                    "camera.rect ({rx}, {ry}, {raw_w}x{raw_h}) out of page bounds ({page_w}x{page_h})"
+                    "camera.rect ({rx}, {ry}, {raw_w}x{raw_h}) out of camera bounds ([{rest_x0}, {rest_x1}] x [{rest_y0}, {rest_y1}]) or disjoint from page ({page_w}x{page_h})"
                 ),
             });
         }
 
-        let rw = raw_w.min(page_w);
-        let rh = raw_h.min(page_h);
-        let scale_x = vp_w / page_w;
-        let scale_y = vp_h / page_h;
-        let rest_scale = scale_x.min(scale_y);
+        let rw = raw_w.min(vw_rest);
+        let rh = raw_h.min(vh_rest);
         let eff_scale_raw = (vp_w / rw).min(vp_h / rh);
         let zoom_raw = eff_scale_raw / rest_scale;
         if !zoom_raw.is_finite() || zoom_raw > MAX_CAMERA_ZOOM + CAMERA_ZOOM_EPS {
@@ -897,28 +930,12 @@ mod validated {
         let cx = rx + raw_w * 0.5;
         let cy = ry + raw_h * 0.5;
         let (view_x, view_y) = if is_identity_view {
-            let vx = if scale_x <= scale_y {
-                0.0
-            } else {
-                normalize_f64_zero((page_w - vw).min(0.0) * 0.5)
-            };
-            let vy = if scale_y <= scale_x {
-                0.0
-            } else {
-                normalize_f64_zero((page_h - vh).min(0.0) * 0.5)
-            };
-            (vx, vy)
+            (rest_x0, rest_y0)
         } else {
-            let vx = normalize_f64_zero(if vw >= page_w {
-                (page_w - vw) * 0.5
-            } else {
-                (cx - vw * 0.5).clamp(0.0, page_w - vw)
-            });
-            let vy = normalize_f64_zero(if vh >= page_h {
-                (page_h - vh) * 0.5
-            } else {
-                (cy - vh * 0.5).clamp(0.0, page_h - vh)
-            });
+            let max_vx = (rest_x1 - vw).max(rest_x0);
+            let max_vy = (rest_y1 - vh).max(rest_y0);
+            let vx = normalize_f64_zero((cx - vw * 0.5).clamp(rest_x0, max_vx));
+            let vy = normalize_f64_zero((cy - vh * 0.5).clamp(rest_y0, max_vy));
             (vx, vy)
         };
 
@@ -4384,5 +4401,237 @@ mod tests {
                 .code(),
             ErrorCode::InvalidFrameState
         );
+    }
+
+    #[test]
+    fn matte_aware_camera_envelope_validation_and_bounds() {
+        let fonts = bundled_fonts();
+        let spec = json!({
+            "defaultPageSize": { "width": 612.0, "height": 792.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 12.0, "weight": 400, "leading": 16.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                { "type": "page", "id": "portrait" },
+                { "type": "page", "id": "landscape", "size": { "width": 792.0, "height": 612.0 } }
+            ]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+        let doc = compiled.doc();
+
+        // 1. Pillarboxed 612x792 Letter on 1920x1080: vw_rest = 1408, rest_x0 = -398, rest_x1 = 1010.
+        let vp_16_9 = (1920.0, 1080.0);
+        let resting_vp_rect = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: -398.0,
+                    y: 0.0,
+                    width: 1408.0,
+                    height: 792.0,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_rest = validate_frame_state(doc, 0, vp_16_9, &resting_vp_rect).unwrap();
+        let c_rest = v_rest.camera.as_ref().expect("resting viewport camera");
+        assert!(c_rest.is_identity_view);
+        assert!(c_rest.is_resting_identity());
+        assert_eq!(c_rest.zoom, 1.0);
+        assert!((c_rest.view_x - (-398.0)).abs() < 1e-9);
+        assert_eq!(c_rest.view_y.to_bits(), 0.0_f64.to_bits());
+
+        // 2. Asymmetric two-sided matte mid-flight (`vw > page_w`, off-center `view_x`).
+        let asym_two_sided = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: -152.875,
+                    y: 8.0,
+                    width: 878.0,
+                    height: 493.875,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_asym = validate_frame_state(doc, 0, vp_16_9, &asym_two_sided).unwrap();
+        let c_asym = v_asym.camera.as_ref().expect("asymmetric two-sided camera");
+        assert!(!c_asym.is_identity_view);
+        assert!((c_asym.view_x - (-152.875)).abs() < 1e-3);
+        assert!((c_asym.view_y - 8.0).abs() < 1e-3);
+
+        // 3. One-sided left matte when `vw < page_w` (e.g., `p5-stack` late corner approach):
+        //    must preserve negative `view_x` instead of clamping to `0.0`.
+        let left_matte_zoom = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: -32.5,
+                    y: 13.9,
+                    width: 484.3,
+                    height: 272.41876,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_left = validate_frame_state(doc, 0, vp_16_9, &left_matte_zoom).unwrap();
+        let c_left = v_left.camera.as_ref().expect("left matte camera");
+        assert!((c_left.view_x - (-32.5)).abs() < 1e-3);
+        assert!((c_left.view_y - 13.9).abs() < 1e-3);
+
+        // 4. One-sided right matte when `vw < page_w` (`rx + rw > page_w`, `<= rest_x1`).
+        let right_matte_zoom = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 240.0,
+                    y: 100.0,
+                    width: 484.3,
+                    height: 272.41876,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_right = validate_frame_state(doc, 0, vp_16_9, &right_matte_zoom).unwrap();
+        let c_right = v_right.camera.as_ref().expect("right matte camera");
+        assert!((c_right.view_x - 240.0).abs() < 1e-3);
+        assert!((c_right.view_y - 100.0).abs() < 1e-3);
+
+        // 5. Vertical letterboxing (`792x612` landscape on `1080x1920` portrait -> `rest_y0 = -398, rest_y1 = 1010`).
+        let vp_9_16 = (1080.0, 1920.0);
+        let top_matte_zoom = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 16.0,
+                    y: -40.0,
+                    width: 270.0,
+                    height: 480.0,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_top = validate_frame_state(doc, 1, vp_9_16, &top_matte_zoom).unwrap();
+        let c_top = v_top.camera.as_ref().expect("vertical top matte camera");
+        assert!((c_top.view_x - 16.0).abs() < 1e-3);
+        assert!((c_top.view_y - (-40.0)).abs() < 1e-3);
+        // Tight X axis on vertical letterbox rejects negative X.
+        let bad_tight_x = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: -1.0,
+                    y: 0.0,
+                    width: 270.0,
+                    height: 480.0,
+                },
+            }),
+            ..FrameState::default()
+        };
+        assert_eq!(
+            validate_frame_state(doc, 1, vp_9_16, &bad_tight_x)
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidFrameState
+        );
+
+        // 6. Odd viewport (`612x792` on `1000x777`) f32 envelope edge round-trip succeeds as resting identity.
+        let vp_odd = (1000.0, 777.0);
+        let rest_odd = (1000.0_f64 / 612.0).min(777.0 / 792.0);
+        let vw_odd = 1000.0 / rest_odd;
+        let rest_x0_odd = (612.0 - vw_odd) * 0.5;
+        let v_odd = validate_frame_state(
+            doc,
+            0,
+            vp_odd,
+            &FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: rest_x0_odd as f32,
+                        y: 0.0,
+                        width: vw_odd as f32,
+                        height: 792.0,
+                    },
+                }),
+                ..FrameState::default()
+            },
+        )
+        .expect("f32 resting matte envelope round-trip on odd viewport must succeed");
+        assert!(v_odd.camera.as_ref().unwrap().is_identity_view);
+
+        // 7. Invalid matte-envelope and non-intersecting cases reject with InvalidFrameState.
+        let invalid_cases = [
+            // Completely inside left matte
+            CameraRect {
+                x: -350.0,
+                y: 100.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            // Touching left edge with zero overlap
+            CameraRect {
+                x: -100.0,
+                y: 100.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            // Completely inside right matte
+            CameraRect {
+                x: 612.0,
+                y: 100.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            // Past left resting matte envelope
+            CameraRect {
+                x: -400.0,
+                y: 0.0,
+                width: 800.0,
+                height: 450.0,
+            },
+            // Past right resting matte envelope
+            CameraRect {
+                x: 300.0,
+                y: 0.0,
+                width: 715.0,
+                height: 450.0,
+            },
+            // Past tight top edge
+            CameraRect {
+                x: 0.0,
+                y: -1.0,
+                width: 612.0,
+                height: 400.0,
+            },
+            // Past tight bottom edge
+            CameraRect {
+                x: 0.0,
+                y: 400.0,
+                width: 612.0,
+                height: 393.0,
+            },
+            // Zoom < 1.0 (wider than vw_rest)
+            CameraRect {
+                x: -450.0,
+                y: 0.0,
+                width: 1500.0,
+                height: 844.0,
+            },
+        ];
+        for (idx, rect) in invalid_cases.into_iter().enumerate() {
+            let err = validate_frame_state(
+                doc,
+                0,
+                vp_16_9,
+                &FrameState {
+                    camera: Some(CameraSpec { rect }),
+                    ..FrameState::default()
+                },
+            )
+            .expect_err(&format!("expected InvalidFrameState for matte case {idx}"));
+            assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+        }
     }
 }
