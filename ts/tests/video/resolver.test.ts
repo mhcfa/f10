@@ -2043,4 +2043,150 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       invalidRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
     ).toHaveLength(7);
   });
+
+  it("enforces window-overlap-aware CONFLICTING_ACTION for intra-beat zoom pans (Intra-beat Zoom Scenario 2)", () => {
+    // 1. Disjoint fractional zoom windows in one beat emit 0 CONFLICTING_ACTION errors:
+    //    - 3 abutting stops [0, 0.35), [0.35, 0.68), [0.68, nextBeat)
+    //    - omitted `at` defaulting to 0 when `untilAt` is set
+    //    - out-of-order action order ([0.68, sceneEnd), [0, 0.35), [0.35, 0.68))
+    //    - gapped disjoint windows ([0, 0.3) and [0.7, nextBeat))
+    const validRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  {
+                    effect: "zoom",
+                    rect: { x: 0, y: 0, width: 300, height: 200 },
+                    at: 0,
+                    untilAt: 0.35,
+                  },
+                  {
+                    effect: "zoom",
+                    rect: { x: 200, y: 0, width: 300, height: 200 },
+                    at: 0.35,
+                    untilAt: 0.68,
+                  },
+                  {
+                    effect: "zoom",
+                    rect: { x: 400, y: 0, width: 300, height: 200 },
+                    at: 0.68,
+                    until: "nextBeat",
+                  },
+                ],
+              },
+              {
+                actions: [
+                  { effect: "zoom", target: target.node("title"), untilAt: 0.5 },
+                  { effect: "zoom", target: target.node("hero-box"), at: 0.5 },
+                ],
+              },
+              {
+                actions: [
+                  { effect: "zoom", target: target.node("hero-box"), at: 0.68, until: "sceneEnd" },
+                  { effect: "zoom", target: target.node("title"), at: 0, untilAt: 0.35 },
+                  {
+                    effect: "zoom",
+                    target: target.diagramAnchor("diag", "a"),
+                    at: 0.35,
+                    untilAt: 0.68,
+                  },
+                ],
+              },
+              {
+                actions: [
+                  { effect: "zoom", target: target.node("title"), at: 0, untilAt: 0.3 },
+                  { effect: "zoom", target: target.node("hero-box"), at: 0.7, until: "nextBeat" },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(validRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(validRes.scenes[0]?.actions.filter((a) => a.action.effect === "zoom")).toHaveLength(10);
+
+    // 2. Overlapping / contradictory same-beat zoom combinations each emit CONFLICTING_ACTION (severity: "error")
+    const conflictingBeats: readonly {
+      readonly label: string;
+      readonly actions: readonly ActionSpec[];
+    }[] = [
+      {
+        label: "two untimed zooms",
+        actions: [
+          { effect: "zoom", target: target.node("title") },
+          { effect: "zoom", target: target.node("hero-box") },
+        ],
+      },
+      {
+        label: "overlapping fractional windows [0, 0.6) and [0.5, nextBeat)",
+        actions: [
+          { effect: "zoom", target: target.node("title"), at: 0, untilAt: 0.6 },
+          { effect: "zoom", target: target.node("hero-box"), at: 0.5, until: "nextBeat" },
+        ],
+      },
+      {
+        label: "duplicate at",
+        actions: [
+          { effect: "zoom", target: target.node("title"), at: 0.3, untilAt: 0.5 },
+          { effect: "zoom", target: target.node("hero-box"), at: 0.3, untilAt: 0.7 },
+        ],
+      },
+      {
+        label: "omitted untilAt on earlier stop followed by later at",
+        actions: [
+          { effect: "zoom", target: target.node("title"), at: 0 },
+          { effect: "zoom", target: target.node("hero-box"), at: 0.5 },
+        ],
+      },
+      {
+        label: "explicit until: sceneEnd followed by later at",
+        actions: [
+          { effect: "zoom", target: target.node("title"), at: 0, until: "sceneEnd" },
+          { effect: "zoom", target: target.node("hero-box"), at: 0.5 },
+        ],
+      },
+      {
+        label: "delaySec: 0 mixed with at: 0.5",
+        actions: [
+          { effect: "zoom", target: target.node("title"), delaySec: 0 },
+          { effect: "zoom", target: target.node("hero-box"), at: 0.5 },
+        ],
+      },
+      {
+        label: "at: 0.5 mixed with delaySec: 0 (reverse order)",
+        actions: [
+          { effect: "zoom", target: target.node("hero-box"), at: 0.5 },
+          { effect: "zoom", target: target.node("title"), delaySec: 0 },
+        ],
+      },
+      {
+        label: "two delaySec zooms",
+        actions: [
+          { effect: "zoom", target: target.node("title"), delaySec: 0 },
+          { effect: "zoom", target: target.node("hero-box"), delaySec: 0.5 },
+        ],
+      },
+    ];
+
+    for (const tc of conflictingBeats) {
+      const res = resolveStoryboard(
+        storyboard({
+          scenes: [scene({ pageId: "p1", beats: [{ actions: tc.actions }] })],
+        }),
+        docTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      const conflicts = res.diagnostics.filter(
+        (d) => d.code === "CONFLICTING_ACTION" && d.severity === "error",
+      );
+      expect(conflicts, tc.label).toHaveLength(1);
+    }
+  });
 });

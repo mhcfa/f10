@@ -2820,9 +2820,9 @@ function attentionConflictSpec(
       return {
         keys: ["zoom"],
         window: {
-          usesDelaySec: true,
-          start: 0,
-          end: Number.POSITIVE_INFINITY,
+          usesDelaySec: action.delaySec !== undefined,
+          start: action.at ?? 0,
+          end: action.untilAt ?? Number.POSITIVE_INFINITY,
         },
       };
     case "reveal":

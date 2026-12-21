@@ -901,11 +901,52 @@ describe("examples/meridian-grid E2E showcase", () => {
     const seenEffects = new Set(allActions.map((a) => a.effect));
     expect([...seenEffects].toSorted()).toEqual(["emphasisBox", "highlight", "zoom"]);
 
-    // Track 2 Scenario 7: zero hardcoded zoom rects; exercises at/untilAt, target.tableCell,
-    // target.diagramAnchor, multi-target highlight/zoom, and ink-drawn emphasisBox (box/underline/wash).
+    // Exercises intra-beat fractional zoom pans (`p3-sankey-flow` 3-stop rect slices + `p3-unit-econ`
+    // semantic `node -> span`), `p5-flywheel` multi-target `diagramAnchor` zoom with zero hardcoded
+    // diagram rects, `at`/`untilAt`, `target.tableCell`, `target.span`, and ink-drawn `emphasisBox`.
     const zoomActions = allActions.filter((a) => a.effect === "zoom");
-    expect(zoomActions.some((z) => z.rect !== undefined)).toBe(false);
     expect(zoomActions.some((z) => z.targets !== undefined && z.targets.length > 1)).toBe(true);
+    expect(zoomActions.some((z) => z.at !== undefined || z.untilAt !== undefined)).toBe(true);
+
+    const p3SankeyZooms =
+      storyboard.scenes[2]?.beats[0]?.actions?.filter((a) => a.effect === "zoom") ?? [];
+    expect(p3SankeyZooms).toHaveLength(3);
+    expect(p3SankeyZooms.every((z) => z.rect !== undefined)).toBe(true);
+    expect(p3SankeyZooms.map((z) => [z.at, z.untilAt, z.until])).toEqual([
+      [0, 0.35, undefined],
+      [0.35, 0.68, undefined],
+      [0.68, undefined, "nextBeat"],
+    ]);
+
+    const p3UnitEconZooms =
+      storyboard.scenes[2]?.beats[2]?.actions?.filter((a) => a.effect === "zoom") ?? [];
+    expect(p3UnitEconZooms).toHaveLength(2);
+    expect(p3UnitEconZooms[0]).toMatchObject({
+      target: { type: "node", id: "p3-kpi-rec-gp" },
+      at: 0,
+      untilAt: 0.5,
+      paddingPt: 24,
+      maxZoom: 2.6,
+    });
+    expect(p3UnitEconZooms[1]).toMatchObject({
+      target: { type: "span", id: "p3-fcf-conversion" },
+      at: 0.5,
+      until: "sceneEnd",
+      paddingPt: 24,
+      maxZoom: 2.6,
+    });
+
+    const p5FlywheelZooms =
+      storyboard.scenes[4]?.beats[1]?.actions?.filter((a) => a.effect === "zoom") ?? [];
+    expect(p5FlywheelZooms).toHaveLength(1);
+    expect(p5FlywheelZooms[0]?.rect).toBeUndefined();
+    expect(p5FlywheelZooms[0]?.targets?.every((t) => t.type === "diagramAnchor")).toBe(true);
+    // Zero hardcoded zoom rects outside the wide Sankey exhibit pan
+    const nonSankeyZooms = storyboard.scenes
+      .flatMap((sc) => sc.beats)
+      .filter((b) => b.id !== "p3-sankey-flow")
+      .flatMap((b) => (b.actions ?? []).filter((a) => a.effect === "zoom"));
+    expect(nonSankeyZooms.every((z) => z.rect === undefined)).toBe(true);
     const allSelectors = allActions.flatMap((a) => {
       const out = [];
       if ("target" in a && a.target !== undefined) {
@@ -1287,6 +1328,128 @@ describe("examples/meridian-grid E2E showcase", () => {
             widescreenVideo.heightPx / cam.height,
           );
           expect(effScale / restScale16x9).toBeGreaterThan(2.0);
+        }
+      }
+    }
+
+    // Intra-beat Zoom Scenario 6: verify clean equal-zoom horizontal Sankey pan (`p3-sankey-flow`)
+    // and semantic `node -> span` pan (`p3-unit-econ`) on BOTH portrait (1080x1398) and 16:9 (1920x1080).
+    for (const [label, tl, video] of [
+      ["portrait 1080x1398", portraitTl, portraitVideo],
+      ["widescreen 1920x1080", widescreenTl, widescreenVideo],
+    ] as const) {
+      const p3Scene = tl.scenes[2];
+      expect(p3Scene, label).toBeDefined();
+      if (p3Scene === undefined) continue;
+
+      const sankeyBeat = p3Scene.beats[0];
+      const unitEconBeat = p3Scene.beats[2];
+      expect(sankeyBeat?.beatId, label).toBe("p3-sankey-flow");
+      expect(unitEconBeat?.beatId, label).toBe("p3-unit-econ");
+
+      if (sankeyBeat !== undefined) {
+        const t1 = sankeyBeat.startSec + 0.35 * sankeyBeat.speechDurationSec;
+        const t2 = sankeyBeat.startSec + 0.68 * sankeyBeat.speechDurationSec;
+        const camAt = (sec: number) => {
+          const u = tl.stateAt(Math.round(sec * video.fps));
+          expect(u.type, label).toBe("frame");
+          if (u.type !== "frame" || u.state.camera === undefined) {
+            throw new Error(`expected camera frame at ${sec}s on ${label}`);
+          }
+          return u.state.camera.rect;
+        };
+
+        const c1 = camAt(sankeyBeat.startSec + 0.8);
+        const c2 = camAt(t1 + 0.8);
+        const c3 = camAt(t2 + 0.8);
+
+        // All 3 slices stay strictly in-page, equal zoom & y, strictly increasing x
+        for (const c of [c1, c2, c3]) {
+          expect(c.x, label).toBeGreaterThanOrEqual(-1e-6);
+          expect(c.y, label).toBeGreaterThanOrEqual(-1e-6);
+          expect(c.x + c.width, label).toBeLessThanOrEqual(pageW + 1e-6);
+          expect(c.y + c.height, label).toBeLessThanOrEqual(pageH + 1e-6);
+        }
+        expect(c2.width, label).toBeCloseTo(c1.width, 5);
+        expect(c3.width, label).toBeCloseTo(c1.width, 5);
+        expect(c2.height, label).toBeCloseTo(c1.height, 5);
+        expect(c3.height, label).toBeCloseTo(c1.height, 5);
+        expect(c2.y, label).toBeCloseTo(c1.y, 5);
+        expect(c3.y, label).toBeCloseTo(c1.y, 5);
+        expect(c2.x, label).toBeGreaterThan(c1.x + 50);
+        expect(c3.x, label).toBeGreaterThan(c2.x + 50);
+
+        // Zero zoom-out bounce across both intra-beat handoffs
+        const startF1 = Math.floor(t1 * video.fps);
+        const endF2 = Math.ceil((t2 + 0.55) * video.fps);
+        let prevX = c1.x;
+        for (let f = startF1; f <= endF2; f += 1) {
+          const u = tl.stateAt(f);
+          expect(u.type, label).toBe("frame");
+          if (u.type === "frame") {
+            const r = u.state.camera?.rect;
+            expect(r, label).toBeDefined();
+            if (r !== undefined) {
+              expect(r.width, label).toBeCloseTo(c1.width, 5);
+              expect(r.y, label).toBeCloseTo(c1.y, 5);
+              expect(r.x, label).toBeGreaterThanOrEqual(prevX - 1e-5);
+              prevX = r.x;
+            }
+          }
+        }
+      }
+
+      if (unitEconBeat !== undefined) {
+        const tPan = unitEconBeat.startSec + 0.5 * unitEconBeat.speechDurationSec;
+        const uStop1 = tl.stateAt(Math.round((unitEconBeat.startSec + 0.8) * video.fps));
+        const uStop2 = tl.stateAt(Math.round((tPan + 0.8) * video.fps));
+        const trP3 = tl.stateAt(p3Scene.transitionStartFrame);
+        expect(uStop1.type, label).toBe("frame");
+        expect(uStop2.type, label).toBe("frame");
+        expect(trP3.type, label).toBe("transition");
+        if (uStop1.type === "frame" && uStop2.type === "frame" && trP3.type === "transition") {
+          const r1 = uStop1.state.camera?.rect;
+          const r2 = uStop2.state.camera?.rect;
+          expect(r1, label).toBeDefined();
+          expect(r2, label).toBeDefined();
+          if (r1 !== undefined && r2 !== undefined) {
+            const p3Targets = targets.pages[2];
+            const kpiRect = p3Targets?.nodes.find((n) => n.id === "p3-kpi-rec-gp")?.rect;
+            const spanRects = p3Targets?.spans.find((s) => s.id === "p3-fcf-conversion")?.rects;
+            expect(kpiRect, label).toBeDefined();
+            expect(spanRects?.length, label).toBeGreaterThan(0);
+
+            // Both stops stay strictly in-page, frame their semantic targets, pan right-to-left, and honor maxZoom <= 2.6
+            const restScaleCanvas = Math.min(video.widthPx / pageW, video.heightPx / pageH);
+            for (const r of [r1, r2]) {
+              expect(r.x, label).toBeGreaterThanOrEqual(-1e-6);
+              expect(r.y, label).toBeGreaterThanOrEqual(-1e-6);
+              expect(r.x + r.width, label).toBeLessThanOrEqual(pageW + 1e-6);
+              expect(r.y + r.height, label).toBeLessThanOrEqual(pageH + 1e-6);
+              const effScale = Math.min(video.widthPx / r.width, video.heightPx / r.height);
+              expect(effScale / restScaleCanvas, label).toBeLessThanOrEqual(2.6 + 1e-5);
+            }
+            if (kpiRect !== undefined) {
+              expect(r1.x, label).toBeLessThanOrEqual(kpiRect.x + 1e-5);
+              expect(r1.x + r1.width, label).toBeGreaterThanOrEqual(
+                kpiRect.x + kpiRect.width - 1e-5,
+              );
+              expect(r1.y, label).toBeLessThanOrEqual(kpiRect.y + 1e-5);
+              expect(r1.y + r1.height, label).toBeGreaterThanOrEqual(
+                kpiRect.y + kpiRect.height - 1e-5,
+              );
+            }
+            if (spanRects !== undefined) {
+              for (const sr of spanRects) {
+                expect(r2.x, label).toBeLessThanOrEqual(sr.x + 1e-5);
+                expect(r2.x + r2.width, label).toBeGreaterThanOrEqual(sr.x + sr.width - 1e-5);
+                expect(r2.y, label).toBeLessThanOrEqual(sr.y + 1e-5);
+                expect(r2.y + r2.height, label).toBeGreaterThanOrEqual(sr.y + sr.height - 1e-5);
+              }
+            }
+            expect(r1.x, label).toBeGreaterThan(r2.x + 20);
+            expect(trP3.transition.fromState?.camera?.rect, label).toEqual(r2);
+          }
         }
       }
     }

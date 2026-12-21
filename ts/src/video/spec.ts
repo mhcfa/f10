@@ -325,6 +325,8 @@ export type ActionSpec =
       readonly paddingPt?: number;
       readonly maxZoom?: number;
       readonly until?: AttentionUntil;
+      readonly untilAt?: number;
+      readonly at?: number;
       readonly delaySec?: number;
       readonly durationSec?: number;
     };

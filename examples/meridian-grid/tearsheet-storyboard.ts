@@ -380,11 +380,27 @@ export default storyboard({
           actions: [
             {
               effect: "zoom",
-              target: target.node("p3-exhibit-pnl-sankey"),
-              paddingPt: 8,
-              delaySec: 0,
+              rect: { x: 32, y: 80, width: 290, height: 252 },
+              paddingPt: 10,
+              at: 0,
+              untilAt: 0.35,
               durationSec: 0.55,
+            },
+            {
+              effect: "zoom",
+              rect: { x: 161, y: 80, width: 290, height: 252 },
+              paddingPt: 10,
+              at: 0.35,
+              untilAt: 0.68,
+              durationSec: 0.55,
+            },
+            {
+              effect: "zoom",
+              rect: { x: 290, y: 80, width: 290, height: 252 },
+              paddingPt: 10,
+              at: 0.68,
               until: "nextBeat",
+              durationSec: 0.55,
             },
             {
               effect: "highlight",
@@ -466,11 +482,21 @@ export default storyboard({
           actions: [
             {
               effect: "zoom",
-              target: target.node("p3-synthesis-stack"),
-              paddingPt: 10,
-              delaySec: 0,
+              target: target.node("p3-kpi-rec-gp"),
+              paddingPt: 24,
+              maxZoom: 2.6,
+              at: 0,
+              untilAt: 0.5,
               durationSec: 0.6,
+            },
+            {
+              effect: "zoom",
+              target: target.span("p3-fcf-conversion"),
+              paddingPt: 24,
+              maxZoom: 2.6,
+              at: 0.5,
               until: "sceneEnd",
+              durationSec: 0.6,
             },
             {
               effect: "highlight",

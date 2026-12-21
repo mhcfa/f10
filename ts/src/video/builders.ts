@@ -265,6 +265,8 @@ const ACTION_KEYS_ZOOM = keysOf<Extract<ActionSpec, { effect: "zoom" }>>({
   paddingPt: true,
   maxZoom: true,
   until: true,
+  untilAt: true,
+  at: true,
   delaySec: true,
   durationSec: true,
 });
@@ -1459,6 +1461,58 @@ function normalizeCameraRect(raw: unknown, astPath: string, seen: Set<object>): 
   });
 }
 
+interface NormalizedAttentionTiming {
+  readonly until?: AttentionUntil;
+  readonly untilAt?: number;
+  readonly at?: number;
+  readonly delaySec?: number;
+}
+
+function normalizeAttentionTiming(
+  raw: object,
+  effect: "highlight" | "emphasisBox" | "zoom",
+  astPath: string,
+): NormalizedAttentionTiming {
+  const rawUntil = getOwnProperty(raw, "until");
+  const until =
+    rawUntil !== undefined
+      ? assertEnumValue(rawUntil, ATTENTION_UNTILS, joinAstPath(astPath, "until"))
+      : undefined;
+  const rawAt = getOwnProperty(raw, "at");
+  const at =
+    rawAt !== undefined
+      ? assertRangeF32(rawAt, 0, 1, { maxExclusive: true }, joinAstPath(astPath, "at"))
+      : undefined;
+  const rawUntilAt = getOwnProperty(raw, "untilAt");
+  const untilAt =
+    rawUntilAt !== undefined
+      ? assertRangeF32(rawUntilAt, 0, 1, { minExclusive: true }, joinAstPath(astPath, "untilAt"))
+      : undefined;
+  const rawDelaySec = getOwnProperty(raw, "delaySec");
+  const delaySec =
+    rawDelaySec !== undefined
+      ? assertNonNegativeF32(rawDelaySec, joinAstPath(astPath, "delaySec"))
+      : undefined;
+  if (at !== undefined && delaySec !== undefined) {
+    fail(`${effect} cannot combine \`at\` and \`delaySec\``, astPath);
+  }
+  if (untilAt !== undefined && until !== undefined) {
+    fail(`${effect} cannot combine \`untilAt\` and \`until\``, astPath);
+  }
+  if (untilAt !== undefined && delaySec !== undefined) {
+    fail(`${effect} cannot combine \`untilAt\` and \`delaySec\``, astPath);
+  }
+  if (at !== undefined && untilAt !== undefined && at >= untilAt) {
+    fail(`${effect} \`at\` (${at}) must be strictly less than \`untilAt\` (${untilAt})`, astPath);
+  }
+  return {
+    ...(until !== undefined ? { until } : {}),
+    ...(untilAt !== undefined ? { untilAt } : {}),
+    ...(at !== undefined ? { at } : {}),
+    ...(delaySec !== undefined ? { delaySec } : {}),
+  };
+}
+
 function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): ActionSpec {
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
@@ -1475,12 +1529,6 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
       const v = getOwnProperty(raw, "dimOpacity");
       return v !== undefined
         ? assertRangeF32(v, 0, 1, { maxExclusive: true }, joinAstPath(astPath, "dimOpacity"))
-        : undefined;
-    };
-    const optUntil = (): AttentionUntil | undefined => {
-      const v = getOwnProperty(raw, "until");
-      return v !== undefined
-        ? assertEnumValue(v, ATTENTION_UNTILS, joinAstPath(astPath, "until"))
         : undefined;
     };
 
@@ -1619,39 +1667,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
             );
           }
         }
-        const until = optUntil();
-        const rawAt = getOwnProperty(raw, "at");
-        const at =
-          rawAt !== undefined
-            ? assertRangeF32(rawAt, 0, 1, { maxExclusive: true }, joinAstPath(astPath, "at"))
-            : undefined;
-        const rawUntilAt = getOwnProperty(raw, "untilAt");
-        const untilAt =
-          rawUntilAt !== undefined
-            ? assertRangeF32(
-                rawUntilAt,
-                0,
-                1,
-                { minExclusive: true },
-                joinAstPath(astPath, "untilAt"),
-              )
-            : undefined;
-        const delaySec = optNonNeg("delaySec");
-        if (at !== undefined && delaySec !== undefined) {
-          fail("highlight cannot combine `at` and `delaySec`", astPath);
-        }
-        if (untilAt !== undefined && until !== undefined) {
-          fail("highlight cannot combine `untilAt` and `until`", astPath);
-        }
-        if (untilAt !== undefined && delaySec !== undefined) {
-          fail("highlight cannot combine `untilAt` and `delaySec`", astPath);
-        }
-        if (at !== undefined && untilAt !== undefined && at >= untilAt) {
-          fail(
-            `highlight \`at\` (${at}) must be strictly less than \`untilAt\` (${untilAt})`,
-            astPath,
-          );
-        }
+        const timing = normalizeAttentionTiming(raw, "highlight", astPath);
         return {
           effect: "highlight",
           ...(target !== undefined ? { target } : {}),
@@ -1660,10 +1676,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           ...(dimOpacity !== undefined ? { dimOpacity } : {}),
           ...(padding !== undefined ? { padding } : {}),
           ...(radius !== undefined ? { radius } : {}),
-          ...(until !== undefined ? { until } : {}),
-          ...(untilAt !== undefined ? { untilAt } : {}),
-          ...(at !== undefined ? { at } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
+          ...timing,
         };
       }
       case "emphasisBox": {
@@ -1724,39 +1737,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const padding = optNonNeg("padding");
         const radius = optNonNeg("radius");
         const durationSec = optPos("durationSec");
-        const until = optUntil();
-        const rawAt = getOwnProperty(raw, "at");
-        const at =
-          rawAt !== undefined
-            ? assertRangeF32(rawAt, 0, 1, { maxExclusive: true }, joinAstPath(astPath, "at"))
-            : undefined;
-        const rawUntilAt = getOwnProperty(raw, "untilAt");
-        const untilAt =
-          rawUntilAt !== undefined
-            ? assertRangeF32(
-                rawUntilAt,
-                0,
-                1,
-                { minExclusive: true },
-                joinAstPath(astPath, "untilAt"),
-              )
-            : undefined;
-        const delaySec = optNonNeg("delaySec");
-        if (at !== undefined && delaySec !== undefined) {
-          fail("emphasisBox cannot combine `at` and `delaySec`", astPath);
-        }
-        if (untilAt !== undefined && until !== undefined) {
-          fail("emphasisBox cannot combine `untilAt` and `until`", astPath);
-        }
-        if (untilAt !== undefined && delaySec !== undefined) {
-          fail("emphasisBox cannot combine `untilAt` and `delaySec`", astPath);
-        }
-        if (at !== undefined && untilAt !== undefined && at >= untilAt) {
-          fail(
-            `emphasisBox \`at\` (${at}) must be strictly less than \`untilAt\` (${untilAt})`,
-            astPath,
-          );
-        }
+        const timing = normalizeAttentionTiming(raw, "emphasisBox", astPath);
         return {
           effect: "emphasisBox",
           ...(target !== undefined ? { target } : {}),
@@ -1769,10 +1750,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           ...(padding !== undefined ? { padding } : {}),
           ...(radius !== undefined ? { radius } : {}),
           ...(durationSec !== undefined ? { durationSec } : {}),
-          ...(until !== undefined ? { until } : {}),
-          ...(untilAt !== undefined ? { untilAt } : {}),
-          ...(at !== undefined ? { at } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
+          ...timing,
         };
       }
       case "zoom": {
@@ -1813,8 +1791,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
                 joinAstPath(astPath, "maxZoom"),
               )
             : undefined;
-        const until = optUntil();
-        const delaySec = optNonNeg("delaySec");
+        const timing = normalizeAttentionTiming(raw, "zoom", astPath);
         const durationSec = optPos("durationSec");
         return {
           effect: "zoom",
@@ -1823,8 +1800,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           ...(rect !== undefined ? { rect } : {}),
           ...(paddingPt !== undefined ? { paddingPt } : {}),
           ...(maxZoom !== undefined ? { maxZoom } : {}),
-          ...(until !== undefined ? { until } : {}),
-          ...(delaySec !== undefined ? { delaySec } : {}),
+          ...timing,
           ...(durationSec !== undefined ? { durationSec } : {}),
         };
       }

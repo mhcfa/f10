@@ -320,9 +320,9 @@ interface CameraSegment {
 
 interface RawZoomAction {
   readonly beatIndex: number;
+  readonly actionIndex: number;
   readonly tStart: number;
   readonly durationSec: number;
-  readonly until: AttentionUntil;
   readonly relStart: number;
   readonly relEnd: number;
   readonly targetPose: CameraPose;
@@ -584,8 +584,10 @@ function compileCameraSegments(
   vp: CameraViewport,
 ): readonly CameraSegment[] {
   const activeZooms = rawZooms
-    .filter((z) => !(z.until === "nextBeat" && z.tStart >= z.relEnd - TIMING_EPS_SEC))
-    .toSorted((a, b) => a.tStart - b.tStart || a.beatIndex - b.beatIndex);
+    .filter((z) => !(Number.isFinite(z.relStart) && z.tStart >= z.relEnd - TIMING_EPS_SEC))
+    .toSorted(
+      (a, b) => a.tStart - b.tStart || a.beatIndex - b.beatIndex || a.actionIndex - b.actionIndex,
+    );
 
   const restPose = restingCameraPose(vp);
   const segments: CameraSegment[] = [];
@@ -611,7 +613,7 @@ function compileCameraSegments(
 
   for (const z of activeZooms) {
     pushSegment(z.tStart, z.tStart + z.durationSec, z.targetPose);
-    if (z.until === "nextBeat") {
+    if (Number.isFinite(z.relStart)) {
       const effRelStart = Math.max(z.tStart, z.relStart);
       pushSegment(effRelStart, z.relEnd, restPose);
     }
@@ -3469,22 +3471,23 @@ export function analyzeResolvedVideoTimeline(
           break;
         }
         case "zoom": {
-          const delay = action.delaySec ?? 0;
-          const tStart = normalizeZero(solvedBeat.startSec + delay);
-          const until = action.until ?? "nextBeat";
           const durationSec = action.durationSec ?? DEFAULT_ZOOM_DURATION_SEC;
           const paddingPt = action.paddingPt ?? DEFAULT_ZOOM_PADDING_PT;
           const maxZoom = action.maxZoom ?? DEFAULT_ZOOM_MAX_ZOOM;
           const releaseDurationSec = defaultReleaseDur;
-          const { relStart, relEnd } = computeReleaseWindow(
-            until,
-            entry.beatIndex,
-            tStart,
+          const win = resolveAttentionWindow(
+            entry,
+            solvedBeat,
+            action.at,
+            action.untilAt,
+            action.delaySec,
+            action.until,
             releaseDurationSec,
-            beatByIndex,
-            totalRawBeats,
-            solvedScene.transitionStartSec,
           );
+          if (win === undefined) {
+            break;
+          }
+          const { tStart, relStart, relEnd } = win;
 
           const beatLimit = Math.min(solvedBeat.endSec, solvedScene.transitionStartSec);
           if (tStart + durationSec > beatLimit + TIMING_EPS_SEC) {
@@ -3515,9 +3518,9 @@ export function analyzeResolvedVideoTimeline(
               );
               rawZooms.push({
                 beatIndex: entry.beatIndex,
+                actionIndex: entry.actionIndex,
                 tStart,
                 durationSec,
-                until,
                 relStart,
                 relEnd,
                 targetPose,

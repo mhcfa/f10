@@ -2913,6 +2913,195 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       }
     }
   });
+
+  it("Intra-beat Zoom Scenario 5 E2E WASM raster: 3-stop horizontal pan and mid-flight matte-crossing interrupt render cleanly on 16:9 and portrait canvases with zero validate_camera errors", () => {
+    const doc = document({
+      defaultTheme: "letter",
+      defaultPageSize: { width: 612, height: 792 },
+      themes: {
+        letter: theme({
+          colors: {
+            paper: "#FBF9F5",
+            ink: "#111827",
+            crimson: "#DC2626",
+            blue: "#2563EB",
+            green: "#16A34A",
+          },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 12, weight: 600, leading: 16, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      pages: [
+        page(
+          { id: "p1", fill: "paper" },
+          layer([
+            layerItem(
+              { inset: { top: 90, left: 32 } },
+              box({ id: "left-card", width: 160, height: 180, fill: "crimson" }),
+            ),
+            layerItem(
+              { inset: { top: 90, left: 226 } },
+              box({ id: "mid-card", width: 160, height: 180, fill: "blue" }),
+            ),
+            layerItem(
+              { inset: { top: 90, left: 420 } },
+              box({ id: "right-card", width: 160, height: 180, fill: "green" }),
+            ),
+            layerItem(
+              { inset: { top: 540, left: 380 } },
+              box({ id: "bot-right-card", width: 190, height: 160, fill: "blue" }),
+            ),
+          ]),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const targets = compiled.targets();
+
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.3 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            // Beat 0: 3-stop horizontal equal-zoom rect-slice pan (left -> mid -> right)
+            beat({
+              id: "pan-3-stop",
+              durationSec: 4.0,
+              pauseAfter: 0.4,
+              actions: [
+                {
+                  effect: "zoom",
+                  rect: { x: 32, y: 80, width: 290, height: 252 },
+                  paddingPt: 10,
+                  at: 0,
+                  untilAt: 0.35,
+                  durationSec: 0.55,
+                },
+                {
+                  effect: "zoom",
+                  rect: { x: 161, y: 80, width: 290, height: 252 },
+                  paddingPt: 10,
+                  at: 0.35,
+                  untilAt: 0.68,
+                  durationSec: 0.55,
+                },
+                {
+                  effect: "zoom",
+                  rect: { x: 290, y: 80, width: 290, height: 252 },
+                  paddingPt: 10,
+                  at: 0.68,
+                  until: "nextBeat",
+                  durationSec: 0.55,
+                },
+              ],
+            }),
+            // Beat 1: Mid-flight interruption (Stop 1 durationSec=0.6 interrupted at at=0.1 -> tOffset=0.4s)
+            beat({
+              id: "mid-flight-int",
+              durationSec: 4.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("left-card"),
+                  paddingPt: 14,
+                  at: 0,
+                  untilAt: 0.1,
+                  durationSec: 0.6,
+                },
+                {
+                  effect: "zoom",
+                  target: target.node("bot-right-card"),
+                  paddingPt: 14,
+                  at: 0.1,
+                  until: "sceneEnd",
+                  durationSec: 0.6,
+                },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    for (const video of [
+      { widthPx: 480, heightPx: 270, fps: 15 },
+      { widthPx: 360, heightPx: 466, fps: 15 },
+    ] as const) {
+      const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+      using session = openRasterSession(compiled, {
+        size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+      });
+
+      // Render every unique FrameRun through real WASM validate_camera + tiny-skia
+      for (const run of tl.renderPlan) {
+        expect(run.unit.type).toBe("frame");
+        if (run.unit.type === "frame") {
+          const frame = session.renderFrame(run.unit.page, run.unit.state);
+          expect(frame.width).toBe(video.widthPx);
+          expect(frame.height).toBe(video.heightPx);
+          expect(frame.data.byteLength).toBe(video.widthPx * video.heightPx * 4);
+        }
+      }
+
+      // Pixel evidence across 3-stop pan: crimson dominates Stop 1, blue peaks on Stop 2, green dominates Stop 3
+      const b0 = tl.scenes[0]?.beats[0];
+      expect(b0).toBeDefined();
+      if (b0 !== undefined) {
+        const renderAtSec = (sec: number) => {
+          const u = tl.stateAt(Math.round(sec * video.fps));
+          expect(u.type).toBe("frame");
+          if (u.type !== "frame") {
+            throw new Error("expected frame");
+          }
+          return session.renderFrame(u.page, u.state);
+        };
+        const fStop1 = renderAtSec(1.0); // settled on left slice
+        const fStop2 = renderAtSec(2.3); // settled on middle slice
+        const fStop3 = renderAtSec(3.5); // settled on right slice
+
+        const red1 = countRgbPixels(fStop1.data, isRedRgb);
+        const green1 = countRgbPixels(fStop1.data, isGreenRgb);
+        const blue2 = countRgbPixels(fStop2.data, isBlueRgb);
+        const red3 = countRgbPixels(fStop3.data, isRedRgb);
+        const green3 = countRgbPixels(fStop3.data, isGreenRgb);
+
+        expect(red1).toBeGreaterThan(green1 * 2);
+        expect(blue2).toBeGreaterThan(2000);
+        expect(green3).toBeGreaterThan(red3 * 2);
+        expect(diffRgbPixels(fStop1.data, fStop2.data)).toBeGreaterThan(5000);
+        expect(diffRgbPixels(fStop2.data, fStop3.data)).toBeGreaterThan(5000);
+      }
+
+      // Mid-flight interrupt beat renders continuously before, at, and after tOffset = 0.4s
+      const b1 = tl.scenes[0]?.beats[1];
+      expect(b1).toBeDefined();
+      if (b1 !== undefined) {
+        const fBefore = tl.stateAt(b1.startFrame + 5);
+        const fAt = tl.stateAt(b1.startFrame + 6); // tOffset = 0.4s
+        const fSettled = tl.stateAt(b1.startFrame + 18); // settled on bot-right-card
+        expect(fBefore.type).toBe("frame");
+        expect(fAt.type).toBe("frame");
+        expect(fSettled.type).toBe("frame");
+        if (fBefore.type === "frame" && fAt.type === "frame" && fSettled.type === "frame") {
+          const pxBefore = session.renderFrame(fBefore.page, fBefore.state);
+          const pxAt = session.renderFrame(fAt.page, fAt.state);
+          const pxSettled = session.renderFrame(fSettled.page, fSettled.state);
+          expect(countRgbPixels(pxSettled.data, isBlueRgb)).toBeGreaterThan(
+            countRgbPixels(pxBefore.data, isBlueRgb),
+          );
+          expect(diffRgbPixels(pxBefore.data, pxAt.data)).toBeGreaterThan(100);
+          expect(diffRgbPixels(pxAt.data, pxSettled.data)).toBeGreaterThan(5000);
+        }
+      }
+    }
+  });
 });
 
 function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {

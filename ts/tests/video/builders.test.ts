@@ -892,4 +892,172 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [badAction] }]));
     }
   });
+
+  it("validates fractional at/untilAt timing on zoom identically to highlight and emphasisBox (Intra-beat Zoom Scenario 1)", () => {
+    const validBeat = beat({
+      id: "b-zoom-frac",
+      caption: "Panning across wide exhibit",
+      actions: [
+        {
+          effect: "zoom",
+          rect: { x: 32, y: 80, width: 290, height: 252 },
+          paddingPt: 10,
+          at: -0,
+          untilAt: 0.35,
+          durationSec: 0.55,
+        },
+        {
+          effect: "zoom",
+          target: target.node("panel-b"),
+          untilAt: 0.68,
+        },
+        {
+          effect: "zoom",
+          target: target.span("kpi-c"),
+          at: 0.68,
+          untilAt: 1,
+        },
+        {
+          effect: "zoom",
+          targets: [target.node("panel-a"), target.node("panel-b")],
+          at: 0.75,
+        },
+      ],
+    });
+    expect(Object.isFrozen(validBeat)).toBe(true);
+    expect(Object.isFrozen(validBeat.actions)).toBe(true);
+    expect(validBeat.actions).toEqual([
+      {
+        effect: "zoom",
+        rect: { x: 32, y: 80, width: 290, height: 252 },
+        paddingPt: 10,
+        at: 0,
+        untilAt: 0.35,
+        durationSec: 0.55,
+      },
+      {
+        effect: "zoom",
+        target: { type: "node", id: "panel-b" },
+        untilAt: 0.68,
+      },
+      {
+        effect: "zoom",
+        target: { type: "span", id: "kpi-c" },
+        at: 0.68,
+        untilAt: 1,
+      },
+      {
+        effect: "zoom",
+        targets: [
+          { type: "node", id: "panel-a" },
+          { type: "node", id: "panel-b" },
+        ],
+        at: 0.75,
+      },
+    ]);
+    const firstZoom = validBeat.actions?.[0];
+    if (firstZoom?.effect === "zoom") {
+      expect(Object.is(firstZoom.at, 0)).toBe(true);
+    }
+
+    const validSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "sb-zoom-frac",
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("panel-a"),
+                  at: -0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "zoom",
+                  target: target.node("panel-b"),
+                  at: 0.5,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    expect(Object.isFrozen(validSb)).toBe(true);
+    expect(Object.isFrozen(validSb.scenes[0]?.beats[0]?.actions?.[0])).toBe(true);
+    const sbFirst = validSb.scenes[0]?.beats[0]?.actions?.[0];
+    expect(sbFirst).toEqual({
+      effect: "zoom",
+      target: { type: "node", id: "panel-a" },
+      at: 0,
+      untilAt: 0.5,
+    });
+    if (sbFirst?.effect === "zoom") {
+      expect(Object.is(sbFirst.at, 0)).toBe(true);
+    }
+
+    // Invalid zoom fractional timing: assert INVALID_VALUE and exact astPath parity with highlight/emphasisBox
+    const invalidZoomCases: readonly {
+      readonly action: Record<string, unknown>;
+      readonly fieldSuffix?: string;
+    }[] = [
+      { action: { effect: "zoom", target: target.node("a"), at: 0.2, delaySec: 0 } },
+      { action: { effect: "zoom", target: target.node("a"), at: 0, delaySec: 0.1 } },
+      { action: { effect: "zoom", target: target.node("a"), untilAt: 0.5, until: "nextBeat" } },
+      { action: { effect: "zoom", target: target.node("a"), untilAt: 0.5, until: "sceneEnd" } },
+      { action: { effect: "zoom", target: target.node("a"), untilAt: 0.5, delaySec: 0 } },
+      { action: { effect: "zoom", target: target.node("a"), at: 0.5, untilAt: 0.5 } },
+      { action: { effect: "zoom", target: target.node("a"), at: 0.7, untilAt: 0.4 } },
+      { action: { effect: "zoom", target: target.node("a"), at: -0.1 }, fieldSuffix: ".at" },
+      { action: { effect: "zoom", target: target.node("a"), at: 1 }, fieldSuffix: ".at" },
+      { action: { effect: "zoom", target: target.node("a"), at: 1.2 }, fieldSuffix: ".at" },
+      { action: { effect: "zoom", target: target.node("a"), at: 1 - 1e-12 }, fieldSuffix: ".at" },
+      { action: { effect: "zoom", target: target.node("a"), at: Number.NaN }, fieldSuffix: ".at" },
+      { action: { effect: "zoom", target: target.node("a"), untilAt: 0 }, fieldSuffix: ".untilAt" },
+      {
+        action: { effect: "zoom", target: target.node("a"), untilAt: -0.2 },
+        fieldSuffix: ".untilAt",
+      },
+      {
+        action: { effect: "zoom", target: target.node("a"), untilAt: 1.01 },
+        fieldSuffix: ".untilAt",
+      },
+      {
+        action: { effect: "zoom", target: target.node("a"), untilAt: 1e-46 },
+        fieldSuffix: ".untilAt",
+      },
+      {
+        action: { effect: "zoom", target: target.node("a"), untilAt: Number.POSITIVE_INFINITY },
+        fieldSuffix: ".untilAt",
+      },
+    ];
+
+    for (const { action, fieldSuffix } of invalidZoomCases) {
+      const suffix = fieldSuffix ?? "";
+      const beatErr = expectInvalidValue(() =>
+        Reflect.apply(beat, undefined, [{ actions: [action] }]),
+      );
+      expect(beatErr.astPath).toBe(`beat.actions[0]${suffix}`);
+
+      const sbErr = expectInvalidValue(() =>
+        Reflect.apply(storyboard, undefined, [
+          { scenes: [{ pageId: "p1", beats: [{ actions: [action] }] }] },
+        ]),
+      );
+      expect(sbErr.astPath).toBe(`scenes[0].beats[0].actions[0]${suffix}`);
+
+      // Exact astPath parity with highlight and emphasisBox
+      const hlErr = expectInvalidValue(() =>
+        Reflect.apply(beat, undefined, [{ actions: [{ ...action, effect: "highlight" }] }]),
+      );
+      const ebErr = expectInvalidValue(() =>
+        Reflect.apply(beat, undefined, [{ actions: [{ ...action, effect: "emphasisBox" }] }]),
+      );
+      expect(beatErr.astPath).toBe(hlErr.astPath);
+      expect(beatErr.astPath).toBe(ebErr.astPath);
+    }
+  });
 });
