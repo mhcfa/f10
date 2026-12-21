@@ -708,6 +708,14 @@ function resolveSpotlightRegionRect(
     const sp = spanById.get(region.target.id);
     return sp !== undefined ? computeRectsUnion(sp.rects) : undefined;
   }
+  if (region.target.type === "svgElement") {
+    const owner = nodeById.get(region.target.id);
+    if (owner?.detail?.type === "image" && owner.detail.format === "svg") {
+      const elemId = region.target.elementId;
+      return owner.detail.svgElements?.find((el) => el.id === elemId)?.rect;
+    }
+    return undefined;
+  }
   return undefined;
 }
 
@@ -2100,8 +2108,13 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
                 }
               }
             } else {
-              // Rule node, diagramConnector, or diagramBusBranch
-              composer.setStrokeReveal(item.frameTarget, { progress: p });
+              // Rule node, SVG node, SvgElement, diagramConnector, or diagramBusBranch
+              const sr: StrokeReveal = {
+                progress: p,
+                ...(action.fillMode !== undefined ? { fillMode: action.fillMode } : {}),
+                ...(action.order !== undefined ? { order: action.order } : {}),
+              };
+              composer.setStrokeReveal(item.frameTarget, sr);
             }
           }
         }
@@ -3316,7 +3329,11 @@ export function analyzeResolvedVideoTimeline(
           };
 
           for (const rt of resolvedList) {
-            if (rt.selectorType === "node" || rt.selectorType === "span") {
+            if (
+              rt.selectorType === "node" ||
+              rt.selectorType === "span" ||
+              rt.selectorType === "svgElement"
+            ) {
               const isSpan = rt.selectorType === "span";
               const region: EmphasisBox["region"] = { type: "target", target: rt.frameTarget };
               const padding =

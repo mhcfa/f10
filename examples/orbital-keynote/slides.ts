@@ -192,14 +192,14 @@ const coverPage = page(
   layer([
     layerItem(
       { align: "end", valign: "center", inset: [18, 24, 18, 0] },
-      box({ id: "cover-art", width: 410, height: 410 }, image("constellation", { fit: "contain" })),
+      box({ width: 410, height: 410 }, image("constellation", { id: "cover-art", fit: "contain" })),
     ),
     layerItem(
       { align: "start", valign: "stretch", inset: [56, 444, 34, 44] },
       stack({ gap: 20, align: "stretch" }, [
-        row({ id: "cover-brand", gap: 10, valign: "center" }, [
-          box({ width: 26, height: 26 }, image("markDark", { fit: "contain" })),
-          text("kicker", "VELA ORBITAL · SERIES C KEYNOTE"),
+        row({ gap: 10, valign: "center" }, [
+          box({ width: 26, height: 26 }, image("markDark", { id: "cover-mark", fit: "contain" })),
+          text("kicker", "VELA ORBITAL · SERIES C KEYNOTE", { id: "cover-brand" }),
         ]),
         stack({ id: "cover-title", gap: 12, align: "stretch" }, [
           text("coverTitle", "Orbital Photonic\nCompute Fabric"),

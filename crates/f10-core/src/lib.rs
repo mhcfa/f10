@@ -29,10 +29,11 @@ pub mod targets {
     pub use crate::compiler::{
         ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets,
         DiagramAnchorTargetInfo, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
-        DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets, ListItemTargetInfo,
-        ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo, SpanTargetInfo,
-        TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo,
-        TableTargets, TargetNodeDetail, TargetNodeKind,
+        DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets, ImageTargets,
+        ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo,
+        SpanTargetInfo, SvgElementKind, SvgElementTargetInfo, TableBodyRowTargetInfo,
+        TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
+        TargetImageFormat, TargetNodeDetail, TargetNodeKind,
     };
     pub use crate::spec::TableRowKind;
 }
@@ -42,8 +43,9 @@ pub mod raster {
     pub use crate::compiler::{
         CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
         FrameState, FrameTarget, RasterFrame, RasterOptions, RasterSession, RasterSize,
-        SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TableSection, TargetOverride,
-        Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+        SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode,
+        SvgDrawOrder, TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+        TransitionSpec, WipeBounds, WipeReveal,
     };
 }
 

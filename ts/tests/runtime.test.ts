@@ -3646,10 +3646,202 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
           },
         ],
       }),
+      // Missing detail on image node
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "img", kind: "image", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      // Invalid ImageTargets.format
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "gif" },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected svgElements on raster image
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "png", svgElements: [] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected duplicateSvgIds on raster image
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "jpeg", duplicateSvgIds: ["dup"] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing svgElements on SVG image
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "svg" },
+              },
+            ],
+          },
+        ],
+      }),
+      // Invalid SvgElementKind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [{ id: "el", kind: "circle", rect: baseRect }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Empty SvgElementTargetInfo.parentId
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [{ id: "el", kind: "path", rect: baseRect, parentId: "" }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Empty entry inside duplicateSvgIds
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [],
+                  duplicateSvgIds: [""],
+                },
+              },
+            ],
+          },
+        ],
+      }),
     ];
     for (const payload of malformedPayloads) {
       expectF10Error(() => decodeDocumentTargets(payload), "INVALID_JSON");
     }
+
+    // Valid raster & SVG ImageTargets decode and freeze cleanly.
+    const decoded = decodeDocumentTargets(
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "hero-png",
+                kind: "image",
+                astPath: "pages[0].root.children[0].node",
+                rect: baseRect,
+                detail: { type: "image", format: "png" },
+              },
+              {
+                id: "hero-svg",
+                kind: "image",
+                astPath: "pages[0].root.children[1].node",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [
+                    { id: "outer", kind: "group", rect: baseRect },
+                    { id: "line", kind: "path", rect: baseRect, parentId: "outer" },
+                    { id: "pic", kind: "image", rect: baseRect, parentId: "outer" },
+                  ],
+                  duplicateSvgIds: ["dup"],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const pngNode = decoded.pages[0]?.nodes[0];
+    expect(pngNode?.detail).toEqual({ type: "image", format: "png" });
+    expect(Object.hasOwn(pngNode?.detail ?? {}, "svgElements")).toBe(false);
+    const svgNode = decoded.pages[0]?.nodes[1];
+    expect(svgNode?.detail).toEqual({
+      type: "image",
+      format: "svg",
+      svgElements: [
+        { id: "outer", kind: "group", rect: baseRect },
+        { id: "line", kind: "path", rect: baseRect, parentId: "outer" },
+        { id: "pic", kind: "image", rect: baseRect, parentId: "outer" },
+      ],
+      duplicateSvgIds: ["dup"],
+    });
+    expect(Object.isFrozen(svgNode?.detail)).toBe(true);
   });
 });
 

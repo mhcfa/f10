@@ -1,13 +1,16 @@
 import { beat, scene, storyboard, target } from "f10-engine/video";
 
 /**
- * Six-scene, 13-beat (~66–72s) widescreen kinetic keynote storyboard for `slides.ts`.
+ * Six-scene, 13-beat (~78s est / ~91s narrated) widescreen kinetic keynote storyboard for `slides.ts`.
  *
  * Exercises all 7 `"f10-engine/video"` motion actions (`reveal`, `revealRows`, `revealChart`,
- * `draw`, `highlight`, `emphasisBox`, `zoom`), 5 distinct chart choreographies (`multiScenarioLines`,
- * `donut`, `sankey`, `varianceBridge`, `footballField`), dark `Screen` and light `Multiply`
- * auto-blended emphasis washes, intra-beat fractional `zoom` panning with mid-beat release,
- * multi-target `diagramAnchor` framing, and `fade` / `slide` / `cut` transitions.
+ * `draw`, `highlight`, `emphasisBox`, `zoom`), whole-SVG `draw` (`cover-mark`) and multi-layer
+ * `target.svgElement` choreography (`draw` across `traceThenFill`/`fade` and `sequential`/`parallel`,
+ * `reveal`, mixed `node` + `svgElement` page spotlights, circular/box `emphasisBox`, and `zoom`),
+ * 5 distinct chart choreographies (`multiScenarioLines`, `donut`, `sankey`, `varianceBridge`,
+ * `footballField`), dark `Screen` and light `Multiply` auto-blended emphasis washes, intra-beat
+ * fractional `zoom` panning with mid-beat release, multi-target `diagramAnchor` framing, and
+ * `fade` / `slide` / `cut` transitions.
  */
 export default storyboard({
   voice: {
@@ -50,26 +53,94 @@ export default storyboard({
           id: "cover-open",
           caption: "Vela Orbital builds the first photonic compute fabric in low Earth orbit.",
           actions: [
-            { effect: "reveal", target: target.node("cover-brand"), from: "up", durationSec: 0.4 },
+            {
+              effect: "draw",
+              target: target.node("cover-mark"),
+              fillMode: "traceThenFill",
+              order: "sequential",
+              durationSec: 0.7,
+            },
+            {
+              effect: "reveal",
+              target: target.node("cover-brand"),
+              from: "left",
+              delaySec: 0.15,
+              durationSec: 0.42,
+            },
+            {
+              effect: "draw",
+              target: target.svgElement("cover-art", "telemetry-dial"),
+              fillMode: "fade",
+              order: "parallel",
+              durationSec: 0.95,
+            },
             {
               effect: "reveal",
               target: target.node("cover-title"),
               from: "up",
-              delaySec: 0.15,
+              delaySec: 0.2,
               durationSec: 0.5,
             },
             {
               effect: "draw",
+              target: target.svgElement("cover-art", "planet-grid"),
+              fillMode: "fade",
+              order: "parallel",
+              delaySec: 0.28,
+              durationSec: 0.85,
+            },
+            {
+              effect: "draw",
+              target: target.svgElement("cover-art", "planet-rim"),
+              fillMode: "fade",
+              order: "sequential",
+              delaySec: 0.4,
+              durationSec: 0.85,
+            },
+            {
+              effect: "draw",
               target: target.node("cover-rule"),
-              delaySec: 0.35,
+              delaySec: 0.45,
               durationSec: 0.5,
             },
             {
               effect: "reveal",
-              target: target.node("cover-art"),
-              from: "right",
-              delaySec: 0.2,
-              durationSec: 0.65,
+              target: target.svgElement("cover-art", "ground-beacons"),
+              from: "none",
+              delaySec: 0.95,
+              durationSec: 0.55,
+            },
+            {
+              effect: "draw",
+              target: target.svgElement("cover-art", "back-orbits"),
+              fillMode: "fade",
+              order: "parallel",
+              delaySec: 1.05,
+              durationSec: 1.0,
+            },
+            {
+              effect: "draw",
+              target: target.svgElement("cover-art", "primary-ring"),
+              fillMode: "fade",
+              order: "sequential",
+              delaySec: 1.45,
+              durationSec: 1.05,
+            },
+            {
+              effect: "draw",
+              target: target.svgElement("cover-art", "constellation-nodes"),
+              fillMode: "traceThenFill",
+              order: "sequential",
+              delaySec: 1.9,
+              durationSec: 1.15,
+            },
+            {
+              effect: "draw",
+              target: target.svgElement("cover-art", "laser-mesh"),
+              fillMode: "fade",
+              order: "sequential",
+              delaySec: 2.85,
+              durationSec: 1.35,
             },
           ],
         }),
@@ -93,6 +164,78 @@ export default storyboard({
               durationSec: 0.4,
             },
             {
+              effect: "highlight",
+              targets: [
+                target.node("cover-kpi-bw"),
+                target.svgElement("cover-art", "constellation-nodes"),
+              ],
+              dimOpacity: 0.24,
+              padding: 6,
+              radius: 10,
+              at: 0.18,
+              untilAt: 0.38,
+            },
+            {
+              effect: "highlight",
+              targets: [
+                target.node("cover-kpi-lat"),
+                target.svgElement("cover-art", "node-west"),
+                target.svgElement("cover-art", "node-east"),
+              ],
+              dimOpacity: 0.24,
+              padding: 4,
+              radius: 10,
+              at: 0.38,
+              untilAt: 0.62,
+            },
+            {
+              effect: "emphasisBox",
+              target: target.svgElement("cover-art", "node-west"),
+              style: "box",
+              strokeColor: "#38BDF8",
+              strokeWidth: 1.8,
+              padding: 4,
+              radius: 18,
+              at: 0.4,
+              untilAt: 0.62,
+            },
+            {
+              effect: "emphasisBox",
+              target: target.svgElement("cover-art", "node-east"),
+              style: "box",
+              strokeColor: "#38BDF8",
+              strokeWidth: 1.8,
+              padding: 4,
+              radius: 19,
+              at: 0.42,
+              untilAt: 0.62,
+            },
+            {
+              effect: "zoom",
+              targets: [
+                target.node("cover-kpi-eff"),
+                target.svgElement("cover-art", "node-zenith"),
+                target.svgElement("cover-art", "node-east"),
+              ],
+              paddingPt: 24,
+              maxZoom: 1.8,
+              at: 0.62,
+              durationSec: 0.65,
+              until: "sceneEnd",
+            },
+            {
+              effect: "highlight",
+              targets: [
+                target.node("cover-kpi-eff"),
+                target.svgElement("cover-art", "node-zenith"),
+              ],
+              dimOpacity: 0.16,
+              padding: 3,
+              radius: 10,
+              at: 0.62,
+              until: "sceneEnd",
+            },
+            {
               effect: "emphasisBox",
               target: target.node("cover-kpi-eff"),
               style: "box",
@@ -110,6 +253,17 @@ export default storyboard({
               fillColor: "#F59E0B4D",
               fillBlend: "auto",
               at: 0.68,
+              until: "sceneEnd",
+            },
+            {
+              effect: "emphasisBox",
+              target: target.svgElement("cover-art", "node-zenith"),
+              style: "box",
+              strokeColor: "#F59E0B",
+              strokeWidth: 2.0,
+              padding: 5,
+              radius: 28,
+              at: 0.64,
               until: "sceneEnd",
             },
           ],

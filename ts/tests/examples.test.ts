@@ -2133,6 +2133,34 @@ describe("examples/orbital-keynote E2E showcase", () => {
       new Set(allActions.filter((a) => a.effect === "emphasisBox").map((a) => a.style ?? "box")),
     ).toEqual(new Set(["box", "underline", "wash"]));
 
+    // Exercises whole-SVG draw + svgElement draw (both fillModes & orders), reveal, highlight, emphasisBox, zoom.
+    const svgDrawActions = allActions
+      .filter((a) => a.effect === "draw")
+      .filter(
+        (a) =>
+          a.target.type === "svgElement" ||
+          (a.target.type === "node" && a.target.id === "cover-mark"),
+      );
+    expect(svgDrawActions.length).toBeGreaterThanOrEqual(8);
+    expect(new Set(svgDrawActions.map((a) => a.fillMode))).toEqual(
+      new Set(["traceThenFill", "fade"]),
+    );
+    expect(new Set(svgDrawActions.map((a) => a.order))).toEqual(
+      new Set(["sequential", "parallel"]),
+    );
+    const svgElementActionEffects = new Set(
+      allActions
+        .filter(
+          (a) =>
+            ("target" in a && a.target?.type === "svgElement") ||
+            ("targets" in a && a.targets?.some((t) => t.type === "svgElement") === true),
+        )
+        .map((a) => a.effect),
+    );
+    expect(svgElementActionEffects).toEqual(
+      new Set(["draw", "reveal", "highlight", "emphasisBox", "zoom"]),
+    );
+
     using compiled = compile(doc, { baseDir });
     expect(compiled.hasErrors()).toBe(false);
 
@@ -2143,6 +2171,36 @@ describe("examples/orbital-keynote E2E showcase", () => {
       "flow-efficiency-span",
       "close-cta-span",
     ]);
+    const coverNodes = targets.pages[0]?.nodes ?? [];
+    const coverMark = coverNodes.find((n) => n.id === "cover-mark");
+    expect(coverMark?.detail).toEqual({ type: "image", format: "svg", svgElements: [] });
+    const coverArt = coverNodes.find((n) => n.id === "cover-art");
+    expect(coverArt?.detail?.type).toBe("image");
+    if (coverArt?.detail?.type === "image") {
+      expect(coverArt.detail.format).toBe("svg");
+      expect(coverArt.detail.duplicateSvgIds).toBeUndefined();
+      expect(coverArt.detail.svgElements?.map((el) => el.id)).toEqual([
+        "space-halo",
+        "telemetry-dial",
+        "starfield",
+        "back-orbits",
+        "planet-body",
+        "planet-grid",
+        "planet-rim",
+        "ground-beacons",
+        "primary-ring",
+        "laser-mesh",
+        "constellation-nodes",
+        "node-west",
+        "node-zenith",
+        "node-east",
+        "node-se",
+        "node-sw",
+      ]);
+      expect(coverArt.detail.svgElements?.find((el) => el.id === "node-zenith")?.parentId).toBe(
+        "constellation-nodes",
+      );
+    }
 
     const checkResult = await checkVideo(compiled, storyboard, {
       estimate: true,
@@ -2186,6 +2244,64 @@ describe("examples/orbital-keynote E2E showcase", () => {
     const scene0 = tl.scenes[0];
     expect(scene0).toBeDefined();
     if (scene0 !== undefined) {
+      // Scene 0 SVG animation timeline & WASM raster invariants:
+      // frame 0 keeps static backdrop visible while hiding animated layers, mid-draw differs
+      // from frame 0 and settled Beat 1, and Beat 2 settles into zoomed node-zenith spotlight.
+      const u0 = tl.stateAt(0);
+      const uMid = tl.stateAt(Math.round(2.15 * 30));
+      const uSettledB1 = tl.stateAt(Math.round(4.6 * 30));
+      const uZoom = tl.stateAt(scene0.transitionStartFrame - 2);
+      expect(u0.type).toBe("frame");
+      expect(uMid.type).toBe("frame");
+      expect(uSettledB1.type).toBe("frame");
+      expect(uZoom.type).toBe("frame");
+      if (
+        u0.type === "frame" &&
+        uMid.type === "frame" &&
+        uSettledB1.type === "frame" &&
+        uZoom.type === "frame"
+      ) {
+        expect(
+          uMid.state.overrides?.some(
+            (ov) =>
+              ov.target.type === "svgElement" &&
+              ov.target.id === "cover-art" &&
+              ov.target.elementId === "constellation-nodes" &&
+              ov.strokeReveal !== undefined &&
+              ov.strokeReveal.progress > 0 &&
+              ov.strokeReveal.progress < 1,
+          ),
+        ).toBe(true);
+        expect(uZoom.state.camera).toBeDefined();
+        expect(
+          uZoom.state.spotlight?.cutouts.some(
+            (c) =>
+              c.region.type === "target" &&
+              c.region.target.type === "svgElement" &&
+              c.region.target.elementId === "node-zenith",
+          ),
+        ).toBe(true);
+        expect(
+          uZoom.state.emphasisBoxes?.some(
+            (eb) =>
+              eb.region.type === "target" &&
+              eb.region.target.type === "svgElement" &&
+              eb.region.target.elementId === "node-zenith",
+          ),
+        ).toBe(true);
+
+        using session = openRasterSession(compiled, {
+          size: { type: "canvas", width: 480, height: 270 },
+        });
+        const f0 = session.renderFrame(u0.page, u0.state);
+        const fMid = session.renderFrame(uMid.page, uMid.state);
+        const fSettled = session.renderFrame(uSettledB1.page, uSettledB1.state);
+        const fZoom = session.renderFrame(uZoom.page, uZoom.state);
+        expect(Buffer.from(fMid.data).equals(Buffer.from(f0.data))).toBe(false);
+        expect(Buffer.from(fMid.data).equals(Buffer.from(fSettled.data))).toBe(false);
+        expect(Buffer.from(fZoom.data).equals(Buffer.from(fSettled.data))).toBe(false);
+      }
+
       const tr0 = tl.stateAt(scene0.transitionStartFrame);
       expect(tr0.type).toBe("transition");
       if (tr0.type === "transition") {

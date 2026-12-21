@@ -1005,6 +1005,7 @@ fn paint_chart_chain_entry_revealed(
     }
 
     let pattern = stroke_dash_pattern(stroke.style, stroke.width.get(), EmitTarget::Raster)?;
+    let dash = pattern.as_ref().map(|pat| (pat.as_slice(), 0.0_f32));
     let page_ts = target.page_transform();
     let mut pb = PathBuilder::new();
 
@@ -1014,7 +1015,7 @@ fn paint_chart_chain_entry_revealed(
         let start_s = chain.subpath_starts[sp_idx];
         let local_d = (total_budget - start_s).clamp(0.0, sp.total_len);
         if local_d > STUB_EPS_PT {
-            append_revealed_subpath(sp, local_d, pattern, &page_ts, state.dashed_paths, &mut pb);
+            append_revealed_subpath(sp, local_d, dash, &page_ts, state.dashed_paths, &mut pb);
         }
     }
 
@@ -1981,7 +1982,11 @@ mod tests {
                 opacity: Some(0.5),
                 transform: None,
                 wipe: None,
-                stroke_reveal: Some(StrokeReveal { progress: 0.75 }),
+                stroke_reveal: Some(StrokeReveal {
+                    progress: 0.75,
+                    fill_mode: None,
+                    order: None,
+                }),
             },
         );
         let chart_ov = ValidatedChartOverrides {

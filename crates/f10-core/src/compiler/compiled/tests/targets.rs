@@ -7,12 +7,16 @@ use serde_json::{Value, json};
 use super::{default_latin_fonts, standard_themes};
 use crate::charts::ChartTarget;
 use crate::compiler::compile;
+#[cfg(feature = "svg")]
+use crate::compiler::compiled::SvgElementKind;
 use crate::compiler::compiled::{
-    ChartMarkKind, DiagramConnectorTargetInfo, TargetNodeDetail, TargetNodeKind,
+    ChartMarkKind, DiagramConnectorTargetInfo, TargetImageFormat, TargetNodeDetail, TargetNodeKind,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::images::ImageAssets;
 use crate::spec::TableRowKind;
+#[cfg(feature = "svg")]
+use crate::test_support::image_fixtures::encode_base64;
 use crate::test_support::image_fixtures::make_png_rgb;
 
 fn themes_with_chart() -> Value {
@@ -1923,4 +1927,215 @@ fn scenario_6_targets_spans_extract_per_line_rects_and_edge_cases() {
     assert_eq!(spans_json[0]["ownerNodeId"], "ancestor-card");
     assert!(spans_json[3]["rects"].as_array().unwrap().is_empty());
     assert!(spans_json[5].get("ownerNodeId").is_none());
+}
+
+#[test]
+fn scenario_1_targets_emits_raster_image_detail_omitting_svg_fields() {
+    let mut images = ImageAssets::new();
+    images.insert("photo", make_png_rgb(32, 16));
+
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "defaultTheme": "light",
+        "themes": standard_themes(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "width": 64.0,
+                "height": 32.0,
+                "child": {
+                    "type": "image",
+                    "id": "hero-png",
+                    "key": "photo",
+                    "fit": "contain"
+                }
+            }
+        }]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(!doc.has_errors(), "{:?}", doc.diagnostics());
+    let targets = doc.targets();
+    let png_node = &targets.pages[0].nodes[0];
+    assert_eq!(png_node.id, "hero-png");
+    assert_eq!(png_node.kind, TargetNodeKind::Image);
+    let Some(TargetNodeDetail::Image(img)) = &png_node.detail else {
+        panic!(
+            "expected image detail on PNG node, got {:?}",
+            png_node.detail
+        );
+    };
+    assert_eq!(img.format, TargetImageFormat::Png);
+    assert!(img.svg_elements.is_none());
+    assert!(img.duplicate_svg_ids.is_empty());
+
+    let json_val = serde_json::to_value(&targets).unwrap();
+    let detail_json = &json_val["pages"][0]["nodes"][0]["detail"];
+    assert_eq!(detail_json["type"], "image");
+    assert_eq!(detail_json["format"], "png");
+    assert!(detail_json.get("svgElements").is_none());
+    assert!(detail_json.get("duplicateSvgIds").is_none());
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn scenario_1_targets_indexes_svg_elements_clip_bounds_nested_image_and_duplicates() {
+    let mut images = ImageAssets::new();
+    let png_bytes = make_png_rgb(8, 8);
+    let png_b64 = encode_base64(&png_bytes);
+    images.insert("raster-png", png_bytes);
+
+    let svg_with_dups = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+            <defs>
+                <clipPath id="def-clip"><rect id="def-rect" x="0" y="0" width="50" height="50"/></clipPath>
+                <mask id="def-mask"><rect id="def-mask-rect" x="0" y="0" width="50" height="50" fill="#ffffff"/></mask>
+                <pattern id="def-pat" width="10" height="10" patternUnits="userSpaceOnUse">
+                    <rect id="def-pat-rect" width="10" height="10" fill="#000000"/>
+                </pattern>
+            </defs>
+            <g id="outer">
+                <path id="line" d="M 10 20 L 60 20" stroke="#111827" stroke-width="4" fill="none"/>
+                <text id="lbl" x="10" y="50" font-family="Instrument Sans" font-size="14" fill="#111827">HI</text>
+                <image id="pic" x="65" y="10" width="20" height="20" href="data:image/png;base64,{png_b64}"/>
+                <image id="pic-slice" x="65" y="40" width="20" height="10" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,{png_b64}"/>
+            </g>
+            <path id="bleed" d="M -20 10 L 30 10 L 30 40 L -20 40 Z" fill="#0f766e"/>
+            <path id="offscreen" d="M -50 -50 L -10 -50 L -10 -10 L -50 -10 Z" fill="#dc2626"/>
+            <rect id="hidden-el" x="10" y="70" width="20" height="10" fill="#2563eb" visibility="hidden"/>
+            <rect id="none-el" x="40" y="70" width="20" height="10" fill="#2563eb" display="none"/>
+            <rect id="dup" x="5" y="5" width="10" height="10" fill="#000000"/>
+            <rect id="dup" x="25" y="5" width="10" height="10" fill="#000000"/>
+        </svg>"##
+    );
+    images.insert("diagram-svg", svg_with_dups.into_bytes());
+
+    let clean_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+        <rect id="only" x="10" y="10" width="30" height="30" fill="#0f766e"/>
+    </svg>"##;
+    images.insert("clean-svg", clean_svg.to_vec());
+
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 200.0 },
+        "defaultTheme": "light",
+        "themes": standard_themes(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "row",
+                "gap": 10.0,
+                "children": [
+                    item(json!({
+                        "type": "box",
+                        "width": 50.0,
+                        "height": 50.0,
+                        "child": {
+                            "type": "image",
+                            "id": "png-node",
+                            "key": "raster-png",
+                            "fit": "contain"
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "width": 100.0,
+                        "height": 100.0,
+                        "child": {
+                            "type": "image",
+                            "id": "svg-node",
+                            "key": "diagram-svg",
+                            "fit": "contain"
+                        }
+                    })),
+                    item(json!({
+                        "type": "box",
+                        "width": 50.0,
+                        "height": 50.0,
+                        "child": {
+                            "type": "image",
+                            "id": "clean-svg-node",
+                            "key": "clean-svg",
+                            "fit": "contain"
+                        }
+                    }))
+                ]
+            }
+        }]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(!doc.has_errors(), "{:?}", doc.diagnostics());
+    let targets = doc.targets();
+    let p0 = &targets.pages[0];
+    assert_eq!(p0.nodes.len(), 3);
+
+    // 1. PNG node omits svgElements & duplicateSvgIds
+    let Some(TargetNodeDetail::Image(png_detail)) = &p0.nodes[0].detail else {
+        panic!("expected image detail on png-node");
+    };
+    assert_eq!(png_detail.format, TargetImageFormat::Png);
+    assert!(png_detail.svg_elements.is_none());
+    assert!(png_detail.duplicate_svg_ids.is_empty());
+
+    // 2. SVG node with duplicates, nested image (both standard and slice), bleed, offscreen, visibility
+    let svg_node = &p0.nodes[1];
+    assert_eq!(svg_node.rect.x().get(), 60.0);
+    assert_eq!(svg_node.rect.y().get(), 0.0);
+    let Some(TargetNodeDetail::Image(svg_detail)) = &svg_node.detail else {
+        panic!("expected image detail on svg-node");
+    };
+    assert_eq!(svg_detail.format, TargetImageFormat::Svg);
+    assert_eq!(svg_detail.duplicate_svg_ids, vec!["dup".to_owned()]);
+    let elems = svg_detail
+        .svg_elements
+        .as_ref()
+        .expect("SVG node must populate svg_elements");
+    let summary: Vec<(&str, SvgElementKind, Option<&str>)> = elems
+        .iter()
+        .map(|e| (e.id.as_str(), e.kind, e.parent_id.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("outer", SvgElementKind::Group, None),
+            ("line", SvgElementKind::Path, Some("outer")),
+            ("lbl", SvgElementKind::Text, Some("outer")),
+            ("pic", SvgElementKind::Image, Some("outer")),
+            ("pic-slice", SvgElementKind::Image, Some("outer")),
+            ("bleed", SvgElementKind::Path, None),
+            ("offscreen", SvgElementKind::Path, None),
+            ("hidden-el", SvgElementKind::Path, None),
+        ]
+    );
+
+    // Verify bleed path [-20..30, 10..40] mapped into [60..160, 0..100] is clipped to x=60, width=30.
+    let bleed = elems.iter().find(|e| e.id == "bleed").unwrap();
+    assert!((bleed.rect.x().get() - 60.0).abs() < 1e-3);
+    assert!((bleed.rect.y().get() - 10.0).abs() < 1e-3);
+    assert!((bleed.rect.width().get() - 30.0).abs() < 1e-3);
+    assert!((bleed.rect.height().get() - 30.0).abs() < 1e-3);
+
+    // Completely off-viewport path clips to Rect::ZERO.
+    let offscreen = elems.iter().find(|e| e.id == "offscreen").unwrap();
+    assert_eq!(offscreen.rect, crate::Rect::ZERO);
+
+    // 3. Clean SVG omits empty duplicateSvgIds in JSON.
+    let json_val = serde_json::to_value(&targets).unwrap();
+    let png_json = &json_val["pages"][0]["nodes"][0]["detail"];
+    assert_eq!(png_json["type"], "image");
+    assert_eq!(png_json["format"], "png");
+    assert!(png_json.get("svgElements").is_none());
+    assert!(png_json.get("duplicateSvgIds").is_none());
+
+    let svg_json = &json_val["pages"][0]["nodes"][1]["detail"];
+    assert_eq!(svg_json["format"], "svg");
+    assert_eq!(svg_json["duplicateSvgIds"], json!(["dup"]));
+
+    let clean_json = &json_val["pages"][0]["nodes"][2]["detail"];
+    assert_eq!(clean_json["format"], "svg");
+    assert_eq!(clean_json["svgElements"].as_array().unwrap().len(), 1);
+    assert!(clean_json.get("duplicateSvgIds").is_none());
 }

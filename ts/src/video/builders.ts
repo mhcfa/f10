@@ -28,6 +28,8 @@ import type {
   EmphasisFillBlend,
   EmphasisStyle,
   SlideDirection,
+  SvgDrawFillMode,
+  SvgDrawOrder,
   TableSection,
 } from "./runtime.js";
 import { MAX_CAMERA_ZOOM, MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
@@ -89,6 +91,8 @@ const REVEAL_DIRECTIONS: ReadonlySet<RevealDirection> = new Set([
   "right",
 ]);
 const REVEAL_CHART_ORDERS: ReadonlySet<RevealChartOrder> = new Set(["category", "series"]);
+const SVG_DRAW_FILL_MODES: ReadonlySet<SvgDrawFillMode> = new Set(["traceThenFill", "fade"]);
+const SVG_DRAW_ORDERS: ReadonlySet<SvgDrawOrder> = new Set(["sequential", "parallel"]);
 const ATTENTION_UNTILS: ReadonlySet<AttentionUntil> = new Set(["nextBeat", "sceneEnd"]);
 const TABLE_SECTIONS: ReadonlySet<TableSection> = new Set(["header", "body"]);
 const EMPHASIS_STYLES: ReadonlySet<EmphasisStyle> = new Set(["box", "underline", "wash"]);
@@ -223,6 +227,8 @@ const ACTION_KEYS_REVEAL_CHART = keysOf<Extract<ActionSpec, { effect: "revealCha
 const ACTION_KEYS_DRAW = keysOf<Extract<ActionSpec, { effect: "draw" }>>({
   effect: true,
   target: true,
+  fillMode: true,
+  order: true,
   staggerSec: true,
   delaySec: true,
   durationSec: true,
@@ -339,6 +345,11 @@ const TARGET_DIAG_LABEL_KEYS = keysOf<Extract<TargetSelector, { type: "diagramCo
   connector: true,
   branch: true,
   label: true,
+});
+const TARGET_SVG_ELEMENT_KEYS = keysOf<Extract<TargetSelector, { type: "svgElement" }>>({
+  type: true,
+  id: true,
+  elementId: true,
 });
 
 const CHART_BAR_KEYS = keysOf<Extract<ChartTargetSelector, { kind: "bar" }>>({
@@ -1132,6 +1143,16 @@ function normalizeTargetSelector(
             }
           : { type: "diagramConnectorLabel", id, connector, label };
       }
+      case "svgElement":
+        assertAllowedKeys(raw, TARGET_SVG_ELEMENT_KEYS, "TargetSelector", astPath);
+        return {
+          type: "svgElement",
+          id: assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id")),
+          elementId: assertNonEmptyString(
+            getOwnProperty(raw, "elementId"),
+            joinAstPath(astPath, "elementId"),
+          ),
+        };
       default:
         return fail(
           `invalid TargetSelector.type ${formatUnknownValue(type)}`,
@@ -1513,6 +1534,10 @@ function normalizeAttentionTiming(
   };
 }
 
+function isPageSpotlightSelector(t: TargetSelector): boolean {
+  return t.type === "node" || t.type === "span" || t.type === "svgElement";
+}
+
 function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): ActionSpec {
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
@@ -1586,12 +1611,24 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
           joinAstPath(astPath, "target"),
           seen,
         );
+        const rawFillMode = getOwnProperty(raw, "fillMode");
+        const fillMode =
+          rawFillMode !== undefined
+            ? assertEnumValue(rawFillMode, SVG_DRAW_FILL_MODES, joinAstPath(astPath, "fillMode"))
+            : undefined;
+        const rawOrder = getOwnProperty(raw, "order");
+        const order =
+          rawOrder !== undefined
+            ? assertEnumValue(rawOrder, SVG_DRAW_ORDERS, joinAstPath(astPath, "order"))
+            : undefined;
         const staggerSec = optNonNeg("staggerSec");
         const delaySec = optNonNeg("delaySec");
         const durationSec = optPos("durationSec");
         return {
           effect: "draw",
           target,
+          ...(fillMode !== undefined ? { fillMode } : {}),
+          ...(order !== undefined ? { order } : {}),
           ...(staggerSec !== undefined ? { staggerSec } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
           ...(durationSec !== undefined ? { durationSec } : {}),
@@ -1651,18 +1688,18 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const padding = optNonNeg("padding");
         const radius = optNonNeg("radius");
         const nonPageSpotlightTarget =
-          (target !== undefined && target.type !== "node" && target.type !== "span") ||
-          (targets !== undefined && targets.some((t) => t.type !== "node" && t.type !== "span"));
+          (target !== undefined && !isPageSpotlightSelector(target)) ||
+          (targets !== undefined && targets.some((t) => !isPageSpotlightSelector(t)));
         if (nonPageSpotlightTarget) {
           if (padding !== undefined) {
             fail(
-              "highlight `padding` is valid only with `target.node(id)`, `target.span(id)`, node/span `targets`, or `rect`",
+              "highlight `padding` is valid only with `target.node(id)`, `target.span(id)`, `target.svgElement(id, elementId)`, node/span/svgElement `targets`, or `rect`",
               joinAstPath(astPath, "padding"),
             );
           }
           if (radius !== undefined) {
             fail(
-              "highlight `radius` is valid only with `target.node(id)`, `target.span(id)`, node/span `targets`, or `rect`",
+              "highlight `radius` is valid only with `target.node(id)`, `target.span(id)`, `target.svgElement(id, elementId)`, node/span/svgElement `targets`, or `rect`",
               joinAstPath(astPath, "radius"),
             );
           }
@@ -1966,7 +2003,7 @@ export function beat(input: BeatInput): BeatSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Frozen `target` selector namespace (28 typed builders, zero string heuristics)
+// Frozen `target` selector namespace (29 typed builders, zero string heuristics)
 // ---------------------------------------------------------------------------
 
 function makeChartTarget(
@@ -2361,7 +2398,15 @@ function diagramConnectorLabel(
   );
 }
 
-/** Frozen namespace of all 28 typed target-selector builders (zero string heuristics). */
+function svgElement(id: string, elementId: string): TargetSelector {
+  return deepFreeze({
+    type: "svgElement",
+    id: assertNonEmptyString(id, "target.svgElement.id"),
+    elementId: assertNonEmptyString(elementId, "target.svgElement.elementId"),
+  });
+}
+
+/** Frozen namespace of all 29 typed target-selector builders (zero string heuristics). */
 export const target = Object.freeze({
   node,
   span,
@@ -2391,4 +2436,5 @@ export const target = Object.freeze({
   diagramConnector,
   diagramBusBranch,
   diagramConnectorLabel,
+  svgElement,
 });

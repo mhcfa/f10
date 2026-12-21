@@ -5,6 +5,8 @@
 mod chart;
 mod paint;
 mod stroke;
+#[cfg(feature = "svg")]
+mod svg;
 mod text;
 
 #[cfg(test)]
@@ -55,6 +57,8 @@ use crate::compiler::emit::raster::stroke::{
     bus_trunk_opacity, draw_revealed_arrowed_segment, draw_revealed_connector_polyline,
     paint_bus_connector_animated, scale_rgba_alpha, stroke_path_with_reveal,
 };
+#[cfg(feature = "svg")]
+use crate::compiler::emit::raster::svg::{AnimatedSvgDrawRequest, paint_animated_svg_image};
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, paint_paragraph};
 use crate::compiler::emit::{
     MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX, MAX_RASTER_SCALE, RasterFrame, RasterOptions,
@@ -71,6 +75,8 @@ use crate::error::{EmitTarget, F10Error};
 use crate::geometry::{Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::images::DecodedImagePayload;
+#[cfg(feature = "svg")]
+use crate::images::{index_svg_elements, svg_element_page_rect};
 use crate::spec::{ArrowHead, Direction, ImageFit, StrokeStyle};
 use crate::text::{ShapedParagraph, extract_span_rects};
 
@@ -1356,9 +1362,14 @@ impl<'a> RasterContext<'a> {
                 }),
             },
             BoundNode::Image(bound_image) => match &laid_out_node.kind {
-                LaidOutNodeKind::Image { draw_rect } => {
-                    self.paint_image(target, node_id, bound_image, laid_out_node.rect, *draw_rect)
-                }
+                LaidOutNodeKind::Image { draw_rect } => self.paint_image(
+                    target,
+                    node_id,
+                    bound_image,
+                    laid_out_node.rect,
+                    *draw_rect,
+                    ov.and_then(|o| o.stroke_reveal),
+                ),
                 LaidOutNodeKind::Box { .. }
                 | LaidOutNodeKind::Stack
                 | LaidOutNodeKind::Row
@@ -2710,6 +2721,7 @@ impl<'a> RasterContext<'a> {
         bound_image: &BoundImage,
         rect: Rect,
         draw_rect: Rect,
+        node_stroke_reveal: Option<StrokeReveal>,
     ) -> Result<(), F10Error> {
         let Some(asset) = self.inner.doc.image(bound_image.asset_id) else {
             return Err(F10Error::RasterEmitFailed {
@@ -2748,34 +2760,62 @@ impl<'a> RasterContext<'a> {
         }
 
         match &asset.payload {
-            DecodedImagePayload::Raster { orientation, .. } => paint_raster_image(
-                target,
-                self.raster_images,
-                RasterImageDrawRequest {
-                    asset_id: bound_image.asset_id,
-                    asset,
-                    orientation: *orientation,
-                    fit: bound_image.fit,
-                    slot_rect: [rx, ry, rw, rh],
-                    draw_rect: [dx, dy, dw, dh],
-                },
-            ),
+            DecodedImagePayload::Raster { orientation, .. } => {
+                let _ = node_stroke_reveal;
+                paint_raster_image(
+                    target,
+                    self.raster_images,
+                    RasterImageDrawRequest {
+                        asset_id: bound_image.asset_id,
+                        asset,
+                        orientation: *orientation,
+                        fit: bound_image.fit,
+                        slot_rect: [rx, ry, rw, rh],
+                        draw_rect: [dx, dy, dw, dh],
+                    },
+                )
+            }
             #[cfg(feature = "svg")]
             DecodedImagePayload::Svg {
                 tree,
                 has_visible_content,
                 ..
-            } => paint_svg_image(
-                target,
-                SvgImageDrawRequest {
-                    asset_key: asset.key.as_str(),
-                    tree,
-                    has_visible_content: *has_visible_content,
-                    fit: bound_image.fit,
-                    slot_rect: [rx, ry, rw, rh],
-                    draw_rect: [dx, dy, dw, dh],
-                },
-            ),
+            } => {
+                let svg_ov = self
+                    .frame
+                    .and_then(|fs| fs.svg_overrides.get(&node_id))
+                    .filter(|ov| ov.has_active);
+                let has_active_node_reveal =
+                    node_stroke_reveal.is_some_and(|sr| !sr.is_resting_identity());
+                if !has_active_node_reveal && svg_ov.is_none() {
+                    paint_svg_image(
+                        target,
+                        SvgImageDrawRequest {
+                            asset_key: asset.key.as_str(),
+                            tree,
+                            has_visible_content: *has_visible_content,
+                            fit: bound_image.fit,
+                            slot_rect: [rx, ry, rw, rh],
+                            draw_rect: [dx, dy, dw, dh],
+                        },
+                    )
+                } else {
+                    paint_animated_svg_image(
+                        target,
+                        self.dashed_paths,
+                        AnimatedSvgDrawRequest {
+                            asset_key: asset.key.as_str(),
+                            tree,
+                            has_visible_content: *has_visible_content,
+                            fit: bound_image.fit,
+                            slot_rect: rect,
+                            draw_rect,
+                            node_stroke_reveal,
+                            svg_overrides: svg_ov,
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -3061,6 +3101,8 @@ impl<'a> RasterContext<'a> {
                 };
                 let reveal = StrokeReveal {
                     progress: eb.progress,
+                    fill_mode: None,
+                    order: None,
                 };
                 if eb.opacity < 1.0 {
                     target.with_opacity_layer(eb.opacity, stroke_bbox, |t| {
@@ -3279,6 +3321,40 @@ impl<'a> RasterContext<'a> {
                         a.x.get().max(b.x.get()) + pad,
                         a.y.get().max(b.y.get()) + pad,
                     ]))
+                }
+                #[cfg(feature = "svg")]
+                ResolvedTarget::SvgElement {
+                    node_id,
+                    element_id,
+                } => {
+                    let bound = self.inner.doc.node(*node_id)?;
+                    let BoundNode::Image(bound_image) = &bound.kind else {
+                        return None;
+                    };
+                    let asset = self.inner.doc.image(bound_image.asset_id)?;
+                    let DecodedImagePayload::Svg { tree, .. } = &asset.payload else {
+                        return None;
+                    };
+                    let laid_out = self.inner.layout.node(*node_id)?;
+                    let LaidOutNodeKind::Image { draw_rect } = &laid_out.kind else {
+                        return None;
+                    };
+                    let indexed = index_svg_elements(tree);
+                    let elem = indexed
+                        .elements
+                        .iter()
+                        .find(|el| el.id == element_id.as_str())?;
+                    let rect = svg_element_page_rect(
+                        tree,
+                        elem.node,
+                        bound_image.fit,
+                        laid_out.rect,
+                        *draw_rect,
+                    );
+                    if !rect.width().is_positive() || !rect.height().is_positive() {
+                        return None;
+                    }
+                    Some(single(rect_to_bbox(rect)))
                 }
             },
         }

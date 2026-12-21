@@ -1227,6 +1227,204 @@ pub(super) struct SvgImageDrawRequest<'a> {
     pub draw_rect: [f32; 4],
 }
 
+/// Shared tight-bbox offscreen viewport & outer clip contract for both static (`paint_svg_image`)
+/// and animated (`paint_animated_svg_image`) SVG rasterization.
+#[cfg(feature = "svg")]
+enum SvgViewportClip {
+    /// Axis-aligned unscaled exact integer pixel rect (no extra clip mask needed).
+    AxisAlignedExact,
+    /// Axis-aligned unscaled subpixel clip rect in device pixel space.
+    AxisAlignedSubpixel([f32; 4]),
+    /// General affine clip rect in page `pt` space under `page_ts`.
+    AffinePageRect { rect: [f32; 4], page_ts: Transform },
+}
+
+#[cfg(feature = "svg")]
+pub(super) struct SvgViewport {
+    pub(super) ix0: i32,
+    pub(super) iy0: i32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    clip: SvgViewportClip,
+}
+
+#[cfg(feature = "svg")]
+impl SvgViewport {
+    pub(super) fn prepare(
+        target: &RenderTarget<'_>,
+        fit: ImageFit,
+        slot_rect: [f32; 4],
+        draw_rect: [f32; 4],
+    ) -> Option<Self> {
+        let [rx, ry, rw, rh] = slot_rect;
+        let [dx, dy, dw, dh] = draw_rect;
+
+        if target.is_axis_aligned_unscaled() {
+            let ts = target.page_transform();
+            let scale = target.base_scale;
+            let px_l = ts.tx + dx * scale;
+            let px_t = ts.ty + dy * scale;
+            let px_r = ts.tx + (dx + dw) * scale;
+            let px_b = ts.ty + (dy + dh) * scale;
+
+            let (clip_l, clip_t, clip_r, clip_b) = match fit {
+                ImageFit::Cover => {
+                    let slot_l = ts.tx + rx * scale;
+                    let slot_t = ts.ty + ry * scale;
+                    let slot_r = ts.tx + (rx + rw) * scale;
+                    let slot_b = ts.ty + (ry + rh) * scale;
+                    (
+                        px_l.max(slot_l),
+                        px_t.max(slot_t),
+                        px_r.min(slot_r),
+                        px_b.min(slot_b),
+                    )
+                }
+                ImageFit::Contain | ImageFit::Fill => (px_l, px_t, px_r, px_b),
+            };
+
+            if !clip_l.is_finite()
+                || !clip_t.is_finite()
+                || !clip_r.is_finite()
+                || !clip_b.is_finite()
+                || clip_r <= clip_l
+                || clip_b <= clip_t
+            {
+                return None;
+            }
+
+            let target_w = target.pixmap.width() as f32;
+            let target_h = target.pixmap.height() as f32;
+            let ix0 = clip_l.floor().clamp(0.0, target_w) as i32;
+            let iy0 = clip_t.floor().clamp(0.0, target_h) as i32;
+            let ix1 = clip_r.ceil().clamp(0.0, target_w) as i32;
+            let iy1 = clip_b.ceil().clamp(0.0, target_h) as i32;
+            if ix1 <= ix0 || iy1 <= iy0 {
+                return None;
+            }
+
+            let exact = clip_l == (ix0 as f32)
+                && clip_t == (iy0 as f32)
+                && clip_r == (ix1 as f32)
+                && clip_b == (iy1 as f32);
+            let clip = if exact {
+                SvgViewportClip::AxisAlignedExact
+            } else {
+                SvgViewportClip::AxisAlignedSubpixel([
+                    clip_l,
+                    clip_t,
+                    clip_r - clip_l,
+                    clip_b - clip_t,
+                ])
+            };
+
+            return Some(Self {
+                ix0,
+                iy0,
+                width: (ix1 - ix0) as u32,
+                height: (iy1 - iy0) as u32,
+                clip,
+            });
+        }
+
+        let [crx, cry, crw, crh] = match fit {
+            ImageFit::Cover => [rx, ry, rw, rh],
+            ImageFit::Contain | ImageFit::Fill => [dx, dy, dw, dh],
+        };
+        if crw <= 0.0 || crh <= 0.0 {
+            return None;
+        }
+
+        let page_ts = target.page_transform();
+        let [clip_l, clip_t, clip_r, clip_b] =
+            transform_bbox_corners(page_ts, [crx, cry, crx + crw, cry + crh])?;
+        if clip_r <= clip_l || clip_b <= clip_t {
+            return None;
+        }
+
+        let target_w = target.pixmap.width() as f32;
+        let target_h = target.pixmap.height() as f32;
+        let ix0 = clip_l.floor().clamp(0.0, target_w) as i32;
+        let iy0 = clip_t.floor().clamp(0.0, target_h) as i32;
+        let ix1 = clip_r.ceil().clamp(0.0, target_w) as i32;
+        let iy1 = clip_b.ceil().clamp(0.0, target_h) as i32;
+        if ix1 <= ix0 || iy1 <= iy0 {
+            return None;
+        }
+
+        Some(Self {
+            ix0,
+            iy0,
+            width: (ix1 - ix0) as u32,
+            height: (iy1 - iy0) as u32,
+            clip: SvgViewportClip::AffinePageRect {
+                rect: [crx, cry, crw, crh],
+                page_ts,
+            },
+        })
+    }
+
+    pub(super) fn blit(
+        self,
+        target: &mut RenderTarget<'_>,
+        svg_pixmap: &Pixmap,
+    ) -> Result<(), F10Error> {
+        let paint = PixmapPaint {
+            opacity: 1.0,
+            blend_mode: BlendMode::SourceOver,
+            quality: FilterQuality::Nearest,
+        };
+        match self.clip {
+            SvgViewportClip::AxisAlignedExact => {
+                target.pixmap.draw_pixmap(
+                    self.ix0,
+                    self.iy0,
+                    svg_pixmap.as_ref(),
+                    &paint,
+                    Transform::identity(),
+                    target.clips.active(),
+                );
+                Ok(())
+            }
+            SvgViewportClip::AxisAlignedSubpixel([x, y, w, h]) => {
+                let Some(clip_path) = rounded_rect_path(x, y, w, h, 0.0) else {
+                    return Ok(());
+                };
+                target.with_clip_path(&clip_path, FillRule::Winding, Transform::identity(), |t| {
+                    t.pixmap.draw_pixmap(
+                        self.ix0,
+                        self.iy0,
+                        svg_pixmap.as_ref(),
+                        &paint,
+                        Transform::identity(),
+                        t.clips.active(),
+                    );
+                    Ok(())
+                })
+            }
+            SvgViewportClip::AffinePageRect {
+                rect: [x, y, w, h],
+                page_ts,
+            } => {
+                let Some(clip_path) = rounded_rect_path(x, y, w, h, 0.0) else {
+                    return Ok(());
+                };
+                target.with_clip_path(&clip_path, FillRule::Winding, page_ts, |t| {
+                    t.pixmap.draw_pixmap(
+                        self.ix0,
+                        self.iy0,
+                        svg_pixmap.as_ref(),
+                        &paint,
+                        Transform::identity(),
+                        t.clips.active(),
+                    );
+                    Ok(())
+                })
+            }
+        }
+    }
+}
+
 /// Renders an external `usvg::Tree` via `resvg::render` into a tight-bbox isolated transparent
 /// offscreen `Pixmap` and composites it onto `target` with axis-aligned `page_transform`
 /// and `slot_rect` clipping parity.
@@ -1239,7 +1437,6 @@ pub(super) fn paint_svg_image(
         return Ok(());
     }
 
-    let [rx, ry, rw, rh] = req.slot_rect;
     let [dx, dy, dw, dh] = req.draw_rect;
     let tree_w = req.tree.size().width();
     let tree_h = req.tree.size().height();
@@ -1252,192 +1449,46 @@ pub(super) fn paint_svg_image(
         });
     }
 
-    // Resting exact fast path when axis-aligned unscaled.
-    if target.is_axis_aligned_unscaled() {
+    let Some(viewport) = SvgViewport::prepare(target, req.fit, req.slot_rect, req.draw_rect) else {
+        return Ok(());
+    };
+
+    let mut svg_pixmap =
+        Pixmap::new(viewport.width, viewport.height).ok_or_else(|| F10Error::RasterEmitFailed {
+            reason: format!(
+                "failed to allocate SVG offscreen pixmap ({}x{}) for `{}`",
+                viewport.width, viewport.height, req.asset_key
+            ),
+        })?;
+
+    let svg_ts = if target.is_axis_aligned_unscaled() {
         let ts = target.page_transform();
         let scale = target.base_scale;
         let px_l = ts.tx + dx * scale;
         let px_t = ts.ty + dy * scale;
-        let px_r = ts.tx + (dx + dw) * scale;
-        let px_b = ts.ty + (dy + dh) * scale;
-
-        let (clip_l, clip_t, clip_r, clip_b) = match req.fit {
-            ImageFit::Cover => {
-                let slot_l = ts.tx + rx * scale;
-                let slot_t = ts.ty + ry * scale;
-                let slot_r = ts.tx + (rx + rw) * scale;
-                let slot_b = ts.ty + (ry + rh) * scale;
-                (
-                    px_l.max(slot_l),
-                    px_t.max(slot_t),
-                    px_r.min(slot_r),
-                    px_b.min(slot_b),
-                )
-            }
-            ImageFit::Contain | ImageFit::Fill => (px_l, px_t, px_r, px_b),
-        };
-
-        if !clip_l.is_finite()
-            || !clip_t.is_finite()
-            || !clip_r.is_finite()
-            || !clip_b.is_finite()
-            || clip_r <= clip_l
-            || clip_b <= clip_t
-        {
-            return Ok(());
-        }
-
-        let target_w = target.pixmap.width() as f32;
-        let target_h = target.pixmap.height() as f32;
-        let ix0 = clip_l.floor().clamp(0.0, target_w) as i32;
-        let iy0 = clip_t.floor().clamp(0.0, target_h) as i32;
-        let ix1 = clip_r.ceil().clamp(0.0, target_w) as i32;
-        let iy1 = clip_b.ceil().clamp(0.0, target_h) as i32;
-        if ix1 <= ix0 || iy1 <= iy0 {
-            return Ok(());
-        }
-
-        let pw = (ix1 - ix0) as u32;
-        let ph = (iy1 - iy0) as u32;
-        let mut svg_pixmap = Pixmap::new(pw, ph).ok_or_else(|| F10Error::RasterEmitFailed {
-            reason: format!(
-                "failed to allocate SVG offscreen pixmap ({pw}x{ph}) for `{}`",
-                req.asset_key
-            ),
-        })?;
-
         let svg_sx = dw * scale / tree_w;
         let svg_sy = dh * scale / tree_h;
-        let svg_ts = Transform::from_row(
+        Transform::from_row(
             svg_sx,
             0.0,
             0.0,
             svg_sy,
-            px_l - (ix0 as f32),
-            px_t - (iy0 as f32),
-        );
-        if !svg_ts.is_finite() {
-            return Err(F10Error::RasterEmitFailed {
-                reason: format!("SVG `{}` placement transform overflows f32", req.asset_key),
-            });
-        }
-
-        resvg::render(req.tree, svg_ts, &mut svg_pixmap.as_mut());
-
-        let paint = PixmapPaint {
-            opacity: 1.0,
-            blend_mode: BlendMode::SourceOver,
-            quality: FilterQuality::Nearest,
-        };
-
-        let exact_integer_aligned = clip_l == (ix0 as f32)
-            && clip_t == (iy0 as f32)
-            && clip_r == (ix1 as f32)
-            && clip_b == (iy1 as f32);
-
-        if exact_integer_aligned {
-            target.pixmap.draw_pixmap(
-                ix0,
-                iy0,
-                svg_pixmap.as_ref(),
-                &paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-            return Ok(());
-        }
-        let Some(clip_path) =
-            rounded_rect_path(clip_l, clip_t, clip_r - clip_l, clip_b - clip_t, 0.0)
-        else {
-            return Ok(());
-        };
-        return target.with_clip_path(&clip_path, FillRule::Winding, Transform::identity(), |t| {
-            t.pixmap.draw_pixmap(
-                ix0,
-                iy0,
-                svg_pixmap.as_ref(),
-                &paint,
-                Transform::identity(),
-                t.clips.active(),
-            );
-            Ok(())
-        });
-    }
-
-    // Scaled affine SVG path: size offscreen pixmap from the 4 transformed corners of
-    // the page-space clip rect and clip via `rounded_rect_path(clip_rect)` under `page_transform`.
-    let clip_to_slot = match req.fit {
-        ImageFit::Cover => true,
-        ImageFit::Contain | ImageFit::Fill => false,
-    };
-    let [crx, cry, crw, crh] = if clip_to_slot {
-        [rx, ry, rw, rh]
+            px_l - (viewport.ix0 as f32),
+            px_t - (viewport.iy0 as f32),
+        )
     } else {
-        [dx, dy, dw, dh]
+        let page_ts = target.page_transform();
+        let svg_to_page = Transform::from_translate(dx, dy).pre_scale(dw / tree_w, dh / tree_h);
+        Transform::from_translate(-(viewport.ix0 as f32), -(viewport.iy0 as f32))
+            .pre_concat(page_ts)
+            .pre_concat(svg_to_page)
     };
-    if crw <= 0.0 || crh <= 0.0 {
-        return Ok(());
-    }
-
-    let page_ts = target.page_transform();
-    let Some([clip_l, clip_t, clip_r, clip_b]) =
-        transform_bbox_corners(page_ts, [crx, cry, crx + crw, cry + crh])
-    else {
-        return Ok(());
-    };
-    if clip_r <= clip_l || clip_b <= clip_t {
-        return Ok(());
-    }
-
-    let target_w = target.pixmap.width() as f32;
-    let target_h = target.pixmap.height() as f32;
-    let ix0 = clip_l.floor().clamp(0.0, target_w) as i32;
-    let iy0 = clip_t.floor().clamp(0.0, target_h) as i32;
-    let ix1 = clip_r.ceil().clamp(0.0, target_w) as i32;
-    let iy1 = clip_b.ceil().clamp(0.0, target_h) as i32;
-    if ix1 <= ix0 || iy1 <= iy0 {
-        return Ok(());
-    }
-
-    let pw = (ix1 - ix0) as u32;
-    let ph = (iy1 - iy0) as u32;
-    let mut svg_pixmap = Pixmap::new(pw, ph).ok_or_else(|| F10Error::RasterEmitFailed {
-        reason: format!(
-            "failed to allocate SVG offscreen pixmap ({pw}x{ph}) for `{}`",
-            req.asset_key
-        ),
-    })?;
-
-    let svg_to_page = Transform::from_translate(dx, dy).pre_scale(dw / tree_w, dh / tree_h);
-    let svg_ts = Transform::from_translate(-(ix0 as f32), -(iy0 as f32))
-        .pre_concat(page_ts)
-        .pre_concat(svg_to_page);
     if !svg_ts.is_finite() {
         return Err(F10Error::RasterEmitFailed {
-            reason: format!("SVG `{}` affine transform overflows f32", req.asset_key),
+            reason: format!("SVG `{}` placement transform overflows f32", req.asset_key),
         });
     }
 
     resvg::render(req.tree, svg_ts, &mut svg_pixmap.as_mut());
-
-    let paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-
-    let Some(clip_path) = rounded_rect_path(crx, cry, crw, crh, 0.0) else {
-        return Ok(());
-    };
-    target.with_clip_path(&clip_path, FillRule::Winding, page_ts, |t| {
-        t.pixmap.draw_pixmap(
-            ix0,
-            iy0,
-            svg_pixmap.as_ref(),
-            &paint,
-            Transform::identity(),
-            t.clips.active(),
-        );
-        Ok(())
-    })
+    viewport.blit(target, &svg_pixmap)
 }

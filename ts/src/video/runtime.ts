@@ -49,6 +49,10 @@ export type EmphasisStyle = "box" | "underline" | "wash";
 
 export type EmphasisFillBlend = "auto" | "multiply" | "screen" | "sourceOver";
 
+export type SvgDrawFillMode = "traceThenFill" | "fade";
+
+export type SvgDrawOrder = "sequential" | "parallel";
+
 export type FrameTarget =
   | { readonly type: "node"; readonly id: string }
   | { readonly type: "span"; readonly id: string }
@@ -88,6 +92,11 @@ export type FrameTarget =
       readonly type: "diagramAnchor";
       readonly id: string;
       readonly anchor: string;
+    }
+  | {
+      readonly type: "svgElement";
+      readonly id: string;
+      readonly elementId: string;
     };
 
 export type TransformAnchor = { readonly type: "center" } | { readonly type: "baseline" };
@@ -109,6 +118,8 @@ export interface WipeReveal {
 
 export interface StrokeReveal {
   readonly progress: number;
+  readonly fillMode?: SvgDrawFillMode;
+  readonly order?: SvgDrawOrder;
 }
 
 export interface TargetOverride {

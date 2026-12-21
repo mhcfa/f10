@@ -9254,6 +9254,163 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       ).toHaveLength(1);
     }
   });
+
+  it("emits FrameState overrides, page-level SpotlightSpec, EmphasisBox, and CameraSpec for SVG node and svgElement actions (Scenario 7)", () => {
+    const svgTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "cover",
+          size: { width: 960, height: 540 },
+          spans: [],
+          nodes: [
+            {
+              id: "title",
+              kind: "text",
+              astPath: "pages[0].root.children[0]",
+              rect: { x: 40, y: 20, width: 320, height: 32 },
+            },
+            {
+              id: "hero-svg",
+              kind: "image",
+              astPath: "pages[0].root.children[1]",
+              rect: { x: 100, y: 80, width: 760, height: 420 },
+              detail: {
+                type: "image",
+                format: "svg",
+                svgElements: [
+                  {
+                    id: "coast",
+                    kind: "path",
+                    rect: { x: 120, y: 120, width: 300, height: 180 },
+                  },
+                  {
+                    id: "beacon-a",
+                    kind: "group",
+                    rect: { x: 520, y: 240, width: 60, height: 60 },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "cover",
+          beats: [
+            {
+              id: "b1",
+              durationSec: 1.0,
+              pauseAfter: 0.2,
+              actions: [
+                {
+                  effect: "draw",
+                  target: target.svgElement("hero-svg", "coast"),
+                  fillMode: "fade",
+                  order: "parallel",
+                  durationSec: 0.6,
+                },
+                {
+                  effect: "reveal",
+                  target: target.svgElement("hero-svg", "beacon-a"),
+                  from: "up",
+                  delaySec: 0.4,
+                  durationSec: 0.4,
+                },
+              ],
+            },
+            {
+              id: "b2",
+              durationSec: 1.0,
+              pauseAfter: 0.2,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [target.node("title"), target.svgElement("hero-svg", "beacon-a")],
+                  padding: 6,
+                  radius: 4,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.svgElement("hero-svg", "beacon-a"),
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "zoom",
+                  target: target.svgElement("hero-svg", "beacon-a"),
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const video = { widthPx: 480, heightPx: 270, fps: 10 };
+    const tl = solveVideoTimeline({ storyboard: sb, targets: svgTargets, video });
+
+    // Frame 3 (t = 0.3s): coast mid-draw with fillMode="fade", order="parallel"; beacon-a still unentered (opacity=0)
+    const u3 = tl.stateAt(3);
+    expect(u3.type).toBe("frame");
+    if (u3.type === "frame") {
+      const coastOv = u3.state.overrides?.find(
+        (o) => o.target.type === "svgElement" && o.target.elementId === "coast",
+      );
+      expect(coastOv?.strokeReveal?.fillMode).toBe("fade");
+      expect(coastOv?.strokeReveal?.order).toBe("parallel");
+      expect(coastOv?.strokeReveal?.progress).toBeGreaterThan(0);
+      expect(coastOv?.strokeReveal?.progress).toBeLessThan(1);
+
+      const beaconOv = u3.state.overrides?.find(
+        (o) => o.target.type === "svgElement" && o.target.elementId === "beacon-a",
+      );
+      expect(beaconOv?.opacity).toBe(0);
+    }
+
+    // Frame 6 (t = 0.6s): coast finished drawing (stripped from overrides); beacon-a mid-reveal
+    const u6 = tl.stateAt(6);
+    expect(u6.type).toBe("frame");
+    if (u6.type === "frame") {
+      expect(
+        u6.state.overrides?.find(
+          (o) => o.target.type === "svgElement" && o.target.elementId === "coast",
+        ),
+      ).toBeUndefined();
+      const beaconOv = u6.state.overrides?.find(
+        (o) => o.target.type === "svgElement" && o.target.elementId === "beacon-a",
+      );
+      expect(beaconOv?.opacity).toBeGreaterThan(0);
+      expect(beaconOv?.opacity).toBeLessThan(1);
+      expect(beaconOv?.transform?.translateY).toBeGreaterThan(0);
+    }
+
+    // Frame 20 (t = 2.0s, settled in beat 2): spotlight cutouts include title + beacon-a, emphasisBox targets beacon-a, camera zoomed into beacon-a
+    const u20 = tl.stateAt(20);
+    expect(u20.type).toBe("frame");
+    if (u20.type === "frame") {
+      expect(u20.state.spotlight?.cutouts).toHaveLength(2);
+      expect(
+        u20.state.spotlight?.cutouts.some(
+          (c) =>
+            c.region.type === "target" &&
+            c.region.target.type === "svgElement" &&
+            c.region.target.elementId === "beacon-a",
+        ),
+      ).toBe(true);
+      expect(u20.state.emphasisBoxes?.[0]?.region).toEqual({
+        type: "target",
+        target: { type: "svgElement", id: "hero-svg", elementId: "beacon-a" },
+      });
+      expect(u20.state.camera?.rect.width).toBeLessThan(960);
+      expect(u20.state.camera?.rect.height).toBeLessThan(540);
+    }
+  });
 });
 
 interface CameraScreenSample {

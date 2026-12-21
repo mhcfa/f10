@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 pub use targets::{
     ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, DiagramAnchorTargetInfo,
     DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
-    DiagramTargets, DocumentTargets, ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets,
-    SankeyStageTargetInfo, SpanTargetInfo, TableBodyRowTargetInfo, TableCellTargetInfo,
-    TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
+    DiagramTargets, DocumentTargets, ImageTargets, ListItemTargetInfo, ListTargets, NodeTargetInfo,
+    PageTargets, SankeyStageTargetInfo, SpanTargetInfo, SvgElementKind, SvgElementTargetInfo,
+    TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo,
+    TableTargets, TargetImageFormat, TargetNodeDetail, TargetNodeKind,
 };
 
 use crate::charts::{ChartPart, ChartRole, ChartTarget};
@@ -27,8 +28,9 @@ use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{
     self, CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
     FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
-    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TableSection, TargetOverride,
-    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode, SvgDrawOrder,
+    TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
+    WipeBounds, WipeReveal,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
@@ -62,6 +64,8 @@ const _: fn() = || {
     assert_send_sync::<Transform2D>();
     assert_send_sync::<WipeBounds>();
     assert_send_sync::<WipeReveal>();
+    assert_send_sync::<SvgDrawFillMode>();
+    assert_send_sync::<SvgDrawOrder>();
     assert_send_sync::<StrokeReveal>();
     assert_send_sync::<TargetOverride>();
     assert_send_sync::<EmphasisStyle>();
@@ -100,6 +104,10 @@ const _: fn() = || {
     assert_send_sync::<DiagramBusBranchTargetInfo>();
     assert_send_sync::<DiagramConnectorTargetInfo>();
     assert_send_sync::<DiagramTargets>();
+    assert_send_sync::<TargetImageFormat>();
+    assert_send_sync::<SvgElementKind>();
+    assert_send_sync::<SvgElementTargetInfo>();
+    assert_send_sync::<ImageTargets>();
 };
 
 /// Markdown inspection view supported by `CompiledDocument::to_markdown`.

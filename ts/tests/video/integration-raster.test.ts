@@ -3102,6 +3102,248 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       }
     }
   });
+
+  it("Scenario 1 & 9: compiles multi-layer SVG cover via WASM, inventories targets(), and renders draw/reveal/highlight/emphasisBox/zoom with verified pixel deltas and resting parity", () => {
+    const pngB64 = Buffer.from(VALID_PNG_1X1).toString("base64");
+    const coverSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240" width="400" height="240">
+      <rect x="0" y="0" width="400" height="240" fill="#0c1e35"/>
+      <g id="bathy">
+        <circle cx="100" cy="120" r="45" fill="none" stroke="#38bdf8" stroke-width="14"/>
+        <circle cx="100" cy="120" r="45" fill="none" stroke="#0c1e35" stroke-width="8"/>
+      </g>
+      <g id="coast-layer">
+        <path id="coast-a" d="M 30 50 L 180 50" stroke="#ef4444" stroke-width="4" fill="none" stroke-dasharray="6 3"/>
+        <path id="coast-b" d="M 30 70 L 180 70" stroke="#ef4444" stroke-width="4" fill="none"/>
+      </g>
+      <g id="emblem">
+        <rect id="emblem-box" x="220" y="40" width="80" height="50" fill="#2563eb"/>
+      </g>
+      <g id="beacon-a">
+        <circle cx="310" cy="160" r="18" fill="#22c55e"/>
+      </g>
+      <image id="thumb" x="200" y="150" width="24" height="24" href="data:image/png;base64,${pngB64}"/>
+      <path id="bleed" d="M -40 10 L 20 10 L 20 30 L -40 30 Z" fill="#94a3b8"/>
+      <rect id="dup" x="370" y="10" width="10" height="10" fill="#ffffff"/>
+      <rect id="dup" x="370" y="30" width="10" height="10" fill="#ffffff"/>
+    </svg>`;
+
+    const lightTheme = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#111827",
+        accent: "#0F766E",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        title: { fontRole: "sans", size: 20, weight: 700, leading: 24, color: "ink" },
+      },
+    });
+
+    const doc = builtDocument({
+      spec: document({
+        defaultPageSize: { width: 480, height: 270 },
+        themes: { light: lightTheme },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "cover", fill: "bg" },
+            layer([
+              layerItem(
+                { inset: { top: 8, right: 0, bottom: 0, left: 20 } },
+                text("title", "Oceanic Cover", { id: "cover-title" }),
+              ),
+              layerItem(
+                { inset: { top: 8, right: 0, bottom: 0, left: 400 } },
+                box({ width: 40, height: 20 }, image("photo", { id: "photo-png", fit: "contain" })),
+              ),
+              layerItem(
+                { inset: { top: 30, right: 0, bottom: 0, left: 40 } },
+                box(
+                  { width: 400, height: 240 },
+                  image("cover-svg", { id: "hero-svg", fit: "contain" }),
+                ),
+              ),
+            ]),
+          ),
+        ],
+      }),
+      assets: {
+        photo: assetBytes(VALID_PNG_1X1),
+        "cover-svg": assetBytes(new TextEncoder().encode(coverSvg)),
+      },
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.hasErrors()).toBe(false);
+
+    // Scenario 1: WASM targets() emits ImageTargets for PNG and SVG with exact structure
+    const targets = compiled.targets();
+    const coverPage = targets.pages[0];
+    expect(coverPage).toBeDefined();
+    const pngNode = coverPage?.nodes.find((n) => n.id === "photo-png");
+    expect(pngNode?.detail).toEqual({ type: "image", format: "png" });
+
+    const svgNode = coverPage?.nodes.find((n) => n.id === "hero-svg");
+    expect(svgNode?.detail?.type).toBe("image");
+    if (svgNode?.detail?.type === "image") {
+      expect(svgNode.detail.format).toBe("svg");
+      expect(svgNode.detail.duplicateSvgIds).toEqual(["dup"]);
+      const ids = svgNode.detail.svgElements?.map((e) => e.id) ?? [];
+      expect(ids).toEqual([
+        "bathy",
+        "coast-layer",
+        "coast-a",
+        "coast-b",
+        "emblem",
+        "emblem-box",
+        "beacon-a",
+        "thumb",
+        "bleed",
+      ]);
+      expect(svgNode.detail.svgElements?.find((e) => e.id === "thumb")?.kind).toBe("image");
+      expect(svgNode.detail.svgElements?.find((e) => e.id === "coast-a")?.parentId).toBe(
+        "coast-layer",
+      );
+      const bleedEl = svgNode.detail.svgElements?.find((e) => e.id === "bleed");
+      expect(bleedEl?.rect.x).toBeGreaterThanOrEqual(40);
+      expect(bleedEl?.rect.width).toBeCloseTo(20, 1);
+    }
+
+    // Scenario 9: Multi-layer storyboard exercising draw (traceThenFill/fade, sequential/parallel),
+    // reveal, highlight (mixed node + svgElement), emphasisBox, and zoom through openRasterSession.
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.2 },
+      scenes: [
+        scene({
+          pageId: "cover",
+          beats: [
+            {
+              id: "b1-draw",
+              durationSec: 1.0,
+              pauseAfter: 0.2,
+              actions: [
+                {
+                  effect: "draw",
+                  target: target.svgElement("hero-svg", "coast-layer"),
+                  fillMode: "fade",
+                  order: "parallel",
+                  durationSec: 0.8,
+                },
+                {
+                  effect: "draw",
+                  target: target.svgElement("hero-svg", "emblem"),
+                  fillMode: "traceThenFill",
+                  order: "sequential",
+                  durationSec: 0.8,
+                },
+                {
+                  effect: "reveal",
+                  target: target.svgElement("hero-svg", "bathy"),
+                  from: "none",
+                  durationSec: 0.8,
+                },
+              ],
+            },
+            {
+              id: "b2-focus",
+              durationSec: 1.0,
+              pauseAfter: 0.4,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [target.node("cover-title"), target.svgElement("hero-svg", "beacon-a")],
+                  dimOpacity: 0.3,
+                  padding: 4,
+                  radius: 4,
+                  until: "nextBeat",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.svgElement("hero-svg", "beacon-a"),
+                  strokeColor: "#22C55E",
+                  until: "nextBeat",
+                },
+                {
+                  effect: "zoom",
+                  target: target.svgElement("hero-svg", "beacon-a"),
+                  until: "nextBeat",
+                  durationSec: 0.4,
+                },
+              ],
+            },
+            {
+              id: "b3-rest",
+              durationSec: 0.6,
+              pauseAfter: 0.4,
+              actions: [],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const video = { widthPx: 480, heightPx: 270, fps: 10 };
+    const audit = auditVideoTimeline({ storyboard: sb, targets, video });
+    expect(audit.hasErrors).toBe(false);
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    const restingFrame = session.renderFrame(1);
+
+    // Frame 0 (start of beat 1): coast-layer, emblem, bathy at 0 -> significantly fewer red/blue pixels than resting
+    const u0 = tl.stateAt(0);
+    const uMidDraw = tl.stateAt(4); // t = 0.4s: mid draw & mid bathy fade
+    const uFocus = tl.stateAt(17); // t = 1.7s: settled highlight + emphasisBox + zoom on beacon-a
+    const uEnd = tl.stateAt(tl.totalFrames - 1); // resting tail
+
+    expect(u0.type).toBe("frame");
+    expect(uMidDraw.type).toBe("frame");
+    expect(uFocus.type).toBe("frame");
+    expect(uEnd.type).toBe("frame");
+
+    if (
+      u0.type === "frame" &&
+      uMidDraw.type === "frame" &&
+      uFocus.type === "frame" &&
+      uEnd.type === "frame"
+    ) {
+      const f0 = session.renderFrame(u0.page, u0.state);
+      const fMid = session.renderFrame(uMidDraw.page, uMidDraw.state);
+      const fFocus = session.renderFrame(uFocus.page, uFocus.state);
+      const fEnd = session.renderFrame(uEnd.page, uEnd.state);
+      const fMidRepeat = session.renderFrame(uMidDraw.page, uMidDraw.state);
+
+      // Determinism: identical RGBA8 bytes across repeated WASM renders
+      expect(fMid.data).toEqual(fMidRepeat.data);
+
+      // Progressive draw & reveal deltas: 0 < mid < resting (red coast-layer + blue emblem)
+      const red0 = countRgbPixels(f0.data, isRedRgb);
+      const redMid = countRgbPixels(fMid.data, isRedRgb);
+      const redRest = countRgbPixels(restingFrame.data, isRedRgb);
+      expect(red0).toBe(0);
+      expect(redMid).toBeGreaterThan(0);
+      expect(redMid).toBeLessThan(redRest);
+
+      const blue0 = countRgbPixels(f0.data, isBlueRgb);
+      const blueMid = countRgbPixels(fMid.data, isBlueRgb);
+      const blueRest = countRgbPixels(restingFrame.data, isBlueRgb);
+      expect(blue0).toBe(0);
+      expect(blueMid).toBeGreaterThan(0);
+      expect(blueMid).toBeLessThan(blueRest);
+
+      // Spotlight + emphasisBox + zoom frame shifts pixels massively and enlarges green beacon
+      expect(diffRgbPixels(fFocus.data, restingFrame.data)).toBeGreaterThan(5000);
+      expect(countRgbPixels(fFocus.data, isGreenRgb)).toBeGreaterThan(
+        countRgbPixels(restingFrame.data, isGreenRgb) * 2,
+      );
+
+      // Resting tail matches resting renderFrame(1) bit-for-bit
+      expect(fEnd.data).toEqual(restingFrame.data);
+    }
+  });
 });
 
 function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {

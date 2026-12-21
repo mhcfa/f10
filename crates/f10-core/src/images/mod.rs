@@ -12,8 +12,12 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::fonts::FontSet;
+#[cfg(all(feature = "raster", feature = "svg"))]
+pub(crate) use svg::is_svg_image_wrapper_group;
 #[cfg(feature = "svg")]
-pub(crate) use svg::MAX_SVG_COORD;
+pub(crate) use svg::{
+    IndexedSvgElementKind, MAX_SVG_COORD, index_svg_elements, svg_element_page_rect,
+};
 #[cfg(all(feature = "svg", any(feature = "pptx", test)))]
 pub(crate) use svg::{extract_plain_svg_bytes, svg_requires_raster_fallback};
 

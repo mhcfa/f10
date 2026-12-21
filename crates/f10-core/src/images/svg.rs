@@ -4,11 +4,15 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
+use indexmap::{IndexMap, IndexSet};
+
 use crate::fonts::FontSet;
+use crate::geometry::{Pt, Rect};
 use crate::images::{
     DecodedImage, DecodedImagePayload, ImageBytes, ImageFormat, decode_jpeg, decode_png,
     decode_webp, detect_image_format,
 };
+use crate::spec::ImageFit;
 
 /// Maximum finite coordinate/extent magnitude accepted for SVG geometry and transforms.
 pub(crate) const MAX_SVG_COORD: f32 = 1.0e9;
@@ -757,6 +761,254 @@ fn validate_svg_tree_intrinsic(tree: &usvg::Tree) -> Result<[f32; 4], String> {
     validator.check_group(tree.root(), SvgLocalSpace::root())?;
     let bb = validator.content_bbox;
     Ok([bb.left(), bb.top(), bb.right(), bb.bottom()])
+}
+
+/// Renderable SVG element kind exposed by `index_svg_elements`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum IndexedSvgElementKind {
+    Group,
+    Path,
+    Text,
+    Image,
+}
+
+/// Uniquely named renderable SVG element in deterministic pre-order.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IndexedSvgElement<'a> {
+    pub id: &'a str,
+    pub kind: IndexedSvgElementKind,
+    pub node: &'a usvg::Node,
+    pub parent_id: Option<&'a str>,
+}
+
+/// Complete deterministic pre-order index of addressable SVG elements and duplicate IDs.
+#[derive(Debug, Clone)]
+pub(crate) struct IndexedSvgElements<'a> {
+    pub elements: Vec<IndexedSvgElement<'a>>,
+    pub duplicate_ids: Vec<&'a str>,
+}
+
+/// Returns `true` when `group` is a `usvg 0.47` wrapper generated for an `<image>` element
+/// (either direct `[Node::Image]` with empty id, or `preserveAspectRatio="... slice"` 2-level
+/// `clip_path` + anonymous transform `Group` wrapping an anonymous `Node::Image`).
+pub(crate) fn is_svg_image_wrapper_group(group: &usvg::Group) -> bool {
+    match group.children() {
+        [usvg::Node::Image(img)] => img.id().is_empty(),
+        [usvg::Node::Group(inner)] if group.clip_path().is_some() && inner.id().is_empty() => {
+            matches!(inner.children(), [usvg::Node::Image(img)] if img.id().is_empty())
+        }
+        _ => false,
+    }
+}
+
+fn count_svg_element_ids<'a>(group: &'a usvg::Group, counts: &mut IndexMap<&'a str, usize>) {
+    for child in group.children() {
+        let id = child.id();
+        if !id.is_empty() {
+            *counts.entry(id).or_insert(0) += 1;
+        }
+        if let usvg::Node::Group(g) = child
+            && !(!id.is_empty() && is_svg_image_wrapper_group(g))
+        {
+            count_svg_element_ids(g, counts);
+        }
+    }
+}
+
+fn collect_svg_elements<'a>(
+    group: &'a usvg::Group,
+    counts: &IndexMap<&'a str, usize>,
+    nearest_unique_ancestor: Option<&'a str>,
+    elements: &mut Vec<IndexedSvgElement<'a>>,
+    duplicates: &mut IndexSet<&'a str>,
+) {
+    for child in group.children() {
+        let id = child.id();
+        match child {
+            usvg::Node::Group(g) => {
+                if !id.is_empty() && is_svg_image_wrapper_group(g) {
+                    if counts.get(id).copied().unwrap_or(0) == 1 {
+                        elements.push(IndexedSvgElement {
+                            id,
+                            kind: IndexedSvgElementKind::Image,
+                            node: child,
+                            parent_id: nearest_unique_ancestor,
+                        });
+                    } else {
+                        duplicates.insert(id);
+                    }
+                    continue;
+                }
+
+                let child_ancestor = if id.is_empty() {
+                    nearest_unique_ancestor
+                } else if counts.get(id).copied().unwrap_or(0) == 1 {
+                    elements.push(IndexedSvgElement {
+                        id,
+                        kind: IndexedSvgElementKind::Group,
+                        node: child,
+                        parent_id: nearest_unique_ancestor,
+                    });
+                    Some(id)
+                } else {
+                    duplicates.insert(id);
+                    nearest_unique_ancestor
+                };
+                collect_svg_elements(g, counts, child_ancestor, elements, duplicates);
+            }
+            usvg::Node::Path(_) => {
+                if !id.is_empty() {
+                    if counts.get(id).copied().unwrap_or(0) == 1 {
+                        elements.push(IndexedSvgElement {
+                            id,
+                            kind: IndexedSvgElementKind::Path,
+                            node: child,
+                            parent_id: nearest_unique_ancestor,
+                        });
+                    } else {
+                        duplicates.insert(id);
+                    }
+                }
+            }
+            usvg::Node::Text(_) => {
+                if !id.is_empty() {
+                    if counts.get(id).copied().unwrap_or(0) == 1 {
+                        elements.push(IndexedSvgElement {
+                            id,
+                            kind: IndexedSvgElementKind::Text,
+                            node: child,
+                            parent_id: nearest_unique_ancestor,
+                        });
+                    } else {
+                        duplicates.insert(id);
+                    }
+                }
+            }
+            usvg::Node::Image(_) => {
+                if !id.is_empty() {
+                    if counts.get(id).copied().unwrap_or(0) == 1 {
+                        elements.push(IndexedSvgElement {
+                            id,
+                            kind: IndexedSvgElementKind::Image,
+                            node: child,
+                            parent_id: nearest_unique_ancestor,
+                        });
+                    } else {
+                        duplicates.insert(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Deterministically indexes renderable uniquely-named SVG elements in pre-order and collects
+/// deduplicated duplicate IDs in first-seen order without descending into `Text::flattened()`,
+/// `<defs>`, `<clipPath>`, `<mask>`, or `<pattern>`.
+pub(crate) fn index_svg_elements(tree: &usvg::Tree) -> IndexedSvgElements<'_> {
+    let mut counts: IndexMap<&str, usize> = IndexMap::new();
+    count_svg_element_ids(tree.root(), &mut counts);
+
+    let mut elements = Vec::new();
+    let mut duplicates: IndexSet<&str> = IndexSet::new();
+    collect_svg_elements(tree.root(), &counts, None, &mut elements, &mut duplicates);
+
+    IndexedSvgElements {
+        elements,
+        duplicate_ids: duplicates.into_iter().collect(),
+    }
+}
+
+/// Maps `node.abs_stroke_bounding_box()` through `svg_to_page = T(dx, dy) * S(dw / tree_w, dh / tree_h)`
+/// and clips against the image viewport (`slot_rect` for `Cover`, `draw_rect` for `Contain | Fill`),
+/// returning `Rect::ZERO` when empty or completely clipped outside the viewport.
+pub(crate) fn svg_element_page_rect(
+    tree: &usvg::Tree,
+    node: &usvg::Node,
+    fit: ImageFit,
+    slot_rect: Rect,
+    draw_rect: Rect,
+) -> Rect {
+    let tree_w = f64::from(tree.size().width());
+    let tree_h = f64::from(tree.size().height());
+    let dx = f64::from(draw_rect.x().get());
+    let dy = f64::from(draw_rect.y().get());
+    let dw = f64::from(draw_rect.width().get());
+    let dh = f64::from(draw_rect.height().get());
+    if !tree_w.is_finite()
+        || !tree_h.is_finite()
+        || tree_w <= 0.0
+        || tree_h <= 0.0
+        || !dx.is_finite()
+        || !dy.is_finite()
+        || !dw.is_finite()
+        || !dh.is_finite()
+        || dw <= 0.0
+        || dh <= 0.0
+    {
+        return Rect::ZERO;
+    }
+
+    let bbox = node.abs_stroke_bounding_box();
+    let bl = f64::from(bbox.left());
+    let bt = f64::from(bbox.top());
+    let br = f64::from(bbox.right());
+    let bb = f64::from(bbox.bottom());
+    if !bl.is_finite()
+        || !bt.is_finite()
+        || !br.is_finite()
+        || !bb.is_finite()
+        || br <= bl
+        || bb <= bt
+    {
+        return Rect::ZERO;
+    }
+
+    let sx = dw / tree_w;
+    let sy = dh / tree_h;
+    let px0 = dx + bl * sx;
+    let py0 = dy + bt * sy;
+    let px1 = dx + br * sx;
+    let py1 = dy + bb * sy;
+
+    let clip = match fit {
+        ImageFit::Cover => slot_rect,
+        ImageFit::Contain | ImageFit::Fill => draw_rect,
+    };
+    let cx0 = f64::from(clip.x().get());
+    let cy0 = f64::from(clip.y().get());
+    let cx1 = cx0 + f64::from(clip.width().get());
+    let cy1 = cy0 + f64::from(clip.height().get());
+
+    let ix0 = px0.max(cx0);
+    let iy0 = py0.max(cy0);
+    let ix1 = px1.min(cx1);
+    let iy1 = py1.min(cy1);
+
+    let iw = ix1 - ix0;
+    let ih = iy1 - iy0;
+    if !ix0.is_finite()
+        || !iy0.is_finite()
+        || !iw.is_finite()
+        || !ih.is_finite()
+        || iw <= 0.0
+        || ih <= 0.0
+    {
+        return Rect::ZERO;
+    }
+
+    let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+        Pt::new("x", ix0 as f32),
+        Pt::new("y", iy0 as f32),
+        Pt::non_negative("width", iw as f32),
+        Pt::non_negative("height", ih as f32),
+    ) else {
+        return Rect::ZERO;
+    };
+    if !w.is_positive() || !h.is_positive() {
+        return Rect::ZERO;
+    }
+    Rect::new(x, y, w, h).unwrap_or(Rect::ZERO)
 }
 
 #[cfg(test)]

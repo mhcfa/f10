@@ -1156,7 +1156,11 @@ fn stroke_reveal_supports_bezier_curves_rounded_rect_open_truncation_zero_dash_d
                 cache,
                 &rounded,
                 side,
-                StrokeReveal { progress },
+                StrokeReveal {
+                    progress,
+                    fill_mode: None,
+                    order: None,
+                },
             )
             .unwrap();
             target.finish();
@@ -1261,7 +1265,11 @@ fn stroke_reveal_supports_bezier_curves_rounded_rect_open_truncation_zero_dash_d
             dashed_cache,
             &poly_path,
             side,
-            StrokeReveal { progress },
+            StrokeReveal {
+                progress,
+                fill_mode: None,
+                order: None,
+            },
         )
         .unwrap();
         target.finish();
@@ -1351,7 +1359,11 @@ fn stroke_reveal_supports_bezier_curves_rounded_rect_open_truncation_zero_dash_d
             &mut dash_cache,
             &corner_path,
             side,
-            StrokeReveal { progress: p },
+            StrokeReveal {
+                progress: p,
+                fill_mode: None,
+                order: None,
+            },
         )
         .unwrap();
         target.finish();
@@ -1477,4 +1489,182 @@ fn table_rows_share_split_transform_normalizes_identity_and_compares_resolved_ma
         table_rows_share_split_transform(&pure_translate, 0, row0_bbox, 1, row1_bbox),
         "identical pure translation resolves to identical page-space matrix"
     );
+}
+
+#[test]
+fn scenario_3_generalized_dash_zero_drift_multi_interval_offset_closed_and_dotted() {
+    use tiny_skia::{LineCap, LineJoin, Paint, Stroke, StrokeDash};
+
+    let page_ts = Transform::from_scale(2.0, 2.0);
+    let mut cache = DashedPathCache::new();
+    let mut black = Paint::default();
+    black.set_color_rgba8(0, 0, 0, 255);
+    black.anti_alias = true;
+
+    let render_resting = |path: &tiny_skia::Path,
+                          dash_array: &[f32],
+                          dash_offset: f32,
+                          line_cap: LineCap|
+     -> Pixmap {
+        let mut pm = Pixmap::new(400, 200).unwrap();
+        let stroke = Stroke {
+            width: 3.0,
+            line_cap,
+            line_join: LineJoin::Round,
+            dash: StrokeDash::new(dash_array.to_vec(), dash_offset),
+            ..Stroke::default()
+        };
+        pm.stroke_path(path, &black, &stroke, page_ts, None);
+        pm
+    };
+
+    let render_revealed = |path: &tiny_skia::Path,
+                           dash_array: &[f32],
+                           dash_offset: f32,
+                           line_cap: LineCap,
+                           progress: f64,
+                           cache: &mut DashedPathCache|
+     -> Pixmap {
+        let parsed = parse_path(path);
+        let mut pb = PathBuilder::new();
+        let mut rem = parsed.total_len * progress;
+        for sp in &parsed.subpaths {
+            if rem <= 1e-6 {
+                break;
+            }
+            let sp_budget = rem.min(sp.total_len);
+            append_revealed_subpath(
+                sp,
+                sp_budget,
+                Some((dash_array, dash_offset)),
+                &page_ts,
+                cache,
+                &mut pb,
+            );
+            rem = (rem - sp.total_len).max(0.0);
+        }
+        let mut pm = Pixmap::new(400, 200).unwrap();
+        if let Some(partial) = pb.finish() {
+            let stroke = Stroke {
+                width: 3.0,
+                line_cap,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            pm.stroke_path(&partial, &black, &stroke, page_ts, None);
+        }
+        pm
+    };
+
+    let count_ink = |pm: &Pixmap| -> usize {
+        pm.data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count()
+    };
+
+    // Assert zero phase drift: every opaque/painted pixel in `partial` lands strictly within
+    // resting dashed ink (zero out-of-phase pixels) except possibly the newly created cut cap.
+    let assert_zero_phase_drift = |label: &str, resting: &Pixmap, partial: &Pixmap| {
+        let rest_ink = count_ink(resting);
+        let part_ink = count_ink(partial);
+        assert!(
+            part_ink > 0 && part_ink <= rest_ink + 20,
+            "{label}: unexpected ink count partial={part_ink} resting={rest_ink}"
+        );
+        let mut out_of_phase = 0usize;
+        for (r, p) in resting
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(partial.data().as_chunks::<4>().0.iter())
+        {
+            if p[3] > 16 && r[3] == 0 {
+                out_of_phase += 1;
+            }
+        }
+        assert_eq!(
+            out_of_phase, 0,
+            "{label}: detected {out_of_phase} out-of-phase pixels relative to resting Path::dash"
+        );
+    };
+
+    // Case A: 2-element straight line `dasharray="4 3"`, `dashoffset=0`.
+    let mut pb = PathBuilder::new();
+    pb.move_to(10.0, 20.0);
+    pb.line_to(190.0, 20.0);
+    let line = pb.finish().unwrap();
+    let rest_line = render_resting(&line, &[4.0, 3.0], 0.0, LineCap::Butt);
+    let rev_line_mid = render_revealed(&line, &[4.0, 3.0], 0.0, LineCap::Butt, 0.5, &mut cache);
+    let rev_line_end = render_revealed(&line, &[4.0, 3.0], 0.0, LineCap::Butt, 0.999, &mut cache);
+    assert_zero_phase_drift("2-element line mid", &rest_line, &rev_line_mid);
+    assert_zero_phase_drift("2-element line 0.999", &rest_line, &rev_line_end);
+    assert!(count_ink(&rev_line_mid) < count_ink(&rev_line_end));
+
+    // Case B: 4-element curved cubic Bézier `dasharray="4 2 1 2"`, `dashoffset=1.5`.
+    let mut pb = PathBuilder::new();
+    pb.move_to(10.0, 50.0);
+    pb.cubic_to(70.0, 20.0, 130.0, 80.0, 190.0, 50.0);
+    let cubic = pb.finish().unwrap();
+    let rest_cubic = render_resting(&cubic, &[4.0, 2.0, 1.0, 2.0], 1.5, LineCap::Butt);
+    let rev_cubic_mid = render_revealed(
+        &cubic,
+        &[4.0, 2.0, 1.0, 2.0],
+        1.5,
+        LineCap::Butt,
+        0.45,
+        &mut cache,
+    );
+    let rev_cubic_end = render_revealed(
+        &cubic,
+        &[4.0, 2.0, 1.0, 2.0],
+        1.5,
+        LineCap::Butt,
+        0.999,
+        &mut cache,
+    );
+    assert_zero_phase_drift("4-element cubic mid", &rest_cubic, &rev_cubic_mid);
+    assert_zero_phase_drift("4-element cubic 0.999", &rest_cubic, &rev_cubic_end);
+
+    // Case C: Closed circle with negative dashoffset (`first_index % 2 == 1` at -3.5, and
+    // `first_index % 2 == 0` at -8.0 -> adj_offset = 2.0).
+    let circle = PathBuilder::from_circle(100.0, 50.0, 32.0).unwrap();
+    for offset in [-3.5_f32, -8.0_f32] {
+        let rest_c = render_resting(&circle, &[6.0, 4.0], offset, LineCap::Butt);
+        let rev_c_mid =
+            render_revealed(&circle, &[6.0, 4.0], offset, LineCap::Butt, 0.4, &mut cache);
+        let rev_c_end = render_revealed(
+            &circle,
+            &[6.0, 4.0],
+            offset,
+            LineCap::Butt,
+            0.999,
+            &mut cache,
+        );
+        assert_zero_phase_drift(
+            &format!("closed circle offset={offset} mid"),
+            &rest_c,
+            &rev_c_mid,
+        );
+        assert_zero_phase_drift(
+            &format!("closed circle offset={offset} 0.999"),
+            &rest_c,
+            &rev_c_end,
+        );
+        assert!(count_ink(&rev_c_mid) < count_ink(&rev_c_end));
+    }
+
+    // Case D: Dotted stroke `dasharray="0 6"` with `LineCap::Round`.
+    let rest_dots = render_resting(&line, &[0.0, 6.0], 0.0, LineCap::Round);
+    let rev_dots_30 = render_revealed(&line, &[0.0, 6.0], 0.0, LineCap::Round, 0.3, &mut cache);
+    let rev_dots_60 = render_revealed(&line, &[0.0, 6.0], 0.0, LineCap::Round, 0.6, &mut cache);
+    let rev_dots_end = render_revealed(&line, &[0.0, 6.0], 0.0, LineCap::Round, 0.999, &mut cache);
+    assert_zero_phase_drift("dotted 0.3", &rest_dots, &rev_dots_30);
+    assert_zero_phase_drift("dotted 0.6", &rest_dots, &rev_dots_60);
+    assert_zero_phase_drift("dotted 0.999", &rest_dots, &rev_dots_end);
+    assert!(count_ink(&rev_dots_30) < count_ink(&rev_dots_60));
+    assert!(count_ink(&rev_dots_60) <= count_ink(&rev_dots_end));
 }

@@ -14,6 +14,8 @@ import type {
   EmphasisStyle,
   FrameState,
   SlideDirection,
+  SvgDrawFillMode,
+  SvgDrawOrder,
   TableSection,
   TransitionSpec,
 } from "./runtime.js";
@@ -243,6 +245,11 @@ export type TargetSelector =
       readonly connector: DiagramConnectorSelector;
       readonly branch?: IndexOrName;
       readonly label: DiagramLabelSelector;
+    }
+  | {
+      readonly type: "svgElement";
+      readonly id: string;
+      readonly elementId: string;
     };
 
 // ---------------------------------------------------------------------------
@@ -281,6 +288,8 @@ export type ActionSpec =
   | {
       readonly effect: "draw";
       readonly target: TargetSelector;
+      readonly fillMode?: SvgDrawFillMode;
+      readonly order?: SvgDrawOrder;
       readonly staggerSec?: number;
       readonly delaySec?: number;
       readonly durationSec?: number;

@@ -20,9 +20,9 @@ function expectInvalidValue(fn: () => unknown): F10Error {
 }
 
 describe("storyboard DSL, frozen target namespace, and canonical selectors (Scenarios 6 & 8)", () => {
-  it("exposes a frozen 28-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
+  it("exposes a frozen 29-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
     expect(Object.isFrozen(target)).toBe(true);
-    expect(Object.keys(target)).toHaveLength(28);
+    expect(Object.keys(target)).toHaveLength(29);
     expect(Object.keys(builders).filter((k) => k.endsWith("Target"))).toEqual([]);
 
     const selectors = [
@@ -1059,5 +1059,71 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       expect(beatErr.astPath).toBe(hlErr.astPath);
       expect(beatErr.astPath).toBe(ebErr.astPath);
     }
+  });
+
+  it("validates target.svgElement, draw fillMode/order, and svgElement highlight padding/radius (Scenario 7)", () => {
+    const sel = target.svgElement("hero", "beacon-a");
+    expect(Object.isFrozen(sel)).toBe(true);
+    expect(sel).toEqual({ type: "svgElement", id: "hero", elementId: "beacon-a" });
+
+    // Valid draw with fillMode & order + highlight with padding/radius on svgElement & mixed targets
+    const validBeat = beat({
+      actions: [
+        {
+          effect: "draw",
+          target: target.node("hero"),
+          fillMode: "traceThenFill",
+          order: "sequential",
+        },
+        {
+          effect: "draw",
+          target: target.svgElement("hero", "coast"),
+          fillMode: "fade",
+          order: "parallel",
+        },
+        {
+          effect: "highlight",
+          targets: [target.node("title"), target.svgElement("hero", "beacon-a")],
+          padding: 6,
+          radius: 4,
+        },
+      ],
+    });
+    expect(validBeat.actions).toHaveLength(3);
+
+    // Invalid svgElement selectors and draw options fail fast with INVALID_VALUE
+    expectInvalidValue(() => target.svgElement("", "beacon-a"));
+    expectInvalidValue(() => target.svgElement("hero", ""));
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        {
+          actions: [
+            { effect: "reveal", target: { type: "svgElement", id: "hero", elementId: "" } },
+          ],
+        },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        {
+          actions: [
+            {
+              effect: "reveal",
+              target: { type: "svgElement", id: "hero", elementId: "a", extra: 1 },
+            },
+          ],
+        },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        { actions: [{ effect: "draw", target: target.node("hero"), fillMode: "invalid" }] },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [
+        { actions: [{ effect: "draw", target: target.node("hero"), order: "random" }] },
+      ]),
+    );
   });
 });

@@ -11,6 +11,8 @@ export type {
   EmphasisFillBlend,
   EmphasisStyle,
   SlideDirection,
+  SvgDrawFillMode,
+  SvgDrawOrder,
   TableSection,
 } from "./runtime.js";
 

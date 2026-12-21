@@ -35,24 +35,26 @@
   </defs>
 
   <!-- Ambient radial halo -->
-  <circle cx="220" cy="220" r="212" fill="url(#spaceGlow)" />
+  <circle id="space-halo" cx="220" cy="220" r="212" fill="url(#spaceGlow)" />
 
   <!-- Outer telemetry coordinate dial -->
-  <circle cx="220" cy="220" r="194" fill="none" stroke="#1E3252" stroke-width="1" stroke-dasharray="3 7" />
-  <circle cx="220" cy="220" r="164" fill="none" stroke="#182842" stroke-width="0.9" />
-  <g stroke="#2B456E" stroke-width="1.2">
-    <line x1="220" y1="18" x2="220" y2="30" />
-    <line x1="220" y1="410" x2="220" y2="422" />
-    <line x1="18" y1="220" x2="30" y2="220" />
-    <line x1="410" y1="220" x2="422" y2="220" />
-    <line x1="82" y1="82" x2="90" y2="90" />
-    <line x1="358" y1="82" x2="350" y2="90" />
-    <line x1="82" y1="358" x2="90" y2="350" />
-    <line x1="358" y1="358" x2="350" y2="350" />
+  <g id="telemetry-dial">
+    <circle cx="220" cy="220" r="194" fill="none" stroke="#1E3252" stroke-width="1" stroke-dasharray="3 7" />
+    <circle cx="220" cy="220" r="164" fill="none" stroke="#182842" stroke-width="0.9" />
+    <g stroke="#2B456E" stroke-width="1.2">
+      <line x1="220" y1="18" x2="220" y2="30" />
+      <line x1="220" y1="410" x2="220" y2="422" />
+      <line x1="18" y1="220" x2="30" y2="220" />
+      <line x1="410" y1="220" x2="422" y2="220" />
+      <line x1="82" y1="82" x2="90" y2="90" />
+      <line x1="358" y1="82" x2="350" y2="90" />
+      <line x1="82" y1="358" x2="90" y2="350" />
+      <line x1="358" y1="358" x2="350" y2="350" />
+    </g>
   </g>
 
   <!-- Starfield points -->
-  <g fill="#94A3B8">
+  <g id="starfield" fill="#94A3B8">
     <circle cx="52" cy="88" r="1.4" opacity="0.65" />
     <circle cx="384" cy="76" r="1.8" opacity="0.8" />
     <circle cx="398" cy="148" r="1.1" opacity="0.55" />
@@ -64,23 +66,25 @@
   </g>
 
   <!-- Back orbital rings -->
-  <ellipse cx="220" cy="220" rx="184" ry="74" transform="rotate(-24 220 220)" fill="none" stroke="url(#orbitAmber)" stroke-width="1.4" stroke-dasharray="5 5" opacity="0.75" />
-  <ellipse cx="220" cy="220" rx="172" ry="86" transform="rotate(32 220 220)" fill="none" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.3" />
+  <g id="back-orbits">
+    <ellipse cx="220" cy="220" rx="184" ry="74" transform="rotate(-24 220 220)" fill="none" stroke="url(#orbitAmber)" stroke-width="1.4" stroke-dasharray="5 5" opacity="0.75" />
+    <ellipse cx="220" cy="220" rx="172" ry="86" transform="rotate(32 220 220)" fill="none" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.3" />
+  </g>
 
   <!-- Planet sphere with sunlit atmospheric rim -->
-  <circle cx="220" cy="220" r="106" fill="url(#planetFill)" />
+  <circle id="planet-body" cx="220" cy="220" r="106" fill="url(#planetFill)" />
   <!-- Latitude / longitude grid arcs clipped visually within sphere -->
-  <g fill="none" stroke="#26476D" stroke-opacity="0.48" stroke-width="0.9">
+  <g id="planet-grid" fill="none" stroke="#26476D" stroke-opacity="0.48" stroke-width="0.9">
     <ellipse cx="220" cy="220" rx="106" ry="34" transform="rotate(-14 220 220)" />
     <ellipse cx="220" cy="220" rx="106" ry="70" transform="rotate(-14 220 220)" />
     <ellipse cx="220" cy="220" rx="44" ry="106" transform="rotate(-14 220 220)" />
     <ellipse cx="220" cy="220" rx="82" ry="106" transform="rotate(-14 220 220)" />
   </g>
   <!-- Atmospheric terminator glow ring -->
-  <circle cx="220" cy="220" r="106.5" fill="none" stroke="url(#rimLight)" stroke-width="3.2" />
+  <circle id="planet-rim" cx="220" cy="220" r="106.5" fill="none" stroke="url(#rimLight)" stroke-width="3.2" />
 
   <!-- Ground gateway beacons on planet surface -->
-  <g>
+  <g id="ground-beacons">
     <circle cx="174" cy="182" r="4.2" fill="#2DD4BF" />
     <circle cx="174" cy="182" r="8.5" fill="none" stroke="#2DD4BF" stroke-opacity="0.55" stroke-width="1.1" />
     <circle cx="242" cy="176" r="4.0" fill="#38BDF8" />
@@ -90,10 +94,10 @@
   </g>
 
   <!-- Primary photonic orbital ring -->
-  <ellipse cx="220" cy="220" rx="176" ry="62" transform="rotate(-24 220 220)" fill="none" stroke="url(#orbitTeal)" stroke-width="2.6" />
+  <ellipse id="primary-ring" cx="220" cy="220" rx="176" ry="62" transform="rotate(-24 220 220)" fill="none" stroke="url(#orbitTeal)" stroke-width="2.6" />
 
   <!-- Cross-link laser mesh beams connecting constellation nodes -->
-  <g stroke-linecap="round">
+  <g id="laser-mesh" stroke-linecap="round">
     <line x1="70" y1="280" x2="174" y2="182" stroke="#2DD4BF" stroke-opacity="0.72" stroke-width="1.5" />
     <line x1="70" y1="280" x2="218" y2="152" stroke="url(#beamTeal)" stroke-width="1.9" />
     <line x1="218" y1="152" x2="368" y2="158" stroke="url(#beamTeal)" stroke-width="2.0" />
@@ -106,31 +110,33 @@
   </g>
 
   <!-- Constellation satellite nodes -->
-  <!-- Node 1: West Optical Node -->
-  <g transform="translate(70 280)">
-    <circle cx="0" cy="0" r="13" fill="#0E1525" stroke="#2DD4BF" stroke-width="1.6" />
-    <polygon points="0,-6 6,0 0,6 -6,0" fill="#2DD4BF" />
-  </g>
-  <!-- Node 2: Zenith Switch Core (hero node) -->
-  <g transform="translate(218 152)">
-    <circle cx="0" cy="0" r="18" fill="#0E1525" stroke="#2DD4BF" stroke-width="2.2" />
-    <circle cx="0" cy="0" r="24" fill="none" stroke="#2DD4BF" stroke-opacity="0.35" stroke-width="1.2" />
-    <polygon points="0,-9 9,0 0,9 -9,0" fill="#38BDF8" />
-    <circle cx="0" cy="0" r="3.4" fill="#F59E0B" />
-  </g>
-  <!-- Node 3: East Solar Compute Pod -->
-  <g transform="translate(368 158)">
-    <circle cx="0" cy="0" r="14" fill="#0E1525" stroke="#F59E0B" stroke-width="1.8" />
-    <polygon points="0,-6.5 6.5,0 0,6.5 -6.5,0" fill="#F59E0B" />
-  </g>
-  <!-- Node 4: South-East Relay -->
-  <g transform="translate(316 306)">
-    <circle cx="0" cy="0" r="11" fill="#0E1525" stroke="#38BDF8" stroke-width="1.5" />
-    <circle cx="0" cy="0" r="4.2" fill="#38BDF8" />
-  </g>
-  <!-- Node 5: South-West Relay -->
-  <g transform="translate(152 314)">
-    <circle cx="0" cy="0" r="11" fill="#0E1525" stroke="#A78BFA" stroke-width="1.5" />
-    <circle cx="0" cy="0" r="4.2" fill="#A78BFA" />
+  <g id="constellation-nodes">
+    <!-- Node 1: West Optical Node -->
+    <g id="node-west" transform="translate(70 280)">
+      <circle cx="0" cy="0" r="13" fill="#0E1525" stroke="#2DD4BF" stroke-width="1.6" />
+      <polygon points="0,-6 6,0 0,6 -6,0" fill="#2DD4BF" />
+    </g>
+    <!-- Node 2: Zenith Switch Core (hero node) -->
+    <g id="node-zenith" transform="translate(218 152)">
+      <circle cx="0" cy="0" r="18" fill="#0E1525" stroke="#2DD4BF" stroke-width="2.2" />
+      <circle cx="0" cy="0" r="24" fill="none" stroke="#2DD4BF" stroke-opacity="0.35" stroke-width="1.2" />
+      <polygon points="0,-9 9,0 0,9 -9,0" fill="#38BDF8" />
+      <circle cx="0" cy="0" r="3.4" fill="#F59E0B" />
+    </g>
+    <!-- Node 3: East Solar Compute Pod -->
+    <g id="node-east" transform="translate(368 158)">
+      <circle cx="0" cy="0" r="14" fill="#0E1525" stroke="#F59E0B" stroke-width="1.8" />
+      <polygon points="0,-6.5 6.5,0 0,6.5 -6.5,0" fill="#F59E0B" />
+    </g>
+    <!-- Node 4: South-East Relay -->
+    <g id="node-se" transform="translate(316 306)">
+      <circle cx="0" cy="0" r="11" fill="#0E1525" stroke="#38BDF8" stroke-width="1.5" />
+      <circle cx="0" cy="0" r="4.2" fill="#38BDF8" />
+    </g>
+    <!-- Node 5: South-West Relay -->
+    <g id="node-sw" transform="translate(152 314)">
+      <circle cx="0" cy="0" r="11" fill="#0E1525" stroke="#A78BFA" stroke-width="1.5" />
+      <circle cx="0" cy="0" r="4.2" fill="#A78BFA" />
+    </g>
   </g>
 </svg>

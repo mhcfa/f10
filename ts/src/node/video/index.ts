@@ -1,14 +1,14 @@
 /**
  * Node conditional entrypoint for `"f10-engine/video"`.
  *
- * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (36 types)
+ * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (38 types)
  * from `../../video/index.js` with exact `Object.is` parity, plus Node `checkVideo()`,
  * `renderVideo()`, and `VideoError` contracts (6 values + 17 types) — without eagerly
  * initializing WASM on import.
  */
 
 // ---------------------------------------------------------------------------
-// Explicit re-exports of browser-safe video SDK (10 values + 36 types)
+// Explicit re-exports of browser-safe video SDK (10 values + 38 types)
 // ---------------------------------------------------------------------------
 
 export type {
@@ -17,6 +17,8 @@ export type {
   EmphasisFillBlend,
   EmphasisStyle,
   SlideDirection,
+  SvgDrawFillMode,
+  SvgDrawOrder,
   TableSection,
 } from "../../video/index.js";
 

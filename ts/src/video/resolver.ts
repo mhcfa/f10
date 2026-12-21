@@ -19,6 +19,7 @@ import type {
   Rect,
   Size,
   SpanTargetInfo,
+  SvgElementTargetInfo,
   TableTargets,
 } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
@@ -95,6 +96,7 @@ const ZOOMABLE_SELECTOR_TYPES: ReadonlySet<TargetSelector["type"]> = new Set([
   "tableCell",
   "listItem",
   "diagramConnectorLabel",
+  "svgElement",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -178,6 +180,8 @@ export function frameTargetKey(target: FrameTarget): string {
       return `diagramBusBranch:${JSON.stringify(target.id)}:${target.connectorIndex}:${target.branchIndex}`;
     case "diagramConnectorLabel":
       return `diagramConnectorLabel:${JSON.stringify(target.id)}:${target.connectorIndex}:${target.branchIndex ?? "_"}:${target.labelIndex}`;
+    case "svgElement":
+      return `svgElement:${JSON.stringify(target.id)}:${JSON.stringify(target.elementId)}`;
     default:
       return assertExhaustive(target, "FrameTarget");
   }
@@ -299,6 +303,8 @@ export function describeTargetSelector(selector: TargetSelector): string {
         selector.branch !== undefined ? `.branch(${formatIndexOrName(selector.branch)})` : "";
       return `${selector.id}.${describeDiagramConnectorSelector(selector.connector)}${branchPart}.${describeDiagramLabelSelector(selector.label)}`;
     }
+    case "svgElement":
+      return `${selector.id}.svgElement(${JSON.stringify(selector.elementId)})`;
     default:
       return assertExhaustive(selector, "TargetSelector");
   }
@@ -1536,6 +1542,44 @@ export function resolveTargetSelector(
         rect: labelInfo.rect,
       };
     }
+    case "svgElement": {
+      if (ownerNode.kind !== "image" || ownerNode.detail?.type !== "image") {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `svgElement target "${ownerNode.id}" references a "${ownerNode.kind}" node, expected an SVG "image"`,
+        };
+      }
+      if (ownerNode.detail.format !== "svg") {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `svgElement target "${ownerNode.id}" references a "${ownerNode.detail.format}" raster image, expected an SVG image`,
+        };
+      }
+      if (ownerNode.detail.duplicateSvgIds?.includes(selector.elementId) === true) {
+        return {
+          ok: false,
+          code: "AMBIGUOUS_TARGET",
+          message: `ambiguous SVG element id ${JSON.stringify(selector.elementId)} in SVG image "${ownerNode.id}" (duplicate id)`,
+        };
+      }
+      const elem = ownerNode.detail.svgElements?.find((el) => el.id === selector.elementId);
+      if (elem === undefined) {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `unknown SVG element id ${JSON.stringify(selector.elementId)} in SVG image "${ownerNode.id}"`,
+        };
+      }
+      return {
+        ok: true,
+        frameTarget: { type: "svgElement", id: ownerNode.id, elementId: elem.id },
+        ownerNode,
+        selectorType: "svgElement",
+        rect: elem.rect,
+      };
+    }
     default:
       return assertExhaustive(selector, "TargetSelector");
   }
@@ -1667,15 +1711,21 @@ function checkAndExpandAction(
       };
     }
     const allPageSpotlight = resolvedList.every(
-      (item) => item.selectorType === "node" || item.selectorType === "span",
+      (item) =>
+        item.selectorType === "node" ||
+        item.selectorType === "span" ||
+        item.selectorType === "svgElement",
     );
     if (!allPageSpotlight && (action.padding !== undefined || action.radius !== undefined)) {
       const nonPageSpot = resolvedList.find(
-        (item) => item.selectorType !== "node" && item.selectorType !== "span",
+        (item) =>
+          item.selectorType !== "node" &&
+          item.selectorType !== "span" &&
+          item.selectorType !== "svgElement",
       );
       return {
         ok: false,
-        message: `highlight padding/radius is valid only on target.node(id), target.span(id), node/span targets, or rect (got "${nonPageSpot?.selectorType ?? "unknown"}")`,
+        message: `highlight padding/radius is valid only on target.node(id), target.span(id), target.svgElement(id, elementId), node/span/svgElement targets, or rect (got "${nonPageSpot?.selectorType ?? "unknown"}")`,
       };
     }
     for (const item of resolvedList) {
@@ -1702,6 +1752,16 @@ function checkAndExpandAction(
         }
         continue;
       }
+      if (item.selectorType === "svgElement") {
+        if (!isPositiveFiniteRect(item.rect)) {
+          const elemId = item.frameTarget.type === "svgElement" ? item.frameTarget.elementId : "";
+          return {
+            ok: false,
+            message: `highlight target svgElement "${item.frameTarget.id}#${elemId}" has zero area (${item.rect?.width ?? 0}x${item.rect?.height ?? 0}pt)`,
+          };
+        }
+        continue;
+      }
       if (
         item.selectorType === "chart" ||
         item.selectorType === "tableHeaderRow" ||
@@ -1717,7 +1777,7 @@ function checkAndExpandAction(
       }
       return {
         ok: false,
-        message: `highlight requires target.node(id), target.span(id), explicit rect, chart sub-target, table row/column/cell, listItem, diagramAnchor, diagramConnector, or diagramBusBranch (got "${item.selectorType}")`,
+        message: `highlight requires target.node(id), target.span(id), target.svgElement(id, elementId), explicit rect, chart sub-target, table row/column/cell, listItem, diagramAnchor, diagramConnector, or diagramBusBranch (got "${item.selectorType}")`,
       };
     }
     return {
@@ -1766,6 +1826,16 @@ function checkAndExpandAction(
         };
       }
     }
+    if (resolved !== undefined && resolved.selectorType === "svgElement") {
+      if (!isPositiveFiniteRect(resolved.rect)) {
+        const elemId =
+          resolved.frameTarget.type === "svgElement" ? resolved.frameTarget.elementId : "";
+        return {
+          ok: false,
+          message: `emphasisBox target svgElement "${resolved.frameTarget.id}#${elemId}" has zero area (${resolved.rect?.width ?? 0}x${resolved.rect?.height ?? 0}pt)`,
+        };
+      }
+    }
     return {
       ok: true,
       entranceItems: [],
@@ -1803,7 +1873,7 @@ function checkAndExpandAction(
         if (!ZOOMABLE_SELECTOR_TYPES.has(item.selectorType)) {
           return {
             ok: false,
-            message: `zoom does not support "${item.selectorType}" target on "${item.ownerNode?.id ?? item.frameTarget.id}" (supported: node, span, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
+            message: `zoom does not support "${item.selectorType}" target on "${item.ownerNode?.id ?? item.frameTarget.id}" (supported: node, span, svgElement, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
           };
         }
         const r = item.rect;
@@ -2342,6 +2412,24 @@ function checkAndExpandAction(
         }
       };
 
+      const hasSvgDrawOptions = action.fillMode !== undefined || action.order !== undefined;
+      const isSvgNodeTarget =
+        resolved.selectorType === "node" &&
+        owner.kind === "image" &&
+        owner.detail?.type === "image" &&
+        owner.detail.format === "svg";
+
+      if (ft.type === "svgElement" || isSvgNodeTarget) {
+        return singleEntrance();
+      }
+
+      if (hasSvgDrawOptions) {
+        return {
+          ok: false,
+          message: `draw "fillMode"/"order" options are valid only on SVG image nodes or target.svgElement(...) (got "${describeTargetSelector(action.target)}")`,
+        };
+      }
+
       if (resolved.selectorType === "node") {
         if (owner.kind === "rule") {
           return singleEntrance();
@@ -2421,7 +2509,7 @@ function checkAndExpandAction(
         }
         return {
           ok: false,
-          message: `draw on a node requires "rule", "multiScenarioLines" chart, or "diagram" (got "${owner.kind}")`,
+          message: `draw on a node requires "rule", SVG "image", "multiScenarioLines" chart, or "diagram" (got "${owner.kind}")`,
         };
       }
 
@@ -2749,6 +2837,51 @@ export function frameTargetsOverlapForEntrance(
     return true;
   }
 
+  // SVG node vs SvgElement on the same SVG image node
+  if (
+    ((a.type === "node" && b.type === "svgElement") ||
+      (b.type === "node" && a.type === "svgElement")) &&
+    a.id === b.id
+  ) {
+    return true;
+  }
+
+  // Ancestor vs descendant SvgElement on the same SVG image node
+  if (a.type === "svgElement" && b.type === "svgElement" && a.id === b.id) {
+    const owner = nodeById.get(a.id);
+    if (
+      owner?.detail?.type === "image" &&
+      owner.detail.format === "svg" &&
+      owner.detail.svgElements !== undefined
+    ) {
+      return (
+        isSvgElementAncestor(owner.detail.svgElements, a.elementId, b.elementId) ||
+        isSvgElementAncestor(owner.detail.svgElements, b.elementId, a.elementId)
+      );
+    }
+  }
+
+  return false;
+}
+
+function isSvgElementAncestor(
+  svgElements: readonly SvgElementTargetInfo[],
+  candidateAncestorId: string,
+  descendantId: string,
+): boolean {
+  const parentById = new Map<string, string | undefined>();
+  for (const el of svgElements) {
+    parentById.set(el.id, el.parentId);
+  }
+  let cur = parentById.get(descendantId);
+  const visited = new Set<string>();
+  while (cur !== undefined && !visited.has(cur)) {
+    if (cur === candidateAncestorId) {
+      return true;
+    }
+    visited.add(cur);
+    cur = parentById.get(cur);
+  }
   return false;
 }
 

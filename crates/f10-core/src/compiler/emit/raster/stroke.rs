@@ -40,7 +40,7 @@ const ARC_LEN_MAX_DEPTH: u8 = 8;
 const BISECTION_MAX_STEPS: u8 = 24;
 
 /// Minimum remaining arc length in `pt` emitted as a trailing segment (suppresses rogue miter spikes).
-const STUB_EPS_PT: f64 = 1e-6;
+pub(super) const STUB_EPS_PT: f64 = 1e-6;
 
 /// 5-point Gauss-Legendre quadrature nodes mapped from `[-1, 1]` to `[0, 1]`.
 const GL5_T: [f64; 5] = [
@@ -65,13 +65,13 @@ const GL5_W: [f64; 5] = [
 pub(super) struct DashedPathKey {
     verbs: Vec<u8>,
     coords: Vec<u32>,
-    dash_on_bits: u32,
-    dash_off_bits: u32,
+    dash_array_bits: Vec<u32>,
+    dash_offset_bits: u32,
     res_scale_bits: u32,
 }
 
 impl DashedPathKey {
-    fn from_path(path: &Path, pattern: [f32; 2], res_scale: f32) -> Self {
+    fn from_path(path: &Path, dash_array: &[f32], dash_offset: f32, res_scale: f32) -> Self {
         let mut verbs = Vec::new();
         let mut coords = Vec::new();
         let norm = |v: f32| -> u32 {
@@ -117,8 +117,8 @@ impl DashedPathKey {
         Self {
             verbs,
             coords,
-            dash_on_bits: norm(pattern[0]),
-            dash_off_bits: norm(pattern[1]),
+            dash_array_bits: dash_array.iter().copied().map(norm).collect(),
+            dash_offset_bits: norm(dash_offset),
             res_scale_bits: norm(res_scale),
         }
     }
@@ -144,11 +144,12 @@ impl DashedPathCache {
     pub(super) fn get_or_dash(
         &mut self,
         resting: &Path,
-        pattern: [f32; 2],
+        dash_array: &[f32],
+        dash_offset: f32,
         page_transform: &Transform,
     ) -> Option<&Path> {
         let res_scale = PathStroker::compute_resolution_scale(page_transform);
-        let key = DashedPathKey::from_path(resting, pattern, res_scale);
+        let key = DashedPathKey::from_path(resting, dash_array, dash_offset, res_scale);
         if self.entries.contains_key(&key) {
             #[cfg(test)]
             {
@@ -157,8 +158,8 @@ impl DashedPathCache {
             return self.entries.get(&key).and_then(Option::as_ref);
         }
 
-        let dashed =
-            StrokeDash::new(pattern.to_vec(), 0.0).and_then(|dash| resting.dash(&dash, res_scale));
+        let dashed = StrokeDash::new(dash_array.to_vec(), dash_offset)
+            .and_then(|dash| resting.dash(&dash, res_scale));
         if self.entries.len() >= MAX_DASHED_CACHE_ENTRIES {
             self.entries.shift_remove_index(0);
         }
@@ -518,12 +519,214 @@ pub(super) fn append_truncated_subpath(sp: &ParsedSubpath, budget: f64, pb: &mut
     }
 }
 
+/// Mirrors `tiny-skia-path`'s `adjust_dash_offset` so phase alignment is bit-identical to `Path::dash`.
+fn adjust_dash_offset(mut offset: f32, len: f32) -> f32 {
+    if offset < 0.0 {
+        offset = -offset;
+        if offset > len {
+            offset %= len;
+        }
+        offset = len - offset;
+        if offset == len {
+            offset = 0.0;
+        }
+        offset
+    } else if offset >= len {
+        offset % len
+    } else {
+        offset
+    }
+}
+
+/// Mirrors `tiny-skia-path`'s `find_first_interval` to locate `(first_len, first_index)`.
+fn find_first_interval(dash_array: &[f32], mut dash_offset: f32) -> (f32, usize) {
+    for (i, gap) in dash_array.iter().copied().enumerate() {
+        if dash_offset > gap || (dash_offset == gap && gap != 0.0) {
+            dash_offset -= gap;
+        } else {
+            return (gap - dash_offset, i);
+        }
+    }
+    (dash_array.first().copied().unwrap_or(0.0), 0)
+}
+
+/// Lazy iterator yielding consecutive ON dash intervals `(s0, s1)` matching `tiny-skia-path`'s `dash_impl`.
+struct DashOnIntervalIter<'a> {
+    dash_array: &'a [f32],
+    index: usize,
+    d_len: f32,
+    distance: f64,
+}
+
+impl<'a> DashOnIntervalIter<'a> {
+    fn new(dash_array: &'a [f32], first_len: f32, first_index: usize) -> Self {
+        Self {
+            dash_array,
+            index: first_index,
+            d_len: first_len,
+            distance: 0.0,
+        }
+    }
+
+    fn advance(&mut self) {
+        self.distance += f64::from(self.d_len);
+        self.index += 1;
+        if self.index >= self.dash_array.len() {
+            self.index = 0;
+        }
+        self.d_len = self.dash_array.get(self.index).copied().unwrap_or(0.0);
+    }
+
+    fn next_on(&mut self) -> (f64, f64) {
+        for _ in 0..self.dash_array.len().saturating_add(1) {
+            if self.index.is_multiple_of(2) {
+                let s0 = self.distance;
+                let s1 = s0 + f64::from(self.d_len);
+                self.advance();
+                return (s0, s1);
+            }
+            self.advance();
+        }
+        (self.distance, self.distance)
+    }
+}
+
+/// Parses pre-dashed subpaths emitted by `tiny_skia::Path::dash`, preserving zero-length dot
+/// subpaths (`MoveTo(p); LineTo(p)`) emitted for dotted strokes (`dasharray="0 6"` + round caps).
+fn parse_dashed_subpaths(path: &Path) -> Vec<ParsedSubpath> {
+    let mut subpaths: Vec<ParsedSubpath> = Vec::new();
+    let mut current: Option<(ParsedSubpath, Point2, bool)> = None;
+
+    let flush = |cur: &mut Option<(ParsedSubpath, Point2, bool)>, out: &mut Vec<ParsedSubpath>| {
+        if let Some((mut sp, _, saw_zero_verb)) = cur.take() {
+            if !sp.segments.is_empty() && sp.total_len > 0.0 {
+                out.push(sp);
+            } else if saw_zero_verb {
+                sp.segments.push(CurveSeg::Line {
+                    p0: sp.start,
+                    p1: sp.start,
+                    len: 0.0,
+                });
+                sp.closed = false;
+                sp.total_len = 0.0;
+                out.push(sp);
+            }
+        }
+    };
+
+    for seg in path.segments() {
+        match seg {
+            PathSegment::MoveTo(p) => {
+                flush(&mut current, &mut subpaths);
+                let pt = (f64::from(p.x), f64::from(p.y));
+                current = Some((
+                    ParsedSubpath {
+                        start: pt,
+                        segments: Vec::new(),
+                        closed: false,
+                        total_len: 0.0,
+                    },
+                    pt,
+                    false,
+                ));
+            }
+            PathSegment::LineTo(p) => {
+                if let Some((sp, cur_pt, saw_zero_verb)) = current.as_mut() {
+                    let next = (f64::from(p.x), f64::from(p.y));
+                    let len = (next.0 - cur_pt.0).hypot(next.1 - cur_pt.1);
+                    if len > 0.0 {
+                        sp.segments.push(CurveSeg::Line {
+                            p0: *cur_pt,
+                            p1: next,
+                            len,
+                        });
+                        sp.total_len += len;
+                    } else {
+                        *saw_zero_verb = true;
+                    }
+                    *cur_pt = next;
+                }
+            }
+            PathSegment::QuadTo(p1, p2) => {
+                if let Some((sp, cur_pt, saw_zero_verb)) = current.as_mut() {
+                    let c1 = (f64::from(p1.x), f64::from(p1.y));
+                    let c2 = (f64::from(p2.x), f64::from(p2.y));
+                    let len = quad_arc_length(*cur_pt, c1, c2);
+                    if len > 0.0 {
+                        sp.segments.push(CurveSeg::Quad {
+                            p0: *cur_pt,
+                            p1: c1,
+                            p2: c2,
+                            len,
+                        });
+                        sp.total_len += len;
+                    } else {
+                        *saw_zero_verb = true;
+                    }
+                    *cur_pt = c2;
+                }
+            }
+            PathSegment::CubicTo(p1, p2, p3) => {
+                if let Some((sp, cur_pt, saw_zero_verb)) = current.as_mut() {
+                    let c1 = (f64::from(p1.x), f64::from(p1.y));
+                    let c2 = (f64::from(p2.x), f64::from(p2.y));
+                    let c3 = (f64::from(p3.x), f64::from(p3.y));
+                    let len = cubic_arc_length(*cur_pt, c1, c2, c3);
+                    if len > 0.0 {
+                        sp.segments.push(CurveSeg::Cubic {
+                            p0: *cur_pt,
+                            p1: c1,
+                            p2: c2,
+                            p3: c3,
+                            len,
+                        });
+                        sp.total_len += len;
+                    } else {
+                        *saw_zero_verb = true;
+                    }
+                    *cur_pt = c3;
+                }
+            }
+            PathSegment::Close => {
+                if let Some((sp, cur_pt, _)) = current.as_mut() {
+                    let len = (sp.start.0 - cur_pt.0).hypot(sp.start.1 - cur_pt.1);
+                    if len > 0.0 {
+                        sp.segments.push(CurveSeg::Line {
+                            p0: *cur_pt,
+                            p1: sp.start,
+                            len,
+                        });
+                        sp.total_len += len;
+                    }
+                    sp.closed = true;
+                    *cur_pt = sp.start;
+                }
+                flush(&mut current, &mut subpaths);
+            }
+        }
+    }
+    flush(&mut current, &mut subpaths);
+    subpaths
+}
+
+fn emit_full_dash(dash_sp: &ParsedSubpath, pb: &mut PathBuilder) {
+    if dash_sp.total_len <= 0.0 {
+        if !dash_sp.segments.is_empty() {
+            pb.move_to(dash_sp.start.0 as f32, dash_sp.start.1 as f32);
+            pb.line_to(dash_sp.start.0 as f32, dash_sp.start.1 as f32);
+        }
+        return;
+    }
+    append_truncated_subpath(dash_sp, dash_sp.total_len, pb);
+}
+
 /// Truncates a single logical subpath `sp` to distance `budget`, applying cached `Path::dash`
-/// pre-dashing when `dash_pattern` is `Some([on, off])` so dashed strokes exhibit `0 px` drift.
+/// pre-dashing when `dash` is `Some((dash_array, dash_offset))` so arbitrary even-length dashes
+/// and finite offsets exhibit `0 px` drift on straight and curved, open and closed contours.
 pub(super) fn append_revealed_subpath(
     sp: &ParsedSubpath,
     budget: f64,
-    dash_pattern: Option<[f32; 2]>,
+    dash: Option<(&[f32], f32)>,
     page_transform: &Transform,
     dashed_cache: &mut DashedPathCache,
     pb: &mut PathBuilder,
@@ -534,45 +737,62 @@ pub(super) fn append_revealed_subpath(
 
     let clamped = budget.clamp(0.0, sp.total_len);
 
-    let Some(pattern) = dash_pattern else {
+    let Some((dash_array, dash_offset)) = dash else {
         append_truncated_subpath(sp, clamped, pb);
         return;
     };
 
+    if dash_array.len() < 2
+        || !dash_array.len().is_multiple_of(2)
+        || !dash_offset.is_finite()
+        || dash_array.iter().any(|&v| !v.is_finite() || v < 0.0)
+    {
+        append_truncated_subpath(sp, clamped, pb);
+        return;
+    }
+    let interval_len: f32 = dash_array.iter().sum();
+    if !interval_len.is_finite() || interval_len <= 0.0 {
+        append_truncated_subpath(sp, clamped, pb);
+        return;
+    }
+
     let Some(resting_path) = sp.to_skia_path() else {
         return;
     };
-    let Some(cached_dashed) = dashed_cache.get_or_dash(&resting_path, pattern, page_transform)
+    let Some(cached_dashed) =
+        dashed_cache.get_or_dash(&resting_path, dash_array, dash_offset, page_transform)
     else {
         return;
     };
-    let parsed_dashes = parse_path(cached_dashed);
-    if parsed_dashes.subpaths.is_empty() {
+    let parsed_dashes = parse_dashed_subpaths(cached_dashed);
+    if parsed_dashes.is_empty() {
         return;
     }
 
     if clamped >= sp.total_len - STUB_EPS_PT {
-        for dash_sp in &parsed_dashes.subpaths {
-            append_truncated_subpath(dash_sp, dash_sp.total_len, pb);
+        for dash_sp in &parsed_dashes {
+            emit_full_dash(dash_sp, pb);
         }
         return;
     }
 
-    let on = f64::from(pattern[0]);
-    let off = f64::from(pattern[1]);
-    let period = on + off;
-    if period <= 0.0 {
-        return;
-    }
+    let adj_offset = adjust_dash_offset(dash_offset, interval_len);
+    let (first_len, first_index) = find_first_interval(dash_array, adj_offset);
+    let mut on_iter = DashOnIntervalIter::new(dash_array, first_len, first_index);
 
-    let emit_dash = |k: usize, dash_sp: &ParsedSubpath, pb: &mut PathBuilder| -> bool {
-        let s0 = (k as f64) * period;
-        let s1 = s0 + on;
+    let emit_dash = |s0: f64, s1: f64, dash_sp: &ParsedSubpath, pb: &mut PathBuilder| -> bool {
+        if dash_sp.total_len <= 0.0 {
+            if clamped + STUB_EPS_PT < s0 {
+                return false;
+            }
+            emit_full_dash(dash_sp, pb);
+            return true;
+        }
         if clamped <= s0 + STUB_EPS_PT {
             return false;
         }
         if clamped >= s1 - STUB_EPS_PT {
-            append_truncated_subpath(dash_sp, dash_sp.total_len, pb);
+            emit_full_dash(dash_sp, pb);
             true
         } else {
             let local_d = (clamped - s0).min(dash_sp.total_len);
@@ -581,34 +801,39 @@ pub(super) fn append_revealed_subpath(
         }
     };
 
-    if !sp.closed {
-        for (k, dash_sp) in parsed_dashes.subpaths.iter().enumerate() {
-            if !emit_dash(k, dash_sp, pb) {
-                break;
-            }
-        }
-    } else {
-        // `tiny_skia::Path::dash` skips dash `k = 0` on closed contours and emits `[0, on]` at the
-        // very end (standalone if the contour ended in a gap, or appended onto the final dash if
-        // the contour ended inside an ON interval). Unwrap it so dashes reveal in chronological
-        // `[0 .. sp.total_len]` order with zero drift against `resting_path.dash(...)`.
-        let n = parsed_dashes.subpaths.len();
-        let last = &parsed_dashes.subpaths[n - 1];
+    if sp.closed && first_index.is_multiple_of(2) {
+        // `tiny_skia::Path::dash` skips the initial ON dash on closed contours strictly when
+        // `first_index % 2 == 0` and emits `[0, first_len]` at the very end (standalone if the
+        // contour ended in a gap, or appended onto the final dash if it ended inside an ON
+        // interval). Unwrap it so dashes reveal in chronological `[0 .. sp.total_len]` order with
+        // zero drift against `resting_path.dash(...)`.
+        let n = parsed_dashes.len();
+        let last = &parsed_dashes[n - 1];
         let (first_dash_0, tail_dash_m) =
-            unwrap_closed_wrap_dash(last, sp.start, on.min(sp.total_len));
+            unwrap_closed_wrap_dash(last, sp.start, f64::from(first_len).min(sp.total_len));
 
+        let (s0_first, s1_first) = on_iter.next_on();
         if let Some(ref d0) = first_dash_0
-            && !emit_dash(0, d0, pb)
+            && !emit_dash(s0_first, s1_first, d0, pb)
         {
             return;
         }
-        for (idx, dash_sp) in parsed_dashes.subpaths[..n - 1].iter().enumerate() {
-            if !emit_dash(idx + 1, dash_sp, pb) {
+        for dash_sp in &parsed_dashes[..n - 1] {
+            let (s0, s1) = on_iter.next_on();
+            if !emit_dash(s0, s1, dash_sp, pb) {
                 return;
             }
         }
         if let Some(ref dm) = tail_dash_m {
-            let _ = emit_dash(n, dm, pb);
+            let (s0, s1) = on_iter.next_on();
+            let _ = emit_dash(s0, s1, dm, pb);
+        }
+    } else {
+        for dash_sp in &parsed_dashes {
+            let (s0, s1) = on_iter.next_on();
+            if !emit_dash(s0, s1, dash_sp, pb) {
+                break;
+            }
         }
     }
 }
@@ -690,6 +915,7 @@ pub(super) fn stroke_path_with_reveal(
     }
 
     let pattern = stroke_dash_pattern(side.style, side.weight.get(), EmitTarget::Raster)?;
+    let dash = pattern.as_ref().map(|pat| (pat.as_slice(), 0.0_f32));
     let page_ts = target.page_transform();
     let mut pb = PathBuilder::new();
 
@@ -699,7 +925,7 @@ pub(super) fn stroke_path_with_reveal(
             break;
         }
         let d = rem.min(sp.total_len);
-        append_revealed_subpath(sp, d, pattern, &page_ts, dashed_cache, &mut pb);
+        append_revealed_subpath(sp, d, dash, &page_ts, dashed_cache, &mut pb);
         rem = (rem - sp.total_len).max(0.0);
     }
 
@@ -1092,7 +1318,11 @@ fn draw_bus_trunk(
                 dashed_cache,
                 &path,
                 stroke,
-                StrokeReveal { progress: trunk_p },
+                StrokeReveal {
+                    progress: trunk_p,
+                    fill_mode: None,
+                    order: None,
+                },
             )?;
         }
     }
@@ -1292,8 +1522,14 @@ pub(super) fn paint_bus_connector_animated(
             let effective_sr = match branch_ov.and_then(|ov| ov.stroke_reveal) {
                 Some(b_sr) => StrokeReveal {
                     progress: drop_p * b_sr.progress,
+                    fill_mode: None,
+                    order: None,
                 },
-                None => StrokeReveal { progress: drop_p },
+                None => StrokeReveal {
+                    progress: drop_p,
+                    fill_mode: None,
+                    order: None,
+                },
             };
             let head_progress = match branch_ov.and_then(|ov| ov.stroke_reveal) {
                 Some(b_sr) => branch_p * b_sr.progress,
@@ -1685,7 +1921,8 @@ fn paint_bus_crossbar_params(
         return Ok(());
     };
     let page_ts = target.page_transform();
-    let Some(cached_dashed) = dashed_cache.get_or_dash(&resting_path, pattern, &page_ts) else {
+    let Some(cached_dashed) = dashed_cache.get_or_dash(&resting_path, &pattern, 0.0, &page_ts)
+    else {
         return Ok(());
     };
 

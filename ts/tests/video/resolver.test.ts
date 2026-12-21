@@ -2189,4 +2189,244 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       expect(conflicts, tc.label).toHaveLength(1);
     }
   });
+
+  it("validates target.svgElement resolution, SVG draw/attention compatibility, and entrance overlap lattice (Scenario 7)", () => {
+    const svgTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "cover",
+          size: { width: 960, height: 540 },
+          spans: [
+            {
+              id: "sub-span",
+              ownerNodeId: "title",
+              astPath: "pages[0].root.children[0].runs[0]",
+              text: "Oceanic",
+              rects: [{ x: 40, y: 20, width: 120, height: 24 }],
+            },
+          ],
+          nodes: [
+            {
+              id: "title",
+              kind: "text",
+              astPath: "pages[0].root.children[0]",
+              rect: { x: 40, y: 20, width: 400, height: 32 },
+            },
+            {
+              id: "divider",
+              kind: "rule",
+              astPath: "pages[0].root.children[1]",
+              rect: { x: 40, y: 60, width: 400, height: 2 },
+            },
+            {
+              id: "photo",
+              kind: "image",
+              astPath: "pages[0].root.children[2]",
+              rect: { x: 40, y: 80, width: 120, height: 80 },
+              detail: { type: "image", format: "png" },
+            },
+            {
+              id: "hero-svg",
+              kind: "image",
+              astPath: "pages[0].root.children[3]",
+              rect: { x: 200, y: 80, width: 600, height: 400 },
+              detail: {
+                type: "image",
+                format: "svg",
+                svgElements: [
+                  {
+                    id: "outer",
+                    kind: "group",
+                    rect: { x: 220, y: 100, width: 300, height: 200 },
+                  },
+                  {
+                    id: "coast",
+                    kind: "path",
+                    rect: { x: 220, y: 100, width: 200, height: 80 },
+                    parentId: "outer",
+                  },
+                  {
+                    id: "beacon-a",
+                    kind: "group",
+                    rect: { x: 350, y: 180, width: 30, height: 30 },
+                    parentId: "outer",
+                  },
+                  {
+                    id: "bathy",
+                    kind: "group",
+                    rect: { x: 540, y: 120, width: 180, height: 140 },
+                  },
+                  {
+                    id: "clipped-out",
+                    kind: "path",
+                    rect: { x: 0, y: 0, width: 0, height: 0 },
+                  },
+                ],
+                duplicateSvgIds: ["dup-id"],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    // 1. Valid SVG node & svgElement actions solve with zero errors
+    const validSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "cover",
+          beats: [
+            {
+              durationSec: 2,
+              actions: [
+                {
+                  effect: "draw",
+                  target: target.svgElement("hero-svg", "coast"),
+                  fillMode: "traceThenFill",
+                  order: "sequential",
+                },
+                {
+                  effect: "reveal",
+                  target: target.svgElement("hero-svg", "bathy"),
+                  from: "none",
+                },
+                {
+                  effect: "draw",
+                  target: target.svgElement("hero-svg", "beacon-a"),
+                  fillMode: "fade",
+                  order: "parallel",
+                },
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.node("title"),
+                    target.span("sub-span"),
+                    target.svgElement("hero-svg", "beacon-a"),
+                  ],
+                  padding: 4,
+                  radius: 4,
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.svgElement("hero-svg", "beacon-a"),
+                },
+                {
+                  effect: "zoom",
+                  targets: [target.svgElement("hero-svg", "coast"), target.node("title")],
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const validRes = resolveStoryboard(validSb, svgTargets, VIDEO_PRESETS["1080p"]);
+    expect(validRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // Whole-SVG draw with options also resolves cleanly
+    const wholeSvgRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "cover",
+            beats: [
+              {
+                durationSec: 1.5,
+                actions: [
+                  {
+                    effect: "draw",
+                    target: target.node("hero-svg"),
+                    fillMode: "traceThenFill",
+                    order: "parallel",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      svgTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(wholeSvgRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // 2. UNKNOWN_TARGET & AMBIGUOUS_TARGET diagnostics
+    const unknownCases: readonly ActionSpec[] = [
+      { effect: "reveal", target: target.svgElement("hero-svg", "missing") },
+      { effect: "reveal", target: target.svgElement("photo", "layer") },
+      { effect: "reveal", target: target.svgElement("title", "layer") },
+    ];
+    for (const action of unknownCases) {
+      const res = resolveStoryboard(
+        storyboard({ scenes: [scene({ pageId: "cover", beats: [{ actions: [action] }] })] }),
+        svgTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(res.diagnostics.some((d) => d.code === "UNKNOWN_TARGET")).toBe(true);
+    }
+
+    const dupRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "cover",
+            beats: [
+              { actions: [{ effect: "reveal", target: target.svgElement("hero-svg", "dup-id") }] },
+            ],
+          }),
+        ],
+      }),
+      svgTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(dupRes.diagnostics.some((d) => d.code === "AMBIGUOUS_TARGET")).toBe(true);
+
+    // 3. INCOMPATIBLE_ACTION_TARGET diagnostics
+    const incompatCases: readonly ActionSpec[] = [
+      { effect: "draw", target: target.node("photo") },
+      { effect: "draw", target: target.node("divider"), fillMode: "fade" },
+      { effect: "draw", target: target.node("divider"), order: "parallel" },
+      { effect: "highlight", target: target.svgElement("hero-svg", "clipped-out") },
+      { effect: "emphasisBox", target: target.svgElement("hero-svg", "clipped-out") },
+      { effect: "zoom", target: target.svgElement("hero-svg", "clipped-out") },
+    ];
+    for (const action of incompatCases) {
+      const res = resolveStoryboard(
+        storyboard({ scenes: [scene({ pageId: "cover", beats: [{ actions: [action] }] })] }),
+        svgTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(
+        res.diagnostics.some((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+        JSON.stringify(action),
+      ).toBe(true);
+    }
+
+    // 4. DUPLICATE_ENTRANCE for (node, svgElement) and (ancestor svgElement, descendant svgElement)
+    const overlapPairs: readonly (readonly [ActionSpec, ActionSpec])[] = [
+      [
+        { effect: "draw", target: target.node("hero-svg") },
+        { effect: "reveal", target: target.svgElement("hero-svg", "coast") },
+      ],
+      [
+        { effect: "reveal", target: target.svgElement("hero-svg", "outer") },
+        { effect: "draw", target: target.svgElement("hero-svg", "beacon-a") },
+      ],
+      [
+        { effect: "draw", target: target.svgElement("hero-svg", "coast") },
+        { effect: "reveal", target: target.svgElement("hero-svg", "outer") },
+      ],
+    ];
+    for (const [a, b] of overlapPairs) {
+      const res = resolveStoryboard(
+        storyboard({
+          scenes: [scene({ pageId: "cover", beats: [{ actions: [a] }, { actions: [b] }] })],
+        }),
+        svgTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      expect(res.diagnostics.some((d) => d.code === "DUPLICATE_ENTRANCE")).toBe(true);
+    }
+  });
 });

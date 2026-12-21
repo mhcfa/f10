@@ -2979,6 +2979,7 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(diagnosticsGuide).toContain("<a:custGeom>");
     expect(diagnosticsGuide).toContain("f10 video check");
     expect(diagnosticsGuide).toContain("VideoError");
+    expect(diagnosticsGuide).toContain("svgElements");
     expect(diagnosticsGuide).toContain("all 6 concatenated");
     expect(diagnosticsGuide).toContain("references/video-and-storyboards.md");
 
@@ -3012,7 +3013,9 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).not.toContain("TRANSITION_CAPTION_MODE_MISMATCH");
     expect(videoGuide).toContain("target.node(");
     expect(videoGuide).toContain("target.span(");
-    expect(videoGuide).toContain("28 Methods");
+    expect(videoGuide).toContain("target.svgElement(");
+    expect(videoGuide).toContain("29 Methods");
+    expect(videoGuide).toContain("fillMode");
     expect(videoGuide).toContain("revealChart");
     expect(videoGuide).toContain('effect: "revealChart"');
     expect(videoGuide).toContain("RevealChartOrder");

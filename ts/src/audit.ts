@@ -246,11 +246,29 @@ export interface DiagramTargets {
   readonly connectors: readonly DiagramConnectorTargetInfo[];
 }
 
+export type TargetImageFormat = "png" | "jpeg" | "webp" | "svg";
+
+export type SvgElementKind = "group" | "path" | "text" | "image";
+
+export interface SvgElementTargetInfo {
+  readonly id: string;
+  readonly kind: SvgElementKind;
+  readonly rect: Rect;
+  readonly parentId?: string;
+}
+
+export interface ImageTargets {
+  readonly format: TargetImageFormat;
+  readonly svgElements?: readonly SvgElementTargetInfo[];
+  readonly duplicateSvgIds?: readonly string[];
+}
+
 export type TargetNodeDetail =
   | ({ readonly type: "chart" } & ChartTargets)
   | ({ readonly type: "table" } & TableTargets)
   | ({ readonly type: "list" } & ListTargets)
-  | ({ readonly type: "diagram" } & DiagramTargets);
+  | ({ readonly type: "diagram" } & DiagramTargets)
+  | ({ readonly type: "image" } & ImageTargets);
 
 export interface NodeTargetInfo {
   readonly id: string;

@@ -12,8 +12,8 @@ use crate::charts::{
 };
 use crate::compiler::bind::table::{BoundTable, BoundTableCell, BoundTableRow, BoundTableRowKind};
 use crate::compiler::bind::{
-    BoundChart, BoundConnector, BoundDiagram, BoundDocument, BoundList, BoundListItem, BoundNode,
-    BoundSpanOwner, BoundTextRun,
+    BoundChart, BoundConnector, BoundDiagram, BoundDocument, BoundImage, BoundList, BoundListItem,
+    BoundNode, BoundSpanOwner, BoundTextRun,
 };
 use crate::compiler::compiled::CompiledDocument;
 use crate::compiler::ingest::ValidatedConnectorLabel;
@@ -26,6 +26,9 @@ use crate::compiler::layout::{
 };
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
+use crate::images::{DecodedImagePayload, ImageFormat};
+#[cfg(feature = "svg")]
+use crate::images::{IndexedSvgElementKind, index_svg_elements, svg_element_page_rect};
 use crate::spec::TableRowKind;
 use crate::text::extract_span_rects;
 
@@ -92,7 +95,7 @@ pub struct NodeTargetInfo {
     pub detail: Option<TargetNodeDetail>,
 }
 
-/// Composite sub-target detail attached to named `chart`, `table`, `list`, and `diagram` nodes.
+/// Composite sub-target detail attached to named `chart`, `table`, `list`, `diagram`, and `image` nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TargetNodeDetail {
@@ -100,6 +103,49 @@ pub enum TargetNodeDetail {
     Table(TableTargets),
     List(ListTargets),
     Diagram(DiagramTargets),
+    Image(ImageTargets),
+}
+
+/// Canonical lowercase image asset format reported on `ImageTargets`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Svg,
+}
+
+/// Canonical lowercase renderable SVG element kind reported on `SvgElementTargetInfo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SvgElementKind {
+    Group,
+    Path,
+    Text,
+    Image,
+}
+
+/// Uniquely named renderable SVG element descriptor with viewport-clipped page-space `rect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SvgElementTargetInfo {
+    pub id: String,
+    pub kind: SvgElementKind,
+    pub rect: Rect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+}
+
+/// Sub-target inventory for a named `image` node (`svg_elements` populated for SVG assets only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageTargets {
+    pub format: TargetImageFormat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg_elements: Option<Vec<SvgElementTargetInfo>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_svg_ids: Vec<String>,
 }
 
 /// Canonical camelCase mark kind across Cartesian and XY chart overlay marks.
@@ -339,13 +385,15 @@ pub(super) fn extract_document_targets(compiled: &CompiledDocument) -> DocumentT
                     BoundNode::Diagram(diagram) => Some(TargetNodeDetail::Diagram(
                         extract_diagram_targets(doc, layout, node_id, diagram),
                     )),
+                    BoundNode::Image(image) => {
+                        extract_image_targets(doc, image, laid_out).map(TargetNodeDetail::Image)
+                    }
                     BoundNode::Box(_)
                     | BoundNode::Stack(_)
                     | BoundNode::Row(_)
                     | BoundNode::Grid(_)
                     | BoundNode::Layer(_)
                     | BoundNode::Text(_)
-                    | BoundNode::Image(_)
                     | BoundNode::Rule(_) => None,
                 };
                 nodes.push(NodeTargetInfo {
@@ -1334,5 +1382,81 @@ fn extract_diagram_targets(
     DiagramTargets {
         anchors,
         connectors,
+    }
+}
+
+fn extract_image_targets(
+    doc: &BoundDocument,
+    image: &BoundImage,
+    laid_out_node: Option<&LaidOutNode>,
+) -> Option<ImageTargets> {
+    #[cfg(not(feature = "svg"))]
+    let _ = laid_out_node;
+    let asset = doc.image(image.asset_id)?;
+    let format = match asset.format {
+        ImageFormat::Png => TargetImageFormat::Png,
+        ImageFormat::Jpeg => TargetImageFormat::Jpeg,
+        ImageFormat::Webp => TargetImageFormat::Webp,
+        ImageFormat::Svg => TargetImageFormat::Svg,
+    };
+
+    match &asset.payload {
+        DecodedImagePayload::Raster { .. } => Some(ImageTargets {
+            format,
+            svg_elements: None,
+            duplicate_svg_ids: Vec::new(),
+        }),
+        #[cfg(feature = "svg")]
+        DecodedImagePayload::Svg { tree, .. } => {
+            let laid_out_rects = laid_out_node.and_then(|node| match &node.kind {
+                LaidOutNodeKind::Image { draw_rect } => Some((node.rect, *draw_rect)),
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
+                | LaidOutNodeKind::Text(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Chart(_)
+                | LaidOutNodeKind::Rule => None,
+            });
+            let indexed = index_svg_elements(tree);
+            let svg_elements = indexed
+                .elements
+                .into_iter()
+                .map(|elem| {
+                    let kind = match elem.kind {
+                        IndexedSvgElementKind::Group => SvgElementKind::Group,
+                        IndexedSvgElementKind::Path => SvgElementKind::Path,
+                        IndexedSvgElementKind::Text => SvgElementKind::Text,
+                        IndexedSvgElementKind::Image => SvgElementKind::Image,
+                    };
+                    let rect = match laid_out_rects {
+                        Some((slot_rect, draw_rect)) => {
+                            svg_element_page_rect(tree, elem.node, image.fit, slot_rect, draw_rect)
+                        }
+                        None => Rect::ZERO,
+                    };
+                    SvgElementTargetInfo {
+                        id: elem.id.to_owned(),
+                        kind,
+                        rect,
+                        parent_id: elem.parent_id.map(str::to_owned),
+                    }
+                })
+                .collect();
+            let duplicate_svg_ids = indexed
+                .duplicate_ids
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            Some(ImageTargets {
+                format,
+                svg_elements: Some(svg_elements),
+                duplicate_svg_ids,
+            })
+        }
     }
 }

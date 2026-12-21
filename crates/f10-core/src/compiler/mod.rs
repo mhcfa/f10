@@ -12,17 +12,18 @@ pub(crate) mod layout;
 pub use compiled::{
     ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, CompiledDocument,
     DiagramAnchorTargetInfo, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
-    DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary, DocumentTargets,
+    DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary, DocumentTargets, ImageTargets,
     ListItemTargetInfo, ListTargets, MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary,
-    PageTargets, SankeyStageTargetInfo, SpanTargetInfo, TableBodyRowTargetInfo,
-    TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail,
-    TargetNodeKind,
+    PageTargets, SankeyStageTargetInfo, SpanTargetInfo, SvgElementKind, SvgElementTargetInfo,
+    TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo,
+    TableTargets, TargetImageFormat, TargetNodeDetail, TargetNodeKind,
 };
 pub use emit::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
     FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
-    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TableSection, TargetOverride,
-    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode, SvgDrawOrder,
+    TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
+    WipeBounds, WipeReveal,
 };
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 

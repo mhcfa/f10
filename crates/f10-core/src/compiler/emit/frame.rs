@@ -3,6 +3,8 @@
 
 #[cfg(any(feature = "raster", test))]
 use indexmap::IndexMap;
+#[cfg(all(any(feature = "raster", test), feature = "svg"))]
+use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 
 #[cfg(any(feature = "raster", test))]
@@ -16,6 +18,8 @@ use crate::compiler::bind::{BoundConnector, BoundDocument, BoundListItem, BoundN
 use crate::error::F10Error;
 #[cfg(any(feature = "raster", test))]
 use crate::id::NodeId;
+#[cfg(all(any(feature = "raster", test), feature = "svg"))]
+use crate::images::{DecodedImagePayload, index_svg_elements};
 #[cfg(any(feature = "raster", test))]
 use crate::spec::{Rgba, parse_hex_rgba};
 
@@ -53,7 +57,7 @@ pub enum TableSection {
     Body,
 }
 
-/// Canonical 13-variant semantic target addressing nodes, inline spans, and composite sub-targets matching `CompiledDocument::targets()` 1:1.
+/// Canonical 14-variant semantic target addressing nodes, inline spans, and composite sub-targets matching `CompiledDocument::targets()` 1:1.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FrameTarget {
@@ -119,6 +123,11 @@ pub enum FrameTarget {
     DiagramAnchor {
         id: String,
         anchor: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SvgElement {
+        id: String,
+        element_id: String,
     },
 }
 
@@ -212,12 +221,35 @@ impl WipeReveal {
     }
 }
 
+/// Fill reveal behavior during SVG `StrokeReveal` (`TraceThenFill` default, `Fade`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SvgDrawFillMode {
+    #[default]
+    TraceThenFill,
+    Fade,
+}
+
+/// Multi-path reveal ordering during SVG `StrokeReveal` (`Sequential` default, `Parallel`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SvgDrawOrder {
+    #[default]
+    Sequential,
+    Parallel,
+}
+
 /// Progressive geometric arc-length reveal (`0.0..=1.0`) with fixed opinionated defaults:
-/// `LateFade` arrowheads, `AlongStroke` line markers, `Sequential` strokes, `PerSubpath` bus fan-out.
+/// `LateFade` arrowheads, `AlongStroke` line markers, `Sequential` strokes, `PerSubpath` bus fan-out,
+/// and optional SVG-only `fill_mode` / `order` overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StrokeReveal {
     pub progress: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_mode: Option<SvgDrawFillMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<SvgDrawOrder>,
 }
 
 #[cfg(any(feature = "raster", test))]
@@ -391,6 +423,8 @@ pub struct TransitionSpec {
 // Validated / lowered internal representation
 // ============================================================================
 
+#[cfg(all(feature = "raster", feature = "svg"))]
+pub(crate) use validated::ValidatedSvgOverrides;
 #[cfg(any(feature = "raster", test))]
 pub(crate) use validated::validate_frame_state;
 #[cfg(feature = "raster")]
@@ -410,6 +444,8 @@ mod validated {
         SpotlightSpec, StrokeReveal, TableSection, TargetOverride, Transform2D, WipeReveal,
         parse_hex_rgba,
     };
+    #[cfg(feature = "svg")]
+    use super::{DecodedImagePayload, IndexSet, index_svg_elements};
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub(crate) struct ValidatedTargetOverride {
@@ -462,6 +498,13 @@ mod validated {
         pub has_active: bool,
     }
 
+    #[cfg(feature = "svg")]
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct ValidatedSvgOverrides {
+        pub element_overrides: IndexMap<String, ValidatedTargetOverride>,
+        pub has_active: bool,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum ResolvedTarget {
         Node(NodeId),
@@ -502,6 +545,11 @@ mod validated {
             node_id: NodeId,
             connector_index: usize,
             branch_index: usize,
+        },
+        #[cfg(feature = "svg")]
+        SvgElement {
+            node_id: NodeId,
+            element_id: String,
         },
     }
 
@@ -568,6 +616,8 @@ mod validated {
         pub table_overrides: IndexMap<NodeId, ValidatedTableOverrides>,
         pub list_overrides: IndexMap<NodeId, IndexMap<usize, ValidatedTargetOverride>>,
         pub diagram_overrides: IndexMap<NodeId, ValidatedDiagramOverrides>,
+        #[cfg(feature = "svg")]
+        pub svg_overrides: IndexMap<NodeId, ValidatedSvgOverrides>,
         pub emphasis_boxes: Vec<ValidatedEmphasisBox>,
         pub spotlight: Option<ValidatedSpotlight>,
         pub camera: Option<ValidatedCamera>,
@@ -795,8 +845,30 @@ mod validated {
                         entry.has_active = true;
                     }
                 }
+                #[cfg(feature = "svg")]
+                ResolvedTarget::SvgElement {
+                    node_id,
+                    element_id,
+                } => {
+                    let entry = out.svg_overrides.entry(node_id).or_default();
+                    if entry.element_overrides.contains_key(&element_id) {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "duplicate target override for SVG element `{}` at overrides[{ov_idx}]",
+                                describe_target(&raw_ov.target)
+                            ),
+                        });
+                    }
+                    entry.element_overrides.insert(element_id, validated_ov);
+                    if is_active {
+                        entry.has_active = true;
+                    }
+                }
             }
         }
+
+        #[cfg(feature = "svg")]
+        validate_nested_svg_stroke_reveals(doc, &out)?;
 
         for (eb_idx, eb) in state.emphasis_boxes.iter().enumerate() {
             out.emphasis_boxes
@@ -952,6 +1024,7 @@ mod validated {
     struct TargetFieldCompatibility {
         allow_wipe: bool,
         allow_stroke_reveal: bool,
+        allow_svg_draw_options: bool,
     }
 
     fn validate_field_compatibility(
@@ -972,6 +1045,85 @@ mod validated {
                     "overrides[{ov_idx}].strokeReveal is not supported for this target"
                 ),
             });
+        }
+        if let Some(sr) = ov.stroke_reveal
+            && (sr.fill_mode.is_some() || sr.order.is_some())
+            && !compat.allow_svg_draw_options
+        {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "overrides[{ov_idx}].strokeReveal fillMode/order options are supported only for SVG image and svgElement targets"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "svg")]
+    fn validate_nested_svg_stroke_reveals(
+        doc: &BoundDocument,
+        state: &ValidatedFrameState,
+    ) -> Result<(), F10Error> {
+        for (&node_id, svg_ov) in &state.svg_overrides {
+            let active_sr_elements: IndexSet<&str> = svg_ov
+                .element_overrides
+                .iter()
+                .filter(|(_, ov)| ov.stroke_reveal.is_some_and(|sr| !sr.is_resting_identity()))
+                .map(|(elem_id, _)| elem_id.as_str())
+                .collect();
+            if active_sr_elements.is_empty() {
+                continue;
+            }
+
+            let node_has_active_sr = state
+                .node_overrides
+                .get(&node_id)
+                .and_then(|ov| ov.stroke_reveal)
+                .is_some_and(|sr| !sr.is_resting_identity());
+            if node_has_active_sr && let Some(&first_elem) = active_sr_elements.first() {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "nested active strokeReveal on SVG image node and descendant element `{first_elem}`"
+                    ),
+                });
+            }
+
+            if active_sr_elements.len() < 2 {
+                continue;
+            }
+
+            let Some(bound_node) = doc.node(node_id) else {
+                continue;
+            };
+            let BoundNode::Image(img) = &bound_node.kind else {
+                continue;
+            };
+            let Some(asset) = doc.image(img.asset_id) else {
+                continue;
+            };
+            let DecodedImagePayload::Svg { tree, .. } = &asset.payload else {
+                continue;
+            };
+            let indexed = index_svg_elements(tree);
+            let parent_by_id: IndexMap<&str, Option<&str>> = indexed
+                .elements
+                .iter()
+                .map(|elem| (elem.id, elem.parent_id))
+                .collect();
+
+            for &elem_id in &active_sr_elements {
+                let mut cur = parent_by_id.get(elem_id).copied().flatten();
+                while let Some(ancestor) = cur {
+                    if active_sr_elements.contains(ancestor) {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "nested active strokeReveal on SVG ancestor `{ancestor}` and descendant `{elem_id}`"
+                            ),
+                        });
+                    }
+                    cur = parent_by_id.get(ancestor).copied().flatten();
+                }
+            }
         }
         Ok(())
     }
@@ -1029,6 +1181,8 @@ mod validated {
                 }
                 Some(StrokeReveal {
                     progress: normalize_f32_zero(sr.progress),
+                    fill_mode: sr.fill_mode,
+                    order: sr.order,
                 })
             }
             None => None,
@@ -1370,6 +1524,7 @@ mod validated {
                 TargetFieldCompatibility {
                     allow_wipe: false,
                     allow_stroke_reveal: false,
+                    allow_svg_draw_options: false,
                 },
             ));
         }
@@ -1404,9 +1559,37 @@ mod validated {
                 ),
             }),
             FrameTarget::Node { .. } => {
+                let (allow_stroke_reveal, allow_svg_draw_options) = match &bound_node.kind {
+                    BoundNode::Rule(_) => (true, false),
+                    BoundNode::Image(img) => {
+                        #[cfg(feature = "svg")]
+                        {
+                            let is_svg = doc.image(img.asset_id).is_some_and(|asset| {
+                                matches!(asset.payload, DecodedImagePayload::Svg { .. })
+                            });
+                            (is_svg, is_svg)
+                        }
+                        #[cfg(not(feature = "svg"))]
+                        {
+                            let _ = img;
+                            (false, false)
+                        }
+                    }
+                    BoundNode::Box(_)
+                    | BoundNode::Stack(_)
+                    | BoundNode::Row(_)
+                    | BoundNode::Grid(_)
+                    | BoundNode::Layer(_)
+                    | BoundNode::Diagram(_)
+                    | BoundNode::Text(_)
+                    | BoundNode::List(_)
+                    | BoundNode::Table(_)
+                    | BoundNode::Chart(_) => (false, false),
+                };
                 let compat = TargetFieldCompatibility {
                     allow_wipe: false,
-                    allow_stroke_reveal: matches!(bound_node.kind, BoundNode::Rule(_)),
+                    allow_stroke_reveal,
+                    allow_svg_draw_options,
                 };
                 Ok((ResolvedTarget::Node(node_id), compat))
             }
@@ -1427,6 +1610,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: true,
                         allow_stroke_reveal: false,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1457,6 +1641,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: true,
                         allow_stroke_reveal,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1489,6 +1674,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: false,
                         allow_stroke_reveal: false,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1521,6 +1707,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: false,
                         allow_stroke_reveal: false,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1549,6 +1736,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: false,
                         allow_stroke_reveal: false,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1624,6 +1812,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: false,
                         allow_stroke_reveal: false,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1652,6 +1841,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: false,
                         allow_stroke_reveal: false,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1680,6 +1870,7 @@ mod validated {
                     TargetFieldCompatibility {
                         allow_wipe: false,
                         allow_stroke_reveal: true,
+                        allow_svg_draw_options: false,
                     },
                 ))
             }
@@ -1727,6 +1918,7 @@ mod validated {
                             TargetFieldCompatibility {
                                 allow_wipe: false,
                                 allow_stroke_reveal: true,
+                                allow_svg_draw_options: false,
                             },
                         ))
                     }
@@ -1813,6 +2005,7 @@ mod validated {
                 let compat = TargetFieldCompatibility {
                     allow_wipe: false,
                     allow_stroke_reveal: false,
+                    allow_svg_draw_options: false,
                 };
                 // Lowers directly to the resolved label root `NodeId` so duplicate detection with
                 // `FrameTarget::Node` on the same `NodeId` is automatic and z-order is preserved.
@@ -1842,10 +2035,79 @@ mod validated {
                 let compat = TargetFieldCompatibility {
                     allow_wipe: false,
                     allow_stroke_reveal: false,
+                    allow_svg_draw_options: false,
                 };
                 // Lowers directly to the anchored box `NodeId` so duplicate detection with
                 // `FrameTarget::Node` on dual-tagged (`id` + `anchor`) boxes is automatic.
                 Ok((ResolvedTarget::Node(box_node_id), compat))
+            }
+            FrameTarget::SvgElement { element_id, .. } => {
+                let BoundNode::Image(img) = &bound_node.kind else {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "svgElement target `{elem_id}` references a `{}` node, expected `image`",
+                            bound_node.kind.kind_str()
+                        ),
+                    });
+                };
+                #[cfg(not(feature = "svg"))]
+                {
+                    let _ = (img, element_id);
+                    Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "svgElement target `{elem_id}` is unsupported because the `svg` feature is disabled"
+                        ),
+                    })
+                }
+                #[cfg(feature = "svg")]
+                {
+                    if element_id.is_empty() {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "svgElement target `{elem_id}` requires non-empty `elementId`"
+                            ),
+                        });
+                    }
+                    let Some(asset) = doc.image(img.asset_id) else {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!("missing bound image asset for `{elem_id}`"),
+                        });
+                    };
+                    let DecodedImagePayload::Svg { tree, .. } = &asset.payload else {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "svgElement target `{elem_id}` references a non-SVG `{:?}` image",
+                                asset.format
+                            ),
+                        });
+                    };
+                    let indexed = index_svg_elements(tree);
+                    if indexed.duplicate_ids.iter().any(|&dup| dup == element_id) {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "duplicate SVG element id `{element_id}` in SVG image `{elem_id}`"
+                            ),
+                        });
+                    }
+                    if !indexed.elements.iter().any(|el| el.id == element_id) {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "unknown SVG element id `{element_id}` in SVG image `{elem_id}`"
+                            ),
+                        });
+                    }
+                    Ok((
+                        ResolvedTarget::SvgElement {
+                            node_id,
+                            element_id: element_id.clone(),
+                        },
+                        TargetFieldCompatibility {
+                            allow_wipe: false,
+                            allow_stroke_reveal: true,
+                            allow_svg_draw_options: true,
+                        },
+                    ))
+                }
             }
         }
     }
@@ -2293,7 +2555,8 @@ mod validated {
             | FrameTarget::DiagramConnector { id, .. }
             | FrameTarget::DiagramBusBranch { id, .. }
             | FrameTarget::DiagramConnectorLabel { id, .. }
-            | FrameTarget::DiagramAnchor { id, .. } => Some(id.as_str()),
+            | FrameTarget::DiagramAnchor { id, .. }
+            | FrameTarget::SvgElement { id, .. } => Some(id.as_str()),
         }
     }
 
@@ -2330,6 +2593,9 @@ mod validated {
                 "diagramConnectorLabel({id}, {connector_index}, {branch_index:?}, {label_index})"
             ),
             FrameTarget::DiagramAnchor { id, anchor } => format!("diagramAnchor({id}, {anchor})"),
+            FrameTarget::SvgElement { id, element_id } => {
+                format!("svgElement({id}, {element_id})")
+            }
         }
     }
 
@@ -2361,8 +2627,8 @@ mod tests {
     use crate::compiler::emit::frame::{
         CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
         FrameState, FrameTarget, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal,
-        TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
-        WipeBounds, WipeReveal, validate_frame_state,
+        SvgDrawFillMode, SvgDrawOrder, TableSection, TargetOverride, Transform2D, TransformAnchor,
+        TransitionKind, TransitionSpec, WipeBounds, WipeReveal, validate_frame_state,
     };
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
@@ -2500,6 +2766,17 @@ mod tests {
                     "labelIndex": 0
                 }),
             ),
+            (
+                FrameTarget::SvgElement {
+                    id: "cover-svg".to_owned(),
+                    element_id: "beacon-a".to_owned(),
+                },
+                json!({
+                    "type": "svgElement",
+                    "id": "cover-svg",
+                    "elementId": "beacon-a"
+                }),
+            ),
         ];
         for (target, expected) in targets {
             let actual = serde_json::to_value(&target).unwrap();
@@ -2527,7 +2804,11 @@ mod tests {
                     progress: 0.6,
                     bounds: WipeBounds::PlotBox,
                 }),
-                stroke_reveal: Some(StrokeReveal { progress: 0.75 }),
+                stroke_reveal: Some(StrokeReveal {
+                    progress: 0.75,
+                    fill_mode: Some(SvgDrawFillMode::Fade),
+                    order: Some(SvgDrawOrder::Parallel),
+                }),
             }],
             emphasis_boxes: vec![EmphasisBox {
                 region: EmphasisBoxRegion::Rect {
@@ -2975,7 +3256,11 @@ mod tests {
                     target: FrameTarget::Node {
                         id: "divider".to_owned(),
                     },
-                    stroke_reveal: Some(StrokeReveal { progress: -0.0 }),
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: -0.0,
+                        fill_mode: None,
+                        order: None,
+                    }),
                     ..mk_ov(FrameTarget::Node {
                         id: "divider".to_owned(),
                     })
@@ -3240,7 +3525,11 @@ mod tests {
             // Incompatible stroke_reveal on Chart(Shape)
             FrameState {
                 overrides: vec![TargetOverride {
-                    stroke_reveal: Some(StrokeReveal { progress: 0.5 }),
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.5,
+                        fill_mode: None,
+                        order: None,
+                    }),
                     ..mk_ov(FrameTarget::Chart {
                         id: "donut-no-center".to_owned(),
                         target: ChartTarget::Slice { slice_index: 0 },
@@ -4632,6 +4921,504 @@ mod tests {
             )
             .expect_err(&format!("expected InvalidFrameState for matte case {idx}"));
             assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+        }
+    }
+
+    #[test]
+    fn scenario_6_validate_frame_state_enforces_svg_element_and_stroke_reveal_rules() {
+        use crate::test_support::image_fixtures::make_png_rgb;
+
+        let fonts = bundled_fonts();
+        let mut images = ImageAssets::new();
+        images.insert("photo", make_png_rgb(16, 16));
+        #[cfg(feature = "svg")]
+        images.insert(
+            "hero-svg",
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+                <g id="a">
+                    <path id="b" d="M 10 10 L 90 10" stroke="#111827" stroke-width="2"/>
+                </g>
+                <path id="sib" d="M 10 50 L 90 50" stroke="#111827" stroke-width="2"/>
+                <rect id="dup" x="0" y="0" width="10" height="10" fill="#000000"/>
+                <rect id="dup" x="20" y="0" width="10" height="10" fill="#000000"/>
+            </svg>"##
+                .to_vec(),
+        );
+
+        let children = {
+            #[cfg(feature = "svg")]
+            let mut items = vec![
+                json!({
+                    "node": {
+                        "type": "box",
+                        "width": 40.0,
+                        "height": 40.0,
+                        "child": {
+                            "type": "image",
+                            "id": "png-img",
+                            "key": "photo",
+                            "fit": "contain"
+                        }
+                    }
+                }),
+                json!({
+                    "node": {
+                        "type": "rule",
+                        "id": "divider",
+                        "direction": "horizontal",
+                        "weight": 1.0,
+                        "color": "ink"
+                    }
+                }),
+            ];
+            #[cfg(not(feature = "svg"))]
+            let items = vec![
+                json!({
+                    "node": {
+                        "type": "box",
+                        "width": 40.0,
+                        "height": 40.0,
+                        "child": {
+                            "type": "image",
+                            "id": "png-img",
+                            "key": "photo",
+                            "fit": "contain"
+                        }
+                    }
+                }),
+                json!({
+                    "node": {
+                        "type": "rule",
+                        "id": "divider",
+                        "direction": "horizontal",
+                        "weight": 1.0,
+                        "color": "ink"
+                    }
+                }),
+            ];
+            #[cfg(feature = "svg")]
+            items.push(json!({
+                "node": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "child": {
+                        "type": "image",
+                        "id": "svg-img",
+                        "key": "hero-svg",
+                        "fit": "contain"
+                    }
+                }
+            }));
+            items
+        };
+
+        let spec = json!({
+            "defaultPageSize": { "width": 300.0, "height": 200.0 },
+            "defaultTheme": "light",
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "stack",
+                    "gap": 8.0,
+                    "children": children
+                }
+            }]
+        });
+
+        let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+        let doc = compiled.doc();
+        let vp = (600.0, 400.0);
+
+        let assert_invalid = |label: &str, state: FrameState| {
+            let err = validate_frame_state(doc, 0, vp, &state)
+                .expect_err(&format!("expected InvalidFrameState for {label}"));
+            assert_eq!(err.code(), ErrorCode::InvalidFrameState, "{label}: {err}");
+        };
+
+        // 1. SvgElement targeting PNG image rejected (and without `svg` feature, rejected cleanly).
+        assert_invalid(
+            "SvgElement on PNG image",
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::SvgElement {
+                        id: "png-img".to_owned(),
+                        element_id: "a".to_owned(),
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                ..FrameState::default()
+            },
+        );
+
+        // 2. SvgElement targeting non-image node (`rule`) rejected.
+        assert_invalid(
+            "SvgElement on rule",
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::SvgElement {
+                        id: "divider".to_owned(),
+                        element_id: "a".to_owned(),
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                ..FrameState::default()
+            },
+        );
+
+        // 3. strokeReveal on PNG image rejected.
+        assert_invalid(
+            "strokeReveal on PNG image",
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "png-img".to_owned(),
+                    },
+                    opacity: None,
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.5,
+                        fill_mode: None,
+                        order: None,
+                    }),
+                }],
+                ..FrameState::default()
+            },
+        );
+
+        // 4. strokeReveal with fillMode or order on non-SVG `rule` rejected.
+        assert_invalid(
+            "fillMode on rule",
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "divider".to_owned(),
+                    },
+                    opacity: None,
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.5,
+                        fill_mode: Some(SvgDrawFillMode::Fade),
+                        order: None,
+                    }),
+                }],
+                ..FrameState::default()
+            },
+        );
+        assert_invalid(
+            "order on rule",
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "divider".to_owned(),
+                    },
+                    opacity: None,
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.5,
+                        fill_mode: None,
+                        order: Some(SvgDrawOrder::Parallel),
+                    }),
+                }],
+                ..FrameState::default()
+            },
+        );
+
+        #[cfg(feature = "svg")]
+        {
+            // 5. Unknown elementId rejected.
+            assert_invalid(
+                "unknown elementId",
+                FrameState {
+                    overrides: vec![TargetOverride {
+                        target: FrameTarget::SvgElement {
+                            id: "svg-img".to_owned(),
+                            element_id: "missing".to_owned(),
+                        },
+                        opacity: Some(0.5),
+                        transform: None,
+                        wipe: None,
+                        stroke_reveal: None,
+                    }],
+                    ..FrameState::default()
+                },
+            );
+
+            // 6. Duplicate SVG id `"dup"` rejected (in overrides and in Spotlight/EmphasisBox).
+            assert_invalid(
+                "duplicate SVG id in override",
+                FrameState {
+                    overrides: vec![TargetOverride {
+                        target: FrameTarget::SvgElement {
+                            id: "svg-img".to_owned(),
+                            element_id: "dup".to_owned(),
+                        },
+                        opacity: Some(0.5),
+                        transform: None,
+                        wipe: None,
+                        stroke_reveal: None,
+                    }],
+                    ..FrameState::default()
+                },
+            );
+            assert_invalid(
+                "duplicate SVG id in EmphasisBox",
+                FrameState {
+                    emphasis_boxes: vec![EmphasisBox {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "dup".to_owned(),
+                            },
+                        },
+                        style: EmphasisStyle::Box,
+                        stroke_color: Some("#0F766E".to_owned()),
+                        stroke_width: 2.0,
+                        fill_color: None,
+                        fill_blend: EmphasisFillBlend::Auto,
+                        padding: 4.0,
+                        radius: 4.0,
+                        progress: 1.0,
+                        opacity: 1.0,
+                    }],
+                    ..FrameState::default()
+                },
+            );
+
+            // 7. wipe on SvgElement rejected.
+            assert_invalid(
+                "wipe on SvgElement",
+                FrameState {
+                    overrides: vec![TargetOverride {
+                        target: FrameTarget::SvgElement {
+                            id: "svg-img".to_owned(),
+                            element_id: "a".to_owned(),
+                        },
+                        opacity: None,
+                        transform: None,
+                        wipe: Some(WipeReveal {
+                            progress: 0.5,
+                            bounds: WipeBounds::Target,
+                        }),
+                        stroke_reveal: None,
+                    }],
+                    ..FrameState::default()
+                },
+            );
+
+            // 8. Duplicate override on same SvgElement rejected.
+            assert_invalid(
+                "duplicate override on same SvgElement",
+                FrameState {
+                    overrides: vec![
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "a".to_owned(),
+                            },
+                            opacity: Some(0.5),
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: None,
+                        },
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "a".to_owned(),
+                            },
+                            opacity: Some(0.8),
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: None,
+                        },
+                    ],
+                    ..FrameState::default()
+                },
+            );
+
+            // 9. Nested active (progress < 1.0) strokeReveal on SVG Node + child `"a"` rejected.
+            assert_invalid(
+                "nested active strokeReveal on Node + a",
+                FrameState {
+                    overrides: vec![
+                        TargetOverride {
+                            target: FrameTarget::Node {
+                                id: "svg-img".to_owned(),
+                            },
+                            opacity: None,
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 0.5,
+                                fill_mode: None,
+                                order: None,
+                            }),
+                        },
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "a".to_owned(),
+                            },
+                            opacity: None,
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 0.5,
+                                fill_mode: None,
+                                order: None,
+                            }),
+                        },
+                    ],
+                    ..FrameState::default()
+                },
+            );
+
+            // 10. Nested active (progress < 1.0) strokeReveal on ancestor `"a"` + child `"b"` rejected.
+            assert_invalid(
+                "nested active strokeReveal on a + b",
+                FrameState {
+                    overrides: vec![
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "a".to_owned(),
+                            },
+                            opacity: None,
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 0.4,
+                                fill_mode: Some(SvgDrawFillMode::Fade),
+                                order: Some(SvgDrawOrder::Parallel),
+                            }),
+                        },
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "b".to_owned(),
+                            },
+                            opacity: None,
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 0.0,
+                                fill_mode: None,
+                                order: None,
+                            }),
+                        },
+                    ],
+                    ..FrameState::default()
+                },
+            );
+
+            // 11. Valid cases pass: sibling active strokeReveals (`a` + `sib`), resting parent `progress == 1.0` + active child `b`, and SVG node strokeReveal + options.
+            let valid_siblings = validate_frame_state(
+                doc,
+                0,
+                vp,
+                &FrameState {
+                    overrides: vec![
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "a".to_owned(),
+                            },
+                            opacity: None,
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 0.5,
+                                fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                                order: Some(SvgDrawOrder::Sequential),
+                            }),
+                        },
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "sib".to_owned(),
+                            },
+                            opacity: None,
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 0.3,
+                                fill_mode: Some(SvgDrawFillMode::Fade),
+                                order: Some(SvgDrawOrder::Parallel),
+                            }),
+                        },
+                    ],
+                    ..FrameState::default()
+                },
+            )
+            .expect("sibling active strokeReveals must be accepted");
+            assert!(valid_siblings.has_active_overrides);
+
+            let valid_resting_parent = validate_frame_state(
+                doc,
+                0,
+                vp,
+                &FrameState {
+                    overrides: vec![
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "a".to_owned(),
+                            },
+                            opacity: Some(0.8),
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 1.0,
+                                fill_mode: None,
+                                order: None,
+                            }),
+                        },
+                        TargetOverride {
+                            target: FrameTarget::SvgElement {
+                                id: "svg-img".to_owned(),
+                                element_id: "b".to_owned(),
+                            },
+                            opacity: None,
+                            transform: None,
+                            wipe: None,
+                            stroke_reveal: Some(StrokeReveal {
+                                progress: 0.4,
+                                fill_mode: None,
+                                order: None,
+                            }),
+                        },
+                    ],
+                    ..FrameState::default()
+                },
+            )
+            .expect("resting parent strokeReveal (progress=1.0) + active child must be accepted");
+            assert!(valid_resting_parent.has_active_overrides);
         }
     }
 }

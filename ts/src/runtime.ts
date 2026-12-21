@@ -38,10 +38,13 @@ import type {
   SankeyStageTargetInfo,
   Size,
   SpanTargetInfo,
+  SvgElementKind,
+  SvgElementTargetInfo,
   TableBodyRowTargetInfo,
   TableCellTargetInfo,
   TableColumnTargetInfo,
   TableRowTargetInfo,
+  TargetImageFormat,
   TargetNodeDetail,
   TargetNodeKind,
 } from "./audit.js";
@@ -647,6 +650,20 @@ const TABLE_ROW_KINDS: Readonly<Record<TableRowKind, true>> = {
   total: true,
 };
 
+const TARGET_IMAGE_FORMATS: Readonly<Record<TargetImageFormat, true>> = {
+  png: true,
+  jpeg: true,
+  webp: true,
+  svg: true,
+};
+
+const SVG_ELEMENT_KINDS: Readonly<Record<SvgElementKind, true>> = {
+  group: true,
+  path: true,
+  text: true,
+  image: true,
+};
+
 function isTargetNodeKind(value: unknown): value is TargetNodeKind {
   return typeof value === "string" && Object.hasOwn(TARGET_NODE_KINDS, value);
 }
@@ -661,6 +678,14 @@ function isChartMarkKind(value: unknown): value is ChartMarkKind {
 
 function isTableRowKind(value: unknown): value is TableRowKind {
   return typeof value === "string" && Object.hasOwn(TABLE_ROW_KINDS, value);
+}
+
+function isTargetImageFormat(value: unknown): value is TargetImageFormat {
+  return typeof value === "string" && Object.hasOwn(TARGET_IMAGE_FORMATS, value);
+}
+
+function isSvgElementKind(value: unknown): value is SvgElementKind {
+  return typeof value === "string" && Object.hasOwn(SVG_ELEMENT_KINDS, value);
 }
 
 function decodeStringArray(raw: unknown, context: string): readonly string[] {
@@ -1247,6 +1272,86 @@ function decodeDiagramDetail(raw: object, context: string): TargetNodeDetail {
   });
 }
 
+function decodeImageDetail(raw: object, context: string): TargetNodeDetail {
+  const format = getOwnProperty(raw, "format");
+  if (!isTargetImageFormat(format)) {
+    throw new F10Error("INVALID_JSON", `malformed ImageTargets.format at ${context}`);
+  }
+  const rawSvgElements = getOwnProperty(raw, "svgElements");
+  const rawDuplicateSvgIds = getOwnProperty(raw, "duplicateSvgIds");
+
+  if (format !== "svg") {
+    if (rawSvgElements !== undefined || rawDuplicateSvgIds !== undefined) {
+      throw new F10Error(
+        "INVALID_JSON",
+        `unexpected SVG metadata on "${format}" ImageTargets at ${context}`,
+      );
+    }
+    return Object.freeze({ type: "image" as const, format });
+  }
+
+  if (!Array.isArray(rawSvgElements)) {
+    throw new F10Error("INVALID_JSON", `expected array at ${context}.svgElements`);
+  }
+  const svgElements: SvgElementTargetInfo[] = rawSvgElements.map((entry: unknown, idx: number) => {
+    const entryCtx = `${context}.svgElements[${idx}]`;
+    if (!isPlainRecord(entry)) {
+      throw new F10Error("INVALID_JSON", `expected object at ${entryCtx}`);
+    }
+    const id = getOwnProperty(entry, "id");
+    const kind = getOwnProperty(entry, "kind");
+    const parentId = getOwnProperty(entry, "parentId");
+    if (
+      typeof id !== "string" ||
+      id.length === 0 ||
+      !isSvgElementKind(kind) ||
+      (parentId !== undefined && (typeof parentId !== "string" || parentId.length === 0))
+    ) {
+      throw new F10Error("INVALID_JSON", `malformed SvgElementTargetInfo at ${entryCtx}`);
+    }
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
+    return parentId !== undefined
+      ? Object.freeze({ id, kind, rect, parentId })
+      : Object.freeze({ id, kind, rect });
+  });
+
+  let duplicateSvgIds: readonly string[] | undefined;
+  if (rawDuplicateSvgIds !== undefined) {
+    if (!Array.isArray(rawDuplicateSvgIds)) {
+      throw new F10Error("INVALID_JSON", `expected array at ${context}.duplicateSvgIds`);
+    }
+    const dupIds: string[] = [];
+    for (let i = 0; i < rawDuplicateSvgIds.length; i += 1) {
+      const entry: unknown = rawDuplicateSvgIds[i];
+      if (typeof entry !== "string" || entry.length === 0) {
+        throw new F10Error(
+          "INVALID_JSON",
+          `expected non-empty string at ${context}.duplicateSvgIds[${i}]`,
+        );
+      }
+      dupIds.push(entry);
+    }
+    if (dupIds.length > 0) {
+      duplicateSvgIds = Object.freeze(dupIds);
+    }
+  }
+
+  const out: {
+    type: "image";
+    format: TargetImageFormat;
+    svgElements: readonly SvgElementTargetInfo[];
+    duplicateSvgIds?: readonly string[];
+  } = {
+    type: "image",
+    format,
+    svgElements: Object.freeze(svgElements),
+  };
+  if (duplicateSvgIds !== undefined) {
+    out.duplicateSvgIds = duplicateSvgIds;
+  }
+  return Object.freeze(out);
+}
+
 function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
   if (!isPlainRecord(raw)) {
     throw new F10Error("INVALID_JSON", `expected NodeTargetInfo object at ${context}`);
@@ -1297,13 +1402,19 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
       detail = decodeDiagramDetail(rawDetail, `${context}.detail`);
       break;
     }
+    case "image": {
+      if (!isPlainRecord(rawDetail) || getOwnProperty(rawDetail, "type") !== "image") {
+        throw new F10Error("INVALID_JSON", `expected image detail at ${context}.detail`);
+      }
+      detail = decodeImageDetail(rawDetail, `${context}.detail`);
+      break;
+    }
     case "box":
     case "stack":
     case "row":
     case "grid":
     case "layer":
     case "text":
-    case "image":
     case "rule":
       if (rawDetail !== undefined) {
         throw new F10Error("INVALID_JSON", `unexpected detail for kind "${kind}" at ${context}`);

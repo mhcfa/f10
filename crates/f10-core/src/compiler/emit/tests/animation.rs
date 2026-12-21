@@ -19,6 +19,8 @@ use crate::compiler::emit::frame::{
     TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
     WipeBounds, WipeReveal,
 };
+#[cfg(all(feature = "raster", feature = "svg"))]
+use crate::compiler::emit::frame::{SvgDrawFillMode, SvgDrawOrder};
 #[cfg(feature = "raster")]
 use crate::compiler::emit::{RasterFrame, RasterOptions, RasterSize};
 use crate::compiler::inspect::PageSelector;
@@ -52,7 +54,11 @@ fn ov(target: FrameTarget) -> TargetOverride {
 
 #[cfg(feature = "raster")]
 const fn stroke_rev(progress: f32) -> StrokeReveal {
-    StrokeReveal { progress }
+    StrokeReveal {
+        progress,
+        fill_mode: None,
+        order: None,
+    }
 }
 
 #[cfg(feature = "raster")]
@@ -7533,6 +7539,7 @@ fn diagram_bus_crossbar_subspans_dim_by_fed_branch_max_opacity_horizontal_and_ve
     );
 }
 
+#[cfg(feature = "raster")]
 #[test]
 fn matte_aware_off_center_camera_renders_asymmetric_matte_clip_gradient_spotlight_and_emphasis() {
     let fonts = default_latin_fonts();
@@ -7713,4 +7720,1179 @@ fn matte_aware_off_center_camera_renders_asymmetric_matte_clip_gradient_spotligh
     assert_eq!(px(&asym_two_sided, 600, 300), [0xdc, 0x26, 0x26, 255]);
     // Right blue panel occupies [1173..1732] -> check x=1650, y=300 (strictly right of resting pageRight=1377!).
     assert_eq!(px(&asym_two_sided, 1650, 300), [0x25, 0x63, 0xeb, 255]);
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+fn compile_svg_scene(
+    page_w: f32,
+    page_h: f32,
+    img_x: f32,
+    img_y: f32,
+    img_w: f32,
+    img_h: f32,
+    svg: &str,
+) -> crate::CompiledDocument {
+    let fonts = default_latin_fonts();
+    let mut images = ImageAssets::new();
+    images.insert("hero-svg", svg.as_bytes().to_vec());
+    let spec = json!({
+        "defaultPageSize": { "width": page_w, "height": page_h },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "layer",
+                "children": [{
+                    "inset": { "top": img_y, "right": 0.0, "bottom": 0.0, "left": img_x },
+                    "node": {
+                        "type": "box",
+                        "width": img_w,
+                        "height": img_h,
+                        "child": {
+                            "type": "image",
+                            "id": "hero",
+                            "key": "hero-svg",
+                            "fit": "contain"
+                        }
+                    }
+                }]
+            }
+        }]
+    });
+    compile(&spec.to_string(), &fonts, &images).unwrap()
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn scenario_2_whole_svg_draw_trace_then_fill_vs_fade_and_resting_parity() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">
+        <path d="M 10 20 L 190 20" stroke="#dc2626" stroke-width="4" fill="none"/>
+        <rect x="20" y="40" width="60" height="40" fill="#2563eb"/>
+        <line x1="100" y1="60" x2="180" y2="60"/>
+        <path d="M 100 80 L 180 80" stroke="#16a34a" stroke-opacity="0" stroke-width="6" fill="none"/>
+        <rect x="100" y="70" width="40" height="20" fill="#16a34a" fill-opacity="0"/>
+        <text x="110" y="45" font-family="Instrument Sans" font-size="22" fill="#7c3aed">HI</text>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(240.0, 140.0, 20.0, 20.0, 200.0, 100.0, svg);
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let resting = session.render_frame(&p1(), None).unwrap();
+
+    let render_mode = |sess: &mut crate::raster::RasterSession,
+                       progress: f32,
+                       fill_mode: SvgDrawFillMode,
+                       order: SvgDrawOrder| {
+        sess.render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(StrokeReveal {
+                        progress,
+                        fill_mode: Some(fill_mode),
+                        order: Some(order),
+                    }),
+                    ..ov(FrameTarget::Node {
+                        id: "hero".to_owned(),
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap()
+    };
+
+    let is_red = |p: [u8; 4]| u16::from(p[0]) > u16::from(p[2]) + 40;
+    let is_blue = |p: [u8; 4]| u16::from(p[2]) > u16::from(p[0]) + 40;
+    let is_non_white = |p: [u8; 4]| p[0] < 250 || p[1] < 250 || p[2] < 250;
+
+    // 1. progress = 0.0 paints zero SVG pixels under both modes.
+    for mode in [SvgDrawFillMode::TraceThenFill, SvgDrawFillMode::Fade] {
+        let zero = render_mode(&mut session, 0.0, mode, SvgDrawOrder::Sequential);
+        assert_eq!(
+            count_color_in_rect(&zero, 0, 0, 240, 140, is_non_white),
+            0,
+            "progress=0.0 must paint zero SVG pixels under {mode:?}"
+        );
+    }
+
+    // 2. progress = 0.35 under TraceThenFill vs Fade (Parallel so both red line and blue rect are mid-stroke).
+    let ttf_35 = render_mode(
+        &mut session,
+        0.35,
+        SvgDrawFillMode::TraceThenFill,
+        SvgDrawOrder::Parallel,
+    );
+    let fade_35 = render_mode(
+        &mut session,
+        0.35,
+        SvgDrawFillMode::Fade,
+        SvgDrawOrder::Parallel,
+    );
+
+    // Both modes partially draw the red stroke (present on left, absent on far right).
+    assert!(count_color_in_rect(&ttf_35, 30, 36, 110, 44, is_red) > 0);
+    assert_eq!(count_color_in_rect(&ttf_35, 160, 36, 210, 44, is_red), 0);
+    assert!(count_color_in_rect(&fade_35, 30, 36, 110, 44, is_red) > 0);
+    assert_eq!(count_color_in_rect(&fade_35, 160, 36, 210, 44, is_red), 0);
+
+    // TraceThenFill draws blue synthetic outline on rect border while interior center stays white;
+    // Fade draws zero blue pixels at progress = 0.35 (fill_alpha = 0, no synthetic trace).
+    let ttf_rect_blue = count_color_in_rect(&ttf_35, 38, 58, 102, 102, is_blue);
+    let fade_rect_blue = count_color_in_rect(&fade_35, 38, 58, 102, 102, is_blue);
+    assert!(
+        ttf_rect_blue > 0,
+        "TraceThenFill at 0.35 must paint synthetic trace contour on fill-only rect"
+    );
+    assert_eq!(
+        px(&ttf_35, 70, 80),
+        [255, 255, 255, 255],
+        "fill-only rect interior must remain unfilled at progress=0.35 (fill_alpha=0)"
+    );
+    assert_eq!(
+        fade_rect_blue, 0,
+        "Fade at 0.35 must omit synthetic trace contours on fill-only rect"
+    );
+
+    // Unstroked zero-area <line> (page y=80, x=120..200) and zero-opacity green paths must emit zero ink!
+    assert_eq!(
+        count_color_in_rect(&ttf_35, 118, 76, 202, 105, is_non_white),
+        0,
+        "unstroked <line> and zero-opacity stroke/fill paths must never flash ink"
+    );
+
+    // 3. progress = 0.75 shows partially faded fill in rect interior (neither white nor resting solid blue).
+    let rest_center = px(&resting, 70, 80);
+    assert_eq!(rest_center, [0x25, 0x63, 0xeb, 255]);
+    for mode in [SvgDrawFillMode::TraceThenFill, SvgDrawFillMode::Fade] {
+        let mid_75 = render_mode(&mut session, 0.75, mode, SvgDrawOrder::Sequential);
+        let c = px(&mid_75, 70, 80);
+        assert!(
+            c[0] > rest_center[0] && c[0] < 255,
+            "progress=0.75 under {mode:?} must show partially faded fill, got {c:?}"
+        );
+    }
+
+    // 4. progress = 1.0 matches resting render bit-for-bit.
+    for mode in [SvgDrawFillMode::TraceThenFill, SvgDrawFillMode::Fade] {
+        let full = render_mode(&mut session, 1.0, mode, SvgDrawOrder::Sequential);
+        assert_eq!(
+            full, resting,
+            "progress=1.0 under {mode:?} must match resting output bit-for-bit"
+        );
+    }
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn scenario_3_svg_sequential_vs_parallel_and_zero_drift_dashes() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" width="200" height="160">
+        <g id="strokes">
+            <line x1="10" y1="20" x2="190" y2="20" stroke="#dc2626" stroke-width="3" stroke-dasharray="4 3"/>
+            <path d="M 10 60 C 70 35, 130 85, 190 60" stroke="#2563eb" stroke-width="3" fill="none" stroke-dasharray="4 2 1 2" stroke-dashoffset="1.5"/>
+            <circle cx="55" cy="120" r="24" stroke="#16a34a" stroke-width="3" fill="none" stroke-dasharray="6 4" stroke-dashoffset="-3.5"/>
+            <path d="M 110 120 L 190 120" stroke="#9333ea" stroke-width="4" fill="none" stroke-dasharray="0 6" stroke-linecap="round"/>
+        </g>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(240.0, 200.0, 20.0, 20.0, 200.0, 160.0, svg);
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+
+    let resting = session.render_frame(&p1(), None).unwrap();
+
+    let render_order =
+        |sess: &mut crate::raster::RasterSession, progress: f32, order: SvgDrawOrder| {
+            sess.render_frame(
+                &p1(),
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        stroke_reveal: Some(StrokeReveal {
+                            progress,
+                            fill_mode: None,
+                            order: Some(order),
+                        }),
+                        ..ov(FrameTarget::SvgElement {
+                            id: "hero".to_owned(),
+                            element_id: "strokes".to_owned(),
+                        })
+                    }],
+                    ..FrameState::default()
+                }),
+            )
+            .unwrap()
+        };
+
+    let is_ink = |p: [u8; 4]| p[0] < 245 || p[1] < 245 || p[2] < 245;
+
+    // Band coordinates in 2x pixel space (origin offset (40, 40)):
+    // Red line: y = 80 -> band [68..92], x = [56..424]
+    // Blue cubic: y = 160 +/- 35 -> band [115..205], x = [56..424]
+    // Green circle: cx=150, cy=280, r=48 -> band [220..340], x = [90..210]
+    // Purple dots: y=280, x=260..420 -> band [268..292], x = [250..430]
+    let seq_25 = render_order(&mut session, 0.25, SvgDrawOrder::Sequential);
+    let par_25 = render_order(&mut session, 0.25, SvgDrawOrder::Parallel);
+    let par_999 = render_order(&mut session, 0.999, SvgDrawOrder::Parallel);
+
+    // Sequential at 0.25: red line is partially drawn; blue cubic, green circle, purple dots are unstarted.
+    let rest_red = count_color_in_rect(&resting, 56, 68, 424, 92, is_ink);
+    let seq_red = count_color_in_rect(&seq_25, 56, 68, 424, 92, is_ink);
+    assert!(seq_red > 0 && seq_red < rest_red);
+    assert_eq!(count_color_in_rect(&seq_25, 56, 115, 424, 205, is_ink), 0);
+    assert_eq!(count_color_in_rect(&seq_25, 90, 220, 210, 340, is_ink), 0);
+    assert_eq!(count_color_in_rect(&seq_25, 250, 268, 430, 292, is_ink), 0);
+
+    // Parallel at 0.25: all four paths are partially drawn simultaneously.
+    for (name, (x0, y0, x1, y1)) in [
+        ("red line", (56, 68, 424, 92)),
+        ("blue cubic", (56, 115, 424, 205)),
+        ("green circle", (90, 220, 210, 340)),
+        ("purple dots", (250, 268, 430, 292)),
+    ] {
+        let r_cnt = count_color_in_rect(&resting, x0, y0, x1, y1, is_ink);
+        let p_cnt = count_color_in_rect(&par_25, x0, y0, x1, y1, is_ink);
+        assert!(
+            p_cnt > 0 && p_cnt < r_cnt,
+            "Parallel at 0.25 must partially draw {name}: got {p_cnt} vs resting {r_cnt}"
+        );
+    }
+
+    // Zero phase drift at 0.999 across all four strokes: zero pixels outside resting resvg ink.
+    let mut off_phase = 0usize;
+    for (rp, pp) in resting
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(par_999.pixels().as_chunks::<4>().0.iter())
+    {
+        let r_white = rp[0] >= 250 && rp[1] >= 250 && rp[2] >= 250;
+        let p_ink = pp[0] < 235 || pp[1] < 235 || pp[2] < 235;
+        if r_white && p_ink {
+            off_phase += 1;
+        }
+    }
+    assert_eq!(
+        off_phase, 0,
+        "0.999 dashed/dotted reveal must exhibit 0 px phase drift against resting resvg::render"
+    );
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn scenario_4_svg_element_opacity_transform_wrapper_hoisting_and_isolated_bathy() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+        <defs>
+            <clipPath id="cp">
+                <rect x="20" y="120" width="20" height="20"/>
+            </clipPath>
+        </defs>
+        <rect x="0" y="0" width="200" height="200" fill="#0c1e35"/>
+        <g id="bathy">
+            <circle cx="60" cy="60" r="24" fill="none" stroke="#38bdf8" stroke-width="16"/>
+            <circle cx="60" cy="60" r="24" fill="none" stroke="#0c1e35" stroke-width="10"/>
+        </g>
+        <g id="outer-fade" opacity="0.8">
+            <circle cx="140" cy="20" r="4" fill="#94a3b8"/>
+            <g id="beacon-a">
+                <circle cx="140" cy="40" r="8" fill="#f59e0b"/>
+            </g>
+        </g>
+        <path id="clipped-p" d="M 10 110 H 60 V 160 H 10 Z" fill="#ef4444" opacity="0.7" clip-path="url(#cp)"/>
+        <text id="lbl" x="110" y="140" font-family="Instrument Sans" font-size="24" fill="#ffffff">HI</text>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(240.0, 240.0, 20.0, 20.0, 200.0, 200.0, svg);
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let animated = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.5),
+                        ..ov(FrameTarget::SvgElement {
+                            id: "hero".to_owned(),
+                            element_id: "bathy".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.8),
+                        transform: Some(Transform2D {
+                            translate_y: 12.0,
+                            ..Default::default()
+                        }),
+                        ..ov(FrameTarget::SvgElement {
+                            id: "hero".to_owned(),
+                            element_id: "beacon-a".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        transform: Some(Transform2D {
+                            translate_y: 10.0,
+                            ..Default::default()
+                        }),
+                        ..ov(FrameTarget::SvgElement {
+                            id: "hero".to_owned(),
+                            element_id: "clipped-p".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.5),
+                        transform: Some(Transform2D {
+                            translate_y: 6.0,
+                            ..Default::default()
+                        }),
+                        ..ov(FrameTarget::SvgElement {
+                            id: "hero".to_owned(),
+                            element_id: "lbl".to_owned(),
+                        })
+                    },
+                ],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+
+    let ocean = [0x0c_u8, 0x1e, 0x35, 255];
+
+    // 1. Ocean backdrop renders at full resting color.
+    assert_eq!(px(&animated, 25, 25), ocean);
+
+    // 2. Bathy fades atomically: the erased centerline at (cx=60, cy-r=36) -> page (80, 56)
+    //    must stay exact ocean `#0c1e35` (zero cyan bleed from outer stroke!).
+    assert_eq!(
+        px(&animated, 80, 56),
+        ocean,
+        "isolated bathy must erase inner halo atomically without cyan bleed at opacity=0.5"
+    );
+    // Outer cyan edge at (cx=60, cy-r-6=30) -> page (80, 50) must be dimmed cyan (blended 50% with ocean).
+    let outer_edge = px(&animated, 80, 50);
+    assert!(
+        outer_edge[2] > ocean[2] + 30 && outer_edge[2] < 0xf8,
+        "bathy outer rim must be 50% faded cyan, got {outer_edge:?}"
+    );
+
+    // 3. `beacon-a` translated +12pt from cy=40 to cy=52 -> page (160, 72), extending down to y=80
+    //    (past `outer-fade`'s resting bottom edge y=68!). Must NOT be clipped!
+    let beacon_new = px(&animated, 160, 75);
+    assert!(
+        beacon_new[0] > 100 && beacon_new[2] < 60,
+        "beacon-a translated past outer-fade resting bbox must not clip, got {beacon_new:?}"
+    );
+    assert_eq!(
+        px(&animated, 160, 60),
+        ocean,
+        "beacon-a resting center should now show ocean backdrop"
+    );
+
+    // 4. `clipped-p` (wrapped by usvg due to clip-path + opacity=0.7) translates WITH its clip-path
+    //    by +10pt: clip moves from SVG y=[120..140] to [130..150] -> page y=[150..170], x=[40..60].
+    let shifted_clip_in = px(&animated, 50, 165); // SVG y=145 (outside resting clip, inside shifted clip!)
+    assert!(
+        shifted_clip_in[0] > 140,
+        "clipped-p must translate together with its clip-path, got {shifted_clip_in:?}"
+    );
+    assert_eq!(
+        px(&animated, 50, 145), // SVG y=125 (inside resting clip, outside shifted clip!)
+        ocean,
+        "clipped-p old clip-path region must be clear after +10pt translation"
+    );
+
+    // 5. `<text id="lbl">` applies opacity=0.5 and translateY=+6 EXACTLY ONCE (not doubled via text.flattened()).
+    let ref_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+        <rect x="0" y="0" width="200" height="200" fill="#0c1e35"/>
+        <text x="110" y="146" font-family="Instrument Sans" font-size="24" fill="#ffffff" opacity="0.5">HI</text>
+    </svg>"##;
+    let ref_compiled = compile_svg_scene(240.0, 240.0, 20.0, 20.0, 200.0, 200.0, ref_svg);
+    let mut ref_session = ref_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let ref_frame = ref_session.render_frame(&p1(), None).unwrap();
+    assert!(
+        rect_pixels_equal(&animated, &ref_frame, 125, 135, 195, 185),
+        "text id='lbl' must match single opacity=0.5 + translateY=6 reference bit-for-bit"
+    );
+
+    // 6. All elements stay clipped to the image viewport [20..220] x [20..220]: outer margin stays pure white.
+    assert_eq!(px(&animated, 5, 100), [255, 255, 255, 255]);
+    assert_eq!(px(&animated, 230, 100), [255, 255, 255, 255]);
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn scenario_5_svg_element_spotlight_and_emphasis_box_align_to_clipped_page_rect() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120" width="200" height="120">
+        <rect x="0" y="0" width="200" height="120" fill="#0f172a"/>
+        <g id="beacon-a">
+            <rect x="100" y="40" width="40" height="30" fill="#f59e0b"/>
+        </g>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(240.0, 180.0, 20.0, 30.0, 200.0, 120.0, svg);
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let resting = session.render_frame(&p1(), None).unwrap();
+
+    // beacon-a sits at page rect (120, 70, 40, 30).
+    let spotlight_and_box = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::SvgElement {
+                                id: "hero".to_owned(),
+                                element_id: "beacon-a".to_owned(),
+                            },
+                        },
+                        padding: 2.0,
+                        radius: 0.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.3,
+                    opacity: 1.0,
+                }),
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::SvgElement {
+                            id: "hero".to_owned(),
+                            element_id: "beacon-a".to_owned(),
+                        },
+                    },
+                    style: EmphasisStyle::Box,
+                    stroke_color: Some("#22c55e".to_owned()),
+                    stroke_width: 2.0,
+                    fill_color: None,
+                    fill_blend: EmphasisFillBlend::Auto,
+                    padding: 4.0,
+                    radius: 0.0,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+
+    // Inside beacon-a cutout (140, 85): untouched resting amber `#f59e0b`.
+    assert_eq!(px(&spotlight_and_box, 140, 85), px(&resting, 140, 85));
+    // Outside cutout inside SVG (40, 50): dimmed toward white page wash (brighter than dark navy `#0f172a`).
+    assert!(
+        px(&spotlight_and_box, 40, 50)[0] > px(&resting, 40, 50)[0] + 100,
+        "region outside SvgElement spotlight cutout must be dimmed"
+    );
+    // EmphasisBox top edge sits at y = 70 - 4 = 66, x = 140 -> bright green stroke `#22c55e`.
+    let stroke_px = px(&spotlight_and_box, 140, 66);
+    assert!(
+        stroke_px[1] > stroke_px[0] + 80 && stroke_px[1] > stroke_px[2] + 50,
+        "EmphasisBox stroke must align to beacon-a page rect edge (y=66), got {stroke_px:?}"
+    );
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn scenario_8_and_10_svg_clip_mask_gradients_glow_text_nested_image_and_determinism() {
+    // 1x1 solid red PNG (`#ff0000`) encoded as base64.
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+            <defs>
+                <linearGradient id="lg" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0" stop-color="#2563eb"/>
+                    <stop offset="1" stop-color="#22c55e"/>
+                </linearGradient>
+                <radialGradient id="glow-grad" cx="50%" cy="50%" r="50%">
+                    <stop offset="0" stop-color="#38bdf8" stop-opacity="0.9"/>
+                    <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+                </radialGradient>
+                <clipPath id="c-left">
+                    <rect x="10" y="10" width="50" height="40"/>
+                </clipPath>
+                <mask id="m-half">
+                    <rect x="10" y="10" width="30" height="40" fill="#ffffff"/>
+                </mask>
+            </defs>
+            <rect x="0" y="0" width="200" height="200" fill="#0f172a"/>
+            <g id="masked" clip-path="url(#c-left)" mask="url(#m-half)">
+                <rect x="10" y="10" width="80" height="40" fill="url(#lg)"/>
+            </g>
+            <g id="glow-layer">
+                <circle id="glow" cx="140" cy="50" r="30" fill="url(#glow-grad)"/>
+            </g>
+            <g id="pic-layer">
+                <image id="thumb" x="20" y="110" width="40" height="40" href="data:image/png;base64,{png_b64}"/>
+            </g>
+            <text id="title" x="100" y="140" font-family="Instrument Sans" font-size="22" fill="#ffffff">OK</text>
+        </svg>"##
+    );
+
+    let compiled = compile_svg_scene(240.0, 240.0, 20.0, 20.0, 200.0, 200.0, &svg);
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let navy = [0x0f_u8, 0x17, 0x2a, 255];
+
+    // 1. Radial 0%-edge glow under TraceThenFill skips synthetic perimeter ring & fades smoothly.
+    let glow_mid = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.35,
+                        fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                        order: None,
+                    }),
+                    ..ov(FrameTarget::SvgElement {
+                        id: "hero".to_owned(),
+                        element_id: "glow".to_owned(),
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    // Perimeter at (cx+r = 170, cy = 50) -> page (190, 70) must remain exact navy (zero synthetic ring!).
+    assert_eq!(
+        px(&glow_mid, 190, 70),
+        navy,
+        "radial 0%-edge glow must never paint a synthetic perimeter ring under TraceThenFill"
+    );
+    // Center at (140, 50) -> page (160, 70) fades smoothly (between navy and resting center).
+    let rest_glow_center = px(&resting, 160, 70);
+    let mid_glow_center = px(&glow_mid, 160, 70);
+    assert!(
+        mid_glow_center[2] > navy[2] + 20 && mid_glow_center[2] < rest_glow_center[2] - 20,
+        "radial 0%-edge glow center must fade smoothly: mid={mid_glow_center:?} rest={rest_glow_center:?}"
+    );
+
+    // 2. Nested <image> fades cleanly via sub-pixmap opacity & masked/clipped linearGradient respects mask.
+    let anim_state = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.5),
+                ..ov(FrameTarget::SvgElement {
+                    id: "hero".to_owned(),
+                    element_id: "pic-layer".to_owned(),
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.6),
+                ..ov(FrameTarget::SvgElement {
+                    id: "hero".to_owned(),
+                    element_id: "masked".to_owned(),
+                })
+            },
+            TargetOverride {
+                stroke_reveal: Some(StrokeReveal {
+                    progress: 0.75,
+                    fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                    order: None,
+                }),
+                ..ov(FrameTarget::SvgElement {
+                    id: "hero".to_owned(),
+                    element_id: "title".to_owned(),
+                })
+            },
+        ],
+        ..FrameState::default()
+    };
+    let anim_a = session.render_frame(&p1(), Some(&anim_state)).unwrap();
+    let anim_b = session.render_frame(&p1(), Some(&anim_state)).unwrap();
+    let png_a = session.render_png(&p1(), Some(&anim_state)).unwrap();
+    let png_b = session.render_png(&p1(), Some(&anim_state)).unwrap();
+
+    // Determinism (Scenario 10): repeated renders emit identical RGBA8 and PNG bytes.
+    assert_eq!(anim_a, anim_b);
+    assert_eq!(png_a, png_b);
+
+    // Nested red PNG at SVG (40, 130) -> page (60, 150) faded at 0.5 over navy.
+    let rest_pic = px(&resting, 60, 150);
+    let mid_pic = px(&anim_a, 60, 150);
+    assert_eq!(rest_pic, [255, 0, 0, 255]);
+    assert!(
+        mid_pic[0] > 100 && mid_pic[0] < 180,
+        "nested <image> at opacity=0.5 must blend halfway over navy, got {mid_pic:?}"
+    );
+
+    // Masked linearGradient: x=25 -> page (45, 50) visible & faded; x=45 -> page (65, 50) masked out to navy.
+    let masked_in = px(&anim_a, 45, 50);
+    assert!(masked_in[2] > navy[2] + 30);
+    assert_eq!(
+        px(&anim_a, 65, 50),
+        navy,
+        "region outside SVG <mask> rect must stay exact navy"
+    );
+
+    // 3. Resting progress=1.0 matches resvg::render bit-for-bit.
+    let full = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 1.0,
+                        fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                        order: Some(SvgDrawOrder::Sequential),
+                    }),
+                    ..ov(FrameTarget::Node {
+                        id: "hero".to_owned(),
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(full, resting);
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn regression_blocker_1_whole_svg_stroke_reveal_culls_hidden_child_overrides() {
+    let full_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140" width="200" height="140">
+        <path id="first" d="M 10 20 L 190 20" stroke="#dc2626" stroke-width="4" fill="none"/>
+        <path id="second" d="M 10 60 L 190 60" stroke="#2563eb" stroke-width="4" fill="none"/>
+        <rect id="culled-fill" x="10" y="80" width="80" height="40" fill="#16a34a"/>
+    </svg>"##;
+    let ref_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140" width="200" height="140">
+        <path id="second" d="M 10 60 L 190 60" stroke="#2563eb" stroke-width="4" fill="none"/>
+    </svg>"##;
+
+    let full_compiled = compile_svg_scene(240.0, 180.0, 20.0, 20.0, 200.0, 140.0, full_svg);
+    let ref_compiled = compile_svg_scene(240.0, 180.0, 20.0, 20.0, 200.0, 140.0, ref_svg);
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+    let mut full_sess = full_compiled.raster_session(&opts).unwrap();
+    let mut ref_sess = ref_compiled.raster_session(&opts).unwrap();
+
+    for fill_mode in [SvgDrawFillMode::TraceThenFill, SvgDrawFillMode::Fade] {
+        let reveal = StrokeReveal {
+            progress: 0.35,
+            fill_mode: Some(fill_mode),
+            order: Some(SvgDrawOrder::Sequential),
+        };
+        let full_frame = full_sess
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    overrides: vec![
+                        TargetOverride {
+                            stroke_reveal: Some(reveal),
+                            ..ov(FrameTarget::Node {
+                                id: "hero".to_owned(),
+                            })
+                        },
+                        TargetOverride {
+                            opacity: Some(0.0),
+                            ..ov(FrameTarget::SvgElement {
+                                id: "hero".to_owned(),
+                                element_id: "first".to_owned(),
+                            })
+                        },
+                        TargetOverride {
+                            transform: Some(Transform2D {
+                                scale_x: 0.0,
+                                ..Default::default()
+                            }),
+                            ..ov(FrameTarget::SvgElement {
+                                id: "hero".to_owned(),
+                                element_id: "culled-fill".to_owned(),
+                            })
+                        },
+                    ],
+                    ..FrameState::default()
+                }),
+            )
+            .unwrap();
+        let ref_frame = ref_sess
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        stroke_reveal: Some(reveal),
+                        ..ov(FrameTarget::Node {
+                            id: "hero".to_owned(),
+                        })
+                    }],
+                    ..FrameState::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            full_frame, ref_frame,
+            "whole-SVG strokeReveal ({fill_mode:?}) with culled child overrides must match SVG omitting those children bit-for-bit"
+        );
+    }
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn regression_blocker_2_clipped_svg_image_element_translates_with_clip_path() {
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+            <defs>
+                <clipPath id="pic-clip">
+                    <rect x="40" y="40" width="30" height="30"/>
+                </clipPath>
+            </defs>
+            <rect x="0" y="0" width="200" height="200" fill="#0c1e35"/>
+            <image id="pic" x="30" y="30" width="50" height="50" clip-path="url(#pic-clip)" opacity="0.8" href="data:image/png;base64,{png_b64}"/>
+        </svg>"##
+    );
+    let ref_svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+            <defs>
+                <clipPath id="pic-clip">
+                    <rect x="40" y="80" width="30" height="30"/>
+                </clipPath>
+            </defs>
+            <rect x="0" y="0" width="200" height="200" fill="#0c1e35"/>
+            <image id="pic" x="30" y="70" width="50" height="50" clip-path="url(#pic-clip)" opacity="0.4" href="data:image/png;base64,{png_b64}"/>
+        </svg>"##
+    );
+
+    let compiled = compile_svg_scene(240.0, 240.0, 20.0, 20.0, 200.0, 200.0, &svg);
+    let ref_compiled = compile_svg_scene(240.0, 240.0, 20.0, 20.0, 200.0, 200.0, &ref_svg);
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+    let mut sess = compiled.raster_session(&opts).unwrap();
+    let mut ref_sess = ref_compiled.raster_session(&opts).unwrap();
+
+    let shifted = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.5),
+                    transform: Some(Transform2D {
+                        translate_y: 40.0,
+                        ..Default::default()
+                    }),
+                    ..ov(FrameTarget::SvgElement {
+                        id: "hero".to_owned(),
+                        element_id: "pic".to_owned(),
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    let ref_frame = ref_sess.render_frame(&p1(), None).unwrap();
+
+    // Shifted clipped <image> center at SVG (55, 95) -> page (75, 115) must show blended red (not clipped out!).
+    let ocean = [0x0c_u8, 0x1e, 0x35, 255];
+    let center_px = px(&shifted, 75, 115);
+    assert!(
+        center_px[0] > 90 && center_px != ocean,
+        "clipped <image id='pic'> translated +40pt must move with its clip-path, got {center_px:?}"
+    );
+    // Old clip location SVG (55, 55) -> page (75, 75) must be ocean.
+    assert_eq!(px(&shifted, 75, 75), ocean);
+    // Exact pixel parity with static shifted + opacity=0.4 reference (no double transform or double opacity).
+    assert_eq!(shifted, ref_frame);
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn regression_blocker_3_isolated_ancestor_does_not_clip_high_scale_descendant_trace() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+        <g id="outer" opacity="0.8">
+            <rect id="box-fill" x="30" y="30" width="40" height="40" fill="#2563eb"/>
+        </g>
+    </svg>"##;
+    let ref_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+        <g id="outer">
+            <rect id="box-fill" x="30" y="30" width="40" height="40" fill="#2563eb" fill-opacity="0.8"/>
+        </g>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(120.0, 120.0, 10.0, 10.0, 100.0, 100.0, svg);
+    let ref_compiled = compile_svg_scene(120.0, 120.0, 10.0, 10.0, 100.0, 100.0, ref_svg);
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 8.0 },
+    };
+    let mut sess = compiled.raster_session(&opts).unwrap();
+    let mut ref_sess = ref_compiled.raster_session(&opts).unwrap();
+
+    let state = FrameState {
+        overrides: vec![TargetOverride {
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.5,
+                fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                order: None,
+            }),
+            ..ov(FrameTarget::SvgElement {
+                id: "hero".to_owned(),
+                element_id: "box-fill".to_owned(),
+            })
+        }],
+        ..FrameState::default()
+    };
+    let isolated = sess.render_frame(&p1(), Some(&state)).unwrap();
+    let unisolated = ref_sess.render_frame(&p1(), Some(&state)).unwrap();
+
+    // At scale=8, rect top edge sits at page y = 10 + 30 = 40 pt -> pixel y = 320.
+    // Synthetic trace half-width = 0.5 * 0.85 * 8 = 3.4 px, so outer rim extends up to y = 317
+    // (outside a naive 2 px AA pad at y = 318!).
+    let ref_outer_rim = px(&unisolated, 400, 317);
+    assert!(
+        ref_outer_rim[2] > ref_outer_rim[0] + 20,
+        "sanity check: unisolated reference must paint blue outer trace rim at y=317, got {ref_outer_rim:?}"
+    );
+    assert_eq!(
+        px(&isolated, 400, 317),
+        ref_outer_rim,
+        "isolated ancestor <g opacity='0.8'> must pad sub-pixmap for descendant TraceThenFill synthetic trace at scale=8"
+    );
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn regression_cycle2_anisotropic_svg_transform_trace_then_fill_not_clipped() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+        <g id="outer" opacity="0.8" transform="translate(0, 20) scale(1, 8)">
+            <rect id="box-fill" x="30" y="2" width="40" height="5" fill="#2563eb"/>
+        </g>
+    </svg>"##;
+    let ref_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+        <g id="outer" transform="translate(0, 20) scale(1, 8)">
+            <rect id="box-fill" x="30" y="2" width="40" height="5" fill="#2563eb" fill-opacity="0.8"/>
+        </g>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(120.0, 120.0, 10.0, 10.0, 100.0, 100.0, svg);
+    let ref_compiled = compile_svg_scene(120.0, 120.0, 10.0, 10.0, 100.0, 100.0, ref_svg);
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 12.0 },
+    };
+    let mut sess = compiled.raster_session(&opts).unwrap();
+    let mut ref_sess = ref_compiled.raster_session(&opts).unwrap();
+
+    let state = FrameState {
+        overrides: vec![TargetOverride {
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.5,
+                fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                order: None,
+            }),
+            ..ov(FrameTarget::SvgElement {
+                id: "hero".to_owned(),
+                element_id: "box-fill".to_owned(),
+            })
+        }],
+        ..FrameState::default()
+    };
+    let isolated = sess.render_frame(&p1(), Some(&state)).unwrap();
+    let unisolated = ref_sess.render_frame(&p1(), Some(&state)).unwrap();
+
+    // Rect top edge in page space: y = 10 + 20 + 8 * 2 = 46 pt -> pixel y = 552 at scale=12.
+    // Under scale(1, 8), affine_approx_scale = 4.5 so local width = 0.85/4.5 and vertical
+    // pixel half-width = 0.5 * (0.85/4.5) * 8 * 12 = 9.07 px (extends past y = 543).
+    let ref_outer_rim = px(&unisolated, 720, 543);
+    assert!(
+        ref_outer_rim[2] > ref_outer_rim[0] + 20,
+        "sanity check: unisolated reference must paint blue outer trace rim at y=543, got {ref_outer_rim:?}"
+    );
+    assert_eq!(
+        px(&isolated, 720, 543),
+        ref_outer_rim,
+        "anisotropic SVG transform inside isolated <g opacity='0.8'> must not clip outer TraceThenFill rim"
+    );
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn regression_cycle2_scaled_descendant_trace_then_fill_inside_isolated_ancestor_not_clipped() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+        <g id="outer" opacity="0.8">
+            <rect id="box-fill" x="70" y="70" width="20" height="20" fill="#2563eb"/>
+        </g>
+    </svg>"##;
+    let ref_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+        <g id="outer">
+            <rect id="box-fill" x="70" y="70" width="20" height="20" fill="#2563eb" fill-opacity="0.8"/>
+        </g>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(200.0, 200.0, 20.0, 20.0, 160.0, 160.0, svg);
+    let ref_compiled = compile_svg_scene(200.0, 200.0, 20.0, 20.0, 160.0, 160.0, ref_svg);
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 4.0 },
+    };
+    let mut sess = compiled.raster_session(&opts).unwrap();
+    let mut ref_sess = ref_compiled.raster_session(&opts).unwrap();
+
+    let state = FrameState {
+        overrides: vec![TargetOverride {
+            transform: Some(Transform2D {
+                scale_x: 4.0,
+                scale_y: 4.0,
+                anchor: TransformAnchor::Center {},
+                ..Default::default()
+            }),
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.5,
+                fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                order: None,
+            }),
+            ..ov(FrameTarget::SvgElement {
+                id: "hero".to_owned(),
+                element_id: "box-fill".to_owned(),
+            })
+        }],
+        ..FrameState::default()
+    };
+    let isolated = sess.render_frame(&p1(), Some(&state)).unwrap();
+    let unisolated = ref_sess.render_frame(&p1(), Some(&state)).unwrap();
+
+    // Unscaled box-fill page bbox [90, 110]x[90, 110]; 4x scale around center (100, 100) ->
+    // [60, 140]x[60, 140]. At scale=4, top edge sits at pixel y = 240 and effective trace
+    // half-width is 0.5 * 0.85 * 16 = 6.8 px -> extends past y = 234.
+    let ref_outer_rim = px(&unisolated, 400, 234);
+    assert!(
+        ref_outer_rim[2] > ref_outer_rim[0] + 20,
+        "sanity check: unisolated reference must paint blue outer trace rim at y=234, got {ref_outer_rim:?}"
+    );
+    assert_eq!(
+        px(&isolated, 400, 234),
+        ref_outer_rim,
+        "isolated ancestor must include descendant Transform2D scale when padding TraceThenFill sub-pixmap"
+    );
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn regression_cycle2_anisotropic_transform2d_multipass_isolated_path_trace_not_clipped() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+        <rect id="box-fill" x="60" y="75" width="40" height="10" fill="#2563eb"/>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(200.0, 200.0, 20.0, 20.0, 160.0, 160.0, svg);
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 4.0 },
+    };
+    let mut sess = compiled.raster_session(&opts).unwrap();
+
+    let base_override = TargetOverride {
+        transform: Some(Transform2D {
+            scale_x: 1.0,
+            scale_y: 10.0,
+            anchor: TransformAnchor::Center {},
+            ..Default::default()
+        }),
+        // progress = 0.65 activates both fill and synthetic trace (pass_count == 2), forcing
+        // paint_path_node's isolated multi-pass sub-pixmap when opacity < 1.0.
+        stroke_reveal: Some(StrokeReveal {
+            progress: 0.65,
+            fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+            order: None,
+        }),
+        ..ov(FrameTarget::SvgElement {
+            id: "hero".to_owned(),
+            element_id: "box-fill".to_owned(),
+        })
+    };
+
+    let isolated = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.5),
+                    ..base_override.clone()
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    let opaque_ref = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![base_override],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+
+    // Unscaled box-fill page bbox [80, 120]x[95, 105], center (100, 100); scale(1, 10) ->
+    // page y in [50, 150] (well inside SVG slot [20, 180]). At scale=4, top edge is pixel
+    // y = 200 and vertical trace half-width is 0.5 * 0.85 * 40 = 17 px (extends up to y = 183,
+    // well outside old 12 px affine_approx_scale pad at y = 188).
+    let ref_outer_rim = px(&opaque_ref, 400, 185);
+    assert!(
+        u16::from(ref_outer_rim[2]) > u16::from(ref_outer_rim[0]) + 40,
+        "sanity check: unisolated opaque render must paint blue outer trace rim at y=185, got {ref_outer_rim:?}"
+    );
+    let iso_outer_rim = px(&isolated, 400, 185);
+    assert!(
+        u16::from(iso_outer_rim[2]) > u16::from(iso_outer_rim[0]) + 20,
+        "isolated multi-pass path with anisotropic Transform2D(1, 10) must not clip outer trace rim at y=185, got {iso_outer_rim:?}"
+    );
+    // At y = 185 (pure trace rim outside fill rect), 50% opacity composited over white must match
+    // the 50% white blend of the unisolated opaque rim pixel within 2 LSB.
+    for ch in 0..3 {
+        let expected = ((u16::from(ref_outer_rim[ch]) + 255) / 2) as i16;
+        let actual = i16::from(iso_outer_rim[ch]);
+        assert!(
+            (actual - expected).abs() <= 2,
+            "channel {ch} mismatch at outer trace rim y=185: isolated={iso_outer_rim:?}, opaque_ref={ref_outer_rim:?}"
+        );
+    }
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn regression_diagonal_zero_area_lines_skip_fill_phase_while_bowtie_and_curves_fill() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+        <g id="unstroked-diag">
+            <line x1="10" y1="10" x2="90" y2="90"/>
+            <path d="M 10 90 L 90 10"/>
+            <path d="M 10 50 L 50 70 L 90 90"/>
+        </g>
+        <g id="stroked-diag" stroke-linecap="round">
+            <line x1="110" y1="10" x2="190" y2="90" stroke="#dc2626" stroke-width="4"/>
+            <line x1="190" y1="10" x2="110" y2="90" stroke="#dc2626" stroke-width="4"/>
+        </g>
+        <g id="real-fills">
+            <polygon id="bowtie" points="10,110 70,170 70,110 10,170" fill="#2563eb"/>
+            <path id="curve-lens" d="M 110 110 C 180 110, 180 170, 110 170" fill="#16a34a"/>
+        </g>
+    </svg>"##;
+
+    let compiled = compile_svg_scene(240.0, 240.0, 20.0, 20.0, 200.0, 200.0, svg);
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let is_non_white = |p: [u8; 4]| p[0] < 250 || p[1] < 250 || p[2] < 250;
+    let is_red = |p: [u8; 4]| u16::from(p[0]) > u16::from(p[2]) + 40;
+    let is_blue = |p: [u8; 4]| u16::from(p[2]) > u16::from(p[0]) + 40;
+    let is_green = |p: [u8; 4]| u16::from(p[1]) > u16::from(p[0]) + 40;
+
+    let resting = sess.render_frame(&p1(), None).unwrap();
+
+    // 1. Unstroked diagonal `<line>` / collinear `<path>` paint zero ink at rest AND at progress=0.5
+    //    under TraceThenFill (must never flash black synthetic trace contours).
+    assert_eq!(
+        count_color_in_rect(&resting, 25, 25, 115, 115, is_non_white),
+        0,
+        "sanity check: unstroked diagonal lines must paint zero pixels at rest"
+    );
+    let diag_trace = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.5,
+                        fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                        order: None,
+                    }),
+                    ..ov(FrameTarget::SvgElement {
+                        id: "hero".to_owned(),
+                        element_id: "unstroked-diag".to_owned(),
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        count_color_in_rect(&diag_trace, 25, 25, 115, 115, is_non_white),
+        0,
+        "unstroked diagonal lines must not flash synthetic trace ink under TraceThenFill"
+    );
+
+    // 2. Pure-stroke diagonal `<line>` group omitting `fill="none"` uses pure-stroke [0.0, 1.0] timing
+    //    (must NOT finish early at progress=0.75).
+    let render_diag = |sess: &mut crate::raster::RasterSession, progress: f32| {
+        sess.render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(StrokeReveal {
+                        progress,
+                        fill_mode: Some(SvgDrawFillMode::Fade),
+                        order: Some(SvgDrawOrder::Sequential),
+                    }),
+                    ..ov(FrameTarget::SvgElement {
+                        id: "hero".to_owned(),
+                        element_id: "stroked-diag".to_owned(),
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap()
+    };
+    let d75 = render_diag(&mut sess, 0.75);
+    let d95 = render_diag(&mut sess, 0.95);
+    let red_75 = count_color_in_rect(&d75, 125, 25, 215, 115, is_red);
+    let red_95 = count_color_in_rect(&d95, 125, 25, 215, 115, is_red);
+    let red_rest = count_color_in_rect(&resting, 125, 25, 215, 115, is_red);
+    assert!(
+        red_75 > 0 && red_75 < red_95 && red_95 < red_rest,
+        "pure-stroke diagonal <line> group omitting fill='none' must keep drawing across (0.75, 1.0): 0.75={red_75}, 0.95={red_95}, rest={red_rest}"
+    );
+
+    // 3. Self-intersecting bowtie (zero signed shoelace area) and single-cubic lens still count as
+    //    drawable fills and receive synthetic TraceThenFill outlines at progress=0.35.
+    let fills_35 = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.35,
+                        fill_mode: Some(SvgDrawFillMode::TraceThenFill),
+                        order: Some(SvgDrawOrder::Parallel),
+                    }),
+                    ..ov(FrameTarget::SvgElement {
+                        id: "hero".to_owned(),
+                        element_id: "real-fills".to_owned(),
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&fills_35, 25, 125, 95, 195, is_blue) > 0,
+        "self-intersecting bowtie polygon must still trace under TraceThenFill"
+    );
+    assert!(
+        count_color_in_rect(&fills_35, 125, 125, 215, 195, is_green) > 0,
+        "single-cubic open lens path must still trace under TraceThenFill"
+    );
 }

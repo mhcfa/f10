@@ -495,7 +495,11 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     opacity: None,
                     transform: None,
                     wipe: None,
-                    stroke_reveal: Some(StrokeReveal { progress: 0.6 }),
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.6,
+                        fill_mode: None,
+                        order: None,
+                    }),
                 },
                 TargetOverride {
                     target: FrameTarget::ChartRole {

@@ -175,10 +175,11 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  assert.strictEqual(Object.is(pkgVideo[key], distBrowserVideo[key]), true, \`Object.is mismatch for \${key}\`);`,
         `}`,
         `assert.strictEqual(Object.isFrozen(pkgVideo.target), true);`,
-        `assert.strictEqual(Object.keys(pkgVideo.target).length, 28);`,
+        `assert.strictEqual(Object.keys(pkgVideo.target).length, 29);`,
         `assert.strictEqual(typeof pkgVideo.target.span, "function");`,
         `assert.strictEqual(typeof pkgVideo.target.tableCell, "function");`,
         `assert.strictEqual(typeof pkgVideo.target.diagramAnchor, "function");`,
+        `assert.strictEqual(typeof pkgVideo.target.svgElement, "function");`,
         `for (const removedExport of [`,
         `  "TEXT_FILL_DIAGNOSTIC_CODES",`,
         `  "isTextFillDiagnosticCode",`,
@@ -286,19 +287,21 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
 
-    // Verify built .d.ts type export counts (36 browser / 53 Node) and removed types stay absent
+    // Verify built .d.ts type export counts (38 browser / 55 Node) and removed types stay absent
     const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
     const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
     const browserTypes = countExportedTypes(browserDts);
     const nodeTypes = countExportedTypes(nodeDts);
 
-    expect(browserTypes).toHaveLength(36);
-    expect(nodeTypes).toHaveLength(53);
+    expect(browserTypes).toHaveLength(38);
+    expect(nodeTypes).toHaveLength(55);
     for (const expectedType of [
       "RevealChartOrder",
       "TableSection",
       "EmphasisStyle",
       "EmphasisFillBlend",
+      "SvgDrawFillMode",
+      "SvgDrawOrder",
     ]) {
       expect(browserTypes).toContain(expectedType);
       expect(nodeTypes).toContain(expectedType);
