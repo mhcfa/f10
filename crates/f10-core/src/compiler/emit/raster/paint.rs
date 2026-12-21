@@ -203,6 +203,10 @@ impl ClipStack {
         Ok(())
     }
 
+    pub(super) fn push_mask(&mut self, mask: Mask) {
+        self.masks.push(mask);
+    }
+
     pub(super) fn pop(&mut self, pool: &mut MaskPool) {
         if let Some(mask) = self.masks.pop() {
             pool.release(mask);
@@ -313,6 +317,18 @@ impl<'a> RenderTarget<'a> {
         let height = self.pixmap.height();
         self.clips
             .push_path(self.mask_pool, width, height, path, fill_rule, transform)?;
+        let result = f(self);
+        self.clips.pop(self.mask_pool);
+        result
+    }
+
+    /// Pushes a precomputed clip `Mask` (already intersected with any parent clip) onto the
+    /// active `ClipStack`, popping and returning it to `mask_pool` on both `Ok` and `Err`.
+    pub(super) fn with_clip_mask<F>(&mut self, mask: Mask, f: F) -> Result<(), F10Error>
+    where
+        F: FnOnce(&mut Self) -> Result<(), F10Error>,
+    {
+        self.clips.push_mask(mask);
         let result = f(self);
         self.clips.pop(self.mask_pool);
         result

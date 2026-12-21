@@ -32,9 +32,9 @@ use crate::compiler::emit::common::{
 };
 use crate::compiler::emit::frame::{
     EmphasisStyle, FrameState, ResolvedTarget, SlideDirection, StrokeReveal, Transform2D,
-    TransitionKind, TransitionSpec, ValidatedEmphasisBox, ValidatedEmphasisRegion,
-    ValidatedFrameState, ValidatedSpotlight, ValidatedTableOverrides, ValidatedTargetOverride,
-    validate_frame_state,
+    TransitionKind, TransitionSpec, ValidatedDiagramOverrides, ValidatedEmphasisBox,
+    ValidatedEmphasisRegion, ValidatedFrameState, ValidatedSpotlight, ValidatedTableOverrides,
+    ValidatedTargetOverride, validate_frame_state,
 };
 use crate::compiler::emit::raster::chart::{
     ChartEmphasisFilter, ChartRasterContext, PreShapedChartText, ensure_chart_preshaped,
@@ -51,9 +51,9 @@ use crate::compiler::emit::raster::paint::{
 #[cfg(feature = "svg")]
 use crate::compiler::emit::raster::paint::{SvgImageDrawRequest, paint_svg_image};
 use crate::compiler::emit::raster::stroke::{
-    ArrowedSegmentRevealArgs, BusConnectorDrawArgs, DashedPathCache, draw_revealed_arrowed_segment,
-    draw_revealed_connector_polyline, paint_bus_connector_animated, scale_rgba_alpha,
-    stroke_path_with_reveal,
+    ArrowedSegmentRevealArgs, BusConnectorDrawArgs, DashedPathCache, bus_branch_effective_opacity,
+    bus_trunk_opacity, draw_revealed_arrowed_segment, draw_revealed_connector_polyline,
+    paint_bus_connector_animated, scale_rgba_alpha, stroke_path_with_reveal,
 };
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, paint_paragraph};
 use crate::compiler::emit::{
@@ -994,6 +994,31 @@ struct ResolvedEmphasisRegion {
     is_rtl: bool,
 }
 
+struct LabelKnockoutShape {
+    path: tiny_skia::Path,
+    transform: Transform,
+    weight_u8: u8,
+}
+
+fn is_opaque_fill(fill: &BoundFill) -> bool {
+    match fill {
+        BoundFill::Solid(rgba) => rgba.a == 255,
+        BoundFill::LinearGradient { stops, .. } => {
+            !stops.is_empty() && stops.iter().all(|s| s.color.a == 255)
+        }
+    }
+}
+
+fn connector_effective_opacity(ov: Option<&ValidatedTargetOverride>) -> f32 {
+    let Some(ov) = ov else {
+        return 1.0;
+    };
+    if ov.transform.is_some_and(|t| t.is_singular()) {
+        return 0.0;
+    }
+    ov.opacity.unwrap_or(1.0).clamp(0.0, 1.0)
+}
+
 #[inline]
 fn union_coverage_u8(a: u8, b: u8) -> u8 {
     255_u8 - premultiply_u8(255_u8 - a, 255_u8 - b)
@@ -1498,30 +1523,266 @@ impl<'a> RasterContext<'a> {
         Ok(())
     }
 
-    fn paint_diagram(
+    fn collect_label_knockouts(
+        &self,
+        node_id: NodeId,
+        inherited_ov_op: f32,
+        inherited_ts: Transform,
+        owner_op: f32,
+        out: &mut Vec<LabelKnockoutShape>,
+    ) {
+        let (Some(bound_node), Some(laid_out_node)) = (
+            self.inner.doc.node(node_id),
+            self.inner.layout.node(node_id),
+        ) else {
+            return;
+        };
+
+        let node_ov = self.node_override(node_id);
+        if node_ov.is_some_and(|o| o.transform.is_some_and(|t| t.is_singular())) {
+            return;
+        }
+        let ov_op = inherited_ov_op * node_ov.and_then(|o| o.opacity).unwrap_or(1.0);
+        if !ov_op.is_finite() || ov_op <= 0.0 {
+            return;
+        }
+
+        let rect_bbox = rect_to_bbox(laid_out_node.rect);
+        let ts = if let Some(tr) = node_ov.and_then(|o| o.transform)
+            && let Some(local) =
+                build_transform_2d(tr, resolve_anchor_point(tr.anchor, rect_bbox, None))
+        {
+            inherited_ts.pre_concat(local)
+        } else {
+            inherited_ts
+        };
+
+        match &bound_node.kind {
+            BoundNode::Box(bound_box) => {
+                let box_opacity = if bound_box.opacity.is_finite() {
+                    bound_box.opacity.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if box_opacity < 1.0 {
+                    return;
+                }
+                if bound_box.fill.as_ref().is_some_and(is_opaque_fill) {
+                    if ov_op < 1.0 {
+                        let rect = laid_out_node.rect;
+                        let x = rect.x().get();
+                        let y = rect.y().get();
+                        let w = rect.width().get();
+                        let h = rect.height().get();
+                        if w > 0.0 && h > 0.0 {
+                            let r = clamp_radius(bound_box.radius.get(), w, h);
+                            if let Some(path) = rounded_rect_path(x, y, w, h, r) {
+                                let k = if owner_op <= 0.0 {
+                                    1.0
+                                } else {
+                                    (ov_op / owner_op).clamp(0.0, 1.0)
+                                };
+                                let weight_u8 =
+                                    (f64::from(k) * 255.0).round().clamp(0.0, 255.0) as u8;
+                                if weight_u8 > 0 {
+                                    out.push(LabelKnockoutShape {
+                                        path,
+                                        transform: ts,
+                                        weight_u8,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                if let Some(child_id) = bound_box.child
+                    && (!bound_box.clip
+                        || (laid_out_node.rect.width().get() > 0.0
+                            && laid_out_node.rect.height().get() > 0.0))
+                {
+                    self.collect_label_knockouts(child_id, ov_op, ts, owner_op, out);
+                }
+            }
+            BoundNode::Stack(stack) => {
+                for item in &stack.children {
+                    self.collect_label_knockouts(item.node, ov_op, ts, owner_op, out);
+                }
+            }
+            BoundNode::Row(row) => {
+                for item in &row.children {
+                    self.collect_label_knockouts(item.node, ov_op, ts, owner_op, out);
+                }
+            }
+            BoundNode::Grid(grid) => match &grid.items {
+                ValidatedGridItems::Pinned(items) => {
+                    for item in items {
+                        self.collect_label_knockouts(item.node, ov_op, ts, owner_op, out);
+                    }
+                }
+                ValidatedGridItems::Auto(items) => {
+                    for item in items {
+                        self.collect_label_knockouts(item.node, ov_op, ts, owner_op, out);
+                    }
+                }
+            },
+            BoundNode::Layer(layer) => {
+                for item in &layer.children {
+                    self.collect_label_knockouts(item.node, ov_op, ts, owner_op, out);
+                }
+            }
+            BoundNode::Diagram(_)
+            | BoundNode::Text(_)
+            | BoundNode::List(_)
+            | BoundNode::Table(_)
+            | BoundNode::Image(_)
+            | BoundNode::Chart(_)
+            | BoundNode::Rule(_) => {}
+        }
+    }
+
+    /// Builds an inverted allow-mask knocking out diagram connector strokes beneath dimmed opaque
+    /// connector label pills (`0 < ov_op < 1`), preserving exact resting pixels when no pill is dimmed.
+    fn build_diagram_label_knockout_mask(
+        &self,
+        target: &mut RenderTarget<'_>,
+        laid_out_diagram: &LaidOutDiagram,
+        diag_ov: Option<&ValidatedDiagramOverrides>,
+    ) -> Result<Option<Mask>, F10Error> {
+        if self.frame.is_none_or(|fs| !fs.has_active_overrides) {
+            return Ok(None);
+        }
+
+        let empty_branch_map: IndexMap<(usize, usize), ValidatedTargetOverride> = IndexMap::new();
+        let branch_overrides = diag_ov
+            .map(|d| &d.bus_branch_overrides)
+            .unwrap_or(&empty_branch_map);
+
+        let mut shapes: Vec<LabelKnockoutShape> = Vec::new();
+        for (conn_idx, laid_out_conn) in laid_out_diagram.connectors.iter().enumerate() {
+            let conn_ov = diag_ov
+                .and_then(|d| d.connector_overrides.get(&conn_idx))
+                .filter(|ov| !ov.is_resting_identity());
+            let conn_op = connector_effective_opacity(conn_ov);
+
+            match laid_out_conn {
+                LaidOutConnector::Edge { label_nodes, .. } => {
+                    for &label_node in label_nodes {
+                        self.collect_label_knockouts(
+                            label_node,
+                            1.0,
+                            Transform::identity(),
+                            conn_op,
+                            &mut shapes,
+                        );
+                    }
+                }
+                LaidOutConnector::Bus {
+                    drops,
+                    trunk_label_nodes,
+                    branch_label_nodes,
+                    ..
+                } => {
+                    let trunk_op =
+                        conn_op * bus_trunk_opacity(drops.len(), conn_idx, branch_overrides);
+                    for &label_node in trunk_label_nodes {
+                        self.collect_label_knockouts(
+                            label_node,
+                            1.0,
+                            Transform::identity(),
+                            trunk_op,
+                            &mut shapes,
+                        );
+                    }
+                    for (b_idx, branch_labels) in branch_label_nodes.iter().enumerate() {
+                        let branch_op = conn_op
+                            * bus_branch_effective_opacity(
+                                branch_overrides.get(&(conn_idx, b_idx)),
+                            );
+                        for &label_node in branch_labels {
+                            self.collect_label_knockouts(
+                                label_node,
+                                1.0,
+                                Transform::identity(),
+                                branch_op,
+                                &mut shapes,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if shapes.is_empty() {
+            return Ok(None);
+        }
+
+        let width = target.pixmap.width();
+        let height = target.pixmap.height();
+        let page_ts = target.page_transform();
+        let mut accum_mask = target.mask_pool.acquire(width, height)?;
+        let mut scratch_mask: Option<Mask> = None;
+
+        for (idx, shape) in shapes.iter().enumerate() {
+            let full_ts = page_ts.pre_concat(shape.transform);
+            if idx == 0 {
+                accum_mask.fill_path(&shape.path, FillRule::Winding, true, full_ts);
+                if shape.weight_u8 < 255 {
+                    for dst in accum_mask.data_mut().iter_mut() {
+                        *dst = premultiply_u8(*dst, shape.weight_u8);
+                    }
+                }
+            } else {
+                let scratch = match scratch_mask.as_mut() {
+                    Some(mask) => {
+                        mask.clear();
+                        mask
+                    }
+                    None => match target.mask_pool.acquire(width, height) {
+                        Ok(mask) => scratch_mask.insert(mask),
+                        Err(err) => {
+                            target.mask_pool.release(accum_mask);
+                            return Err(err);
+                        }
+                    },
+                };
+                scratch.fill_path(&shape.path, FillRule::Winding, true, full_ts);
+                for (dst, &cov) in accum_mask.data_mut().iter_mut().zip(scratch.data().iter()) {
+                    let contrib = if shape.weight_u8 == 255 {
+                        cov
+                    } else {
+                        premultiply_u8(cov, shape.weight_u8)
+                    };
+                    *dst = union_coverage_u8(*dst, contrib);
+                }
+            }
+        }
+
+        if let Some(scratch) = scratch_mask {
+            target.mask_pool.release(scratch);
+        }
+
+        if let Some(parent) = target.clips.active() {
+            for (dst, &parent_a) in accum_mask.data_mut().iter_mut().zip(parent.data().iter()) {
+                *dst = premultiply_u8(255_u8.saturating_sub(*dst), parent_a);
+            }
+        } else {
+            for dst in accum_mask.data_mut().iter_mut() {
+                *dst = 255_u8.saturating_sub(*dst);
+            }
+        }
+
+        Ok(Some(accum_mask))
+    }
+
+    fn paint_diagram_connectors(
         &mut self,
         target: &mut RenderTarget<'_>,
         node_id: NodeId,
         bound_diagram: &BoundDiagram,
         laid_out_diagram: &LaidOutDiagram,
+        diag_ov: Option<&ValidatedDiagramOverrides>,
     ) -> Result<(), F10Error> {
-        if bound_diagram.connectors.len() != laid_out_diagram.connectors.len() {
-            return Err(F10Error::RasterEmitFailed {
-                reason: format!(
-                    "diagram connector count mismatch for node {node_id}: bound has {}, layout has {}",
-                    bound_diagram.connectors.len(),
-                    laid_out_diagram.connectors.len()
-                ),
-            });
-        }
-
-        // Uniform paint z-order: child -> all connector strokes/arrowheads -> all connector labels.
-        self.paint_node(target, bound_diagram.child)?;
-
-        let diag_ov = self
-            .frame
-            .and_then(|fs| fs.diagram_overrides.get(&node_id))
-            .filter(|ov| ov.has_active);
         let empty_branch_map: IndexMap<(usize, usize), ValidatedTargetOverride> = IndexMap::new();
 
         for (conn_idx, (bound_conn, laid_out_conn)) in bound_diagram
@@ -1649,6 +1910,50 @@ impl<'a> RasterContext<'a> {
                     });
                 }
             }
+        }
+
+        Ok(())
+    }
+
+    fn paint_diagram(
+        &mut self,
+        target: &mut RenderTarget<'_>,
+        node_id: NodeId,
+        bound_diagram: &BoundDiagram,
+        laid_out_diagram: &LaidOutDiagram,
+    ) -> Result<(), F10Error> {
+        if bound_diagram.connectors.len() != laid_out_diagram.connectors.len() {
+            return Err(F10Error::RasterEmitFailed {
+                reason: format!(
+                    "diagram connector count mismatch for node {node_id}: bound has {}, layout has {}",
+                    bound_diagram.connectors.len(),
+                    laid_out_diagram.connectors.len()
+                ),
+            });
+        }
+
+        // Uniform paint z-order: child -> all connector strokes/arrowheads -> all connector labels.
+        self.paint_node(target, bound_diagram.child)?;
+
+        let diag_ov = self
+            .frame
+            .and_then(|fs| fs.diagram_overrides.get(&node_id))
+            .filter(|ov| ov.has_active);
+
+        if let Some(knockout_mask) =
+            self.build_diagram_label_knockout_mask(target, laid_out_diagram, diag_ov)?
+        {
+            target.with_clip_mask(knockout_mask, |t| {
+                self.paint_diagram_connectors(t, node_id, bound_diagram, laid_out_diagram, diag_ov)
+            })?;
+        } else {
+            self.paint_diagram_connectors(
+                target,
+                node_id,
+                bound_diagram,
+                laid_out_diagram,
+                diag_ov,
+            )?;
         }
 
         // Connector labels lowered directly into `node_overrides` paint cleanly in z-order.

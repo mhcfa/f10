@@ -885,8 +885,226 @@ pub(super) struct BusConnectorDrawArgs<'a> {
     pub connector_index: usize,
 }
 
+/// Effective relative opacity (`0.0..=1.0`) for one bus branch (`0.0` when transform is singular).
+pub(super) fn bus_branch_effective_opacity(ov: Option<&ValidatedTargetOverride>) -> f32 {
+    let Some(ov) = ov else {
+        return 1.0;
+    };
+    if ov.transform.is_some_and(|t| t.is_singular()) {
+        return 0.0;
+    }
+    ov.opacity.unwrap_or(1.0).clamp(0.0, 1.0)
+}
+
+/// Effective relative opacity of a bus trunk: max opacity across all leaf branches (`1.0` if branchless).
+pub(super) fn bus_trunk_opacity(
+    branch_count: usize,
+    connector_index: usize,
+    branch_overrides: &IndexMap<(usize, usize), ValidatedTargetOverride>,
+) -> f32 {
+    if branch_count == 0 {
+        return 1.0;
+    }
+    (0..branch_count)
+        .map(|b_idx| bus_branch_effective_opacity(branch_overrides.get(&(connector_index, b_idx))))
+        .fold(0.0_f32, f32::max)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CrossbarSpan {
+    min: f64,
+    max: f64,
+    opacity: f32,
+}
+
+/// Partitions a bus crossbar `[bar_min, bar_max]` around junction `j_coord` into disjoint
+/// sub-spans, assigning each sub-span the maximum effective opacity of all leaf branches it feeds
+/// and coalescing adjacent equal-opacity spans (including across `j_coord`).
+fn build_bus_crossbar_spans(
+    j_coord: f64,
+    bar_min: f64,
+    bar_max: f64,
+    branch_coords: &[f64],
+    branch_ops: &[f32],
+) -> Vec<CrossbarSpan> {
+    let mut raw: Vec<CrossbarSpan> = Vec::new();
+
+    if bar_min < j_coord - STUB_EPS_PT {
+        let mut min_side: Vec<(f64, f32)> = branch_coords
+            .iter()
+            .zip(branch_ops)
+            .filter_map(|(&d, &op)| {
+                (d < j_coord - STUB_EPS_PT).then_some((d.clamp(bar_min, j_coord), op))
+            })
+            .collect();
+        min_side.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut running_max = 0.0_f32;
+        let mut idx = 0_usize;
+        while idx < min_side.len() {
+            let cur_x = min_side[idx].0;
+            while idx < min_side.len() && min_side[idx].0 <= cur_x + STUB_EPS_PT {
+                running_max = running_max.max(min_side[idx].1);
+                idx += 1;
+            }
+            let next_x = if idx < min_side.len() {
+                min_side[idx].0
+            } else {
+                j_coord
+            };
+            if next_x > cur_x + STUB_EPS_PT {
+                raw.push(CrossbarSpan {
+                    min: cur_x,
+                    max: next_x,
+                    opacity: running_max,
+                });
+            }
+        }
+    }
+
+    if bar_max > j_coord + STUB_EPS_PT {
+        let mut max_side: Vec<(f64, f32)> = branch_coords
+            .iter()
+            .zip(branch_ops)
+            .filter_map(|(&d, &op)| {
+                (d > j_coord + STUB_EPS_PT).then_some((d.clamp(j_coord, bar_max), op))
+            })
+            .collect();
+        max_side.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+        let mut max_spans: Vec<CrossbarSpan> = Vec::new();
+        let mut running_max = 0.0_f32;
+        let mut idx = 0_usize;
+        while idx < max_side.len() {
+            let cur_x = max_side[idx].0;
+            while idx < max_side.len() && max_side[idx].0 >= cur_x - STUB_EPS_PT {
+                running_max = running_max.max(max_side[idx].1);
+                idx += 1;
+            }
+            let next_x = if idx < max_side.len() {
+                max_side[idx].0
+            } else {
+                j_coord
+            };
+            if cur_x > next_x + STUB_EPS_PT {
+                max_spans.push(CrossbarSpan {
+                    min: next_x,
+                    max: cur_x,
+                    opacity: running_max,
+                });
+            }
+        }
+        max_spans.reverse();
+        raw.extend(max_spans);
+    }
+
+    let mut coalesced: Vec<CrossbarSpan> = Vec::with_capacity(raw.len());
+    for span in raw {
+        if span.opacity <= 0.0 || span.max <= span.min + STUB_EPS_PT {
+            continue;
+        }
+        if let Some(prev) = coalesced.last_mut()
+            && prev.opacity.to_bits() == span.opacity.to_bits()
+            && (span.min - prev.max).abs() <= STUB_EPS_PT
+        {
+            prev.max = span.max;
+        } else {
+            coalesced.push(span);
+        }
+    }
+    coalesced
+}
+
+fn include_segment_bbox(bbox: &mut Option<[f32; 4]>, a: (f32, f32), b: (f32, f32), pad: f32) {
+    let min_x = a.0.min(b.0) - pad;
+    let min_y = a.1.min(b.1) - pad;
+    let max_x = a.0.max(b.0) + pad;
+    let max_y = a.1.max(b.1) + pad;
+    match bbox {
+        Some(existing) => {
+            existing[0] = existing[0].min(min_x);
+            existing[1] = existing[1].min(min_y);
+            existing[2] = existing[2].max(max_x);
+            existing[3] = existing[3].max(max_y);
+        }
+        None => {
+            *bbox = Some([min_x, min_y, max_x, max_y]);
+        }
+    }
+}
+
+struct BusTrunkDrawArgs {
+    trunk: Option<(Point, Point)>,
+    trimmed_trunk: Option<crate::compiler::emit::common::TrimmedArrowSegment>,
+    l_trunk: f64,
+    stroke: BoundStrokeSide,
+    start_arrow: ArrowHead,
+    trunk_reveal_d: Option<f64>,
+}
+
+struct BusRevealPlan {
+    trunk_reveal_d: Option<f64>,
+    crossbar_window: Option<(f64, f64)>,
+    full_resting_bar: bool,
+    drop_reveals: Vec<Option<(StrokeReveal, f32)>>,
+}
+
+fn draw_bus_trunk(
+    target: &mut RenderTarget<'_>,
+    dashed_cache: &mut DashedPathCache,
+    args: BusTrunkDrawArgs,
+) -> Result<(), F10Error> {
+    let BusTrunkDrawArgs {
+        trunk,
+        trimmed_trunk,
+        l_trunk,
+        stroke,
+        start_arrow,
+        trunk_reveal_d,
+    } = args;
+    let Some((a, b)) = trunk else {
+        return Ok(());
+    };
+    let Some(trunk_d) = trunk_reveal_d else {
+        return draw_arrowed_segment(
+            target,
+            (a.x.get(), a.y.get()),
+            (b.x.get(), b.y.get()),
+            stroke,
+            start_arrow,
+            ArrowHead::None,
+        );
+    };
+    let Some(tr) = trimmed_trunk else {
+        return Ok(());
+    };
+    if let Some((s, e)) = tr.shaft
+        && l_trunk > 0.0
+        && trunk_d > STUB_EPS_PT
+    {
+        let trunk_p = (trunk_d / l_trunk).clamp(0.0, 1.0) as f32;
+        let mut pb = PathBuilder::new();
+        pb.move_to(s.0, s.1);
+        pb.line_to(e.0, e.1);
+        if let Some(path) = pb.finish() {
+            stroke_path_with_reveal(
+                target,
+                dashed_cache,
+                &path,
+                stroke,
+                StrokeReveal { progress: trunk_p },
+            )?;
+        }
+    }
+    if let Some(head) = tr.start_head {
+        draw_triangle_vertices(target, head, stroke.color);
+    }
+    Ok(())
+}
+
 /// Paints a `LaidOutConnector::Bus` with junction-split disjoint crossbar fan-out, pre-dashed
-/// crossbar clipping (`0 px` dash drift across `0.0..=1.0`), and per-branch `DiagramBusBranch` overrides.
+/// crossbar clipping (`0 px` dash drift across `0.0..=1.0`), tree max-opacity propagation across
+/// crossbar sub-spans and trunk, and per-branch `DiagramBusBranch` overrides.
 pub(super) fn paint_bus_connector_animated(
     target: &mut RenderTarget<'_>,
     dashed_cache: &mut DashedPathCache,
@@ -940,6 +1158,10 @@ pub(super) fn paint_bus_connector_animated(
         return Ok(());
     }
 
+    if active_reveal.is_some_and(|sr| sr.progress <= 0.0) {
+        return Ok(());
+    }
+
     let horizontal_crossbar = matches!(bus.from.side, PortSide::Top | PortSide::Bottom);
     let j_coord = if horizontal_crossbar {
         f64::from(args.from_point.x.get())
@@ -966,10 +1188,14 @@ pub(super) fn paint_bus_connector_animated(
             (f64::from(e.0) - f64::from(s.0)).hypot(f64::from(e.1) - f64::from(s.1))
         });
 
-    let mut trimmed_drops = Vec::with_capacity(args.drops.len());
-    let mut branch_deltas = Vec::with_capacity(args.drops.len());
-    let mut branch_drop_lens = Vec::with_capacity(args.drops.len());
-    let mut branch_total_lens = Vec::with_capacity(args.drops.len());
+    let branch_count = args.drops.len();
+    let mut trimmed_drops = Vec::with_capacity(branch_count);
+    let mut branch_coords = Vec::with_capacity(branch_count);
+    let mut branch_deltas = Vec::with_capacity(branch_count);
+    let mut branch_drop_lens = Vec::with_capacity(branch_count);
+    let mut branch_total_lens = Vec::with_capacity(branch_count);
+    let mut branch_ops = Vec::with_capacity(branch_count);
+    let mut branch_has_transform = Vec::with_capacity(branch_count);
 
     for (b_idx, drop_opt) in args.drops.iter().enumerate() {
         let d_coord = args.branch_points.get(b_idx).map_or(j_coord, |pt| {
@@ -997,59 +1223,44 @@ pub(super) fn paint_bus_connector_animated(
             (f64::from(e.0) - f64::from(s.0)).hypot(f64::from(e.1) - f64::from(s.1))
         });
 
+        let branch_ov = args.branch_overrides.get(&(args.connector_index, b_idx));
+        let op = bus_branch_effective_opacity(branch_ov);
+        let has_tr = branch_ov
+            .and_then(|ov| ov.transform)
+            .is_some_and(|t| !t.is_identity() && !t.is_singular());
+
         trimmed_drops.push(trimmed);
+        branch_coords.push(d_coord);
         branch_deltas.push(delta);
         branch_drop_lens.push(l_drop);
         branch_total_lens.push(l_trunk + dist + l_drop);
+        branch_ops.push(op);
+        branch_has_transform.push(has_tr);
     }
 
-    if let Some(sr) = active_reveal {
-        if sr.progress <= 0.0 {
-            return Ok(());
-        }
+    let trunk_op = bus_trunk_opacity(branch_count, args.connector_index, args.branch_overrides);
 
-        // Bus connectors always fan out per-subpath from junction so all branches land together.
-        let mut branch_budgets = Vec::with_capacity(args.drops.len());
+    // Resolve per-part reveal budgets uniformly for both active `connector_reveal` and non-reveal.
+    let reveal_plan = if let Some(sr) = active_reveal {
+        let mut branch_budgets = Vec::with_capacity(branch_count);
         let mut max_d_b = 0.0_f64;
-        for &l_b in &branch_total_lens {
+        for (b_idx, &l_b) in branch_total_lens.iter().enumerate() {
             let d_b = f64::from(sr.progress) * l_b;
-            max_d_b = max_d_b.max(d_b);
+            if branch_ops[b_idx] > 0.0 {
+                max_d_b = max_d_b.max(d_b);
+            }
             branch_budgets.push(d_b);
         }
         if branch_budgets.is_empty() {
             max_d_b = f64::from(sr.progress) * l_trunk;
         }
 
-        // 1. Trunk drawn up to `min(max_b(d_b), L_trunk)`.
-        if let Some(tr) = trimmed_trunk {
-            let trunk_d = max_d_b.min(l_trunk);
-            if let Some((s, e)) = tr.shaft
-                && l_trunk > 0.0
-                && trunk_d > STUB_EPS_PT
-            {
-                let trunk_p = (trunk_d / l_trunk).clamp(0.0, 1.0) as f32;
-                let mut pb = PathBuilder::new();
-                pb.move_to(s.0, s.1);
-                pb.line_to(e.0, e.1);
-                if let Some(path) = pb.finish() {
-                    stroke_path_with_reveal(
-                        target,
-                        dashed_cache,
-                        &path,
-                        stroke,
-                        StrokeReveal { progress: trunk_p },
-                    )?;
-                }
-            }
-            if let Some(head) = tr.start_head {
-                draw_triangle_vertices(target, head, stroke.color);
-            }
-        }
-
-        // 2. Crossbar split around junction `J` into min-side and max-side reaches.
         let mut arm_min_reach = 0.0_f64;
         let mut arm_max_reach = 0.0_f64;
         for (b_idx, &delta) in branch_deltas.iter().enumerate() {
+            if branch_ops[b_idx] <= 0.0 {
+                continue;
+            }
             let dist = delta.abs();
             let reach = (branch_budgets[b_idx] - l_trunk).clamp(0.0, dist);
             if delta < 0.0 {
@@ -1059,26 +1270,8 @@ pub(super) fn paint_bus_connector_animated(
             }
         }
 
-        if let Some((c0, c1)) = args.crossbar
-            && (arm_min_reach > STUB_EPS_PT || arm_max_reach > STUB_EPS_PT)
-        {
-            paint_bus_crossbar_params(
-                target,
-                dashed_cache,
-                BusCrossbarParams {
-                    crossbar: (c0, c1),
-                    horizontal: horizontal_crossbar,
-                    fixed: bar_fixed,
-                    win_min: j_coord - arm_min_reach,
-                    win_max: j_coord + arm_max_reach,
-                    side: stroke,
-                    full_resting: sr.progress >= 1.0,
-                },
-            )?;
-        }
-
-        // 3. Drops (each composed inside any `DiagramBusBranch` override).
-        for (b_idx, drop_opt) in args.drops.iter().enumerate() {
+        let mut drop_reveals = Vec::with_capacity(branch_count);
+        for b_idx in 0..branch_count {
             let dist = branch_deltas[b_idx].abs();
             let l_drop = branch_drop_lens[b_idx];
             let drop_d = (branch_budgets[b_idx] - l_trunk - dist).clamp(0.0, l_drop);
@@ -1106,60 +1299,225 @@ pub(super) fn paint_bus_connector_animated(
                 Some(b_sr) => branch_p * b_sr.progress,
                 None => branch_p,
             };
+            drop_reveals.push(Some((effective_sr, head_progress)));
+        }
 
-            paint_single_bus_drop(
-                target,
-                dashed_cache,
-                BusDropDrawArgs {
-                    drop_seg: *drop_opt,
-                    trimmed: trimmed_drops[b_idx],
-                    stroke,
-                    end_arrow: bus.end_arrow,
-                    branch_ov,
-                    reveal: Some((effective_sr, head_progress)),
-                },
-            )?;
+        let crossbar_window = (arm_min_reach > STUB_EPS_PT || arm_max_reach > STUB_EPS_PT)
+            .then_some((j_coord - arm_min_reach, j_coord + arm_max_reach));
+        BusRevealPlan {
+            trunk_reveal_d: Some(max_d_b.min(l_trunk)),
+            crossbar_window,
+            full_resting_bar: sr.progress >= 1.0,
+            drop_reveals,
         }
     } else {
-        // Connector itself has no active stroke_reveal; only per-branch overrides are active.
-        if let Some((a, b)) = args.trunk {
-            draw_arrowed_segment(
-                target,
-                (a.x.get(), a.y.get()),
-                (b.x.get(), b.y.get()),
-                stroke,
-                bus.start_arrow,
-                ArrowHead::None,
-            )?;
+        let drop_reveals = (0..branch_count)
+            .map(|b_idx| {
+                args.branch_overrides
+                    .get(&(args.connector_index, b_idx))
+                    .and_then(|ov| ov.stroke_reveal)
+                    .filter(|sr| !sr.is_resting_identity())
+                    .map(|sr| (sr, sr.progress))
+            })
+            .collect();
+        BusRevealPlan {
+            trunk_reveal_d: None,
+            crossbar_window: None,
+            full_resting_bar: true,
+            drop_reveals,
         }
-        if let Some((a, b)) = args.crossbar {
-            draw_arrowed_segment(
-                target,
-                (a.x.get(), a.y.get()),
-                (b.x.get(), b.y.get()),
-                stroke,
-                ArrowHead::None,
-                ArrowHead::None,
-            )?;
+    };
+    let BusRevealPlan {
+        trunk_reveal_d,
+        crossbar_window,
+        full_resting_bar,
+        drop_reveals,
+    } = reveal_plan;
+
+    // Build crossbar sub-spans dimmed by max opacity of the branches they feed, clipped to any reveal window.
+    let mut crossbar_spans: Vec<CrossbarSpan> = Vec::new();
+    if let Some((c0, c1)) = args.crossbar {
+        let (raw_a, raw_b) = if horizontal_crossbar {
+            (f64::from(c0.x.get()), f64::from(c1.x.get()))
+        } else {
+            (f64::from(c0.y.get()), f64::from(c1.y.get()))
+        };
+        let bar_min = raw_a.min(raw_b);
+        let bar_max = raw_a.max(raw_b);
+        let raw_spans =
+            build_bus_crossbar_spans(j_coord, bar_min, bar_max, &branch_coords, &branch_ops);
+        for span in raw_spans {
+            if active_reveal.is_some() {
+                if let Some((w_min, w_max)) = crossbar_window {
+                    let lo = span.min.max(w_min);
+                    let hi = span.max.min(w_max);
+                    if hi > lo + STUB_EPS_PT {
+                        crossbar_spans.push(CrossbarSpan {
+                            min: lo,
+                            max: hi,
+                            opacity: span.opacity,
+                        });
+                    }
+                }
+            } else {
+                crossbar_spans.push(span);
+            }
         }
+    }
+
+    // Collect distinct active opacity levels in ascending order so lower-opacity segments paint
+    // first (one shared opacity layer per dimmed level => zero T-junction double-paint dots) and
+    // full-opacity (1.0) segments paint last directly onto `target`.
+    let mut opacity_levels: Vec<f32> = Vec::new();
+    let mut record_level = |op: f32| {
+        if op > 0.0 && !opacity_levels.iter().any(|&v| v.to_bits() == op.to_bits()) {
+            opacity_levels.push(op);
+        }
+    };
+    if args.trunk.is_some() {
+        record_level(trunk_op);
+    }
+    for span in &crossbar_spans {
+        record_level(span.opacity);
+    }
+    for (b_idx, drop_opt) in args.drops.iter().enumerate() {
+        if drop_opt.is_some() {
+            record_level(branch_ops[b_idx]);
+        }
+    }
+    opacity_levels.sort_by(f32::total_cmp);
+
+    let trunk_pad = arrow_extent_pad(stroke.weight.get(), bus.start_arrow, ArrowHead::None);
+    let bar_pad = stroke.weight.get().max(1.0) * 0.5;
+    let drop_pad = arrow_extent_pad(stroke.weight.get(), ArrowHead::None, bus.end_arrow);
+
+    for level in opacity_levels {
+        let level_bits = level.to_bits();
+        let trunk_in_level = args.trunk.is_some() && trunk_op.to_bits() == level_bits;
+
+        let mut paint_untransformed = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+            if trunk_in_level {
+                draw_bus_trunk(
+                    t,
+                    dashed_cache,
+                    BusTrunkDrawArgs {
+                        trunk: args.trunk,
+                        trimmed_trunk,
+                        l_trunk,
+                        stroke,
+                        start_arrow: bus.start_arrow,
+                        trunk_reveal_d,
+                    },
+                )?;
+            }
+            if let Some(crossbar) = args.crossbar {
+                for span in &crossbar_spans {
+                    if span.opacity.to_bits() == level_bits {
+                        paint_bus_crossbar_params(
+                            t,
+                            dashed_cache,
+                            BusCrossbarParams {
+                                crossbar,
+                                horizontal: horizontal_crossbar,
+                                fixed: bar_fixed,
+                                win_min: span.min,
+                                win_max: span.max,
+                                side: stroke,
+                                full_resting: full_resting_bar,
+                            },
+                        )?;
+                    }
+                }
+            }
+            for (b_idx, drop_opt) in args.drops.iter().enumerate() {
+                if drop_opt.is_some()
+                    && !branch_has_transform[b_idx]
+                    && branch_ops[b_idx].to_bits() == level_bits
+                {
+                    paint_single_bus_drop(
+                        t,
+                        dashed_cache,
+                        BusDropDrawArgs {
+                            drop_seg: *drop_opt,
+                            trimmed: trimmed_drops[b_idx],
+                            stroke,
+                            end_arrow: bus.end_arrow,
+                            branch_ov: None,
+                            reveal: drop_reveals[b_idx],
+                        },
+                    )?;
+                }
+            }
+            Ok(())
+        };
+
+        if level < 1.0 {
+            let mut group_bbox: Option<[f32; 4]> = None;
+            if trunk_in_level && let Some((a, b)) = args.trunk {
+                include_segment_bbox(
+                    &mut group_bbox,
+                    (a.x.get(), a.y.get()),
+                    (b.x.get(), b.y.get()),
+                    trunk_pad,
+                );
+            }
+            for span in &crossbar_spans {
+                if span.opacity.to_bits() == level_bits {
+                    let (sa, sb) = if horizontal_crossbar {
+                        (
+                            (span.min as f32, bar_fixed as f32),
+                            (span.max as f32, bar_fixed as f32),
+                        )
+                    } else {
+                        (
+                            (bar_fixed as f32, span.min as f32),
+                            (bar_fixed as f32, span.max as f32),
+                        )
+                    };
+                    include_segment_bbox(&mut group_bbox, sa, sb, bar_pad);
+                }
+            }
+            for (b_idx, drop_opt) in args.drops.iter().enumerate() {
+                if let Some((a, b)) = *drop_opt
+                    && !branch_has_transform[b_idx]
+                    && branch_ops[b_idx].to_bits() == level_bits
+                {
+                    include_segment_bbox(
+                        &mut group_bbox,
+                        (a.x.get(), a.y.get()),
+                        (b.x.get(), b.y.get()),
+                        drop_pad,
+                    );
+                }
+            }
+            if let Some(bbox) = group_bbox {
+                target.with_opacity_layer(level, bbox, paint_untransformed)?;
+            }
+        } else {
+            paint_untransformed(target)?;
+        }
+
+        // Transformed drops at this opacity level keep their dedicated `with_override_scope`
+        // (`Transform2D -> opacity` pivot and unclipped layer bounds).
         for (b_idx, drop_opt) in args.drops.iter().enumerate() {
-            let branch_ov = args.branch_overrides.get(&(args.connector_index, b_idx));
-            let branch_sr = branch_ov
-                .and_then(|ov| ov.stroke_reveal)
-                .filter(|sr| !sr.is_resting_identity())
-                .map(|sr| (sr, sr.progress));
-            paint_single_bus_drop(
-                target,
-                dashed_cache,
-                BusDropDrawArgs {
-                    drop_seg: *drop_opt,
-                    trimmed: trimmed_drops[b_idx],
-                    stroke,
-                    end_arrow: bus.end_arrow,
-                    branch_ov,
-                    reveal: branch_sr,
-                },
-            )?;
+            if drop_opt.is_some()
+                && branch_has_transform[b_idx]
+                && branch_ops[b_idx].to_bits() == level_bits
+            {
+                let branch_ov = args.branch_overrides.get(&(args.connector_index, b_idx));
+                paint_single_bus_drop(
+                    target,
+                    dashed_cache,
+                    BusDropDrawArgs {
+                        drop_seg: *drop_opt,
+                        trimmed: trimmed_drops[b_idx],
+                        stroke,
+                        end_arrow: bus.end_arrow,
+                        branch_ov,
+                        reveal: drop_reveals[b_idx],
+                    },
+                )?;
+            }
         }
     }
 

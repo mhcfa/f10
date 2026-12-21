@@ -6699,3 +6699,836 @@ fn scenario_7_inline_span_multi_rect_emphasis_and_spotlight_seam_free() {
         "empty-rect span SpotlightCutout must no-op cleanly (uniform dimmed wash everywhere)"
     );
 }
+
+#[cfg(feature = "raster")]
+#[test]
+fn diagram_dimmed_connector_label_knockout_prevents_stroke_bleedthrough() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Horizontal red edge (`weight: 6`) from `a` (x=10..50) to `b` (x=270..310) at y=60:
+    // - label 0 (at=0.5, x=160): opaque rounded `#e2e8f0` pill (w=44, h=24) -> MUST knock out when dimmed
+    // - label 1 (at=0.22, x=98.4): unpainted `box` wrapping an opaque `#e2e8f0` pill -> MUST knock out when dimmed
+    // - label 2 (at=0.78, x=221.6): hollow stroked box (no fill) -> MUST NOT knock out
+    // - label 3 (at=0.5, offset_y=-30): bare `text` label -> sanity check (no fill)
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 140.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "diagram",
+                "id": "diag",
+                "child": {
+                    "type": "box",
+                    "width": 320.0,
+                    "height": 140.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 40.0, "left": 10.0, "right": 0.0, "bottom": 0.0 },
+                                "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 40.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 40.0, "left": 270.0, "right": 0.0, "bottom": 0.0 },
+                                "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 40.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            }
+                        ]
+                    }
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "a", "side": "right" },
+                    "to": { "anchor": "b", "side": "left" },
+                    "stroke": { "weight": 6.0, "color": "#dc2626", "style": "solid" },
+                    "endArrow": "triangle",
+                    "labels": [
+                        {
+                            "at": 0.5,
+                            "node": {
+                                "type": "box",
+                                "id": "pill-opaque",
+                                "width": 44.0,
+                                "height": 24.0,
+                                "radius": 6.0,
+                                "fill": { "type": "solid", "color": "#e2e8f0" }
+                            }
+                        },
+                        {
+                            "at": 0.22,
+                            "node": {
+                                "type": "box",
+                                "id": "pill-wrapped",
+                                "child": {
+                                    "type": "box",
+                                    "width": 28.0,
+                                    "height": 20.0,
+                                    "fill": { "type": "solid", "color": "#e2e8f0" }
+                                }
+                            }
+                        },
+                        {
+                            "at": 0.78,
+                            "node": {
+                                "type": "box",
+                                "id": "pill-hollow",
+                                "width": 28.0,
+                                "height": 20.0,
+                                "stroke": {
+                                    "top": { "weight": 1.0, "color": "#1e3a8a", "style": "solid" },
+                                    "right": { "weight": 1.0, "color": "#1e3a8a", "style": "solid" },
+                                    "bottom": { "weight": 1.0, "color": "#1e3a8a", "style": "solid" },
+                                    "left": { "weight": 1.0, "color": "#1e3a8a", "style": "solid" }
+                                }
+                            }
+                        },
+                        {
+                            "at": 0.5,
+                            "offset": { "x": 0.0, "y": -30.0 },
+                            "node": {
+                                "type": "text",
+                                "id": "lbl-bare-text",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "edge" }]
+                            }
+                        }
+                    ]
+                }]
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let px = |frame: &RasterFrame, x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * frame.width.get() + x) * 4) as usize;
+        [
+            frame.pixels[i],
+            frame.pixels[i + 1],
+            frame.pixels[i + 2],
+            frame.pixels[i + 3],
+        ]
+    };
+
+    // 1. Resting parity when overrides are identity.
+    let identity = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(1.0),
+                        ..ov(FrameTarget::DiagramConnector {
+                            id: "diag".to_owned(),
+                            index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(1.0),
+                        ..ov(FrameTarget::Node {
+                            id: "pill-opaque".to_owned(),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(identity, resting);
+
+    // 2. Dim edge + all labels together to 0.28: opaque pills MUST have zero red bleed-through,
+    //    while hollow box keeps the dimmed red stroke intact.
+    let dimmed = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.28),
+                        ..ov(FrameTarget::DiagramConnector {
+                            id: "diag".to_owned(),
+                            index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.28),
+                        ..ov(FrameTarget::Node {
+                            id: "pill-opaque".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.28),
+                        ..ov(FrameTarget::Node {
+                            id: "pill-wrapped".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.28),
+                        ..ov(FrameTarget::Node {
+                            id: "pill-hollow".to_owned(),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&dimmed);
+
+    // Inside `pill-opaque` (center x=160, y=60 is on stroke centerline; y=53 is off stroke centerline):
+    let pill_center = px(&dimmed, 160, 60);
+    let pill_off_stroke = px(&dimmed, 160, 53);
+    assert_eq!(
+        pill_center, pill_off_stroke,
+        "dimmed opaque pill centerline must match off-stroke pill pixel (zero red bleed-through: center={pill_center:?}, off={pill_off_stroke:?})"
+    );
+    assert!(
+        pill_center[0] <= pill_center[2],
+        "dimmed `#e2e8f0` pill must stay cool slate, not red-tinted ({pill_center:?})"
+    );
+
+    // Inside `pill-wrapped` (at=0.22 => x=50 + 0.22*220 = 98.4, y=60):
+    let wrapped_center = px(&dimmed, 98, 60);
+    let wrapped_off_stroke = px(&dimmed, 98, 53);
+    assert_eq!(
+        wrapped_center, wrapped_off_stroke,
+        "wrapped opaque pill centerline must also have zero red bleed-through (center={wrapped_center:?}, off={wrapped_off_stroke:?})"
+    );
+
+    // Inside `pill-hollow` (at=0.78 => x=50 + 0.78*220 = 221.6, y=60): NO fill => MUST NOT knock out!
+    let hollow_center = px(&dimmed, 222, 60);
+    assert!(
+        u16::from(hollow_center[0]) > u16::from(hollow_center[2]) + 35,
+        "hollow stroked label must NOT knock out connector stroke (got {hollow_center:?})"
+    );
+
+    // Exposed dimmed edge between pills (x=125, y=60) still renders dimmed red.
+    let exposed_edge = px(&dimmed, 125, 60);
+    assert!(
+        u16::from(exposed_edge[0]) > u16::from(exposed_edge[2]) + 35,
+        "exposed edge between pills must remain visible (got {exposed_edge:?})"
+    );
+
+    // 3. Hidden label (`opacity: 0.0`) over visible edge (`opacity: 1.0`) leaves stroke uninterrupted.
+    let hidden_label = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.0),
+                    ..ov(FrameTarget::Node {
+                        id: "pill-opaque".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let hidden_center = px(&hidden_label, 160, 60);
+    assert!(
+        hidden_center[0] > 200 && hidden_center[1] < 60 && hidden_center[2] < 60,
+        "hidden opaque pill (opacity=0) must leave full red stroke uninterrupted (got {hidden_center:?})"
+    );
+
+    // 4. Independent label fade-in (`edge = 1.0`, `label = 0.25` vs `0.75`) ramps smoothly with no 1-frame snap.
+    let fade_25 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.25),
+                    ..ov(FrameTarget::Node {
+                        id: "pill-opaque".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let fade_75 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.75),
+                    ..ov(FrameTarget::Node {
+                        id: "pill-opaque".to_owned(),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let f25 = px(&fade_25, 160, 60);
+    let f75 = px(&fade_75, 160, 60);
+    // At 0.25 over 1.0 edge, red stroke is still visibly present (no instant pop to 0),
+    // and strictly stronger than at 0.75.
+    assert!(
+        u16::from(f25[0]) > u16::from(f25[2]) + 40,
+        "independent fade-in at 0.25 must smoothly retain stroke without snapping to blank (got {f25:?})"
+    );
+    assert!(
+        f25[2] < f75[2] && f75[2] < px(&resting, 160, 60)[2],
+        "independent fade-in must progress monotonically toward resting pill (f25={f25:?}, f75={f75:?}, rest={:?})",
+        px(&resting, 160, 60)
+    );
+
+    // 5. Transformed dimmed pill (`translate_y: 30`) moves knockout with the pill, restoring dimmed stroke at y=60.
+    let shifted = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.28),
+                        ..ov(FrameTarget::DiagramConnector {
+                            id: "diag".to_owned(),
+                            index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.28),
+                        transform: Some(Transform2D {
+                            translate_y: 30.0,
+                            ..Default::default()
+                        }),
+                        ..ov(FrameTarget::Node {
+                            id: "pill-opaque".to_owned(),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        px(&shifted, 160, 60),
+        exposed_edge,
+        "translating dimmed pill off the edge must restore the dimmed edge stroke at y=60"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn diagram_bus_crossbar_subspans_dim_by_fed_branch_max_opacity_horizontal_and_vertical() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Horizontal bus (conn 0, solid `#2563eb`, weight 6):
+    //   src `hub` bottom center at (160, 40); offset bend 40 => y_bar = 80.
+    //   Branch 0 -> `b0` top center (60, 120)
+    //   Branch 1 -> `b1` top center (190, 120), with opaque `#e2e8f0` pill at `at: 0.0` (w=80 => x=150..230, covering trunk x=160!)
+    //   Branch 2 -> `b2` top center (300, 120), NO pill (tests zero T-junction/L-corner double-paint!)
+    // Vertical bus (conn 1, dashed `#dc2626`, weight 4):
+    //   src `vhub` right center at (370, 100); offset bend 30 => x_bar = 400.
+    //   Branch 0 -> `v0` left center (440, 40)
+    //   Branch 1 -> `v1` left center (440, 130)
+    //   Branch 2 -> `v2` left center (440, 190)
+    let spec = json!({
+        "defaultPageSize": { "width": 500.0, "height": 230.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "diagram",
+                "id": "diag",
+                "child": {
+                    "type": "box",
+                    "width": 500.0,
+                    "height": 230.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            { "inset": { "top": 10.0, "left": 130.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 120.0, "left": 40.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "b0", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 120.0, "left": 170.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "b1", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 120.0, "left": 280.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "b2", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 85.0, "left": 340.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "vhub", "width": 30.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 25.0, "left": 440.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "v0", "width": 30.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 115.0, "left": 440.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "v1", "width": 30.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 175.0, "left": 440.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "v2", "width": 30.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } }
+                        ]
+                    }
+                },
+                "connectors": [
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "bend": { "type": "offset", "value": 40.0 },
+                        "stroke": { "weight": 6.0, "color": "#2563eb", "style": "solid" },
+                        "endArrow": "triangle",
+                        "branches": [
+                            { "to": { "anchor": "b0", "side": "top" } },
+                            {
+                                "to": { "anchor": "b1", "side": "top" },
+                                "labels": [{
+                                    "at": 0.0,
+                                    "node": {
+                                        "type": "box",
+                                        "id": "b1-pill",
+                                        "width": 80.0,
+                                        "height": 20.0,
+                                        "fill": { "type": "solid", "color": "#e2e8f0" }
+                                    }
+                                }]
+                            },
+                            { "to": { "anchor": "b2", "side": "top" } }
+                        ]
+                    },
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "vhub", "side": "right" },
+                        "bend": { "type": "offset", "value": 30.0 },
+                        "stroke": { "weight": 4.0, "color": "#dc2626", "style": "dashed" },
+                        "endArrow": "triangle",
+                        "branches": [
+                            { "to": { "anchor": "v0", "side": "left" } },
+                            { "to": { "anchor": "v1", "side": "left" } },
+                            { "to": { "anchor": "v2", "side": "left" } }
+                        ]
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let px = |frame: &RasterFrame, x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * frame.width.get() + x) * 4) as usize;
+        [
+            frame.pixels[i],
+            frame.pixels[i + 1],
+            frame.pixels[i + 2],
+            frame.pixels[i + 3],
+        ]
+    };
+    let is_full_blue = |p: [u8; 4]| p[0] < 60 && p[1] < 130 && p[2] > 210;
+    let is_dim25_blue = |p: [u8; 4]| {
+        p[0] > 180 && p[0] < 220 && p[2] > 235 && u16::from(p[2]) > u16::from(p[0]) + 25
+    };
+
+    // 1. Horizontal bus: highlight Branch 0 (1.0), dim Branch 1 & 2 (0.25) + Branch 1 pill (0.25).
+    let hl_b0 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 2,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::Node {
+                            id: "b1-pill".to_owned(),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&hl_b0);
+    // Trunk (160, 55) & left crossbar (100, 80) & drop 0 (60, 100) stay full blue.
+    assert!(
+        is_full_blue(px(&hl_b0, 160, 55)),
+        "trunk must stay full 1.0 blue"
+    );
+    assert!(
+        is_full_blue(px(&hl_b0, 100, 80)),
+        "left crossbar feeding b0 must stay full 1.0 blue"
+    );
+    assert!(
+        is_full_blue(px(&hl_b0, 60, 100)),
+        "drop 0 must stay full 1.0 blue"
+    );
+    // Right crossbar (260, 80) and drop 2 (300, 100) must BOTH be dimmed 0.25 blue!
+    let right_bar = px(&hl_b0, 260, 80);
+    let drop2 = px(&hl_b0, 300, 100);
+    assert!(
+        is_dim25_blue(right_bar),
+        "right crossbar feeding only dimmed b1/b2 must dim to 0.25 (got {right_bar:?})"
+    );
+    assert_eq!(
+        right_bar, drop2,
+        "dimmed right crossbar must match dimmed drop 2 exactly"
+    );
+    // Corner at (299, 81) where right crossbar meets drop 2 must NOT double-paint darker than 0.25!
+    let corner2 = px(&hl_b0, 299, 81);
+    assert_eq!(
+        corner2, drop2,
+        "dimmed crossbar + dimmed drop corner must not double-paint (corner={corner2:?}, drop={drop2:?})"
+    );
+    // Dimmed `b1-pill` covers trunk junction (160, 80) AND left crossbar (155, 80) with ZERO 1.0-blue bleed-through!
+    let pill_over_junction = px(&hl_b0, 160, 80);
+    let pill_over_left_bar = px(&hl_b0, 155, 80);
+    let pill_clean = px(&hl_b0, 210, 74);
+    assert_eq!(
+        pill_over_junction, pill_clean,
+        "dimmed sibling pill over 1.0 bus junction must have zero bleed-through (j={pill_over_junction:?}, clean={pill_clean:?})"
+    );
+    assert_eq!(
+        pill_over_left_bar, pill_clean,
+        "dimmed sibling pill over 1.0 left crossbar must have zero bleed-through (l={pill_over_left_bar:?}, clean={pill_clean:?})"
+    );
+
+    // 2. Highlight Branch 1 (1.0), dim Branch 0 & 2 (0.25): inner right span [160..190] stays 1.0 while wings dim!
+    let hl_b1 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 2,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        is_dim25_blue(px(&hl_b1, 100, 80)),
+        "left wing must dim when only b1 is highlighted"
+    );
+    assert!(
+        is_dim25_blue(px(&hl_b1, 260, 80)),
+        "outer right wing [190..300] must dim when only b1 is highlighted"
+    );
+    assert!(
+        is_full_blue(px(&hl_b1, 160, 55)),
+        "trunk must stay full 1.0 blue"
+    );
+    assert!(
+        is_full_blue(px(&hl_b1, 190, 100)),
+        "b1 drop must stay full 1.0 blue"
+    );
+
+    // 3. Highlight Branch 2 (1.0), dim Branch 0 & 1 (0.25): ENTIRE right arm [160..300] stays 1.0!
+    let hl_b2 = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::Node {
+                            id: "b1-pill".to_owned(),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        is_dim25_blue(px(&hl_b2, 100, 80)),
+        "left wing must dim when only b2 is highlighted"
+    );
+    assert!(
+        is_full_blue(px(&hl_b2, 260, 80)),
+        "right arm feeding b2 must stay full 1.0 blue"
+    );
+    assert!(
+        is_dim25_blue(px(&hl_b2, 190, 100)),
+        "b1 drop must dim to 0.25"
+    );
+
+    // 4. All branches dimmed to 0.25 => trunk ALSO dims to 0.25 (tree max-propagation) with zero double-paint!
+    let all_dim = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 2,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        px(&all_dim, 160, 55),
+        px(&all_dim, 260, 80),
+        "trunk must dim to max(branch opacities) = 0.25 when all branches are dimmed"
+    );
+
+    // 5. All branches hidden (0.0) => zero blue pixels anywhere on bus 0 (including trunk & crossbar).
+    let all_hidden = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 2,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let any_blue = |p: [u8; 4]| u16::from(p[2]) > u16::from(p[0]) + 15;
+    assert_eq!(
+        count_color_in_rect(&all_hidden, 40, 40, 320, 120, any_blue),
+        0,
+        "all-zero bus branches must hide trunk, crossbar, and drops completely"
+    );
+
+    // 6. Vertical dashed bus (conn 1): highlight v0 (y=40, 1.0), dim v1 (y=130, 0.25) & v2 (y=190, 0.25).
+    //    Upper vertical crossbar [40..100] must match resting bit-for-bit (0 px dash drift);
+    //    lower vertical crossbar [100..190] must dim to 0.25 with exact resting dash ON/OFF mask!
+    let v_hl = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 1,
+                            branch_index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 1,
+                            branch_index: 2,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        rect_pixels_equal(&v_hl, &resting, 396, 42, 404, 96),
+        "highlighted upper arm of vertical dashed bus must match resting bit-for-bit (0 px dash drift)"
+    );
+    let mut lower_on_count = 0_usize;
+    let mut lower_off_count = 0_usize;
+    for y in 105..185 {
+        let rest_p = px(&resting, 400, y);
+        let dim_p = px(&v_hl, 400, y);
+        if rest_p[0] > 180 && rest_p[2] < 100 {
+            // Resting dash ON => dimmed red (0.25), never full red!
+            assert!(
+                dim_p[0] > 200 && dim_p[2] > 175 && u16::from(dim_p[0]) > u16::from(dim_p[2]) + 25,
+                "lower vertical crossbar dash ON at y={y} must dim to 0.25 red (got {dim_p:?})"
+            );
+            lower_on_count += 1;
+        } else if rest_p == [255, 255, 255, 255] {
+            // Resting dash OFF => stays pure white (0 px dash drift)!
+            assert_eq!(
+                dim_p,
+                [255, 255, 255, 255],
+                "lower vertical crossbar dash OFF at y={y} must stay white (0 px dash drift)"
+            );
+            lower_off_count += 1;
+        }
+    }
+    assert!(
+        lower_on_count >= 15 && lower_off_count >= 15,
+        "vertical dashed crossbar must sample both ON ({lower_on_count}) and OFF ({lower_off_count}) dash intervals"
+    );
+
+    // 7. Mid-crossfade (`DiagramConnector.opacity = 0.6` + Branch 1 & 2 rel `0.4` + pill `0.24`):
+    //    effective right crossbar = 0.24, effective left crossbar = 0.6, pill has zero bleed-through.
+    let crossfade = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.6),
+                        ..ov(FrameTarget::DiagramConnector {
+                            id: "diag".to_owned(),
+                            index: 0,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.4),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.4),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 0,
+                            branch_index: 2,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.24),
+                        ..ov(FrameTarget::Node {
+                            id: "b1-pill".to_owned(),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        px(&crossfade, 160, 80),
+        px(&crossfade, 210, 74),
+        "mid-crossfade dimmed pill over bus junction must have zero bleed-through"
+    );
+    assert!(
+        px(&crossfade, 100, 80)[0] < px(&crossfade, 260, 80)[0],
+        "mid-crossfade left crossbar (eff 0.6) must be visibly stronger than right crossbar (eff 0.24)"
+    );
+
+    // 8. Simultaneous `connector_reveal` (`progress = 0.65`) + branch dimming (`v0 = 1.0, v1 = 0.25, v2 = 0.0`):
+    //    hidden far branch v2 (`op = 0.0`) emits zero ink past v1 (`y > 134`).
+    let v_rev = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        stroke_reveal: Some(stroke_rev(0.65)),
+                        ..ov(FrameTarget::DiagramConnector {
+                            id: "diag".to_owned(),
+                            index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.25),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 1,
+                            branch_index: 1,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::DiagramBusBranch {
+                            id: "diag".to_owned(),
+                            connector_index: 1,
+                            branch_index: 2,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let any_red = |p: [u8; 4]| u16::from(p[0]) > u16::from(p[2]) + 15;
+    assert_eq!(
+        count_color_in_rect(&v_rev, 396, 134, 440, 200, any_red),
+        0,
+        "hidden branch v2 (opacity=0) must emit zero ink beyond v1 during simultaneous stroke_reveal"
+    );
+    assert!(
+        count_color_in_rect(&v_rev, 396, 40, 405, 100, any_red) > 0,
+        "visible upper arm v0 must still reveal during simultaneous stroke_reveal + branch dimming"
+    );
+}

@@ -395,8 +395,9 @@ pub struct TransitionSpec {
 pub(crate) use validated::validate_frame_state;
 #[cfg(feature = "raster")]
 pub(crate) use validated::{
-    ResolvedTarget, ValidatedChartOverrides, ValidatedEmphasisBox, ValidatedEmphasisRegion,
-    ValidatedFrameState, ValidatedSpotlight, ValidatedTableOverrides, ValidatedTargetOverride,
+    ResolvedTarget, ValidatedChartOverrides, ValidatedDiagramOverrides, ValidatedEmphasisBox,
+    ValidatedEmphasisRegion, ValidatedFrameState, ValidatedSpotlight, ValidatedTableOverrides,
+    ValidatedTargetOverride,
 };
 
 #[cfg(any(feature = "raster", test))]
