@@ -84,21 +84,8 @@ import {
   decodeDocumentTargets,
   decodeFontFaceInfoList,
 } from "../src/runtime.js";
-import {
-  RasterSession,
-  TEXT_FILL_DIAGNOSTIC_CODES,
-  checkTextFills,
-  decodeTextFillCheckReport,
-  isTextFillDiagnosticCode,
-  openRasterSession,
-} from "../src/video/runtime.js";
-import type {
-  FrameState,
-  PixelSize,
-  TextFillCheckReport,
-  TextFillCheckRequest,
-  TransitionSpec,
-} from "../src/video/runtime.js";
+import { RasterSession, openRasterSession } from "../src/video/runtime.js";
+import type { FrameState, PixelSize, TransitionSpec } from "../src/video/runtime.js";
 import {
   DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
   buildSyntheticStaticFont,
@@ -225,12 +212,13 @@ function invokeRawSessionMethod(
   session: RasterSession,
   methodName: "pagePixelSize" | "renderFrame" | "renderPng",
   rawPage: unknown,
+  rawState?: unknown,
 ): unknown {
   const method: unknown = Reflect.get(session, methodName);
   if (typeof method !== "function") {
     throw new Error(`expected ${methodName} method on RasterSession`);
   }
-  return Reflect.apply(method, session, [rawPage]);
+  return Reflect.apply(method, session, rawState === undefined ? [rawPage] : [rawPage, rawState]);
 }
 
 function invokeRawEmitPptx(doc: CompiledDocument, rawOptions: unknown): unknown {
@@ -3669,18 +3657,9 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
     expectF10Error(() => overflowDoc.emitFrame(1), "EMIT_BLOCKED");
   });
 
-  it("renders animated FrameState overrides, dynamic TextFill (fixed & hug), transitions, hermetic checkTextFills, textFillSlot metadata, and rejects NaN/Infinity", () => {
-    expect(TEXT_FILL_DIAGNOSTIC_CODES).toEqual([
-      "MISSING_GLYPH",
-      "LINE_LIMIT_EXCEEDED",
-      "OVERFLOW",
-    ]);
-    expect(isTextFillDiagnosticCode("MISSING_GLYPH")).toBe(true);
-    expect(isTextFillDiagnosticCode("OVERFLOW")).toBe(true);
-    expect(isTextFillDiagnosticCode("LINE_LIMIT_EXCEEDED")).toBe(true);
-
+  it("renders animated FrameState overrides, SpotlightSpec wash, transitions, and rejects NaN/Infinity and removed fields", () => {
     const spec = document({
-      metadata: { title: "Dynamic TextFill & RasterSession TS Runtime Test" },
+      metadata: { title: "Spotlight & RasterSession TS Runtime Test" },
       defaultPageSize: { width: 640, height: 360 },
       themes: { light: baseTheme() },
       defaultTheme: "light",
@@ -3693,15 +3672,8 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
               text("body", "Animated slide one headline", { id: "title1" }),
             ),
             box(
-              {
-                id: "cap1",
-                height: 44,
-                padding: [6, 12],
-                fill: "#111827",
-                align: "center",
-                valign: "end",
-              },
-              text("body", "", { id: "cap1-text", align: "center" }),
+              { id: "card1b", padding: 16, fill: "#0f766e" },
+              text("body", "Secondary metric card", { id: "subtitle1" }),
             ),
           ]),
         ),
@@ -3718,77 +3690,26 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
     using compiled = compile(spec);
     expect(compiled.diagnostics()).toEqual([]);
 
-    // 0. `targets()` exposes `textFillSlot` exclusively on valid `box -> text` slots.
+    // 0. `targets()` exposes named nodes without any removed `textFillSlot` metadata.
     const targets = compiled.targets();
     const s1Nodes = targets.pages[0]?.nodes ?? [];
-    const cap1Info = s1Nodes.find((n) => n.id === "cap1");
-    expect(cap1Info?.textFillSlot?.childId).toBe("cap1-text");
-    expect(cap1Info?.textFillSlot?.innerRect.width).toBe(616);
-    expect(cap1Info?.textFillSlot?.innerRect.height).toBe(32);
-    expect(s1Nodes.find((n) => n.id === "cap1-text")?.textFillSlot).toBeUndefined();
+    const card1Info = s1Nodes.find((n) => n.id === "card1");
+    expect(card1Info).toBeDefined();
+    expect(card1Info !== undefined && "textFillSlot" in card1Info).toBe(false);
 
-    // 1. Hermetic checkTextFills(): clean, missing glyph (error), >1 line fitting (warning), overflow (error), maxLines omitted.
-    const checkReq: TextFillCheckRequest = {
-      maxLines: 1,
-      entries: [
-        { id: "ok", page: "s1", target: "cap1", text: "Clean single-line subtitle." },
-        { id: "cjk", page: "s1", target: "cap1", text: "Missing CJK: \u4E2D\u6587" },
-        { id: "two-lines", page: "s1", target: "cap1", text: "Line one.\nLine two." },
-        {
-          id: "overflow",
-          page: "s1",
-          target: "cap1",
-          text: "Line 1\nLine 2\nLine 3\nLine 4",
-          maxLines: 4,
-        },
-      ],
-    };
-    const report: TextFillCheckReport = checkTextFills(compiled, checkReq);
-    expect(Object.isFrozen(report)).toBe(true);
-    expect(Object.isFrozen(report.entries)).toBe(true);
-    expect(Object.isFrozen(report.diagnostics)).toBe(true);
-    expect(Object.isFrozen(report.entries[0])).toBe(true);
-    expect(report.hasErrors).toBe(true);
-    expect(report.errorCount).toBe(2);
-    expect(report.warningCount).toBe(1);
-    expect(report.entries).toHaveLength(4);
-    expect(report.entries[0]?.entryId).toBe("ok");
-    expect(report.entries[1]?.missingGlyphCount).toBeGreaterThanOrEqual(2);
-    expect(report.entries[2]?.lineCount).toBe(2);
-    expect(report.entries[2]?.overflowsBox).toBe(false);
-    expect(report.entries[3]?.overflowsBox).toBe(true);
-    expect(
-      report.diagnostics.some((d) => d.code === "MISSING_GLYPH" && d.severity === "error"),
-    ).toBe(true);
-    expect(
-      report.diagnostics.some((d) => d.code === "LINE_LIMIT_EXCEEDED" && d.severity === "warning"),
-    ).toBe(true);
-    expect(report.diagnostics.some((d) => d.code === "OVERFLOW" && d.severity === "error")).toBe(
-      true,
-    );
-
-    const noLimitReport = checkTextFills(compiled, {
-      entries: [{ id: "two-lines", page: "s1", target: "cap1", text: "Line one.\nLine two." }],
-    });
-    expect(noLimitReport.hasErrors).toBe(false);
-    expect(noLimitReport.warningCount).toBe(0);
-
-    // Non-finite JS numbers on TextFillCheckRequest fail fast with INVALID_FRAME_STATE.
-    for (const badReq of [
-      { ...checkReq, maxLines: Number.NaN },
-      { ...checkReq, maxLines: Number.POSITIVE_INFINITY },
-      {
-        entries: [{ id: "bad", page: "s1", target: "cap1", text: "Hi", maxLines: Number.NaN }],
-      },
-    ] satisfies readonly TextFillCheckRequest[]) {
-      expectF10Error(() => checkTextFills(compiled, badReq), "INVALID_FRAME_STATE");
-    }
-
-    // 2. Animated renderFrame / renderPng with `textFill` (`fixed` and `hug`) & resting identity parity.
+    // 1. Animated renderFrame / renderPng with SpotlightSpec + EmphasisBox & resting identity parity.
     using sess = openRasterSession(compiled, { size: { type: "canvas", width: 640, height: 360 } });
     const rest1 = sess.renderFrame(1);
     const restEmpty = sess.renderFrame(1, {});
     expect(Buffer.compare(restEmpty.data, rest1.data)).toBe(0);
+    const restSpotZero = sess.renderFrame(1, {
+      spotlight: {
+        cutouts: [{ region: { type: "target", target: { type: "node", id: "card1" } } }],
+        dimOpacity: 0.25,
+        opacity: 0,
+      },
+    });
+    expect(Buffer.compare(restSpotZero.data, rest1.data)).toBe(0);
 
     const animState: FrameState = {
       overrides: [
@@ -3801,11 +3722,19 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
           target: { type: "node", id: "title1" },
           opacity: 0.75,
         },
-        {
-          target: { type: "node", id: "cap1" },
-          textFill: { text: "Author-owned caption slot.", fit: "hug" },
-        },
       ],
+      spotlight: {
+        cutouts: [
+          {
+            region: { type: "target", target: { type: "node", id: "card1" } },
+            padding: 4,
+            radius: 6,
+            weight: 1,
+          },
+        ],
+        dimOpacity: 0.25,
+        opacity: 1,
+      },
       emphasisBoxes: [
         {
           region: { type: "target", target: { type: "node", id: "card1" } },
@@ -3822,7 +3751,7 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
     const animPng = sess.renderPng("s1", animState);
     expect(animPng.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
 
-    // 3. Cross-page renderTransition / renderTransitionPng across full canvas (no outerBar distortion).
+    // 2. Cross-page renderTransition / renderTransitionPng across full canvas.
     const startRef = sess.renderFrame("s1");
     const endRef = sess.renderFrame("s2");
     const t0: TransitionSpec = {
@@ -3848,7 +3777,7 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
     const tPng = sess.renderTransitionPng("s1", "s2", t50);
     expect(tPng.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
 
-    // 4. Non-finite JS numbers and child-override conflicts fail fast with INVALID_FRAME_STATE.
+    // 3. Non-finite JS numbers and invalid SpotlightSpec fail fast with INVALID_FRAME_STATE.
     expectF10Error(
       () =>
         sess.renderFrame(1, {
@@ -3871,10 +3800,17 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
     expectF10Error(
       () =>
         sess.renderFrame(1, {
-          overrides: [
-            { target: { type: "node", id: "cap1" }, textFill: { text: "Conflict" } },
-            { target: { type: "node", id: "cap1-text" }, opacity: 0.5 },
-          ],
+          spotlight: { cutouts: [], dimOpacity: 0.25 },
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderFrame(1, {
+          spotlight: {
+            cutouts: [{ region: { type: "rect", x: 0, y: 0, width: 20, height: 20 } }],
+            dimOpacity: Number.NaN,
+          },
         }),
       "INVALID_FRAME_STATE",
     );
@@ -3887,51 +3823,28 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
       "INVALID_FRAME_STATE",
     );
 
-    // 5. decodeTextFillCheckReport strict error guards.
-    for (const badPayload of [
-      "{bad",
-      "[]",
-      JSON.stringify({
-        hasErrors: true,
-        errorCount: 0,
-        warningCount: 0,
-        entries: [],
-        diagnostics: [],
-      }),
-      JSON.stringify({
-        hasErrors: false,
-        errorCount: 0,
-        warningCount: 0,
-        entries: [],
-        diagnostics: [],
-        extra: 1,
-      }),
-      JSON.stringify({
-        hasErrors: false,
-        errorCount: 0,
-        warningCount: 0,
-        entries: [{ entryIndex: -1, lineCount: 1, overflowsBox: false, missingGlyphCount: 0 }],
-        diagnostics: [],
-      }),
-      JSON.stringify({
-        hasErrors: true,
-        errorCount: 1,
-        warningCount: 0,
-        entries: [],
-        diagnostics: [
-          { code: "UNKNOWN_CODE", severity: "error", entryIndex: 0, lineCount: 1, message: "x" },
-        ],
-      }),
-    ]) {
-      expectF10Error(() => decodeTextFillCheckReport(badPayload), "INVALID_JSON");
-    }
+    // 4. Removed `textFill` / `pinnedNodes` wire fields fail fast with INVALID_JSON.
+    expectF10Error(
+      () =>
+        invokeRawSessionMethod(sess, "renderFrame", 1, {
+          overrides: [{ target: { type: "node", id: "card1" }, textFill: { text: "removed" } }],
+        }),
+      "INVALID_JSON",
+    );
+    expectF10Error(
+      () =>
+        invokeRawSessionMethod(sess, "renderFrame", 1, {
+          camera: { rect: { x: 0, y: 0, width: 320, height: 180 }, pinnedNodes: ["card1"] },
+        }),
+      "INVALID_JSON",
+    );
 
-    // 6. Disposed handles throw HANDLE_DISPOSED on video runtime functions too.
+    // 5. Disposed handles throw HANDLE_DISPOSED on video runtime functions too.
     sess.dispose();
     expectF10Error(() => sess.renderTransition(1, 2, t50), "HANDLE_DISPOSED");
     expectF10Error(() => sess.renderTransitionPng(1, 2, t50), "HANDLE_DISPOSED");
     compiled.dispose();
-    expectF10Error(() => checkTextFills(compiled, checkReq), "HANDLE_DISPOSED");
+    expectF10Error(() => openRasterSession(compiled), "HANDLE_DISPOSED");
   });
 
   it("Scenario 15 (Increment 2 Scenario 3): exposes treemap and groupedTreemap layoutOrder via WASM targets() while preserving declaration order", () => {

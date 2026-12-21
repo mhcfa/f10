@@ -31,26 +31,18 @@ pub mod targets {
         DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
         DiagramTargets, DocumentTargets, ListItemTargetInfo, ListTargets, NodeTargetInfo,
         PageTargets, SankeyStageTargetInfo, TableBodyRowTargetInfo, TableColumnTargetInfo,
-        TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind, TextFillSlotInfo,
+        TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
     };
     pub use crate::spec::TableRowKind;
-}
-
-/// Dynamic text-fill and verification DTOs used by `CompiledDocument::check_text_fills` and `FrameState`.
-pub mod text_fill {
-    pub use crate::compiler::{
-        TextFill, TextFillCheckEntry, TextFillCheckEntryResult, TextFillCheckReport,
-        TextFillCheckRequest, TextFillDiagnostic, TextFillDiagnosticCode, TextFillFit,
-    };
 }
 
 /// Pure-Rust rasterization session, frame-state, and transition DTOs.
 pub mod raster {
     pub use crate::compiler::{
         CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-        RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal,
-        TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds,
-        WipeReveal,
+        RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection, SpotlightCutout,
+        SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+        TransitionSpec, WipeBounds, WipeReveal,
     };
 }
 

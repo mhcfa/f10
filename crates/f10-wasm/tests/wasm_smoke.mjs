@@ -753,7 +753,6 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     ).sort();
     assert.deepStrictEqual(protoMethods, [
       "__destroy_into_raw",
-      "checkTextFills",
       "constructor",
       "diagnostics",
       "emitDebugPdf",
@@ -1170,8 +1169,8 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     assert.match(minimalDts, /emitPptx\(optionsJson\?: string \| null\): Uint8Array;/);
     assert.match(defaultDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
     assert.match(minimalDts, /rasterSession\(optionsJson\?: string \| null\): RasterSession;/);
-    assert.match(defaultDts, /checkTextFills\(requestJson: string\): string;/);
-    assert.match(minimalDts, /checkTextFills\(requestJson: string\): string;/);
+    assert.doesNotMatch(defaultDts, /checkTextFills/);
+    assert.doesNotMatch(minimalDts, /checkTextFills/);
     assert.match(defaultDts, /export class RasterSession/);
     assert.match(minimalDts, /export class RasterSession/);
     assert.match(defaultDts, /renderFrame\(pageJson: string, stateJson\?: string \| null\): Uint8Array;/);
@@ -1247,18 +1246,6 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           () => doc.rasterSession('{"unknown":true}'),
           "INVALID_JSON",
         );
-        // Hermetic checkTextFills() works unconditionally even under --no-default-features!
-        const animSpec = readOracleUtf8("fixtures", "animation", "spec.json");
-        const tfReqJson = readOracleUtf8("fixtures", "animation", "text_fill_request.json");
-        const expectedTfReport = readOracleUtf8("fixtures", "animation", "text_fill_report.json");
-        const emptyImgs = new minimalMod.ImageAssets();
-        const animDoc = minimalMod.compile(animSpec, fonts, emptyImgs);
-        try {
-          assert.strictEqual(animDoc.checkTextFills(tfReqJson), expectedTfReport);
-        } finally {
-          animDoc.free();
-          emptyImgs.free();
-        }
       } finally {
         doc.free();
       }
@@ -1759,12 +1746,10 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     }
   });
 
-  test("Scenario 11: Increment 3 animated FrameState, TextFill, transitions, hermetic checkTextFills parity, and error contracts", () => {
+  test("Scenario 11: Animated FrameState, SpotlightSpec, CameraSpec, transitions, and error contracts", () => {
     using fonts = defaultMod.FontSet.withBundledLatin();
     using images = new defaultMod.ImageAssets();
     const animSpec = readOracleUtf8("fixtures", "animation", "spec.json");
-    const tfReqJson = readOracleUtf8("fixtures", "animation", "text_fill_request.json");
-    const expectedTfReport = readOracleUtf8("fixtures", "animation", "text_fill_report.json");
     const frameStateJson = readOracleUtf8("fixtures", "animation", "frame_state.json");
     const expectedAnimSize = JSON.parse(
       readOracleUtf8("fixtures", "animation", "anim_frame_size.json"),
@@ -1785,36 +1770,25 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     const expectedCamFadePng = readOracleBytes("fixtures", "animation", "transition_camera_fade.png");
 
     using doc = defaultMod.compile(animSpec, fonts, images);
+    assert.strictEqual("checkTextFills" in doc, false);
 
-    // 1. Hermetic checkTextFills bit-for-bit JSON parity + error contracts.
-    assert.strictEqual(doc.checkTextFills(tfReqJson), expectedTfReport);
-    assertF10Error(() => doc.checkTextFills("{bad"), "INVALID_JSON");
-    assertF10Error(
-      () => doc.checkTextFills('{"maxLines":0,"entries":[]}'),
-      "INVALID_JSON",
-    );
-    assertF10Error(
-      () =>
-        doc.checkTextFills(
-          '{"entries":[{"page":1,"target":"headline","text":"not a box slot"}]}',
-        ),
-      "INVALID_FRAME_STATE",
-    );
-    assertF10Error(
-      () =>
-        doc.checkTextFills(
-          '{"entries":[{"page":"missing-page","target":"caption-slot","text":"hi"}]}',
-        ),
-      "INVALID_PAGE_SELECTOR",
-    );
-
-    // 2. Animated renderFrame / renderPng & resting identity parity.
+    // 1. Animated renderFrame / renderPng (with SpotlightSpec) & resting identity parity.
     using sess = doc.rasterSession('{"size":{"type":"canvas","width":640,"height":360}}');
     const restingDefault = sess.renderFrame("1");
     const restingNull = sess.renderFrame("1", null);
     const restingEmpty = sess.renderFrame("1", "{}");
+    const restingSpotZero = sess.renderFrame(
+      "1",
+      '{"spotlight":{"cutouts":[{"region":{"type":"target","target":{"type":"node","id":"rev-chart"}}}],"dimOpacity":0.25,"opacity":0}}',
+    );
+    const restingSpotDim1 = sess.renderFrame(
+      "1",
+      '{"spotlight":{"cutouts":[{"region":{"type":"target","target":{"type":"node","id":"rev-chart"}}}],"dimOpacity":1,"opacity":1}}',
+    );
     assertBytesEqual(restingNull, restingDefault, "renderFrame(1, null) resting identity");
     assertBytesEqual(restingEmpty, restingDefault, "renderFrame(1, '{}') resting identity");
+    assertBytesEqual(restingSpotZero, restingDefault, "spotlight opacity=0 resting identity");
+    assertBytesEqual(restingSpotDim1, restingDefault, "spotlight dimOpacity=1 resting identity");
 
     const actualAnimRgba = sess.renderFrame("1", frameStateJson);
     assert.strictEqual(sess.lastFrameWidth(), expectedAnimSize.width);
@@ -1826,7 +1800,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "animated renderPng parity",
     );
 
-    // 3. Cross-page renderTransition / renderTransitionPng parity (fade & slide).
+    // 2. Cross-page renderTransition / renderTransitionPng parity (fade & slide).
     const actualFadeRgba = sess.renderTransition("1", '"scene2"', fadeJson);
     assert.strictEqual(sess.lastFrameWidth(), 640);
     assert.strictEqual(sess.lastFrameHeight(), 360);
@@ -1847,7 +1821,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "transition slide PNG parity",
     );
 
-    // 3b. Vector camera zoom + pinned HUD frame & transition parity.
+    // 3. Vector camera zoom + spotlight frame & transition parity.
     assertBytesEqual(
       sess.renderFrame("1", cameraStateJson),
       expectedCameraRgba,
@@ -1869,7 +1843,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "camera transition fade PNG parity",
     );
 
-    // Full-page identity camera with no pinnedNodes matches resting frame byte-for-byte.
+    // Full-page identity camera matches resting frame byte-for-byte.
     assertBytesEqual(
       sess.renderFrame(
         "1",
@@ -1879,21 +1853,26 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "identity camera resting parity",
     );
 
-    // Camera unknown keys -> INVALID_JSON; invalid bounds / zoom > 64 / unknown/duplicate pinnedNodes -> INVALID_FRAME_STATE.
-    for (const badCameraJson of [
+    // Unknown/removed fields -> INVALID_JSON; invalid camera/spotlight bounds -> INVALID_FRAME_STATE.
+    for (const badJson of [
       '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180,"extra":1}}}',
       '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180},"extra":true}}',
+      '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180},"pinnedNodes":["headline"]}}',
+      '{"overrides":[{"target":{"type":"node","id":"headline"},"textFill":{"text":"removed"}}]}',
+      '{"spotlight":{"cutouts":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"extra":1}],"dimOpacity":0.25}}',
     ]) {
-      assertF10Error(() => sess.renderFrame("1", badCameraJson), "INVALID_JSON");
+      assertF10Error(() => sess.renderFrame("1", badJson), "INVALID_JSON");
     }
-    for (const invalidCameraState of [
+    for (const invalidState of [
       '{"camera":{"rect":{"x":-1,"y":0,"width":320,"height":180}}}',
       '{"camera":{"rect":{"x":0,"y":0,"width":650,"height":180}}}',
       '{"camera":{"rect":{"x":0,"y":0,"width":5,"height":2}}}',
-      '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180},"pinnedNodes":["missing-hud"]}}',
-      '{"camera":{"rect":{"x":0,"y":0,"width":320,"height":180},"pinnedNodes":["caption-slot","caption-slot"]}}',
+      '{"spotlight":{"cutouts":[],"dimOpacity":0.25}}',
+      '{"spotlight":{"cutouts":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20}}],"dimOpacity":1.5}}',
+      '{"spotlight":{"cutouts":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"weight":2}],"dimOpacity":0.25}}',
+      '{"spotlight":{"cutouts":[{"region":{"type":"target","target":{"type":"node","id":"missing"}}}],"dimOpacity":0.25}}',
     ]) {
-      assertF10Error(() => sess.renderFrame("1", invalidCameraState), "INVALID_FRAME_STATE");
+      assertF10Error(() => sess.renderFrame("1", invalidState), "INVALID_FRAME_STATE");
     }
 
     // 4. Error contracts on animated frames & transitions.
@@ -1938,14 +1917,6 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         sess.renderFrame(
           "1",
           '{"overrides":[{"target":{"type":"node","id":"missing"},"opacity":0.5}]}',
-        ),
-      "INVALID_FRAME_STATE",
-    );
-    assertF10Error(
-      () =>
-        sess.renderFrame(
-          "1",
-          '{"overrides":[{"target":{"type":"node","id":"caption-slot"},"textFill":{"text":"bad\\u0007ctrl"}}]}',
         ),
       "INVALID_FRAME_STATE",
     );

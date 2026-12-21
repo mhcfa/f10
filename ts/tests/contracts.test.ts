@@ -15,16 +15,8 @@ import type {
   RasterFrame,
   RasterOptions,
   RasterSize,
-  TextFillSlotInfo,
 } from "../src/audit.js";
-import { TEXT_FILL_DIAGNOSTIC_CODES, isTextFillDiagnosticCode } from "../src/video/runtime.js";
-import type {
-  FrameState,
-  PixelSize,
-  TextFillCheckReport,
-  TextFillCheckRequest,
-  TransitionSpec,
-} from "../src/video/runtime.js";
+import type { FrameState, PixelSize, SpotlightSpec, TransitionSpec } from "../src/video/runtime.js";
 import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
 import type { DocumentInput } from "../src/built.js";
 import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
@@ -189,66 +181,35 @@ describe("errors contract", () => {
     expect(rehydratedDupId?.astPath).toBe("pages[0].root.children[1].node.id");
     expect(rehydratedDupId !== undefined && Object.hasOwn(rehydratedDupId, "astPath")).toBe(true);
 
-    expect(TEXT_FILL_DIAGNOSTIC_CODES).toEqual([
-      "MISSING_GLYPH",
-      "LINE_LIMIT_EXCEEDED",
-      "OVERFLOW",
-    ]);
-    for (const code of TEXT_FILL_DIAGNOSTIC_CODES) {
-      expect(isTextFillDiagnosticCode(code)).toBe(true);
-    }
-    for (const bad of [
-      "CAPTION_OVERFLOW",
-      "CAPTION_LINE_LIMIT_EXCEEDED",
-      "",
-      123,
-      null,
-      undefined,
-    ]) {
-      expect(isTextFillDiagnosticCode(bad)).toBe(false);
-    }
-
-    // Type-level check of TextFill / FrameState / TransitionSpec / TextFillSlotInfo DTO shapes.
-    const sampleSlotInfo: TextFillSlotInfo = {
-      innerRect: { x: 10, y: 10, width: 300, height: 40 },
-      childId: "caption-text",
+    // Type-level check of FrameState / SpotlightSpec / TransitionSpec DTO shapes.
+    const sampleSpotlight: SpotlightSpec = {
+      cutouts: [
+        {
+          region: { type: "target", target: { type: "node", id: "hero" } },
+          padding: 4,
+          radius: 4,
+          weight: 1,
+        },
+      ],
+      dimOpacity: 0.25,
+      opacity: 1,
     };
     const sampleFrameState: FrameState = {
       overrides: [
         {
-          target: { type: "node", id: "caption-slot" },
-          textFill: { text: "Cue", fit: "hug" },
+          target: { type: "node", id: "hero" },
+          opacity: 0.5,
         },
       ],
+      spotlight: sampleSpotlight,
     };
     const sampleTransition: TransitionSpec = {
       kind: { type: "slide", direction: "left" },
       progress: 0.5,
       fromState: sampleFrameState,
     };
-    const sampleFillReq: TextFillCheckRequest = {
-      maxLines: 2,
-      entries: [{ id: "c1", page: 1, target: "caption-slot", text: "Hello" }],
-    };
-    const sampleFillReport: TextFillCheckReport = {
-      hasErrors: false,
-      errorCount: 0,
-      warningCount: 0,
-      entries: [
-        {
-          entryIndex: 0,
-          entryId: "c1",
-          lineCount: 1,
-          overflowsBox: false,
-          missingGlyphCount: 0,
-        },
-      ],
-      diagnostics: [],
-    };
-    expect(sampleSlotInfo.childId).toBe("caption-text");
+    expect(sampleSpotlight.cutouts[0]?.weight).toBe(1);
     expect(sampleTransition.progress).toBe(0.5);
-    expect(sampleFillReq.entries[0]?.target).toBe("caption-slot");
-    expect(sampleFillReport.hasErrors).toBe(false);
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {

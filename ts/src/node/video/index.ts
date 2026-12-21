@@ -1,33 +1,17 @@
 /**
  * Node conditional entrypoint for `"f10-engine/video"`.
  *
- * Explicitly re-exports every public browser-safe runtime symbol (13 values) and type (43 types)
+ * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (33 types)
  * from `../../video/index.js` with exact `Object.is` parity, plus Node `checkVideo()`,
  * `renderVideo()`, and `VideoError` contracts (6 values + 17 types) — without eagerly
  * initializing WASM on import.
  */
 
 // ---------------------------------------------------------------------------
-// Explicit re-exports of browser-safe video SDK (13 values + 43 types)
+// Explicit re-exports of browser-safe video SDK (10 values + 33 types)
 // ---------------------------------------------------------------------------
 
-export {
-  TEXT_FILL_DIAGNOSTIC_CODES,
-  checkTextFills,
-  isTextFillDiagnosticCode,
-} from "../../video/index.js";
-export type {
-  ChartPart,
-  ChartRole,
-  SlideDirection,
-  TextFillCheckEntry,
-  TextFillCheckEntryResult,
-  TextFillCheckReport,
-  TextFillCheckRequest,
-  TextFillDiagnostic,
-  TextFillDiagnosticCode,
-  TextFillFit,
-} from "../../video/index.js";
+export type { ChartPart, ChartRole, SlideDirection } from "../../video/index.js";
 
 export {
   VIDEO_AUDIT_DIAGNOSTIC_CODES,
@@ -47,12 +31,9 @@ export type {
   RevealChartOrder,
   RevealDirection,
   SankeyNodeSelector,
-  SceneCaptionsSpec,
   SceneSpec,
   SceneTransitionSpec,
   SidecarFormatOptions,
-  StoryboardCaptionMode,
-  StoryboardCaptionsSpec,
   StoryboardDefaultsSpec,
   StoryboardSpec,
   TargetSelector,

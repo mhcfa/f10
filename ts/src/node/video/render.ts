@@ -1,5 +1,5 @@
 /**
- * High-level Node video render orchestrator (`renderVideo`) unifying pre-flight spatial/caption/
+ * High-level Node video render orchestrator (`renderVideo`) unifying pre-flight spatial/
  * audio/temporal gating, `-16 LUFS` WAV mastering in a temp workspace, bounded worker-pool WASM
  * rasterization, BT.709 H.264/AAC CFR MP4 muxing, and atomic `.mp4` + `.srt`/`.vtt` commits.
  */
@@ -30,13 +30,9 @@ import {
   keysOf,
   serializeDocumentValue,
 } from "../../validate.js";
-import {
-  auditResolvedVideoTimeline,
-  buildCaptionCheckRequestFromNormalized,
-} from "../../video/audit.js";
+import { auditResolvedVideoTimeline } from "../../video/audit.js";
 import { normalizeStoryboardSpec } from "../../video/builders.js";
 import { resolveNormalizedStoryboard } from "../../video/resolver.js";
-import { checkTextFills } from "../../video/runtime.js";
 import { extractCaptionCues, formatSrt, formatVtt } from "../../video/sidecar.js";
 import type {
   SidecarFormatOptions,
@@ -59,9 +55,11 @@ import type { VideoCheckResult } from "./check.js";
 import {
   DEFAULT_MAX_IN_FLIGHT,
   DEFAULT_RASTER_WORKERS,
-  resolveVideoOption,
+  resolveDerivedVideoConfig,
+  resolveOptionalVideoOption,
   validateThresholdsOption,
 } from "./config.js";
+import type { VideoConfigOverrides } from "./config.js";
 import { VideoError, isVideoError } from "./errors.js";
 import { openFfmpegMuxSession } from "./mux.js";
 import type { FfmpegMuxSession, VideoQuality } from "./mux.js";
@@ -231,7 +229,7 @@ function buildRenderBlockedMessage(checkResult: VideoCheckResult): string {
     parts.push(`${spatialErrors} spatial ${spatialErrors === 1 ? "error" : "errors"}`);
   }
   if (videoErrors > 0) {
-    parts.push(`${videoErrors} video/caption ${videoErrors === 1 ? "error" : "errors"}`);
+    parts.push(`${videoErrors} video ${videoErrors === 1 ? "error" : "errors"}`);
   }
   const summary = parts.length > 0 ? parts.join(" and ") : "pre-flight audit errors";
   return `video render blocked by ${summary}`;
@@ -257,6 +255,7 @@ export async function renderVideoInput(
   documentInput: unknown,
   storyboardInput: StoryboardSpec,
   options: RenderVideoOptions,
+  videoOverrides?: VideoConfigOverrides,
 ): Promise<RenderVideoResult> {
   const startMs = performance.now();
 
@@ -289,10 +288,7 @@ export async function renderVideoInput(
     quality = rawQuality;
   }
 
-  const videoConfig = resolveVideoOption(
-    getOwnProperty(options, "video"),
-    quality === "draft" ? "720pDraft" : "1080p",
-  );
+  const explicitVideo = resolveOptionalVideoOption(getOwnProperty(options, "video"));
 
   const rawWorkers = getOwnProperty(options, "workers");
   let workers = DEFAULT_RASTER_WORKERS;
@@ -543,24 +539,27 @@ export async function renderVideoInput(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Normalize and statically resolve once upfront + run hermetic caption slot audit BEFORE any
-    // TTS call so spatial errors, static storyboard errors (including duplicate beat.id), invalid
-    // video config, or hard caption overflows fail fast with VIDEO_RENDER_BLOCKED and zero TTS calls.
+    // Normalize and statically resolve once upfront BEFORE any TTS call so spatial errors, static
+    // storyboard errors (including duplicate beat.id), or invalid video config fail fast with
+    // VIDEO_RENDER_BLOCKED and zero TTS calls.
     const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
       allowDuplicateBeatIds: true,
     });
+    const videoConfig = resolveDerivedVideoConfig(
+      explicitVideo,
+      targets,
+      normalizedStoryboard,
+      quality,
+      videoOverrides,
+    );
     const staticResolved = resolveNormalizedStoryboard(normalizedStoryboard, targets, videoConfig);
     const hasStaticErrors = staticResolved.diagnostics.some((diag) => diag.severity === "error");
-    const captionRequest = buildCaptionCheckRequestFromNormalized(normalizedStoryboard, targets);
-    const captionReport =
-      captionRequest !== undefined ? checkTextFills(compiled, captionRequest) : undefined;
 
-    if (compiled.hasErrors() || captionReport?.hasErrors === true || hasStaticErrors) {
+    if (compiled.hasErrors() || hasStaticErrors) {
       const blockedAudit = auditResolvedVideoTimeline({
         resolved: staticResolved,
         video: videoConfig,
         estimateMissingDurations: true,
-        ...(captionReport !== undefined ? { captionReport } : {}),
         ...(thresholds !== undefined ? { thresholds } : {}),
       });
       const blockedCues =
@@ -569,7 +568,6 @@ export async function renderVideoInput(
         hasErrors: true,
         spatialSummary,
         spatialDiagnostics,
-        ...(captionReport !== undefined ? { captionReport } : {}),
         ...(blockedCues !== undefined ? { captionCues: blockedCues } : {}),
         videoReport: blockedAudit.report,
         durationSource: "estimate",
@@ -624,7 +622,6 @@ export async function renderVideoInput(
       ...(audio !== undefined
         ? { beatDurations: audio.beatDurations }
         : { estimateMissingDurations: true }),
-      ...(captionReport !== undefined ? { captionReport } : {}),
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 
@@ -636,7 +633,6 @@ export async function renderVideoInput(
       hasErrors: compiled.hasErrors() || videoReport.hasErrors,
       spatialSummary,
       spatialDiagnostics,
-      ...(captionReport !== undefined ? { captionReport } : {}),
       ...(cues !== undefined ? { captionCues: cues } : {}),
       videoReport,
       ...(audio !== undefined ? { audio } : {}),
@@ -870,7 +866,7 @@ export async function renderVideoInput(
 }
 
 /**
- * Compiles slides, runs pre-flight spatial/caption/audio/temporal checks, masters narration to
+ * Compiles slides, runs pre-flight spatial/audio/temporal checks, masters narration to
  * `-16 LUFS`, rasterizes solved CFR units across a bounded worker pool, and atomically emits a
  * portable BT.709 H.264/AAC `+faststart` `.mp4` (plus optional `.srt`/`.vtt` sidecars).
  */

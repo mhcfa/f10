@@ -66,9 +66,9 @@ import {
   varianceBridge,
 } from "../../src/index.js";
 import { compile, initNode } from "../../src/node/index.js";
-import { auditVideoTimeline, buildCaptionCheckRequest } from "../../src/video/audit.js";
+import { auditVideoTimeline } from "../../src/video/audit.js";
 import * as videoBarrel from "../../src/video/index.js";
-import { checkTextFills, scene, storyboard, target } from "../../src/video/index.js";
+import { scene, storyboard, target } from "../../src/video/index.js";
 import { openRasterSession } from "../../src/video/runtime.js";
 import { solveVideoTimeline } from "../../src/video/timeline.js";
 
@@ -465,12 +465,12 @@ function greenExcess(r: number, g: number, b: number): number {
   return g > r + 10 && g > b + 10 ? g - Math.max(r, b) : 0;
 }
 
-describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integration + browser isolation (Scenario 5 & 6)", () => {
+describe("end-to-end WASM openRasterSession integration + browser isolation", () => {
   beforeAll(() => {
     initNode();
   });
 
-  it("audits, solves, and renders every FrameRun across all 7 Increment-1 actions + slot captions + fade/slide transitions with zero WASM errors and byte-identical resting frames", () => {
+  it("audits, solves, and renders every FrameRun across all 7 actions + page spotlight + fade/slide transitions with zero WASM errors and byte-identical resting frames", () => {
     using compiled = compile(buildIntegrationDoc());
     expect(compiled.hasErrors()).toBe(false);
 
@@ -478,7 +478,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     const video = { widthPx: 480, heightPx: 270, fps: 10 };
 
     const sb = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed", maxLines: 2 },
       defaults: { releaseDurationSec: 0.2 },
       scenes: [
         scene({
@@ -623,7 +622,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
         }),
         scene({
           pageId: "closing",
-          captions: { mode: "none" },
           beats: [
             {
               id: "close-1",
@@ -638,30 +636,20 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       ],
     });
 
-    // 1. Hermetic caption check via real checkTextFills()
-    const capReq = buildCaptionCheckRequest(sb, targets);
-    expect(capReq).toBeDefined();
-    if (capReq === undefined) {
-      throw new Error("expected text-fill check request");
-    }
-    const capReport = checkTextFills(compiled, capReq);
-    expect(capReport.hasErrors).toBe(false);
-
-    // 2. Temporal audit integrating TextFillCheckReport
+    // 1. Temporal audit
     const auditReport = auditVideoTimeline({
       storyboard: sb,
       targets,
       video,
-      captionReport: capReport,
     });
     expect(auditReport.hasErrors).toBe(false);
 
-    // 3. Solve full CFR timeline
+    // 2. Solve full CFR timeline
     const timeline = solveVideoTimeline({ storyboard: sb, targets, video });
     expect(timeline.totalFrames).toBeGreaterThan(0);
     expect(timeline.uniqueRenderUnits).toBeLessThan(timeline.totalFrames);
 
-    // 4. Render EVERY unique FrameRun through real Increment 3 WASM openRasterSession
+    // 3. Render EVERY unique FrameRun through real WASM openRasterSession
     using session = openRasterSession(compiled, {
       size: { type: "canvas", width: video.widthPx, height: video.heightPx },
     });
@@ -677,7 +665,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
         expect(rendered.height).toBe(video.heightPx);
         expect(rendered.data.byteLength).toBe(video.widthPx * video.heightPx * 4);
 
-        // Resting frame on "closing" scene (caption mode "none", after reveal completed) MUST be exact `{}` and byte-identical!
+        // Resting frame on "closing" scene (after reveal completed) MUST be exact `{}` and byte-identical!
         if (run.unit.pageId === "closing" && Object.keys(run.unit.state).length === 0) {
           expect(rendered.data).toEqual(rawRestingClosing.data);
           restingMatched = true;
@@ -901,7 +889,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
 
     // Case 1: highlight(stackCategory 0) during revealChart(order: "series") while Series 1 is un-entered
     const sbStacked = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "stacked-page",
@@ -961,7 +948,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
 
     // Case 2: reveal(bar 1) during active highlight(bar 0) never flashes above dimOpacity (0.25)
     const sbReveal = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "bars-page",
@@ -1030,7 +1016,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 3: reveal(series 0) during highlight(groupedBar(0, 0)):
     // spotlighted leaf stays modulated by entering ancestor (never pops to 1.0), sibling never exceeds dimOpacity!
     const sbGrouped = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "grouped-page",
@@ -1123,7 +1108,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 4 (Pass 2): revealChart(order: "series", durationSec: 0.8) + highlight(groupedBar(0, 0), dimOpacity: 0.25)
     // on groupedBars (`showValues: true`): zero premature green label pixels at u < 0.6!
     const sbGrowLabels = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "grouped-labeled-page",
@@ -1212,7 +1196,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 5 (Pass 2): reveal(series(0), part: "shape", delaySec: 0.5) + highlight(groupedBar(0, 0)):
     // zero un-entered red bar pixel leak at t = 0.2s, smooth mid-entrance fade at t = 0.7s!
     const sbPartReveal = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "grouped-page",
@@ -1286,7 +1269,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 6a (Pass 2): reveal(stackCategory(1), delaySec: 0.2, durationSec: 0.8) + highlight(series(0), dimOpacity: 0.25)
     // on stackedTimelineBars: smooth monotonic teal progression on right half into 1.0 without 0.25x crush / 4x jump!
     const sbStackCatMid = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "stacked-page",
@@ -1363,7 +1345,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 6b (Pass 2): reveal(stackCategory(1)) un-entered + highlight(series(0), part: "shape"):
     // zero un-entered teal leak on right half at t = 0.2s!
     const sbStackCatPartSpot = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "stacked-page",
@@ -1426,7 +1407,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 7 (Pass 2): reveal(series(1), part: "shape", delaySec: 0.5) + highlight(stackCategory(0), part: "shape")
     // on stackedTimelineBars: zero un-entered red segment leak at t = 0.2s, smooth fade at t = 0.7s!
     const sbSeriesPartStackPart = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "stacked-page",
@@ -1503,7 +1483,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // cross-fade on stackedTimelineBars: shared stackedSegment(0, 0) stays full teal across EVERY
     // cross-fade frame with zero 0.25x drop!
     const sbPartCrossFade = storyboard({
-      captions: { mode: "none" },
       defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
@@ -1599,7 +1578,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 9a (Blocker 2): reveal(groupedBar(0, 0)) + highlight(series(0), "shape") on groupedBars:
     // smooth monotonic progression into 1.0 with zero 0.25x crush / 4x completion jump!
     const sbLeafRevealGrouped = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "grouped-page",
@@ -1656,7 +1634,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // Case 9b (Blocker 2): reveal(stackedSegment(0, 0)) + highlight(series(0), "shape") on stackedTimelineBars:
     // smooth monotonic progression into 1.0 with zero 0.25x crush / 4x completion jump!
     const sbLeafRevealStacked = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "stacked-page",
@@ -1714,7 +1691,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     // + highlight(stackedSegment(0, 1)): inside segment label renders at exact `lateFade(u_1, 0.6, 1.0)`
     // (NOT `fade^2`), verified in real WASM pixels against explicit `fade` vs `fade^2` reference frames.
     const sbStackedGrowSegSpot = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "stacked-labeled-page",
@@ -2216,7 +2192,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
 
     for (const tc of presetsToTest) {
       const sb = storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: tc.pageId,
@@ -2282,7 +2257,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       ["p-gtm", "c-gtm"],
     ] as const) {
       const sbTm = storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId,
@@ -2318,7 +2292,6 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
 
     // Scenario 6 real-WASM pixel verification: auto-late-fade marks + mark yielding
     const sbMarksYield = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p-timeline",
@@ -2365,24 +2338,23 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     }
   });
 
-  it("renders zoomed + pinned slot-caption frames and outgoing transition end-to-end through real WASM RasterSession (Scenario 7)", () => {
+  it("renders zoomed + page-level spotlight highlight (node, rect, zero-flash A->B cross-fade, emphasisBox z-order) and outgoing transition end-to-end through real WASM RasterSession (Scenarios 4, 6 & 7)", () => {
     const zoomTheme = theme({
       colors: {
         bg: "#FFFFFF",
         ink: "#111827",
         red: "#DC2626",
         blue: "#2563EB",
+        green: "#16A34A",
         hudBg: "#0F172A",
-        hudFg: "#FFFFFF",
       },
       fonts: { sans: ["Instrument Sans"] },
       textStyles: {
-        caption: { fontRole: "sans", size: 12, weight: 600, leading: 16, color: "hudFg" },
+        body: { fontRole: "sans", size: 12, weight: 600, leading: 16, color: "ink" },
       },
       tableStyles: {},
     });
 
-    // Root `layer` separates slide content from unclipped opaque-ancestor caption slot (Pass-2 HUD).
     const doc = document({
       defaultPageSize: { width: 480, height: 270 },
       themes: { light: zoomTheme },
@@ -2400,19 +2372,8 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               box({ id: "blue-other", width: 100, height: 60, fill: "blue" }),
             ),
             layerItem(
-              { align: "center", valign: "end", inset: { bottom: 10 } },
-              box(
-                {
-                  id: "cap-slot",
-                  width: 400,
-                  height: 36,
-                  padding: [8, 12],
-                  align: "center",
-                  valign: "center",
-                  fill: "hudBg",
-                },
-                text("caption", "", { align: "center" }),
-              ),
+              { inset: { top: 160, left: 180 } },
+              box({ id: "green-ambient", width: 120, height: 60, fill: "green" }),
             ),
           ]),
         ),
@@ -2426,7 +2387,7 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
     const video = { widthPx: 480, heightPx: 270, fps: 10 };
 
     const sb = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
+      defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
           pageId: "zoom-slide",
@@ -2439,8 +2400,38 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
               pauseAfter: 0,
             },
             {
-              id: "zoom-beat",
-              caption: "Zoomed detail with pinned HUD.",
+              id: "spot-a",
+              caption: "Spotlight red target at 1x.",
+              durationSec: 0.8,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("red-target"),
+                  dimOpacity: 0.25,
+                  padding: 4,
+                  radius: 6,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "spot-b",
+              caption: "Cross-fade spotlight to blue target without dimming ambient wash.",
+              durationSec: 0.8,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("blue-other"),
+                  dimOpacity: 0.25,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "zoom-spot-beat",
+              caption: "Zoomed detail with explicit rect spotlight and emphasis box.",
               durationSec: 0.8,
               pauseAfter: 0.2,
               actions: [
@@ -2452,13 +2443,27 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
                   durationSec: 0.4,
                   until: "sceneEnd",
                 },
+                {
+                  effect: "highlight",
+                  rect: { x: 40, y: 30, width: 100, height: 60 },
+                  dimOpacity: 0.2,
+                  padding: 4,
+                  radius: 4,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.node("red-target"),
+                  strokeColor: "#0F172A",
+                  strokeWidth: 2,
+                  until: "sceneEnd",
+                },
               ],
             },
           ],
         }),
         scene({
           pageId: "outro",
-          captions: { mode: "none" },
           beats: [{ id: "end", durationSec: 0.3, pauseAfter: 0 }],
         }),
       ],
@@ -2469,35 +2474,74 @@ describe("end-to-end Increment 3 WASM openRasterSession & checkTextFills integra
       size: { type: "canvas", width: video.widthPx, height: video.heightPx },
     });
 
-    const restUnit = timeline.stateAt(1); // t=0.1s (resting)
-    const zoomedUnit = timeline.stateAt(10); // t=1.0s (held zoomed with pinned caption)
-    const trUnit = timeline.stateAt(12); // t=1.2s (outgoing fade from zoomed slide)
+    const restUnit = timeline.stateAt(1); // t=0.1s (resting `{}`)
+    const spotAHold = timeline.stateAt(10); // t=1.0s (held red spotlight)
+    const crossFadeMid = timeline.stateAt(14); // t=1.4s (mid A -> B cross-fade)
+    const spotBHold = timeline.stateAt(18); // t=1.8s (held blue spotlight)
+    const zoomedUnit = timeline.stateAt(26); // t=2.6s (held zoomed + rect spotlight + emphasisBox)
+    const trUnit = timeline.stateAt(28); // t=2.8s (outgoing fade from zoomed + spotlighted slide)
 
     expect(restUnit.type).toBe("frame");
+    expect(spotAHold.type).toBe("frame");
+    expect(crossFadeMid.type).toBe("frame");
+    expect(spotBHold.type).toBe("frame");
     expect(zoomedUnit.type).toBe("frame");
     expect(trUnit.type).toBe("transition");
 
-    if (restUnit.type === "frame" && zoomedUnit.type === "frame" && trUnit.type === "transition") {
-      expect(restUnit.state.camera).toBeUndefined();
-      expect(zoomedUnit.state.camera?.pinnedNodes).toEqual(["cap-slot"]);
-      expect(trUnit.transition.fromState?.camera?.pinnedNodes).toEqual(["cap-slot"]);
+    if (
+      restUnit.type === "frame" &&
+      spotAHold.type === "frame" &&
+      crossFadeMid.type === "frame" &&
+      spotBHold.type === "frame" &&
+      zoomedUnit.type === "frame" &&
+      trUnit.type === "transition"
+    ) {
+      expect(restUnit.state).toEqual({});
+      expect(spotAHold.state.spotlight?.opacity).toBe(1);
+      expect(crossFadeMid.state.spotlight?.opacity).toBe(1);
+      expect(crossFadeMid.state.spotlight?.cutouts).toHaveLength(2);
+      expect(zoomedUnit.state.camera).toBeDefined();
+      expect(zoomedUnit.state.spotlight).toBeDefined();
+      expect(zoomedUnit.state.emphasisBoxes).toHaveLength(1);
+      expect(trUnit.transition.fromState?.camera).toEqual(zoomedUnit.state.camera);
+      expect(trUnit.transition.fromState?.spotlight).toEqual(zoomedUnit.state.spotlight);
 
       const fRest = session.renderFrame(restUnit.page, restUnit.state);
+      const fSpotA = session.renderFrame(spotAHold.page, spotAHold.state);
+      const fCrossMid = session.renderFrame(crossFadeMid.page, crossFadeMid.state);
+      const fSpotB = session.renderFrame(spotBHold.page, spotBHold.state);
       const fZoom = session.renderFrame(zoomedUnit.page, zoomedUnit.state);
       const fTr = session.renderTransition(trUnit.fromPage, trUnit.toPage, trUnit.transition);
 
-      // Red target expands massively under camera zoom (> 4x resting area).
+      // Resting pixel samples: center of red (90, 60), blue (370, 60), green ambient (240, 190)
+      const redRestPx = readRgbPixel(fRest.data, 480, 90, 60);
+      const blueRestPx = readRgbPixel(fRest.data, 480, 370, 60);
+      const greenRestPx = readRgbPixel(fRest.data, 480, 240, 190);
+      expect(redRestPx).toEqual([0xdc, 0x26, 0x26]);
+      expect(blueRestPx).toEqual([0x25, 0x63, 0xeb]);
+      expect(greenRestPx).toEqual([0x16, 0xa3, 0x4a]);
+
+      // During spotA hold: red stays exact 100% brightness; blue and green ambient are washed toward #FFFFFF at dimOpacity 0.25!
+      expect(readRgbPixel(fSpotA.data, 480, 90, 60)).toEqual(redRestPx);
+      const blueDimPx = readRgbPixel(fSpotA.data, 480, 370, 60);
+      const greenDimA = readRgbPixel(fSpotA.data, 480, 240, 190);
+      expect(blueDimPx[0]).toBeGreaterThan(180); // washed toward white
+      expect(greenDimA[0]).toBeGreaterThan(180);
+
+      // Zero-flash A -> B cross-fade: ambient green pixel stays CONSTANT at exact dimmed RGB across A -> mid -> B!
+      const greenDimMid = readRgbPixel(fCrossMid.data, 480, 240, 190);
+      const greenDimB = readRgbPixel(fSpotB.data, 480, 240, 190);
+      expect(greenDimMid).toEqual(greenDimA);
+      expect(greenDimB).toEqual(greenDimA);
+      // During spotB hold: blue is exact 100% brightness, red is dimmed!
+      expect(readRgbPixel(fSpotB.data, 480, 370, 60)).toEqual(blueRestPx);
+      expect(readRgbPixel(fSpotB.data, 480, 90, 60)[1]).toBeGreaterThan(180);
+
+      // Under zoom + rect spotlight: red target expands massively (> 4x resting area) and stays crisp red!
       const redRest = countRgbPixels(fRest.data, isRedRgb);
       const redZoom = countRgbPixels(fZoom.data, isRedRgb);
       expect(redRest).toBeGreaterThan(5000);
       expect(redZoom).toBeGreaterThan(redRest * 4);
-
-      // Pinned caption slot (`hudBg` #0F172A at bottom y=224..260, x=40..440) remains stationary at exact resting pixels!
-      // Sample left/right corners of the pinned caption bar (away from centered text)
-      expect(readRgbPixel(fRest.data, 480, 48, 240)).toEqual([0x0f, 0x17, 0x2a]);
-      expect(readRgbPixel(fZoom.data, 480, 48, 240)).toEqual([0x0f, 0x17, 0x2a]);
-      expect(readRgbPixel(fRest.data, 480, 432, 240)).toEqual([0x0f, 0x17, 0x2a]);
-      expect(readRgbPixel(fZoom.data, 480, 432, 240)).toEqual([0x0f, 0x17, 0x2a]);
 
       // Outgoing zoomed fade transition renders cleanly at exact canvas dimensions.
       expect(fTr.width).toBe(480);

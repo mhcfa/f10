@@ -2,7 +2,6 @@
 
 use f10_core::format::ValueFormatSpec;
 use f10_core::raster::{FrameState, RasterOptions, TransitionSpec};
-use f10_core::text_fill::TextFillCheckRequest;
 use f10_core::{DebugPdfOptions, MarkdownOptions, MarkdownView, PageSelector, PptxOptions};
 use serde::Serialize;
 
@@ -82,13 +81,6 @@ pub(crate) fn parse_transition_spec(
         .map_err(|err| WasmErrorPayload::invalid_options_json("transition spec", &err))
 }
 
-pub(crate) fn parse_text_fill_check_request(
-    request_json: &str,
-) -> Result<TextFillCheckRequest, WasmErrorPayload> {
-    serde_json::from_str::<TextFillCheckRequest>(request_json)
-        .map_err(|err| WasmErrorPayload::invalid_options_json("text fill check request", &err))
-}
-
 pub(crate) fn serialize_json<T: Serialize + ?Sized>(
     value: &T,
     context: &str,
@@ -136,8 +128,7 @@ mod tests {
     use crate::bridge::{
         PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
         parse_frame_state, parse_markdown_options, parse_markdown_view, parse_page_selector,
-        parse_pptx_options, parse_raster_options, parse_text_fill_check_request,
-        parse_transition_spec, serialize_json,
+        parse_pptx_options, parse_raster_options, parse_transition_spec, serialize_json,
     };
 
     #[test]
@@ -475,23 +466,28 @@ mod tests {
     }
 
     #[test]
-    fn parse_frame_state_transition_spec_and_text_fill_check_request_contracts() {
+    fn parse_frame_state_and_transition_spec_contracts() {
         assert_eq!(parse_frame_state(None), Ok(None));
         assert_eq!(
             parse_frame_state(Some("{}")),
             Ok(Some(FrameState::default()))
         );
         let Ok(Some(parsed_fs)) = parse_frame_state(Some(
-            r#"{"overrides":[{"target":{"type":"node","id":"card"},"opacity":0.5}],"camera":{"rect":{"x":10,"y":20,"width":320,"height":180},"pinnedNodes":["caption-slot"]}}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"opacity":0.5}],"spotlight":{"cutouts":[{"region":{"type":"target","target":{"type":"node","id":"card"}}}],"dimOpacity":0.25},"camera":{"rect":{"x":10,"y":20,"width":320,"height":180}}}"#,
         )) else {
             panic!("valid frame state JSON should parse");
         };
         assert_eq!(parsed_fs.overrides.len(), 1);
+        let Some(spot) = parsed_fs.spotlight.as_ref() else {
+            panic!("expected parsed spotlight");
+        };
+        assert_eq!(spot.cutouts.len(), 1);
+        assert_eq!(spot.dim_opacity, 0.25);
+        assert_eq!(spot.opacity, 1.0);
         let Some(cam) = parsed_fs.camera.as_ref() else {
             panic!("expected parsed camera");
         };
         assert_eq!(cam.rect.width, 320.0);
-        assert_eq!(cam.pinned_nodes, vec!["caption-slot".to_owned()]);
         for bad in [
             "",
             "{bad",
@@ -501,7 +497,10 @@ mod tests {
             r#"{"camera":{"rect":{"x":0,"y":0,"width":100,"height":100,"extra":1}}}"#,
             r#"{"camera":{"rect":{"x":0,"y":0,"width":100,"height":100},"extra":true}}"#,
             r#"{"camera":{"rect":{"x":0,"y":0,"width":100}}}"#,
-            r#"{"camera":{"rect":{"x":0,"y":0,"width":100,"height":100},"pinnedNodes":null}}"#,
+            r#"{"camera":{"rect":{"x":0,"y":0,"width":100,"height":100},"pinnedNodes":["card"]}}"#,
+            r#"{"overrides":[{"target":{"type":"node","id":"card"},"textFill":{"text":"removed"}}]}"#,
+            r#"{"spotlight":{"cutouts":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"extra":1}],"dimOpacity":0.25}}"#,
+            r#"{"spotlight":{"cutouts":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10}}],"dimOpacity":0.25,"extra":1}}"#,
             r#"{"overrides":[{"target":{"type":"node","id":"card"},"textReveal":{"cutoff":{"type":"progress","progress":0.5}}}]}"#,
             r#"{"overrides":[{"target":{"type":"node","id":"card"},"imageTransform":{"scale":1.1}}]}"#,
             r#"{"overrides":[{"target":{"type":"node","id":"card"},"clip":{"type":"wipe","direction":"leftToRight","progress":0.5}}]}"#,
@@ -549,29 +548,6 @@ mod tests {
             assert_eq!(err.code, ErrorCode::InvalidJson);
             assert_eq!(err.ast_path, None);
             assert!(err.message.contains("transition spec"));
-        }
-
-        let Ok(parsed_tf) = parse_text_fill_check_request(
-            r#"{"maxLines":2,"entries":[{"id":"c1","page":1,"target":"slot","text":"Hello"}]}"#,
-        ) else {
-            panic!("valid text fill check request JSON should parse");
-        };
-        assert_eq!(parsed_tf.max_lines, NonZeroU32::new(2));
-        assert_eq!(parsed_tf.entries.len(), 1);
-        for bad in [
-            "",
-            "{bad",
-            "null",
-            "{}",
-            r#"{"maxLines":0,"entries":[]}"#,
-            r#"{"entries":[],"extra":true}"#,
-        ] {
-            let Err(err) = parse_text_fill_check_request(bad) else {
-                panic!("expected INVALID_JSON for text fill request {bad:?}");
-            };
-            assert_eq!(err.code, ErrorCode::InvalidJson);
-            assert_eq!(err.ast_path, None);
-            assert!(err.message.contains("text fill check request"));
         }
     }
 }

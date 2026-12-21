@@ -12,7 +12,7 @@ I built `f10` to make code the single source of truth for presentations, briefs,
 - **Instant layout feedback without screenshots:** `f10` measures real fonts, tables, and charts in memory and returns an exact layout report showing what fits, how much room is left, and precisely what overflowed, so an AI agent can self-correct in milliseconds.
 - **Built-in quality gate and X-ray debug mode:** Clipped text, overlapping grids, missing characters, and cramped charts never slip into a finished document. When something breaks, `--debug` generates an X-ray PDF highlighting boundaries, spare space, overflows, and collisions so you or your AI agent can fix everything in one pass.
 - **Native, print-sharp charts that fit the page:** `f10` draws crisp vector charts directly into the exact space available on the page using your document's fonts and theme. It includes 17 built-in chart types (bars, stacked areas, waterfalls, trend lines, valuation ranges, scatter/bubble plots, pie/donut charts, treemaps, grouped treemaps, Sankey flow diagrams, and more) with annotations like callouts, reference lines, shaded bands, and growth arrows. If chart labels ever collide or run out of room, `f10` flags it automatically.
-- **One source across PDF, editable PPTX, PNG, and narrated MP4 video:** Compile the exact same TypeScript deck into print-grade PDF 1.7 files, editable PowerPoint decks, standalone PNG images (`emitPng()` / `savePng()`), or audio-driven narrated MP4 briefings. Pair your slides with a declarative `f10-engine/video` storyboard (no hardcoded timestamps) to animate charts, tables, text, and diagrams against spoken beats, verify author-owned caption slots and pacing offline with `f10 video check`, synthesize and cache voice-over (Gemini TTS, ElevenLabs, OpenAI-compatible, or pre-recorded WAV), and render BT.709 H.264/AAC MP4s with `.srt`/`.vtt` sidecars.
+- **One source across PDF, editable PPTX, PNG, and narrated MP4 video:** Compile the exact same TypeScript document into print-grade PDF 1.7 files, editable PowerPoint decks, standalone PNG images (`emitPng()` / `savePng()`), or audio-driven narrated MP4 briefings matching your document's page aspect ratio. Pair your pages with a declarative `f10-engine/video` storyboard (no hardcoded timestamps) to animate charts, tables, text, and diagrams against spoken beats, spotlight regions with page-level dimming and camera zoom, verify timing and pacing offline with `f10 video check`, synthesize and cache voice-over (Gemini TTS, ElevenLabs, OpenAI-compatible, or pre-recorded WAV), and render BT.709 H.264/AAC MP4s with `.srt`/`.vtt` sidecars.
 - **Zero external document tools, identical results everywhere:** PDF, editable PPTX, PNG rasterization, and `f10 video check` require zero external binaries—no headless browser, LaTeX, or LibreOffice to install, and no surprises from missing system fonts. Powered by a self-contained Rust/WebAssembly engine, `f10` runs in Node.js or directly in the browser, ships with built-in fonts, and supports custom fonts (including Chinese, Japanese, Korean, and Arabic) plus images and SVGs. Only MP4 audio mastering and muxing (`f10 video render` / `renderVideo()`) require a user-installed `ffmpeg` binary on `PATH` (or via `--ffmpeg` / `F10_FFMPEG_PATH`).
 
 ## Getting started
@@ -23,7 +23,7 @@ Install `f10-engine` in TypeScript / JavaScript (requires Node.js `>=22.18.0`):
 npm install f10-engine   # or: pnpm add f10-engine
 ```
 
-`f10-engine` ships three ESM entrypoints: `"f10-engine"` (browser-safe document SDK, `emitPng()` / `emitFrame()`, and WASM runtime), `"f10-engine/node"` (disk font/image loaders, `savePdf()`, `saveDebugPdf()`, `savePptx()`, and `savePng()`), and `"f10-engine/video"` (browser-safe storyboard DSL, `target.*` selectors, `checkTextFills()`, audit/sidecar formatters, plus `checkVideo()`, `renderVideo()`, and `VideoError` in Node.js).
+`f10-engine` ships three ESM entrypoints: `"f10-engine"` (browser-safe document SDK, `emitPng()` / `emitFrame()`, and WASM runtime), `"f10-engine/node"` (disk font/image loaders, `savePdf()`, `saveDebugPdf()`, `savePptx()`, and `savePng()`), and `"f10-engine/video"` (browser-safe storyboard DSL, `target.*` selectors, audit/sidecar formatters, plus `checkVideo()`, `renderVideo()`, and `VideoError` in Node.js).
 
 Using an AI coding agent? `f10` ships with a bundled authoring skill and zero-dependency CLI (`f10`) for auditing and rendering `.ts`, `.js`, or `.json` documents and video storyboards:
 
@@ -35,10 +35,10 @@ f10 check report.ts                # audits layout geometry & diagnostics in mem
 f10 render report.ts -o out.pdf    # emits a strict PDF 1.7 file (add --debug for X-ray overlay)
 f10 render report.ts -o out.pptx   # emits an editable PPTX deck (add --font-map "From=To" as needed)
 f10 video check slides.ts storyboard.ts --estimate
-                                   # audits slides, captions, targets, and pacing offline (no ffmpeg)
+                                   # audits slides, targets, and pacing offline (no ffmpeg)
 f10 video render slides.ts storyboard.ts --estimate --draft \
   -o briefing.mp4 --srt briefing.srt --vtt briefing.vtt
-                                   # renders a fast 720p @ 15fps draft MP4 + sidecars (requires ffmpeg)
+                                   # renders a fast draft MP4 matching page aspect ratio + sidecars (requires ffmpeg)
 ```
 
 **PPTX fonts:** `f10` bundles three SIL OFL Latin fonts (`Instrument Sans`, `Newsreader`, `JetBrains Mono` in `crates/f10-fonts/fonts/`) and does not embed fonts inside `.pptx` files:
@@ -133,7 +133,7 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
   </tr>
 </table>
 
-For a video-first example, see `examples/narrated-briefing/` (`slides.ts` and `storyboard.ts`), a 4-scene 16:9 narrated executive briefing exercising all seven `"f10-engine/video"` motion actions, camera zoom with pinned captions, custom pronunciations, and `.mp4`/`.srt`/`.vtt` output using only bundled fonts.
+For a narrated video example, see `examples/narrated-briefing/` (`slides.ts` and `storyboard.ts`), a single-source 4-scene 16:9 executive briefing exercising all seven `"f10-engine/video"` motion actions, page-level spotlight dimming with camera zoom, custom pronunciations, and `.mp4`/`.srt`/`.vtt` output using only bundled fonts.
 
 ## License
 

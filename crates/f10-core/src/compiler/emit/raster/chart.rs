@@ -1982,7 +1982,6 @@ mod tests {
                 transform: None,
                 wipe: None,
                 stroke_reveal: Some(StrokeReveal { progress: 0.75 }),
-                text_fill: None,
             },
         );
         let chart_ov = ValidatedChartOverrides {

@@ -307,7 +307,7 @@ describe("examples/narrated-briefing video-first showcase", () => {
     expect(slide3Xml).not.toMatch(/<a:(?:stCxn|endCxn)\b/);
   }, 30_000);
 
-  it("Scenario 2: passes programmatic checkVideo() and satisfies pronunciation, camera zoom, HUD pinning, and release invariants", async () => {
+  it("Scenario 2: passes programmatic checkVideo() and satisfies pronunciation, camera zoom, page-level spotlight, and release invariants", async () => {
     const { slides, storyboard } = await loadExampleInputs();
     using compiled = compile(slides);
 
@@ -318,7 +318,7 @@ describe("examples/narrated-briefing video-first showcase", () => {
     expect(result.videoReport.errorCount).toBe(0);
     expect(result.videoReport.warningCount).toBe(0);
     expect(result.videoReport.unreferencedTargets).toEqual([]);
-    expect(result.captionReport?.diagnostics).toEqual([]);
+    expect(Object.hasOwn(result, "captionReport")).toBe(false);
 
     const cues = result.captionCues;
     expect(cues).toBeDefined();
@@ -341,8 +341,11 @@ describe("examples/narrated-briefing video-first showcase", () => {
       expect(seenEffects.has(effect), `missing action effect "${effect}"`).toBe(true);
     }
 
-    // Coverage of all 3 chart presets
+    // Coverage of all 3 chart presets and absence of removed caption-slot nodes
     const targets = compiled.targets();
+    for (const pg of targets.pages) {
+      expect(pg.nodes.some((node) => node.id === "caption-slot")).toBe(false);
+    }
     const seenPresets = new Set(
       targets.pages.flatMap((pg) =>
         pg.nodes.flatMap((node) => (node.detail?.type === "chart" ? [node.detail.preset] : [])),
@@ -465,25 +468,32 @@ describe("examples/narrated-briefing video-first showcase", () => {
     }
     expect(poseAWidth).toBeLessThan(960);
     expect(poseBWidth).toBeLessThan(960);
-    expect(s3Beat2Unit.state.camera?.pinnedNodes).toEqual(["caption-slot"]);
-    expect(s3Beat3Unit.state.camera?.pinnedNodes).toEqual(["caption-slot"]);
+    expect(s3Beat2Unit.state.spotlight?.opacity).toBe(1);
+    expect(s3Beat2Unit.state.spotlight?.cutouts).toHaveLength(1);
+    expect(s3Beat3Unit.state.spotlight?.opacity).toBe(1);
+    expect(s3Beat3Unit.state.spotlight?.cutouts).toHaveLength(1);
     expect(s3Beat3Unit.state.camera?.rect.x ?? 0).toBeGreaterThan(
       s3Beat2Unit.state.camera?.rect.x ?? 0,
     );
 
-    // Exhaustive frame check across [Pose A, transitionStart): continuous A -> B pan with zero bounce
+    // Exhaustive frame check across [Pose A, transitionStart): continuous A -> B pan & zero-flash spotlight
     const maxPoseWidth = Math.max(poseAWidth, poseBWidth);
+    let sawCrossFadeFrame = false;
     for (let f = s3Beat2MidFrame; f < scene3.transitionStartFrame; f += 1) {
       const unit = tl.stateAt(f);
       expect(unit.type).toBe("frame");
       if (unit.type === "frame") {
-        expect(unit.state.camera?.pinnedNodes).toEqual(["caption-slot"]);
         expect(unit.state.camera?.rect.width).toBeLessThan(960);
         expect(unit.state.camera?.rect.width).toBeLessThanOrEqual(maxPoseWidth + 1e-6);
+        expect(unit.state.spotlight?.opacity).toBe(1);
+        if ((unit.state.spotlight?.cutouts.length ?? 0) === 2) {
+          sawCrossFadeFrame = true;
+        }
       }
     }
+    expect(sawCrossFadeFrame).toBe(true);
 
-    // Scene 3 outgoing `slide` transition preserves zoomed `fromState.camera` + pinned HUD
+    // Scene 3 outgoing `slide` transition preserves zoomed `fromState.camera` + `fromState.spotlight`
     expect(scene3.transitionFrames).toBeGreaterThan(0);
     for (let f = scene3.transitionStartFrame; f < scene3.endFrame; f += 1) {
       const trUnit = tl.stateAt(f);
@@ -491,11 +501,11 @@ describe("examples/narrated-briefing video-first showcase", () => {
       if (trUnit.type === "transition") {
         expect(trUnit.transition.kind).toEqual({ type: "slide", direction: "left" });
         expect(trUnit.transition.fromState?.camera?.rect.width).toBeLessThan(960);
-        expect(trUnit.transition.fromState?.camera?.pinnedNodes).toEqual(["caption-slot"]);
+        expect(trUnit.transition.fromState?.spotlight?.opacity).toBe(1);
       }
     }
 
-    // Scene 4: zooms during `outlook-capex`, eases through mid-release, rests at `camera === undefined`, and ends with `cut`
+    // Scene 4: zooms & spotlights during `outlook-capex`, eases through mid-release, rests cleanly, and ends with `cut`
     const scene4 = tl.scenes[3];
     expect(scene4).toBeDefined();
     if (scene4 === undefined) {
@@ -527,7 +537,7 @@ describe("examples/narrated-briefing video-first showcase", () => {
       return;
     }
     expect(s4ZoomWidth).toBeLessThan(960);
-    expect(s4ZoomUnit.state.camera?.pinnedNodes).toEqual(["caption-slot"]);
+    expect(s4ZoomUnit.state.spotlight?.opacity).toBe(1);
 
     // Mid-release frame in Scene 4 Beat 2: smoothly easing between zoomed pose and full 960pt resting frame
     const s4MidReleaseFrame = s4Beat2.startFrame + Math.floor(0.125 * video.fps);
@@ -538,10 +548,11 @@ describe("examples/narrated-briefing video-first showcase", () => {
       expect(midWidth).toBeDefined();
       expect(midWidth).toBeGreaterThan(s4ZoomWidth);
       expect(midWidth).toBeLessThan(960);
-      expect(s4MidReleaseUnit.state.camera?.pinnedNodes).toEqual(["caption-slot"]);
+      expect(s4MidReleaseUnit.state.spotlight?.opacity).toBeGreaterThan(0);
+      expect(s4MidReleaseUnit.state.spotlight?.opacity).toBeLessThan(1);
     }
 
-    // After the 0.25s release window at Beat 2 start, camera must be released back to resting view
+    // After the 0.25s release window at Beat 2 start, camera and spotlight must be released back to resting view
     const releaseFrames = Math.ceil(0.25 * video.fps) + 1;
     const s4ReleasedStart = s4Beat2.startFrame + releaseFrames;
     expect(s4ReleasedStart).toBeLessThan(s4Beat2.endFrame);
@@ -550,6 +561,7 @@ describe("examples/narrated-briefing video-first showcase", () => {
       expect(postReleaseUnit.type).toBe("frame");
       if (postReleaseUnit.type === "frame") {
         expect(postReleaseUnit.state.camera).toBeUndefined();
+        expect(postReleaseUnit.state.spotlight).toBeUndefined();
       }
     }
   }, 30_000);

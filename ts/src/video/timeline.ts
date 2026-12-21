@@ -14,8 +14,6 @@ import type {
   Size,
 } from "../audit.js";
 import { F10Error } from "../errors.js";
-import { resolveSceneCaptionConfig } from "./builders.js";
-import type { ResolvedSceneCaptionConfig } from "./builders.js";
 import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } from "./easing.js";
 import { beatKey, estimateSpeechDurationSec, resolveBeatSpeech } from "./pronunciation.js";
 import {
@@ -38,10 +36,10 @@ import type {
   EmphasisBox,
   FrameState,
   FrameTarget,
+  SpotlightCutout,
+  SpotlightSpec,
   StrokeReveal,
   TargetOverride,
-  TextFill,
-  TextFillFit,
   Transform2D,
   TransformAnchor,
   TransitionSpec,
@@ -70,7 +68,6 @@ import {
   DEFAULT_ZOOM_DURATION_SEC,
   DEFAULT_ZOOM_MAX_ZOOM,
   DEFAULT_ZOOM_PADDING_PT,
-  MIN_ZOOM_SAFE_BAND_RATIO,
 } from "./spec.js";
 import type {
   AttentionUntil,
@@ -82,7 +79,6 @@ import type {
   SolvedBeat,
   SolvedScene,
   SolvedVideoTimeline,
-  StoryboardCaptionMode,
   StoryboardSpec,
   VideoAuditDiagnostic,
   VideoConfig,
@@ -217,13 +213,8 @@ function resolveVoiceSpeed(storyboard: StoryboardSpec): number {
 // Timed internal scene representations
 // ---------------------------------------------------------------------------
 
-interface TimedSpotlightAction {
-  readonly actionIndex: number;
+interface SpotlightTimingBase {
   readonly beatIndex: number;
-  readonly target: FrameTarget;
-  readonly targetKey: string;
-  readonly ownerNodeId: string;
-  readonly isMarkHighlight: boolean;
   readonly dimOpacity: number;
   readonly until: AttentionUntil;
   readonly tStart: number;
@@ -231,7 +222,36 @@ interface TimedSpotlightAction {
   readonly releaseDurationSec: number;
   readonly relStart: number;
   readonly relEnd: number;
+}
+
+interface TimedSpotlightAction extends SpotlightTimingBase {
+  readonly actionIndex: number;
+  readonly target: FrameTarget;
+  readonly targetKey: string;
+  readonly ownerNodeId: string;
+  readonly isMarkHighlight: boolean;
   readonly effectiveRampInSec: number;
+}
+
+interface TimedPageSpotlightAction extends SpotlightTimingBase {
+  readonly actionIndex: number;
+  readonly region: EmphasisBox["region"];
+  readonly cutoutKey: string;
+  readonly padding: number;
+  readonly radius: number;
+  readonly effectiveRampInSec: number;
+}
+
+function spotlightCutoutKey(
+  region: EmphasisBox["region"],
+  padding: number,
+  radius: number,
+): string {
+  const regionPart =
+    region.type === "target"
+      ? `target:${frameTargetKey(region.target)}`
+      : `rect:${region.x},${region.y},${region.width},${region.height}`;
+  return `${regionPart}|p=${padding}|r=${radius}`;
 }
 
 interface TimedEmphasisAction {
@@ -282,13 +302,14 @@ interface CompiledSceneEvaluatorData {
   readonly tableColSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly listSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly diagramSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
+  readonly pageSpotlights: readonly TimedPageSpotlightAction[];
   readonly emphasisBoxes: readonly TimedEmphasisAction[];
   readonly fullPageRect?: CameraRect;
   readonly cameraSegments: readonly CameraSegment[];
 }
 
 // ---------------------------------------------------------------------------
-// Caption-safe camera framing & piecewise continuous camera choreography
+// Camera framing & piecewise continuous camera choreography
 // ---------------------------------------------------------------------------
 
 function fullPageCameraRect(pageSize: Size): CameraRect {
@@ -309,30 +330,10 @@ function computeZoomTargetRect(
   targetRect: Rect,
   paddingPt: number,
   maxZoom: number,
-  captionSlotRect: Rect | undefined,
 ): CameraRect {
   const pageW = pageSize.width;
   const pageH = pageSize.height;
   const full = fullPageCameraRect(pageSize);
-
-  let safeTop = 0;
-  let safeBottom = pageH;
-  if (captionSlotRect !== undefined) {
-    const slotMidY = captionSlotRect.y + captionSlotRect.height * 0.5;
-    const minSafeH = pageH * MIN_ZOOM_SAFE_BAND_RATIO;
-    if (slotMidY >= pageH * 0.5) {
-      if (captionSlotRect.y >= minSafeH && captionSlotRect.y < pageH) {
-        safeTop = 0;
-        safeBottom = captionSlotRect.y;
-      }
-    } else {
-      const slotBottom = captionSlotRect.y + captionSlotRect.height;
-      if (slotBottom > 0 && pageH - slotBottom >= minSafeH) {
-        safeTop = slotBottom;
-        safeBottom = pageH;
-      }
-    }
-  }
 
   const px0 = Math.max(0, targetRect.x - paddingPt);
   const py0 = Math.max(0, targetRect.y - paddingPt);
@@ -346,19 +347,15 @@ function computeZoomTargetRect(
 
   const pcx = (px0 + px1) * 0.5;
   const pcy = (py0 + py1) * 0.5;
-  const safeH = safeBottom - safeTop;
-  const zoom = Math.min(maxZoom, Math.max(1, Math.min(pageW / pw, safeH / ph)));
+  const zoom = Math.min(maxZoom, Math.max(1, Math.min(pageW / pw, pageH / ph)));
   if (!Number.isFinite(zoom) || zoom <= 1 + 1e-9) {
     return full;
   }
 
   const vw = normalizeZero(pageW / zoom);
   const vh = normalizeZero(pageH / zoom);
-  const safeCenterY = (safeTop + safeBottom) * 0.5;
   const vx = normalizeZero(Math.min(Math.max(0, pageW - vw), Math.max(0, pcx - vw * 0.5)));
-  const vy = normalizeZero(
-    Math.min(Math.max(0, pageH - vh), Math.max(0, pcy - safeCenterY / zoom)),
-  );
+  const vy = normalizeZero(Math.min(Math.max(0, pageH - vh), Math.max(0, pcy - vh * 0.5)));
   return { x: vx, y: vy, width: vw, height: vh };
 }
 
@@ -482,10 +479,10 @@ function computeReleaseWindow(
   return { relStart, relEnd };
 }
 
-function coupleConsecutiveSpotlights(
-  rawList: readonly Omit<TimedSpotlightAction, "effectiveRampInSec">[],
-): readonly TimedSpotlightAction[] {
-  const out: TimedSpotlightAction[] = [];
+function coupleConsecutiveSpotlights<T extends SpotlightTimingBase>(
+  rawList: readonly T[],
+): readonly (T & { readonly effectiveRampInSec: number })[] {
+  const out: (T & { readonly effectiveRampInSec: number })[] = [];
   for (let i = 0; i < rawList.length; i += 1) {
     const cur = rawList[i];
     if (cur === undefined) {
@@ -548,19 +545,24 @@ function snapUnitWeight(sum: number): number {
   return Math.abs(clamped - 1) <= WEIGHT_UNIT_EPS ? 1 : clamped;
 }
 
-interface ActiveSpotlightSample {
-  readonly act: TimedSpotlightAction;
+interface ActiveSpotlightSample<
+  T extends { readonly beatIndex: number; readonly dimOpacity: number } = TimedSpotlightAction,
+> {
+  readonly act: T;
   readonly w: number;
 }
 
 interface PoolDimSummary {
   readonly W: number;
+  readonly effDim: number;
   readonly dimLevel: number;
 }
 
-function computePoolDim(samples: readonly ActiveSpotlightSample[]): PoolDimSummary {
+function computePoolDim<T extends { readonly beatIndex: number; readonly dimOpacity: number }>(
+  samples: readonly ActiveSpotlightSample<T>[],
+): PoolDimSummary {
   if (samples.length === 0) {
-    return { W: 0, dimLevel: 1 };
+    return { W: 0, effDim: 1, dimLevel: 1 };
   }
   const byBeat = new Map<number, { maxW: number; sumW: number; sumDimW: number }>();
   for (const { act, w } of samples) {
@@ -583,16 +585,14 @@ function computePoolDim(samples: readonly ActiveSpotlightSample[]): PoolDimSumma
     totalBeatDimW += b.maxW * beatDim;
   }
   const W = snapUnitWeight(totalBeatW);
-  const effDim = totalBeatW > 0 ? totalBeatDimW / totalBeatW : 1;
+  const effDim = normalizeZero(totalBeatW > 0 ? totalBeatDimW / totalBeatW : 1);
   const dimLevel = normalizeZero(1 - W * (1 - effDim));
-  return { W, dimLevel };
+  return { W, effDim, dimLevel };
 }
 
-function computeMembershipShare(
-  samples: readonly ActiveSpotlightSample[],
-  W: number,
-  matches: (act: TimedSpotlightAction) => boolean,
-): number {
+function computeMembershipShare<
+  T extends { readonly beatIndex: number; readonly dimOpacity: number },
+>(samples: readonly ActiveSpotlightSample<T>[], W: number, matches: (act: T) => boolean): number {
   if (W <= 0) {
     return 1;
   }
@@ -629,7 +629,6 @@ interface MutableOverride {
   hasTransform: boolean;
   wipe?: WipeReveal;
   strokeReveal?: StrokeReveal;
-  textFill?: TextFill;
 }
 
 class FrameOverrideComposer {
@@ -704,11 +703,6 @@ class FrameOverrideComposer {
     entry.strokeReveal = sr;
   }
 
-  setTextFill(target: FrameTarget, fill: TextFill): void {
-    const entry = this.#getOrCreate(target);
-    entry.textFill = fill;
-  }
-
   /**
    * Emits sorted canonical `TargetOverride[]`, stripping exact resting-state no-ops.
    * Chart opacity overrides are already filtered minimally by the 5-tier chart opacity
@@ -758,14 +752,11 @@ class FrameOverrideComposer {
           ? entry.strokeReveal
           : undefined;
 
-      const textFill = entry.textFill;
-
       if (
         opacity === undefined &&
         transform === undefined &&
         wipe === undefined &&
-        strokeReveal === undefined &&
-        textFill === undefined
+        strokeReveal === undefined
       ) {
         continue;
       }
@@ -776,7 +767,6 @@ class FrameOverrideComposer {
         ...(transform !== undefined ? { transform } : {}),
         ...(wipe !== undefined ? { wipe } : {}),
         ...(strokeReveal !== undefined ? { strokeReveal } : {}),
-        ...(textFill !== undefined ? { textFill } : {}),
       });
     }
 
@@ -1259,36 +1249,7 @@ function emitChartOpacitiesForNode(
 // Per-frame scene evaluation (`stateAt` core)
 // ---------------------------------------------------------------------------
 
-function applySlotCaptionOverride(
-  composer: FrameOverrideComposer,
-  solvedScene: SolvedScene,
-  activeCaptionText: string | undefined,
-): void {
-  if (solvedScene.captionMode !== "slot" || solvedScene.captionTarget === undefined) {
-    return;
-  }
-  const target: FrameTarget = { type: "node", id: solvedScene.captionTarget };
-  const fit: TextFillFit = solvedScene.captionFit ?? "fixed";
-  if (activeCaptionText !== undefined) {
-    composer.setTextFill(target, { text: activeCaptionText, fit });
-    return;
-  }
-  if (fit === "hug") {
-    composer.setTextFill(target, { text: "", fit: "hug" });
-    return;
-  }
-  if (solvedScene.captionHideWhenEmpty === true) {
-    composer.setOpacity(target, 0);
-    return;
-  }
-  composer.setTextFill(target, { text: "", fit: "fixed" });
-}
-
-function evaluateSceneFrameState(
-  sceneData: CompiledSceneEvaluatorData,
-  t: number,
-  activeCaptionText: string | undefined,
-): FrameState {
+function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: number): FrameState {
   const composer = new FrameOverrideComposer();
   const { resolvedPlan } = sceneData;
 
@@ -2082,7 +2043,59 @@ function evaluateSceneFrameState(
     }
   }
 
-  // 7. Evaluate EmphasisBox overlays (omitted completely when w === 0)
+  // 7. Evaluate page-level spotlight dimming (pooled mask wash, independent of sub-target pools)
+  let spotlight: SpotlightSpec | undefined;
+  if (sceneData.pageSpotlights.length > 0) {
+    const active: ActiveSpotlightSample<TimedPageSpotlightAction>[] = [];
+    for (const act of sceneData.pageSpotlights) {
+      const w = evaluateAttentionWeight(
+        t,
+        act.tStart,
+        act.effectiveRampInSec,
+        act.until,
+        act.relStart,
+        act.relEnd,
+      );
+      if (w > 0) {
+        active.push({ act, w });
+      }
+    }
+    if (active.length > 0) {
+      const pool = computePoolDim(active);
+      if (pool.W > 0 && pool.effDim < 1) {
+        const seenKeys = new Set<string>();
+        const cutouts: SpotlightCutout[] = [];
+        for (const { act } of active) {
+          if (seenKeys.has(act.cutoutKey)) {
+            continue;
+          }
+          seenKeys.add(act.cutoutKey);
+          const share = computeMembershipShare(
+            active,
+            pool.W,
+            (candidate) => candidate.cutoutKey === act.cutoutKey,
+          );
+          if (share > 0) {
+            cutouts.push({
+              region: act.region,
+              padding: act.padding,
+              radius: act.radius,
+              weight: normalizeZero(share),
+            });
+          }
+        }
+        if (cutouts.length > 0) {
+          spotlight = {
+            cutouts,
+            dimOpacity: pool.effDim,
+            opacity: normalizeZero(pool.W),
+          };
+        }
+      }
+    }
+  }
+
+  // 8. Evaluate EmphasisBox overlays (omitted completely when w === 0)
   const emphasisBoxes: EmphasisBox[] = [];
   for (const eb of sceneData.emphasisBoxes) {
     const w = evaluateAttentionWeight(t, eb.tStart, eb.rampInSec, eb.until, eb.relStart, eb.relEnd);
@@ -2099,34 +2112,31 @@ function evaluateSceneFrameState(
     });
   }
 
-  applySlotCaptionOverride(composer, sceneData.solvedScene, activeCaptionText);
-
-  // 8. Evaluate piecewise continuous camera track (omitted when at full-page resting view)
+  // 9. Evaluate piecewise continuous camera track (omitted when at full-page resting view)
   let camera: CameraSpec | undefined;
   if (sceneData.cameraSegments.length > 0 && sceneData.fullPageRect !== undefined) {
     const camRect = evaluateCameraSegments(sceneData.cameraSegments, sceneData.fullPageRect, t);
     if (!cameraRectsEqual(camRect, sceneData.fullPageRect)) {
-      const pinnedTarget =
-        sceneData.solvedScene.captionMode === "slot"
-          ? sceneData.solvedScene.captionTarget
-          : undefined;
-      camera =
-        pinnedTarget !== undefined
-          ? { rect: camRect, pinnedNodes: [pinnedTarget] }
-          : { rect: camRect };
+      camera = { rect: camRect };
     }
   }
 
   const overrides = composer.build();
 
-  // Resting-state identity: exact `{}` when zero overrides, zero emphasisBoxes, and no camera
-  if (overrides.length === 0 && emphasisBoxes.length === 0 && camera === undefined) {
+  // Resting-state identity: exact `{}` when zero overrides, zero emphasisBoxes, no spotlight, and no camera
+  if (
+    overrides.length === 0 &&
+    emphasisBoxes.length === 0 &&
+    spotlight === undefined &&
+    camera === undefined
+  ) {
     return {};
   }
 
   return {
     ...(overrides.length > 0 ? { overrides } : {}),
     ...(emphasisBoxes.length > 0 ? { emphasisBoxes } : {}),
+    ...(spotlight !== undefined ? { spotlight } : {}),
     ...(camera !== undefined ? { camera } : {}),
   };
 }
@@ -2135,6 +2145,7 @@ function isEmptyFrameState(state: FrameState): boolean {
   return (
     (state.overrides === undefined || state.overrides.length === 0) &&
     (state.emphasisBoxes === undefined || state.emphasisBoxes.length === 0) &&
+    state.spotlight === undefined &&
     state.camera === undefined
   );
 }
@@ -2153,7 +2164,6 @@ export interface AnalyzeResolvedVideoTimelineInput {
 export interface AnalyzedVideoTimeline {
   readonly diagnostics: readonly VideoAuditDiagnostic[];
   readonly resolved: ResolvedStoryboardResult;
-  readonly defaultCaptionMode: StoryboardCaptionMode;
   readonly solvedScenes?: readonly SolvedScene[];
   readonly timeline?: SolvedVideoTimeline;
 }
@@ -2171,7 +2181,6 @@ export function analyzeResolvedVideoTimeline(
 
   const storyboard = resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...resolved.diagnostics];
-  const defaultCaptionMode: StoryboardCaptionMode = storyboard.captions?.mode ?? "sidecar";
 
   const voiceSpeed = resolveVoiceSpeed(storyboard);
   const defaultBeatPause = storyboard.defaults?.beatPauseSec ?? DEFAULT_BEAT_PAUSE_SEC;
@@ -2181,10 +2190,6 @@ export function analyzeResolvedVideoTimeline(
   const defaultDimOpacity = storyboard.defaults?.dimOpacity ?? DEFAULT_DIM_OPACITY;
   const defaultReleaseDur = storyboard.defaults?.releaseDurationSec ?? DEFAULT_RELEASE_DURATION_SEC;
   const defaultEmphasisColor = storyboard.defaults?.emphasisColor ?? DEFAULT_EMPHASIS_COLOR;
-
-  const sceneCaptionConfigs: ResolvedSceneCaptionConfig[] = storyboard.scenes.map((scene) =>
-    resolveSceneCaptionConfig(storyboard.captions, scene.captions),
-  );
 
   // Timing & CFR tick snapping across all scenes/beats (collects all timing errors even if other errors exist)
   const canSnapFrames = resolved.videoValid;
@@ -2345,21 +2350,11 @@ export function analyzeResolvedVideoTimeline(
         const hasFinalBeat = lastBeat.beatIndex === scene.beats.length - 1;
         const effectiveTransitionFrames = hasFinalBeat ? transitionFrames : 0;
         const transitionStartFrame = endFrame - effectiveTransitionFrames;
-        const capCfg =
-          sceneCaptionConfigs[s] ?? resolveSceneCaptionConfig(storyboard.captions, scene.captions);
         solvedScenes.push({
           sceneIndex: s,
           ...(scene.id !== undefined ? { sceneId: scene.id } : {}),
           page: pageTargets?.page ?? s + 1,
           pageId: scene.pageId,
-          captionMode: capCfg.mode,
-          ...(capCfg.mode === "slot"
-            ? {
-                ...(capCfg.target !== undefined ? { captionTarget: capCfg.target } : {}),
-                captionFit: capCfg.fit,
-                captionHideWhenEmpty: capCfg.hideWhenEmpty,
-              }
-            : {}),
           startFrame,
           transitionStartFrame,
           endFrame,
@@ -2401,13 +2396,10 @@ export function analyzeResolvedVideoTimeline(
       string,
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
+    const pageSpotlightsRaw: Omit<TimedPageSpotlightAction, "effectiveRampInSec">[] = [];
     const emphasisBoxes: TimedEmphasisAction[] = [];
     const rawZooms: RawZoomAction[] = [];
     const pageSize = resolvedPlan.pageTargets?.size;
-    const captionSlotRect =
-      solvedScene.captionMode === "slot" && solvedScene.captionTarget !== undefined
-        ? resolvedPlan.nodeById.get(solvedScene.captionTarget)?.rect
-        : undefined;
 
     const beatByIndex = new Map<number, SolvedBeat>();
     for (const sb of solvedScene.beats) {
@@ -2602,7 +2594,9 @@ export function analyzeResolvedVideoTimeline(
       switch (action.effect) {
         case "highlight": {
           const rt = entry.resolvedTarget;
-          if (rt === undefined) {
+          const isPageNodeSpotlight = rt !== undefined && rt.selectorType === "node";
+          const isPageRectSpotlight = rt === undefined && action.rect !== undefined;
+          if (!isPageRectSpotlight && rt === undefined) {
             break;
           }
           const dimOpacity = action.dimOpacity ?? defaultDimOpacity;
@@ -2630,7 +2624,48 @@ export function analyzeResolvedVideoTimeline(
               message: `${action.effect} ramp-in on "${entry.targetDescription}" ends at ${(tStart + rampInSec).toFixed(2)}s, exceeding beat end ${solvedBeat.endSec.toFixed(2)}s`,
             });
           }
-          checkAttentionBeforeEntrance(entry, tStart);
+          if (rt !== undefined) {
+            checkAttentionBeforeEntrance(entry, tStart);
+          }
+
+          if (isPageNodeSpotlight || isPageRectSpotlight) {
+            const region: EmphasisBox["region"] | undefined =
+              isPageNodeSpotlight && rt !== undefined
+                ? { type: "target", target: rt.frameTarget }
+                : action.rect !== undefined
+                  ? {
+                      type: "rect",
+                      x: action.rect.x,
+                      y: action.rect.y,
+                      width: action.rect.width,
+                      height: action.rect.height,
+                    }
+                  : undefined;
+            if (region !== undefined) {
+              const padding = action.padding ?? DEFAULT_EMPHASIS_PADDING;
+              const radius = action.radius ?? DEFAULT_EMPHASIS_RADIUS;
+              pageSpotlightsRaw.push({
+                actionIndex: entry.actionIndex,
+                beatIndex: entry.beatIndex,
+                region,
+                cutoutKey: spotlightCutoutKey(region, padding, radius),
+                padding,
+                radius,
+                dimOpacity,
+                until,
+                tStart,
+                rampInSec,
+                releaseDurationSec,
+                relStart,
+                relEnd,
+              });
+            }
+            break;
+          }
+
+          if (rt === undefined) {
+            break;
+          }
 
           const rawSpot: Omit<TimedSpotlightAction, "effectiveRampInSec"> = {
             actionIndex: entry.actionIndex,
@@ -2774,13 +2809,7 @@ export function analyzeResolvedVideoTimeline(
                 ? entry.resolvedTarget.ownerNode.rect
                 : action.rect;
             if (subjectRect !== undefined) {
-              const targetRect = computeZoomTargetRect(
-                pageSize,
-                subjectRect,
-                paddingPt,
-                maxZoom,
-                captionSlotRect,
-              );
+              const targetRect = computeZoomTargetRect(pageSize, subjectRect, paddingPt, maxZoom);
               rawZooms.push({
                 beatIndex: entry.beatIndex,
                 tStart,
@@ -2831,6 +2860,7 @@ export function analyzeResolvedVideoTimeline(
       tableColSpotlightsByNode: coupleMap(tableColSpotlightsRaw),
       listSpotlightsByNode: coupleMap(listSpotlightsRaw),
       diagramSpotlightsByNode: coupleMap(diagramSpotlightsRaw),
+      pageSpotlights: coupleConsecutiveSpotlights(pageSpotlightsRaw),
       emphasisBoxes,
       ...(fullPageRect !== undefined ? { fullPageRect } : {}),
       cameraSegments,
@@ -2843,7 +2873,6 @@ export function analyzeResolvedVideoTimeline(
     return {
       diagnostics,
       resolved,
-      defaultCaptionMode,
       ...(solvedScenes.length > 0 && !hasTimingError ? { solvedScenes } : {}),
     };
   }
@@ -2882,8 +2911,8 @@ export function analyzeResolvedVideoTimeline(
       const u = (k + 1) / (sc.transitionFrames + 1);
       const progress = easeInOutCubic(u);
 
-      const fromState = evaluateSceneFrameState(scData, sc.transitionStartSec, undefined);
-      const toState = evaluateSceneFrameState(nextData, nextData.solvedScene.startSec, undefined);
+      const fromState = evaluateSceneFrameState(scData, sc.transitionStartSec);
+      const toState = evaluateSceneFrameState(nextData, nextData.solvedScene.startSec);
 
       const kind: TransitionSpec["kind"] =
         sc.transition.type === "fade"
@@ -2911,15 +2940,7 @@ export function analyzeResolvedVideoTimeline(
 
     // Normal scene frame
     const t = normalizeZero(frame / fps);
-    let activeBeat: SolvedBeat | undefined;
-    for (const b of sc.beats) {
-      if (frame >= b.startFrame && frame < b.endFrame) {
-        activeBeat = b;
-        break;
-      }
-    }
-
-    const state = evaluateSceneFrameState(scData, t, activeBeat?.captionText);
+    const state = evaluateSceneFrameState(scData, t);
     return {
       type: "frame",
       page: sc.page,
@@ -3009,7 +3030,6 @@ export function analyzeResolvedVideoTimeline(
 
   const timeline: SolvedVideoTimeline = {
     video: { widthPx: video.widthPx, heightPx: video.heightPx, fps: video.fps },
-    defaultCaptionMode,
     totalFrames,
     durationSec,
     scenes: solvedScenes,
@@ -3024,7 +3044,6 @@ export function analyzeResolvedVideoTimeline(
   return {
     diagnostics,
     resolved,
-    defaultCaptionMode,
     solvedScenes,
     timeline,
   };

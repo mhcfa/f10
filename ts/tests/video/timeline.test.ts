@@ -7,7 +7,7 @@ import type {
   NodeTargetInfo,
 } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
-import { auditVideoTimeline, buildCaptionCheckRequest } from "../../src/video/audit.js";
+import { auditVideoTimeline } from "../../src/video/audit.js";
 import { scene, storyboard, target } from "../../src/video/builders.js";
 import { easeInOutCubic, easeOutCubic, lateFade, lerp } from "../../src/video/easing.js";
 import { chartTargetKey, frameTargetKey } from "../../src/video/resolver.js";
@@ -28,22 +28,6 @@ function makeTimelineTargets(): DocumentTargets {
     { id: "photo", kind: "image", astPath: "photo", rect: RECT },
     { id: "rule", kind: "rule", astPath: "rule", rect: RECT },
     { id: "lbl-edge", kind: "text", astPath: "lbl-edge", rect: RECT },
-    {
-      id: "cap-slot",
-      kind: "box",
-      astPath: "cap-slot",
-      rect: { x: 0, y: 486, width: 960, height: 54 },
-      textFillSlot: {
-        innerRect: { x: 24, y: 492, width: 912, height: 42 },
-        childId: "cap-text",
-      },
-    },
-    {
-      id: "cap-text",
-      kind: "text",
-      astPath: "cap-slot.child",
-      rect: { x: 24, y: 492, width: 912, height: 42 },
-    },
     {
       id: "vbars",
       kind: "chart",
@@ -264,15 +248,6 @@ function makeTimelineTargets(): DocumentTargets {
 
   const page2Nodes: NodeTargetInfo[] = [
     { id: "p2-title", kind: "text", astPath: "p2-title", rect: RECT },
-    {
-      id: "cap-slot",
-      kind: "box",
-      astPath: "p2-cap-slot",
-      rect: { x: 0, y: 486, width: 960, height: 54 },
-      textFillSlot: {
-        innerRect: { x: 24, y: 492, width: 912, height: 42 },
-      },
-    },
   ];
 
   return {
@@ -474,7 +449,6 @@ describe("scene-entry visibility, 6-action FrameState emission, unified draw & r
 
   it("hides entrance targets at scene entry, emits exact vertical/horizontal revealChart, unified draw, flat revealRows, and hits exact {} at rest", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       defaults: { releaseDurationSec: 0.1 },
       scenes: [
         scene({
@@ -741,7 +715,6 @@ describe("scene-entry visibility, 6-action FrameState emission, unified draw & r
 
   it("uses unified draw defaults (0.1s stagger, 0.55s duration) and yields diagram auto-label fade to explicit entrances", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -826,7 +799,6 @@ describe("scene-entry visibility, 6-action FrameState emission, unified draw & r
 
   it("holds stacked-bar StackCategory separators/totals until final series under revealChart order: series", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -896,7 +868,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
   it("cross-fades consecutive chart and table row highlights without flashing siblings toward 1.0, keeping un-entered siblings at 0 and headers/chrome at 1", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       defaults: { releaseDurationSec: 0.25 },
       scenes: [
         scene({
@@ -1020,7 +991,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
   it("keeps shared leaves at 1.0 during Series <-> GroupedBar cross-fade and preserves parent bus opacity during diagramBusBranch highlight", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       defaults: { releaseDurationSec: 0.2 },
       scenes: [
         scene({
@@ -1112,7 +1082,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
     // Verify highlight on diagram connector also works cleanly
     const sb2 = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -1136,7 +1105,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
   it("never dips spotlighted targets below 1.0 during ramp-in/release (single or same-beat dual highlight) and smoothly interpolates differing dimOpacity", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
@@ -1229,7 +1197,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
   it("modulates chart reveal by active highlight without flashing above dimOpacity, popping spotlighted descendants, or double-multiplying", () => {
     // 1. reveal(bar 1) during highlight(bar 0) + cross-fading reveal(bar 3) during highlight(bar 3)
     const sb = storyboard({
-      captions: { mode: "none" },
       defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
@@ -1317,7 +1284,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
     // 2. reveal(series 0) + highlight(groupedBar(0, 0)): leaf MUST stay e * 1.0, sibling series 0 MUST stay e * 0.25!
     const sbGrouped = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -1382,7 +1348,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
   it("emits Tier 4 stackedSegment opacity 0 when highlighting stackCategory while a series is un-entered under revealChart order: series", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -1487,7 +1452,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // Case 1: revealChart(order: "series") + highlight(groupedBar(0, 0)):
     // Tier 5 label/backdrop overrides block premature label leak at u < 0.6 and smoothly fade over [0.6, 1.0].
     const sbCase1 = storyboard({
-      captions: { mode: "none" },
       defaults: { releaseDurationSec: 0.2 },
       scenes: [
         scene({
@@ -1608,7 +1572,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // Case 2: reveal(series(0), part: "shape", delaySec: 0.5) + highlight(groupedBar(0, 0)):
     // Tier 5 (groupedBar(0, 0), "shape") blocks Tier 4 leak at t = 0.2s and modulates mid-entrance.
     const sbCase2 = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -1698,7 +1661,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // Case 3a: reveal(stackCategory(1), delaySec: 0.2, durationSec: 0.8) + highlight(series(0), dimOpacity: 0.25):
     // Tier 4 stackedSegment(1, 0) smoothly tracks easeOutCubic(u) * 1.0 instead of Tier 2b's 0.25x crush / 4x jump.
     const sbCase3a = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -1786,7 +1748,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // Case 3b: reveal(stackCategory(1)) un-entered + highlight(series(0), part: "shape"):
     // Tier 5 (stackedSegment(1, 0), "shape") === 0 blocks Tier 3a (series(0), "shape") === 1 leak.
     const sbCase3b = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -1844,7 +1805,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // Case 4: reveal(series(1), part: "shape", delaySec: 0.5) + highlight(stackCategory(0), part: "shape"):
     // Tier 5 (stackedSegment(0, 1), "shape") === 0 blocks Tier 3b (stackCategory(0), "shape") === 1 leak.
     const sbCase4 = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -2171,7 +2131,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 1a. Blocker 1: series(0).shape <-> stackCategory(0).shape on stackedTimelineBars
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -2226,7 +2185,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 1b. series(0) (whole) <-> series(0).shape on groupedBars
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -2277,7 +2235,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 1c. series(0).shape <-> groupedBar(0, 0) (whole) on groupedBars
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -2329,7 +2286,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 1d. series(0) (whole) <-> stackCategory(0).shape on stackedTimelineBars
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -2381,7 +2337,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 1e. series(0).shape <-> groupedBar(0, 0).label on groupedBars
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -2436,7 +2391,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 2a. groupedBar(0, 0) + highlight(series(0), "shape")
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2474,7 +2428,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 2b. stackedSegment(0, 0) + highlight(series(0), "shape")
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2513,7 +2466,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 2c. stackedSegment(0, 0) + highlight(stackCategory(0), "shape")
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2554,7 +2506,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 2d. tile(0, 0) + highlight(treemapGroup(0), "shape")
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2594,7 +2545,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 2e. sankeyNode("n0") + highlight(sankeyStage(0), "shape")
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2638,7 +2588,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 3a. revealChart(order: "series") + highlight(stackCategory(0))
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2684,7 +2633,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 3b. revealChart(order: "series") + highlight(stackedSegment(0, 1))
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2728,7 +2676,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 4a. reveal(chartRole("data")) + highlight(bar(0))
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2773,7 +2720,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 4b. reveal(series(0), "shape") + highlight(groupedBar(0, 0))
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2819,7 +2765,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 4c. reveal(stackCategory(1)) + highlight(series(0))
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2864,7 +2809,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 4d. reveal(series(1), "shape") + highlight(stackCategory(0), "shape")
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2912,7 +2856,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 4e. revealChart(order: "series") on groupedBars + highlight(groupedBar(0, 0))
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -2964,7 +2907,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 4f. stackCategory(0) (whole) <-> series(0).shape reverse cross-fade & treemap/sankey part cross-fades
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -3014,7 +2956,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -3065,7 +3006,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
 
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -3117,7 +3057,6 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
     // 4g. reveal(stackCategory(1)) + highlight(series(0), "shape")
     assertChartMatrix(
       storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -3197,15 +3136,9 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
         beatDurations: { s0b0: 1.23, s0b1: 1.05 },
       });
 
-      expect(tl.defaultCaptionMode).toBe("sidecar");
       expect(tl.scenes).toHaveLength(2);
       const sc0 = tl.scenes[0];
       const sc1 = tl.scenes[1];
-      expect(sc0?.captionMode).toBe("sidecar");
-      expect(sc0?.captionTarget).toBeUndefined();
-      expect(sc0?.captionFit).toBeUndefined();
-      expect(sc0?.captionHideWhenEmpty).toBeUndefined();
-      expect(sc1?.captionMode).toBe("sidecar");
 
       // Every beat has exactSilencePadSec >= 0 and non-inflated transition inside trailing pauseAfter
       for (const sc of tl.scenes) {
@@ -3262,162 +3195,295 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
     }
   });
 
-  it("emits exact textFill overrides for mode: 'slot' across fit: fixed (hideWhenEmpty false/true), fit: hug, silent beats, and transitions", () => {
+  it("lowers page-level highlight(target.node | rect) to FrameState.spotlight with zero-flash cross-fade, cutout coalescing, zoom/sub-target composition, and resting identity (Scenario 6)", () => {
     const video = { widthPx: 1280, heightPx: 720, fps: 10 };
 
-    // 1. fit: "fixed" + hideWhenEmpty: false (default) -> silent beats & transitions emit textFill: { text: "", fit: "fixed" }
-    const fixedKeepSb = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
+    // 1. Node spotlight, rect spotlight, multi-cutout same beat, zero-flash A -> B cross-fade,
+    //    coalesced repeated cutout across beats, and clean release to resting `{}`.
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.4 },
       scenes: [
         scene({
           pageId: "p1",
           transition: { type: "fade", durationSec: 0.2 },
           beats: [
-            { id: "b1", caption: "Fixed cue", durationSec: 0.4, pauseAfter: 0.1 },
-            { id: "b2-silent", pauseAfter: 0.4 },
+            {
+              id: "b0-node",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("hero"),
+                  dimOpacity: 0.25,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b1-crossfade-multi",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("badge"),
+                  dimOpacity: 0.35,
+                  padding: 8,
+                  radius: 10,
+                  until: "nextBeat",
+                },
+                {
+                  effect: "highlight",
+                  rect: { x: 400, y: 200, width: 180, height: 90 },
+                  dimOpacity: 0.35,
+                  padding: 0,
+                  radius: 2,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b2-coalesce-same-cutout",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("badge"),
+                  dimOpacity: 0.35,
+                  padding: 8,
+                  radius: 10,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b3-release-rest",
+              durationSec: 1.0,
+              pauseAfter: 0.2,
+            },
           ],
         }),
         scene({
           pageId: "p2",
-          captions: { mode: "none" },
-          beats: [{ id: "b3-none", caption: "Suppressed by mode none", durationSec: 0.4 }],
+          beats: [{ id: "p2-b0", durationSec: 0.4, pauseAfter: 0 }],
         }),
       ],
     });
-    const tlFixedKeep = solveVideoTimeline({ storyboard: fixedKeepSb, targets, video });
-    expect(tlFixedKeep.scenes[0]?.captionMode).toBe("slot");
-    expect(tlFixedKeep.scenes[0]?.captionTarget).toBe("cap-slot");
-    expect(tlFixedKeep.scenes[0]?.captionFit).toBe("fixed");
-    expect(tlFixedKeep.scenes[0]?.captionHideWhenEmpty).toBe(false);
-    expect(tlFixedKeep.scenes[1]?.captionMode).toBe("none");
-    expect(tlFixedKeep.scenes[1]?.captionTarget).toBeUndefined();
 
-    const fkCaptioned = tlFixedKeep.stateAt(0);
-    expect(fkCaptioned.type).toBe("frame");
-    if (fkCaptioned.type === "frame") {
-      expect(fkCaptioned.state).toEqual({
-        overrides: [
-          {
-            target: { type: "node", id: "cap-slot" },
-            textFill: { text: "Fixed cue", fit: "fixed" },
-          },
-        ],
-      });
-    }
-    const fkSilent = tlFixedKeep.stateAt(tlFixedKeep.scenes[0]?.beats[1]?.startFrame ?? 0);
-    expect(fkSilent.type).toBe("frame");
-    if (fkSilent.type === "frame") {
-      expect(fkSilent.state).toEqual({
-        overrides: [
-          {
-            target: { type: "node", id: "cap-slot" },
-            textFill: { text: "", fit: "fixed" },
-          },
-        ],
-      });
-    }
-    const fkTr = tlFixedKeep.stateAt(tlFixedKeep.scenes[0]?.transitionStartFrame ?? 0);
-    expect(fkTr.type).toBe("transition");
-    if (fkTr.type === "transition") {
-      expect(fkTr.transition.fromState).toEqual({
-        overrides: [
-          {
-            target: { type: "node", id: "cap-slot" },
-            textFill: { text: "", fit: "fixed" },
-          },
-        ],
-      });
-      expect(fkTr.transition.toState).toBeUndefined();
-    }
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video });
 
-    // 2. fit: "fixed" + hideWhenEmpty: true -> silent beats & transitions emit opacity: 0 on slot
-    const fixedHideSb = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: true },
-      scenes: [
-        scene({
-          pageId: "p1",
-          transition: { type: "slide", direction: "left", durationSec: 0.2 },
-          beats: [{ id: "fh1", caption: "Hide empty fixed", durationSec: 0.4, pauseAfter: 0.3 }],
-        }),
-        scene({
-          pageId: "p2",
-          beats: [{ id: "fh2-silent", pauseAfter: 0.4 }],
-        }),
-      ],
-    });
-    const tlFixedHide = solveVideoTimeline({ storyboard: fixedHideSb, targets, video });
-    expect(tlFixedHide.scenes[0]?.captionHideWhenEmpty).toBe(true);
-    const fhTr = tlFixedHide.stateAt(tlFixedHide.scenes[0]?.transitionStartFrame ?? 0);
-    expect(fhTr.type).toBe("transition");
-    if (fhTr.type === "transition") {
-      expect(fhTr.transition.fromState).toEqual({
-        overrides: [{ target: { type: "node", id: "cap-slot" }, opacity: 0 }],
-      });
-      expect(fhTr.transition.toState).toEqual({
-        overrides: [{ target: { type: "node", id: "cap-slot" }, opacity: 0 }],
-      });
-    }
-    const fhSilent = tlFixedHide.stateAt(tlFixedHide.scenes[1]?.startFrame ?? 0);
-    expect(fhSilent.type).toBe("frame");
-    if (fhSilent.type === "frame") {
-      expect(fhSilent.state).toEqual({
-        overrides: [{ target: { type: "node", id: "cap-slot" }, opacity: 0 }],
+    // Beat 0 held (t=0.6s, frame 6): single node cutout with default padding=4, radius=4, weight=1, dimOpacity=0.25, opacity=1
+    const fHold0 = tl.stateAt(6);
+    expect(fHold0.type).toBe("frame");
+    if (fHold0.type === "frame") {
+      expect(fHold0.state.overrides).toBeUndefined();
+      expect(fHold0.state.spotlight).toEqual({
+        cutouts: [
+          {
+            region: { type: "target", target: { type: "node", id: "hero" } },
+            padding: 4,
+            radius: 4,
+            weight: 1,
+          },
+        ],
+        dimOpacity: 0.25,
+        opacity: 1,
       });
     }
 
-    // 3. fit: "hug" -> captioned beats emit { text, fit: "hug" }; silent beats & transitions emit { text: "", fit: "hug" }
-    const hugSb = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "hug" },
+    // Mid A -> B cross-fade (t=1.2s, frame 12): ambient opacity stays EXACT 1.0 (zero background flash!),
+    // hero tapers down while badge + rect ramp up, and dimOpacity smoothly blends between 0.25 and 0.35!
+    const fCross = tl.stateAt(12);
+    expect(fCross.type).toBe("frame");
+    if (fCross.type === "frame") {
+      const sp = fCross.state.spotlight;
+      expect(sp).toBeDefined();
+      if (sp !== undefined) {
+        expect(sp.opacity).toBeCloseTo(1, 12);
+        expect(sp.dimOpacity).toBeGreaterThan(0.25);
+        expect(sp.dimOpacity).toBeLessThan(0.35);
+        expect(sp.cutouts).toHaveLength(3);
+        const heroCut = sp.cutouts.find(
+          (c) =>
+            c.region.type === "target" &&
+            c.region.target.type === "node" &&
+            c.region.target.id === "hero",
+        );
+        const badgeCut = sp.cutouts.find(
+          (c) =>
+            c.region.type === "target" &&
+            c.region.target.type === "node" &&
+            c.region.target.id === "badge",
+        );
+        const rectCut = sp.cutouts.find((c) => c.region.type === "rect");
+        expect(heroCut?.weight).toBeGreaterThan(0);
+        expect(heroCut?.weight).toBeLessThan(1);
+        expect(badgeCut?.weight).toBeGreaterThan(0);
+        expect(badgeCut?.weight).toBeLessThan(1);
+        expect(badgeCut?.padding).toBe(8);
+        expect(badgeCut?.radius).toBe(10);
+        expect(rectCut?.weight).toBeGreaterThan(0);
+        expect(rectCut?.padding).toBe(0);
+        expect(rectCut?.radius).toBe(2);
+      }
+    }
+
+    // Beat 1 held (t=1.6s, frame 16): multi-cutout spotlight with badge + explicit rect both at weight 1
+    const fHold1 = tl.stateAt(16);
+    expect(fHold1.type).toBe("frame");
+    if (fHold1.type === "frame") {
+      expect(fHold1.state.spotlight).toEqual({
+        cutouts: [
+          {
+            region: { type: "target", target: { type: "node", id: "badge" } },
+            padding: 8,
+            radius: 10,
+            weight: 1,
+          },
+          {
+            region: { type: "rect", x: 400, y: 200, width: 180, height: 90 },
+            padding: 0,
+            radius: 2,
+            weight: 1,
+          },
+        ],
+        dimOpacity: 0.35,
+        opacity: 1,
+      });
+    }
+
+    // Mid B1 -> B2 cross-fade (t=2.2s, frame 22): shared `badge` cutout coalesced into ONE entry at weight 1.0!
+    const fCoalesce = tl.stateAt(22);
+    expect(fCoalesce.type).toBe("frame");
+    if (fCoalesce.type === "frame") {
+      const sp = fCoalesce.state.spotlight;
+      expect(sp?.opacity).toBeCloseTo(1, 12);
+      const badgeCuts = (sp?.cutouts ?? []).filter(
+        (c) =>
+          c.region.type === "target" &&
+          c.region.target.type === "node" &&
+          c.region.target.id === "badge",
+      );
+      expect(badgeCuts).toHaveLength(1);
+      expect(badgeCuts[0]?.weight).toBeCloseTo(1, 12);
+    }
+
+    // Beat 3 mid-release (t=3.2s, frame 32): opacity between 0 and 1; post-release (t=3.6s, frame 36): exact `{}`!
+    const fRelMid = tl.stateAt(32);
+    const fRest = tl.stateAt(36);
+    expect(fRelMid.type).toBe("frame");
+    expect(fRest.type).toBe("frame");
+    if (fRelMid.type === "frame" && fRest.type === "frame") {
+      expect(fRelMid.state.spotlight?.opacity).toBeGreaterThan(0);
+      expect(fRelMid.state.spotlight?.opacity).toBeLessThan(1);
+      expect(fRest.state).toEqual({});
+    }
+
+    // 2. Composition: page-level highlight + sub-target chart highlight + zoom + emphasisBox + sceneEnd transition handoff
+    const composeSb = storyboard({
       scenes: [
         scene({
           pageId: "p1",
           transition: { type: "fade", durationSec: 0.2 },
-          beats: [{ id: "h1", caption: "Hug pill cue", durationSec: 0.4, pauseAfter: 0.3 }],
+          beats: [
+            {
+              id: "comp",
+              durationSec: 1.0,
+              pauseAfter: 0.2,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("vbars"),
+                  dimOpacity: 0.3,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "highlight",
+                  target: target.bar("vbars", "Q1"),
+                  dimOpacity: 0.2,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "zoom",
+                  target: target.node("vbars"),
+                  durationSec: 0.4,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.node("vbars"),
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
         }),
         scene({
           pageId: "p2",
-          beats: [{ id: "h2-silent", pauseAfter: 0.4 }],
+          beats: [{ id: "end", durationSec: 0.4, pauseAfter: 0 }],
         }),
       ],
     });
-    const tlHug = solveVideoTimeline({ storyboard: hugSb, targets, video });
-    expect(tlHug.scenes[0]?.captionFit).toBe("hug");
-    expect(tlHug.scenes[0]?.captionHideWhenEmpty).toBe(true);
-    const hugCaptioned = tlHug.stateAt(0);
-    expect(hugCaptioned.type).toBe("frame");
-    if (hugCaptioned.type === "frame") {
-      expect(hugCaptioned.state).toEqual({
-        overrides: [
-          {
-            target: { type: "node", id: "cap-slot" },
-            textFill: { text: "Hug pill cue", fit: "hug" },
-          },
-        ],
-      });
+    const compTl = solveVideoTimeline({ storyboard: composeSb, targets, video });
+    const fComp = compTl.stateAt(6);
+    const fCompTr = compTl.stateAt(10);
+    expect(fComp.type).toBe("frame");
+    expect(fCompTr.type).toBe("transition");
+    if (fComp.type === "frame" && fCompTr.type === "transition") {
+      expect(fComp.state.spotlight?.cutouts).toHaveLength(1);
+      expect(fComp.state.camera).toBeDefined();
+      expect(fComp.state.emphasisBoxes).toHaveLength(1);
+      // Sub-target chart highlight still dims chart data role and spotlights Q1 independently!
+      const dataRoleOv = (fComp.state.overrides ?? []).find(
+        (o) => o.target.type === "chartRole" && o.target.id === "vbars" && o.target.role === "data",
+      );
+      expect(dataRoleOv?.opacity).toBeCloseTo(0.2, 12);
+      expect(
+        (fComp.state.overrides ?? []).some(
+          (o) =>
+            o.target.type === "chart" &&
+            o.target.id === "vbars" &&
+            o.target.target.kind === "bar" &&
+            o.target.target.categoryIndex === 0 &&
+            o.opacity === 1,
+        ),
+      ).toBe(true);
+      // Outgoing transition preserves spotlight on fromState!
+      expect(fCompTr.transition.fromState?.spotlight).toEqual(fComp.state.spotlight);
     }
-    const hugTr = tlHug.stateAt(tlHug.scenes[0]?.transitionStartFrame ?? 0);
-    expect(hugTr.type).toBe("transition");
-    if (hugTr.type === "transition") {
-      expect(hugTr.transition.fromState).toEqual({
-        overrides: [
-          { target: { type: "node", id: "cap-slot" }, textFill: { text: "", fit: "hug" } },
-        ],
-      });
-      expect(hugTr.transition.toState).toEqual({
-        overrides: [
-          { target: { type: "node", id: "cap-slot" }, textFill: { text: "", fit: "hug" } },
-        ],
-      });
-    }
-    const hugSilent = tlHug.stateAt(tlHug.scenes[1]?.startFrame ?? 0);
-    expect(hugSilent.type).toBe("frame");
-    if (hugSilent.type === "frame") {
-      expect(hugSilent.state).toEqual({
-        overrides: [
-          { target: { type: "node", id: "cap-slot" }, textFill: { text: "", fit: "hug" } },
-        ],
-      });
-    }
+
+    // 3. ATTENTION_BEFORE_ENTRANCE fires for highlight(target.node) before reveal, not for highlight({ rect })
+    const warnSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "early-spot",
+              durationSec: 0.6,
+              pauseAfter: 0,
+              actions: [
+                { effect: "highlight", target: target.node("hero") },
+                { effect: "highlight", rect: { x: 10, y: 10, width: 100, height: 50 } },
+              ],
+            },
+            {
+              id: "late-reveal",
+              durationSec: 0.6,
+              pauseAfter: 0,
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.3 }],
+            },
+          ],
+        }),
+      ],
+    });
+    const warnAudit = auditVideoTimeline({ storyboard: warnSb, targets, video });
+    expect(warnAudit.hasErrors).toBe(false);
+    const abe = warnAudit.diagnostics.filter((d) => d.code === "ATTENTION_BEFORE_ENTRANCE");
+    expect(abe).toHaveLength(1);
+    expect(abe[0]?.target).toBe("hero");
   });
 
   it("fails fast with F10Error(INVALID_VALUE) when speech durations are missing without estimateMissingDurations", () => {
@@ -3512,23 +3578,25 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
         pronunciations: { "": "bad" },
         scenes: [{ pageId: "p1", beats: [{ pauseAfter: 1 }] }],
       },
-      // Invalid slot-only caption field on mode: "sidecar"
+      // Negative highlight padding on raw spec
       {
-        captions: {
-          mode: "sidecar",
-          target: "cap-slot",
-        },
-        scenes: [{ pageId: "p1", beats: [{ caption: "Hi", durationSec: 1 }] }],
-      },
-      // Invalid hideWhenEmpty: false with fit: "hug"
-      {
-        captions: {
-          mode: "slot",
-          target: "cap-slot",
-          fit: "hug",
-          hideWhenEmpty: false,
-        },
-        scenes: [{ pageId: "p1", beats: [{ caption: "Hi", durationSec: 1 }] }],
+        scenes: [
+          {
+            pageId: "p1",
+            beats: [
+              {
+                pauseAfter: 1,
+                actions: [
+                  {
+                    effect: "highlight",
+                    target: target.node("hero"),
+                    padding: -1,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
       },
       // Forbidden control character in caption
       {
@@ -3543,27 +3611,27 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
       expectInvalidValue(() =>
         auditVideoTimeline({ storyboard: rawSpec, targets, video: VIDEO_PRESETS["1080p"] }),
       );
-      expectInvalidValue(() => buildCaptionCheckRequest(rawSpec, targets));
     }
 
-    // Unknown own key on raw spec (via Reflect.apply without type casts)
-    const rawWithUnknownKey: Record<string, unknown> = {
-      scenes: [{ pageId: "p1", beats: [{ pauseAfter: 1 }] }],
-      unknownProp: true,
-    };
-    expectInvalidValue(() =>
-      Reflect.apply(solveVideoTimeline, undefined, [
-        { storyboard: rawWithUnknownKey, targets, video: VIDEO_PRESETS["1080p"] },
-      ]),
-    );
-    expectInvalidValue(() =>
-      Reflect.apply(auditVideoTimeline, undefined, [
-        { storyboard: rawWithUnknownKey, targets, video: VIDEO_PRESETS["1080p"] },
-      ]),
-    );
-    expectInvalidValue(() =>
-      Reflect.apply(buildCaptionCheckRequest, undefined, [rawWithUnknownKey, targets]),
-    );
+    // Unknown own key on raw spec (including removed `captions`, via Reflect.apply without type casts)
+    for (const rawWithUnknownKey of [
+      { scenes: [{ pageId: "p1", beats: [{ pauseAfter: 1 }] }], unknownProp: true },
+      {
+        captions: { mode: "sidecar" },
+        scenes: [{ pageId: "p1", beats: [{ pauseAfter: 1 }] }],
+      },
+    ]) {
+      expectInvalidValue(() =>
+        Reflect.apply(solveVideoTimeline, undefined, [
+          { storyboard: rawWithUnknownKey, targets, video: VIDEO_PRESETS["1080p"] },
+        ]),
+      );
+      expectInvalidValue(() =>
+        Reflect.apply(auditVideoTimeline, undefined, [
+          { storyboard: rawWithUnknownKey, targets, video: VIDEO_PRESETS["1080p"] },
+        ]),
+      );
+    }
 
     // Raw unbuilt StoryboardSpec with collected audit errors still collects all diagnostics cleanly
     const rawAuditErrors: StoryboardSpec = {
@@ -4107,7 +4175,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
 
   it("emits exact per-preset kinematics for stackedArea, lines, footballField, scatter, bubble, pie, donut, treemap, and groupedTreemap and settles to {}", () => {
     const sb = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4561,7 +4628,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     // stage 1 [0.55, 0.85], link 1->2 [0.85, 1.10], skip-stage link 0->2 [0.3, 1.10], stage 2 [1.10, 1.40].
     // True maxEndSec = 1.40s!
     const sbSankey = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4595,7 +4661,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     // Inspect exact skip-stage link wipe progress at t = 0.70s (frame 14):
     // link 0->2 runs [0.30, 1.10] -> u = 0.40 / 0.80 = 0.50 -> wipe progress = easeInOutCubic(0.5) = 0.5, bounds omitted!
     const sbClean = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4673,7 +4738,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     // Zero-gap Sankey (`staggerSec: 0`): adjacent link snaps cleanly at stageEnd(0)=0.30s without NaN;
     // skip-stage link 0->2 wipes across [0.30, 0.60].
     const sbZeroGap = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4732,7 +4796,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
 
     // Standalone sankeyLink, sankeyStage, and sankeyNode sub-targets animate over itemDurationSec (0.4s)
     const sbSubLink = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4767,7 +4830,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
       [target.sankeyNode("sk", "m0"), { kind: "sankeyNode", nodeId: "m0" } as const],
     ] as const) {
       const sbSub = storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",
@@ -4839,7 +4901,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     // 3 bars: durationSec = 0.5, staggerSec = 0.1 -> maxEndSec = 0.7s, fadeStart = 0.7 - 0.4 * 0.5 = 0.5s.
     // (a) Both marks unowned + simultaneous highlight(mark 0, dimOpacity: 0.25) during fade:
     const sbA = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4925,7 +4986,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     //     mark 1 yields with zero DUPLICATE_ENTRANCE; Beat 1 emits ATTENTION_BEFORE_ENTRANCE on mark 1;
     //     mark 0 still auto-late-fades in Beat 1!
     const sbB = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4961,7 +5021,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
 
     // Part-scoped mark entrance `draw(mark(1, "stroke"))` also causes auto-mark 1 to yield cleanly!
     const sbBPart = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -4990,7 +5049,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
 
     // (c) Beat 2 reveal(chartRole("mark")): both marks yield cleanly!
     const sbC = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -5037,7 +5095,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
 
     // (d) Beat 0 highlights mark 0 before Beat 1 revealChart -> ATTENTION_BEFORE_ENTRANCE!
     const sbD = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -5064,7 +5121,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
 
     // (e) Sub-target revealChart never auto-owns marks!
     const sbE = storyboard({
-      captions: { mode: "none" },
       scenes: [
         scene({
           pageId: "p1",
@@ -5097,18 +5153,13 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     }
   });
 
-  it("computes caption-safe camera framing, automatic slot pinning, piecewise continuous A->B pans, interrupted releases, FrameRun dedup, warnings, and zoomed transitions (Scenarios 6 & 7)", () => {
+  it("computes full-page camera framing, piecewise continuous A->B pans, interrupted releases, FrameRun dedup, warnings, and zoomed transitions", () => {
     const pageW = 960;
     const pageH = 540;
     const aspect = pageW / pageH;
     const fps10 = { widthPx: 960, heightPx: 540, fps: 10 };
 
-    const makeTargets = (slotRect?: {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    }): DocumentTargets => ({
+    const makeTargets = (): DocumentTargets => ({
       pages: [
         {
           page: 1,
@@ -5133,24 +5184,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
               astPath: "bg",
               rect: { x: 0, y: 0, width: pageW, height: pageH },
             },
-            ...(slotRect !== undefined
-              ? [
-                  {
-                    id: "cap-slot",
-                    kind: "box" as const,
-                    astPath: "cap",
-                    rect: slotRect,
-                    textFillSlot: {
-                      innerRect: {
-                        x: slotRect.x + 8,
-                        y: slotRect.y + 4,
-                        width: slotRect.width - 16,
-                        height: slotRect.height - 8,
-                      },
-                    },
-                  },
-                ]
-              : []),
           ],
         },
         {
@@ -5184,104 +5217,15 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
       expect(Math.abs(r.width / r.height - aspect)).toBeLessThan(1e-6);
     };
 
-    // 1. Caption-safe framing for bottom slot (y=470, h=56 -> safe band [0, 470]) vs top slot (y=14, h=56 -> [70, 540]) vs sidecar/none.
-    const bottomTargets = makeTargets({ x: 80, y: 470, width: 800, height: 56 });
-    const topTargets = makeTargets({ x: 80, y: 14, width: 800, height: 56 });
-
-    const bottomTl = solveVideoTimeline({
+    // 1. Full-page zoom framing (no pinnedNodes); zooming to full-page smoothly returns to resting `{}`.
+    const fullPageTl = solveVideoTimeline({
       storyboard: storyboard({
-        captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: true },
         scenes: [
           scene({
             pageId: "p1",
             beats: [
               {
-                caption: "Line 1 caption",
-                durationSec: 1.0,
-                pauseAfter: 0,
-                actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
-              },
-              {
-                // Silent beat: empty caption (opacity: 0), MUST still keep pinnedNodes: ["cap-slot"] and identical camera rect!
-                durationSec: 1.0,
-                pauseAfter: 0,
-              },
-            ],
-          }),
-        ],
-      }),
-      targets: bottomTargets,
-      video: fps10,
-    });
-    const bottomHold1 = bottomTl.stateAt(8); // t=0.8s (after 0.6s ramp)
-    const bottomHoldSilent = bottomTl.stateAt(15); // t=1.5s (silent beat)
-    expect(bottomHold1.type).toBe("frame");
-    expect(bottomHoldSilent.type).toBe("frame");
-    if (bottomHold1.type === "frame" && bottomHoldSilent.type === "frame") {
-      const cam = bottomHold1.state.camera;
-      expect(cam).toBeDefined();
-      if (cam !== undefined) {
-        assertValidCameraRect(cam.rect);
-        expect(cam.pinnedNodes).toEqual(["cap-slot"]);
-        // Verify padded card-a [36..404, 96..324] maps into screen safe band [0, 470]!
-        const zoom = pageW / cam.rect.width;
-        expect(zoom).toBeLessThanOrEqual(3.5 + 1e-9);
-        const screenTop = (96 - cam.rect.y) * zoom;
-        const screenBottom = (324 - cam.rect.y) * zoom;
-        expect(screenTop).toBeGreaterThanOrEqual(-1e-6);
-        expect(screenBottom).toBeLessThanOrEqual(470 + 1e-6);
-      }
-      // Silent beat keeps identical camera rect and pinnedNodes, with opacity: 0 on cap-slot!
-      expect(bottomHoldSilent.state.camera).toEqual(bottomHold1.state.camera);
-      expect(
-        bottomHoldSilent.state.overrides?.find(
-          (o) => o.target.type === "node" && o.target.id === "cap-slot",
-        )?.opacity,
-      ).toBe(0);
-    }
-
-    // Top slot safe band [70, 540]
-    const topTl = solveVideoTimeline({
-      storyboard: storyboard({
-        captions: { mode: "slot", target: "cap-slot", fit: "hug" },
-        scenes: [
-          scene({
-            pageId: "p1",
-            beats: [
-              {
-                durationSec: 1.0,
-                pauseAfter: 0,
-                actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
-              },
-            ],
-          }),
-        ],
-      }),
-      targets: topTargets,
-      video: fps10,
-    });
-    const topHold = topTl.stateAt(8);
-    expect(topHold.type).toBe("frame");
-    if (topHold.type === "frame" && topHold.state.camera !== undefined) {
-      const cam = topHold.state.camera;
-      assertValidCameraRect(cam.rect);
-      expect(cam.pinnedNodes).toEqual(["cap-slot"]);
-      const zoom = pageW / cam.rect.width;
-      const screenTop = (96 - cam.rect.y) * zoom;
-      const screenBottom = (324 - cam.rect.y) * zoom;
-      expect(screenTop).toBeGreaterThanOrEqual(70 - 1e-6);
-      expect(screenBottom).toBeLessThanOrEqual(540 + 1e-6);
-    }
-
-    // Sidecar / none mode omits pinnedNodes; full-page target omits FrameState.camera completely.
-    const sidecarFullTl = solveVideoTimeline({
-      storyboard: storyboard({
-        captions: { mode: "sidecar" },
-        scenes: [
-          scene({
-            pageId: "p1",
-            beats: [
-              {
+                caption: "Zoom to card-a",
                 durationSec: 1.0,
                 pauseAfter: 0,
                 actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
@@ -5298,35 +5242,43 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
       targets: makeTargets(),
       video: fps10,
     });
-    const sidecarZoomed = sidecarFullTl.stateAt(8);
-    const sidecarZoomedOut = sidecarFullTl.stateAt(16); // after 0.4s zoom-out to full-bg
-    expect(sidecarZoomed.type).toBe("frame");
-    expect(sidecarZoomedOut.type).toBe("frame");
-    if (sidecarZoomed.type === "frame" && sidecarZoomedOut.type === "frame") {
-      expect(sidecarZoomed.state.camera).toBeDefined();
-      expect(sidecarZoomed.state.camera?.pinnedNodes).toBeUndefined();
+    const fullPageZoomed = fullPageTl.stateAt(8);
+    const fullPageZoomedOut = fullPageTl.stateAt(16); // after 0.4s zoom-out to full-bg
+    expect(fullPageZoomed.type).toBe("frame");
+    expect(fullPageZoomedOut.type).toBe("frame");
+    if (fullPageZoomed.type === "frame" && fullPageZoomedOut.type === "frame") {
+      const cam = fullPageZoomed.state.camera;
+      expect(cam).toBeDefined();
+      if (cam !== undefined) {
+        assertValidCameraRect(cam.rect);
+        const zoom = pageW / cam.rect.width;
+        expect(zoom).toBeLessThanOrEqual(3.5 + 1e-9);
+        const screenTop = (96 - cam.rect.y) * zoom;
+        const screenBottom = (324 - cam.rect.y) * zoom;
+        expect(screenTop).toBeGreaterThanOrEqual(-1e-6);
+        expect(screenBottom).toBeLessThanOrEqual(pageH + 1e-6);
+      }
       // Explicit zoom to full-page smoothly returns to resting `{}` with camera omitted!
-      expect(sidecarZoomedOut.state).toEqual({});
+      expect(fullPageZoomedOut.state).toEqual({});
     }
     // Mid-zoom-out frame at t=1.2s is strictly between card-a rect and full page!
-    const sidecarMidOut = sidecarFullTl.stateAt(12);
+    const fullPageMidOut = fullPageTl.stateAt(12);
     if (
-      sidecarZoomed.type === "frame" &&
-      sidecarMidOut.type === "frame" &&
-      sidecarZoomed.state.camera !== undefined &&
-      sidecarMidOut.state.camera !== undefined
+      fullPageZoomed.type === "frame" &&
+      fullPageMidOut.type === "frame" &&
+      fullPageZoomed.state.camera !== undefined &&
+      fullPageMidOut.state.camera !== undefined
     ) {
-      expect(sidecarMidOut.state.camera.rect.width).toBeGreaterThan(
-        sidecarZoomed.state.camera.rect.width,
+      expect(fullPageMidOut.state.camera.rect.width).toBeGreaterThan(
+        fullPageZoomed.state.camera.rect.width,
       );
-      expect(sidecarMidOut.state.camera.rect.width).toBeLessThan(pageW);
+      expect(fullPageMidOut.state.camera.rect.width).toBeLessThan(pageW);
     }
 
     // 2. Single zoom (`until: "nextBeat"`): easeInOutCubic geometric scale, static-hold FrameRun dedup,
     //    smooth release over `defaults.releaseDurationSec`, and final-beat release before transitionStartSec.
     const singleZoomTl = solveVideoTimeline({
       storyboard: storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -5414,7 +5366,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     //    (c) until:"sceneEnd" preserves fromState.camera across outgoing slide/fade transition even with empty overrides!
     const panTl = solveVideoTimeline({
       storyboard: storyboard({
-        captions: { mode: "none" },
         defaults: { releaseDurationSec: 0.4 },
         scenes: [
           scene({
@@ -5523,7 +5474,6 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     // 4. Timing warnings: ACTION_EXCEEDS_BEAT (vs beat end / transitionStartSec) & ATTENTION_BEFORE_ENTRANCE.
     const warnAudit = auditVideoTimeline({
       storyboard: storyboard({
-        captions: { mode: "none" },
         scenes: [
           scene({
             pageId: "p1",

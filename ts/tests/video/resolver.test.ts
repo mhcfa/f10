@@ -980,7 +980,6 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       { effect: "draw", target: target.mark("c-timeline", { kind: "callout", index: 0 }, "label") },
       { effect: "draw", target: target.series("c-lines", 0, "label") },
       { effect: "revealRows", target: target.node("c-timeline") },
-      { effect: "highlight", target: target.node("title") },
       { effect: "highlight", target: target.chartRole("c-timeline", "data") },
       {
         effect: "highlight",
@@ -1187,120 +1186,153 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     }
   });
 
-  it("validates mode: 'slot' caption targets, marks slot + childId referenced, and rejects actions on slot or child text", () => {
-    const slotTargets: DocumentTargets = {
+  it("validates page-level highlight(target.node) and highlight({ rect }), multi-cutout allowance, duplicate conflicts, and incompatible targets", () => {
+    const customTargets: DocumentTargets = {
       pages: [
         {
           page: 1,
           pageId: "p1",
           size: { width: 960, height: 540 },
           nodes: [
-            { id: "hero", kind: "box", astPath: "hero", rect: RECT },
+            { id: "card-a", kind: "box", astPath: "card-a", rect: RECT },
+            { id: "card-b", kind: "box", astPath: "card-b", rect: RECT },
             {
-              id: "cap-slot",
+              id: "zero-w",
               kind: "box",
-              astPath: "cap-slot",
-              rect: { x: 0, y: 486, width: 960, height: 54 },
-              textFillSlot: {
-                innerRect: { x: 24, y: 492, width: 912, height: 42 },
-                childId: "cap-text",
-              },
+              astPath: "zero-w",
+              rect: { x: 10, y: 10, width: 0, height: 40 },
             },
             {
-              id: "cap-text",
-              kind: "text",
-              astPath: "cap-slot.child",
-              rect: { x: 24, y: 492, width: 912, height: 42 },
+              id: "zero-h",
+              kind: "box",
+              astPath: "zero-h",
+              rect: { x: 10, y: 10, width: 40, height: 0 },
             },
-            { id: "box-no-slot", kind: "box", astPath: "box-no-slot", rect: RECT },
-            { id: "leaf-text", kind: "text", astPath: "leaf-text", rect: RECT },
           ],
         },
       ],
     };
 
-    // 1. Valid slot target marks BOTH slot id and textFillSlot.childId as referenced (zero UNREFERENCED_TARGET for them)
-    const validSlotSb = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
+    // 1. Multiple distinct page-level highlights (nodes + rect) in one beat are allowed and suppress UNREFERENCED_TARGET
+    const multiCutoutSb = storyboard({
       scenes: [
         scene({
           pageId: "p1",
           beats: [
             {
               id: "b0",
-              caption: "Hello slot",
               durationSec: 1.0,
               actions: [
-                { effect: "reveal", target: target.node("hero") },
-                { effect: "reveal", target: target.node("box-no-slot") },
-                { effect: "reveal", target: target.node("leaf-text") },
+                { effect: "highlight", target: target.node("card-a"), padding: 6, radius: 8 },
+                { effect: "highlight", target: target.node("card-b") },
+                {
+                  effect: "highlight",
+                  rect: { x: 40, y: 80, width: 200, height: 100 },
+                  padding: 4,
+                  radius: 4,
+                },
               ],
             },
           ],
         }),
       ],
     });
-    const validRes = resolveStoryboard(validSlotSb, slotTargets, VIDEO_PRESETS["1080p"]);
-    expect(validRes.diagnostics).toEqual([]);
-    expect(validRes.unreferencedTargets).toEqual([]);
+    const multiRes = resolveStoryboard(multiCutoutSb, customTargets, VIDEO_PRESETS["1080p"]);
+    expect(multiRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(multiRes.unreferencedTargets.map((u) => u.nodeId)).toEqual(["zero-w", "zero-h"]);
 
-    // 2. Missing slot target -> UNKNOWN_TARGET
-    const missingSlotSb = storyboard({
-      captions: { mode: "slot", target: "does-not-exist" },
-      scenes: [scene({ pageId: "p1", beats: [{ pauseAfter: 1 }] })],
-    });
-    const missingRes = resolveStoryboard(missingSlotSb, slotTargets, VIDEO_PRESETS["1080p"]);
-    expect(
-      missingRes.diagnostics.some(
-        (d) =>
-          d.code === "UNKNOWN_TARGET" &&
-          d.severity === "error" &&
-          d.target === "does-not-exist" &&
-          d.sceneIndex === 0,
-      ),
-    ).toBe(true);
-
-    // 3. Non-slot targets (box without textFillSlot, text leaf) -> INCOMPATIBLE_ACTION_TARGET even on silent scenes
-    for (const badTarget of ["box-no-slot", "leaf-text"]) {
-      const nonSlotSb = storyboard({
-        captions: { mode: "slot", target: badTarget },
-        scenes: [scene({ pageId: "p1", beats: [{ pauseAfter: 1 }] })],
-      });
-      const nonSlotRes = resolveStoryboard(nonSlotSb, slotTargets, VIDEO_PRESETS["1080p"]);
-      expect(
-        nonSlotRes.diagnostics.some(
-          (d) =>
-            d.code === "INCOMPATIBLE_ACTION_TARGET" &&
-            d.severity === "error" &&
-            d.target === badTarget,
-        ),
-      ).toBe(true);
-    }
-
-    // 4. Actions targeting either the slot box id OR its named textFillSlot.childId -> CONFLICTING_ACTION
-    const conflictSb = storyboard({
-      captions: { mode: "slot", target: "cap-slot" },
+    // 2. Same-beat duplicate node highlight or identical rect highlight emits CONFLICTING_ACTION
+    const dupHighlightSb = storyboard({
       scenes: [
         scene({
           pageId: "p1",
           beats: [
             {
-              id: "b-conflict",
-              caption: "Conflicting actions",
-              durationSec: 1.0,
+              id: "b-dup-node",
               actions: [
-                { effect: "reveal", target: target.node("cap-slot") },
-                { effect: "reveal", target: target.node("cap-text") },
+                { effect: "highlight", target: target.node("card-a") },
+                { effect: "highlight", target: target.node("card-a"), padding: 8 },
+              ],
+            },
+            {
+              id: "b-dup-rect",
+              actions: [
+                { effect: "highlight", rect: { x: 10, y: 20, width: 100, height: 50 } },
+                { effect: "highlight", rect: { x: 10, y: 20, width: 100, height: 50 }, radius: 6 },
               ],
             },
           ],
         }),
       ],
     });
-    const conflictRes = resolveStoryboard(conflictSb, slotTargets, VIDEO_PRESETS["1080p"]);
-    const conflictDiags = conflictRes.diagnostics.filter((d) => d.code === "CONFLICTING_ACTION");
-    expect(conflictDiags).toHaveLength(2);
-    expect(conflictDiags.map((d) => d.target)).toEqual(["cap-slot", "cap-text"]);
+    const dupHighlightRes = resolveStoryboard(
+      dupHighlightSb,
+      customTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(dupHighlightRes.diagnostics.filter((d) => d.code === "CONFLICTING_ACTION")).toHaveLength(
+      2,
+    );
+
+    // 3. Zero-area nodes emit INCOMPATIBLE_ACTION_TARGET
+    const zeroAreaRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { actions: [{ effect: "highlight", target: target.node("zero-w") }] },
+              { actions: [{ effect: "highlight", target: target.node("zero-h") }] },
+            ],
+          }),
+        ],
+      }),
+      customTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      zeroAreaRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(2);
+
+    // 4. chartRole & diagramConnectorLabel (both indexed and named elementId alias) emit INCOMPATIBLE_ACTION_TARGET
+    const badTargetsRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [{ effect: "highlight", target: target.chartRole("c-timeline", "data") }],
+              },
+              {
+                actions: [
+                  {
+                    effect: "highlight",
+                    target: target.diagramConnectorLabel("diag", {
+                      connector: 0,
+                      label: { elementId: "lbl-text" },
+                    }),
+                  },
+                ],
+              },
+              {
+                actions: [
+                  {
+                    effect: "highlight",
+                    target: target.diagramConnectorLabel("diag", { connector: 0, label: 0 }),
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      badTargetsRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(3);
   });
 
   it("expands polymorphic revealChart across all 17 presets, 15 sub-targets, treemap layoutOrder, donut center guard, and chrome/mark composition", () => {
@@ -1465,7 +1497,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     expect(skNodeRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   });
 
-  it("validates zoom node/rect targets, unreferenced suppression, non-node rejection, caption-slot conflict, and same-beat singleton conflict (Scenario 5)", () => {
+  it("validates zoom node/rect targets, unreferenced suppression, non-node rejection, and same-beat singleton conflict (Scenario 5)", () => {
     // 1. Valid target.node(id) marks id referenced (suppressing UNREFERENCED_TARGET) & explicit in-bounds rect passes.
     const validSb = storyboard({
       scenes: [
@@ -1551,22 +1583,6 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
               astPath: "zh",
               rect: { x: 40, y: 40, width: 100, height: 0 },
             },
-            {
-              id: "cap-slot",
-              kind: "box",
-              astPath: "cap",
-              rect: { x: 80, y: 470, width: 800, height: 56 },
-              textFillSlot: {
-                innerRect: { x: 96, y: 478, width: 768, height: 40 },
-                childId: "cap-text",
-              },
-            },
-            {
-              id: "cap-text",
-              kind: "text",
-              astPath: "cap.child",
-              rect: { x: 96, y: 478, width: 768, height: 40 },
-            },
           ],
         },
       ],
@@ -1595,10 +1611,9 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       boundsAndZeroRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
     ).toHaveLength(6);
 
-    // 4. Two zooms in the same beat, and zoom targeting reserved caption slot or its child text -> CONFLICTING_ACTION.
+    // 4. Two zooms in the same beat -> CONFLICTING_ACTION.
     const conflictRes = resolveStoryboard(
       storyboard({
-        captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
         scenes: [
           scene({
             pageId: "p1",
@@ -1609,8 +1624,6 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
                   { effect: "zoom", rect: { x: 10, y: 10, width: 200, height: 100 } },
                 ],
               },
-              { actions: [{ effect: "zoom", target: target.node("cap-slot") }] },
-              { actions: [{ effect: "zoom", target: target.node("cap-text") }] },
             ],
           }),
         ],
@@ -1621,6 +1634,6 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     const conflicts = conflictRes.diagnostics.filter(
       (d) => d.code === "CONFLICTING_ACTION" && d.severity === "error",
     );
-    expect(conflicts).toHaveLength(3);
+    expect(conflicts).toHaveLength(1);
   });
 });

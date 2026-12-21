@@ -83,9 +83,24 @@ impl MaskPool {
 
 /// Exact `tiny-skia` `premultiply_u8` formula for intersecting two 8-bit coverage masks.
 #[inline]
-fn premultiply_u8(c: u8, a: u8) -> u8 {
+pub(super) fn premultiply_u8(c: u8, a: u8) -> u8 {
     let prod = u32::from(c) * u32::from(a) + 128;
     ((prod + (prod >> 8)) >> 8) as u8
+}
+
+/// Pre-blends `color` over opaque `#FFFFFF` using `tiny-skia`'s exact `SourceOver` rounding.
+#[inline]
+fn preblend_rgba_over_white(color: Rgba) -> Rgba {
+    if color.a == 255 {
+        return color;
+    }
+    let inv = 255 - color.a;
+    Rgba {
+        r: premultiply_u8(color.r, color.a).saturating_add(inv),
+        g: premultiply_u8(color.g, color.a).saturating_add(inv),
+        b: premultiply_u8(color.b, color.a).saturating_add(inv),
+        a: 255,
+    }
 }
 
 /// Layer-local cumulative clip mask stack matching the target `Pixmap` dimensions.
@@ -552,6 +567,76 @@ pub(super) fn paint_page_fill(
     };
     paint.anti_alias = false;
     pixmap.fill_rect(dest_rect, &paint, Transform::identity(), mask);
+}
+
+/// Builds an opaque `Paint` matching the effective page background (`Page.fill` pre-blended over
+/// `#FFFFFF`, or `#FFFFFF` when `Page.fill` is `None`), with `LinearGradient` anchored to
+/// `placed_rect` (camera-mapped when zoomed).
+pub(super) fn make_effective_page_fill_paint(
+    fill: Option<&BoundFill>,
+    placed_rect: [f32; 4],
+) -> Paint<'static> {
+    let opaque_white = || Paint {
+        shader: Shader::SolidColor(Color::WHITE),
+        blend_mode: BlendMode::SourceOver,
+        anti_alias: false,
+        ..Paint::default()
+    };
+    let Some(fill) = fill else {
+        return opaque_white();
+    };
+    let [px, py, pw, ph] = placed_rect;
+    match classify_fill(fill, pw, ph) {
+        ClassifiedFill::None => opaque_white(),
+        ClassifiedFill::Solid(rgba) => {
+            let mut paint = solid_paint(preblend_rgba_over_white(rgba));
+            paint.anti_alias = false;
+            paint
+        }
+        ClassifiedFill::LinearGradient { start, end, stops } => {
+            let x1 = px + start.x * pw;
+            let y1 = py + start.y * ph;
+            let x2 = px + end.x * pw;
+            let y2 = py + end.y * ph;
+            if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+                return opaque_white();
+            }
+            if x1 == x2 && y1 == y2 {
+                return stops.last().map_or_else(opaque_white, |stop| {
+                    let mut paint = solid_paint(preblend_rgba_over_white(stop.color));
+                    paint.anti_alias = false;
+                    paint
+                });
+            }
+            let skia_stops: Vec<GradientStop> = stops
+                .iter()
+                .map(|stop| {
+                    let pos = if stop.offset.is_finite() {
+                        stop.offset.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let c = preblend_rgba_over_white(stop.color);
+                    GradientStop::new(pos, Color::from_rgba8(c.r, c.g, c.b, c.a))
+                })
+                .collect();
+            let Some(shader) = LinearGradient::new(
+                SkiaPoint::from_xy(x1, y1),
+                SkiaPoint::from_xy(x2, y2),
+                skia_stops,
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) else {
+                return opaque_white();
+            };
+            Paint {
+                shader,
+                blend_mode: BlendMode::SourceOver,
+                anti_alias: false,
+                ..Paint::default()
+            }
+        }
+    }
 }
 
 pub(super) fn make_skia_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error> {

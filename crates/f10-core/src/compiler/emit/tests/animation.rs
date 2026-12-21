@@ -1,6 +1,6 @@
 //! Integration tests for animated `FrameState` overrides, chart-only `WipeReveal`,
-//! progressive stroke reveal, table vertical-rule Y-band clipping, cross-page `render_transition`,
-//! and dynamic `TextFill` slots + unconditional `check_text_fills`.
+//! progressive stroke reveal, table vertical-rule Y-band clipping, `SpotlightSpec` washes,
+//! single-pass vector `CameraSpec`, and cross-page `render_transition`.
 
 use std::num::NonZeroU32;
 
@@ -8,27 +8,19 @@ use std::num::NonZeroU32;
 use serde_json::Value;
 use serde_json::json;
 
-use super::{
-    base_themes, build_synthetic_arabic_font, build_synthetic_cjk_font, default_latin_fonts,
-};
+use super::{base_themes, default_latin_fonts};
 use crate::compile;
 #[cfg(not(feature = "raster"))]
 use crate::compiler::emit::RasterOptions;
 #[cfg(feature = "raster")]
 use crate::compiler::emit::frame::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
-    TransitionSpec, WipeBounds, WipeReveal,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride, Transform2D,
+    TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 #[cfg(feature = "raster")]
 use crate::compiler::emit::{RasterFrame, RasterOptions, RasterSize};
 use crate::compiler::inspect::PageSelector;
-#[cfg(feature = "raster")]
-use crate::compiler::text_fill::{TextFill, TextFillFit};
-use crate::compiler::text_fill::{
-    TextFillCheckEntry, TextFillCheckRequest, TextFillDiagnosticCode,
-};
-use crate::diagnostic::Severity;
 use crate::error::ErrorCode;
 use crate::images::ImageAssets;
 #[cfg(feature = "raster")]
@@ -54,7 +46,6 @@ fn ov(target: FrameTarget) -> TargetOverride {
         transform: None,
         wipe: None,
         stroke_reveal: None,
-        text_fill: None,
     }
 }
 
@@ -547,6 +538,7 @@ fn inc3_scenario_1_resting_state_pixel_identity_across_all_primitives() {
             },
         ],
         emphasis_boxes: Vec::new(),
+        spotlight: None,
         camera: None,
     };
 
@@ -1547,6 +1539,7 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                 opacity: 1.0,
             },
         ],
+        spotlight: None,
         camera: None,
     };
     let emph_frame = session.render_frame(&p1(), Some(&emphasis_state)).unwrap();
@@ -2496,960 +2489,6 @@ fn inc3_scenario_8_cross_page_transitions_full_canvas() {
     ] {
         assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
         assert_eq!(err.ast_path(), None);
-    }
-}
-
-// ============================================================================
-// Scenario 1 (TextFill): Pixel-identical `fit: "fixed"` across alignments,
-// multi-line, placeholder clearing, multi-slot frames & clip/opacity/transform
-// ============================================================================
-
-#[cfg(feature = "raster")]
-#[test]
-fn text_fill_scenario_1_fixed_bit_for_bit_parity_placeholder_clearing_and_multi_slot() {
-    let fonts = default_latin_fonts();
-    let images = ImageAssets::new();
-
-    let alignments = ["start", "center", "end", "stretch"];
-    let valignments = ["start", "center", "end"];
-    let text_aligns = ["start", "center", "end"];
-
-    let mut pages = Vec::new();
-    let mut combos = Vec::new();
-    for align in alignments {
-        for valign in valignments {
-            for t_align in text_aligns {
-                let id_base = format!("{align}-{valign}-{t_align}");
-                let make_box = |id: &str, content: &str| {
-                    json!({
-                        "type": "box",
-                        "id": id,
-                        "width": 220.0,
-                        "height": 68.0,
-                        "padding": { "top": 8.0, "right": 12.0, "bottom": 8.0, "left": 12.0 },
-                        "align": align,
-                        "valign": valign,
-                        "radius": 6.0,
-                        "fill": { "type": "solid", "color": "#111827" },
-                        "stroke": {
-                            "top": { "weight": 1.0, "color": "#374151" },
-                            "right": { "weight": 1.0, "color": "#374151" },
-                            "bottom": { "weight": 1.0, "color": "#374151" },
-                            "left": { "weight": 1.0, "color": "#374151" }
-                        },
-                        "child": {
-                            "type": "text",
-                            "textStyle": "body",
-                            "align": t_align,
-                            "runs": [{ "type": "text", "text": content }]
-                        }
-                    })
-                };
-                pages.push(json!({
-                    "type": "page",
-                    "id": format!("static-{id_base}"),
-                    "root": make_box("slot", "Hello world")
-                }));
-                pages.push(json!({
-                    "type": "page",
-                    "id": format!("static-ml-{id_base}"),
-                    "root": make_box("slot", "Line 1\nLine 2")
-                }));
-                pages.push(json!({
-                    "type": "page",
-                    "id": format!("empty-{id_base}"),
-                    "root": make_box("slot", "")
-                }));
-                pages.push(json!({
-                    "type": "page",
-                    "id": format!("placeholder-{id_base}"),
-                    "root": make_box("slot", "Sample placeholder text")
-                }));
-                combos.push(id_base);
-            }
-        }
-    }
-
-    let mut themes = base_themes();
-    themes["light"]["colors"]["onDark"] = json!("#f9fafb");
-    themes["light"]["textStyles"]["body"]["color"] = json!("onDark");
-
-    let spec = json!({
-        "defaultPageSize": { "width": 220.0, "height": 68.0 },
-        "themes": themes,
-        "defaultTheme": "light",
-        "pages": pages
-    });
-
-    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
-    assert!(compiled.diagnostics().is_empty());
-
-    let mut sess = compiled
-        .raster_session(&RasterOptions {
-            size: RasterSize::Scale { scale: 1.0 },
-        })
-        .unwrap();
-
-    for id_base in &combos {
-        let static_sel = PageSelector::Id(format!("static-{id_base}"));
-        let static_ml_sel = PageSelector::Id(format!("static-ml-{id_base}"));
-        let empty_sel = PageSelector::Id(format!("empty-{id_base}"));
-        let placeholder_sel = PageSelector::Id(format!("placeholder-{id_base}"));
-
-        let expected_single = sess.render_frame(&static_sel, None).unwrap();
-        let expected_ml = sess.render_frame(&static_ml_sel, None).unwrap();
-        let expected_empty = sess.render_frame(&empty_sel, None).unwrap();
-
-        let filled_single = sess
-            .render_frame(
-                &empty_sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: "Hello world".to_owned(),
-                            fit: TextFillFit::Fixed,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        assert_eq!(
-            filled_single, expected_single,
-            "fit:fixed single-line mismatch for {id_base}"
-        );
-
-        let filled_ml = sess
-            .render_frame(
-                &empty_sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: "Line 1\nLine 2".to_owned(),
-                            fit: TextFillFit::Fixed,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        assert_eq!(
-            filled_ml, expected_ml,
-            "fit:fixed multi-line mismatch for {id_base}"
-        );
-
-        let cleared = sess
-            .render_frame(
-                &placeholder_sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: String::new(),
-                            fit: TextFillFit::Fixed,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        assert_eq!(
-            cleared, expected_empty,
-            "placeholder clearing with empty textFill mismatch for {id_base}"
-        );
-    }
-
-    // Multi-slot page + box.clip + opacity + transform composition + emit_png / emit_frame parity.
-    let multi_spec = json!({
-        "defaultPageSize": { "width": 320.0, "height": 140.0 },
-        "themes": themes,
-        "defaultTheme": "light",
-        "pages": [{
-            "type": "page",
-            "id": "multi",
-            "root": {
-                "type": "stack",
-                "gap": 12.0,
-                "children": [
-                    {
-                        "node": {
-                            "type": "box",
-                            "id": "slot-a",
-                            "width": 300.0,
-                            "height": 44.0,
-                            "padding": { "top": 6.0, "right": 10.0, "bottom": 6.0, "left": 10.0 },
-                            "clip": true,
-                            "fill": { "type": "solid", "color": "#111827" },
-                            "child": {
-                                "type": "text",
-                                "textStyle": "body",
-                                "runs": [{ "type": "text", "text": "" }]
-                            }
-                        }
-                    },
-                    {
-                        "node": {
-                            "type": "box",
-                            "id": "slot-b",
-                            "width": 300.0,
-                            "height": 44.0,
-                            "padding": { "top": 6.0, "right": 10.0, "bottom": 6.0, "left": 10.0 },
-                            "fill": { "type": "solid", "color": "#1e3a8a" },
-                            "child": {
-                                "type": "text",
-                                "textStyle": "body",
-                                "runs": [{ "type": "text", "text": "" }]
-                            }
-                        }
-                    }
-                ]
-            }
-        }]
-    });
-    let multi_doc = compile(&multi_spec.to_string(), &fonts, &images).unwrap();
-    let opts = RasterOptions {
-        size: RasterSize::Scale { scale: 1.0 },
-    };
-    let mut multi_sess = multi_doc.raster_session(&opts).unwrap();
-    let resting = multi_sess.render_frame(&p1(), None).unwrap();
-    assert_eq!(multi_doc.emit_frame(&p1(), &opts).unwrap(), resting);
-    assert_eq!(
-        multi_doc.emit_png(&p1(), &opts).unwrap(),
-        multi_sess.render_png(&p1(), None).unwrap()
-    );
-
-    let both_state = FrameState {
-        overrides: vec![
-            TargetOverride {
-                opacity: Some(0.6),
-                transform: Some(Transform2D {
-                    translate_x: 6.0,
-                    ..Default::default()
-                }),
-                text_fill: Some(TextFill {
-                    text: "Slot A dynamic text".to_owned(),
-                    fit: TextFillFit::Fixed,
-                }),
-                ..ov(FrameTarget::Node {
-                    id: "slot-a".to_owned(),
-                })
-            },
-            TargetOverride {
-                text_fill: Some(TextFill {
-                    text: "Slot B dynamic text".to_owned(),
-                    fit: TextFillFit::Fixed,
-                }),
-                ..ov(FrameTarget::Node {
-                    id: "slot-b".to_owned(),
-                })
-            },
-        ],
-        ..Default::default()
-    };
-    let frame1 = multi_sess.render_frame(&p1(), Some(&both_state)).unwrap();
-    let frame2 = multi_sess.render_frame(&p1(), Some(&both_state)).unwrap();
-    assert_eq!(
-        frame1, frame2,
-        "multi-slot repeated frame must be cached & deterministic"
-    );
-    assert!(!rect_pixels_equal(&resting, &frame1, 0, 0, 320, 44));
-    assert!(!rect_pixels_equal(&resting, &frame1, 0, 56, 320, 100));
-}
-
-// ============================================================================
-// Scenario 2 (TextFill): Content-hugging `fit: "hug"` sizing, anchoring,
-// clamping & zero-paint empty state (including EmphasisBox skip)
-// ============================================================================
-
-#[cfg(feature = "raster")]
-#[test]
-fn text_fill_scenario_2_hug_pills_lower_third_full_width_bar_and_empty_zero_paint() {
-    let fonts = default_latin_fonts();
-    let images = ImageAssets::new();
-
-    let mut themes = base_themes();
-    themes["light"]["colors"]["onDark"] = json!("#ffffff");
-    themes["light"]["textStyles"]["caption"] = json!({
-        "fontRole": "sans",
-        "size": 12.0,
-        "weight": 500,
-        "leading": 16.0,
-        "color": "onDark"
-    });
-
-    let make_page = |id: &str, align: &str, valign: &str, text_align: &str| {
-        json!({
-            "type": "page",
-            "id": id,
-            "fill": { "type": "solid", "color": "#f8fafc" },
-            "root": {
-                "type": "box",
-                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
-                "child": {
-                    "type": "box",
-                    "id": "slot",
-                    "width": 320.0,
-                    "height": 68.0,
-                    "padding": { "top": 8.0, "right": 12.0, "bottom": 8.0, "left": 12.0 },
-                    "align": align,
-                    "valign": valign,
-                    "radius": 6.0,
-                    "clip": true,
-                    "fill": { "type": "solid", "color": "#111827" },
-                    "stroke": {
-                        "top": { "weight": 1.0, "color": "#2563eb" },
-                        "right": { "weight": 1.0, "color": "#2563eb" },
-                        "bottom": { "weight": 1.0, "color": "#2563eb" },
-                        "left": { "weight": 1.0, "color": "#2563eb" }
-                    },
-                    "child": {
-                        "type": "text",
-                        "textStyle": "caption",
-                        "align": text_align,
-                        "runs": [{ "type": "text", "text": "" }]
-                    }
-                }
-            }
-        })
-    };
-
-    let spec = json!({
-        "defaultPageSize": { "width": 360.0, "height": 108.0 },
-        "themes": themes,
-        "defaultTheme": "light",
-        "pages": [
-            make_page("shorts", "center", "end", "center"),
-            make_page("lower-third", "start", "end", "start"),
-            make_page("full-bar", "stretch", "end", "center")
-        ]
-    });
-
-    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
-    assert!(compiled.diagnostics().is_empty());
-
-    let mut sess = compiled
-        .raster_session(&RasterOptions {
-            size: RasterSize::Scale { scale: 1.0 },
-        })
-        .unwrap();
-
-    let find_non_bg_bbox = |frame: &RasterFrame| -> Option<(u32, u32, u32, u32)> {
-        let bg = [0xf8, 0xfa, 0xfc, 255];
-        let mut min_x = u32::MAX;
-        let mut min_y = u32::MAX;
-        let mut max_x = 0_u32;
-        let mut max_y = 0_u32;
-        let mut any = false;
-        for y in 0..frame.height() {
-            for x in 0..frame.width() {
-                let p = px(frame, x, y);
-                let diff = p[0]
-                    .abs_diff(bg[0])
-                    .max(p[1].abs_diff(bg[1]))
-                    .max(p[2].abs_diff(bg[2]))
-                    .max(p[3].abs_diff(bg[3]));
-                if diff > 4 {
-                    min_x = min_x.min(x);
-                    min_y = min_y.min(y);
-                    max_x = max_x.max(x);
-                    max_y = max_y.max(y);
-                    any = true;
-                }
-            }
-        }
-        any.then_some((min_x, min_y, max_x, max_y))
-    };
-
-    for page_id in ["shorts", "lower-third", "full-bar"] {
-        let sel = PageSelector::Id(page_id.to_owned());
-
-        // Hidden box reference (`opacity: 0`)
-        let hidden = sess
-            .render_frame(
-                &sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        assert_eq!(find_non_bg_bbox(&hidden), None);
-
-        // Empty `text == ""` with `fit: "hug"` paints zero pixels and skips `EmphasisBox`.
-        let empty_hug = sess
-            .render_frame(
-                &sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: String::new(),
-                            fit: TextFillFit::Hug,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    emphasis_boxes: vec![EmphasisBox {
-                        region: EmphasisBoxRegion::Target {
-                            target: FrameTarget::Node {
-                                id: "slot".to_owned(),
-                            },
-                        },
-                        stroke_color: "#dc2626".to_owned(),
-                        stroke_width: 2.0,
-                        padding: 4.0,
-                        radius: 4.0,
-                        opacity: 1.0,
-                    }],
-                    camera: None,
-                }),
-            )
-            .unwrap();
-        assert_eq!(
-            empty_hug, hidden,
-            "{page_id}: empty hug must paint zero pixels and skip EmphasisBox"
-        );
-
-        let one_line = sess
-            .render_frame(
-                &sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: "Hi".to_owned(),
-                            fit: TextFillFit::Hug,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        let two_line = sess
-            .render_frame(
-                &sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: "Line one\nLine two".to_owned(),
-                            fit: TextFillFit::Hug,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        let overflow_hug = sess
-            .render_frame(
-                &sel,
-                Some(&FrameState {
-                    overrides: vec![TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: "Line 1\nLine 2\nLine 3\nLine 4\nLine 5".to_owned(),
-                            fit: TextFillFit::Hug,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "slot".to_owned(),
-                        })
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-
-        let b1 = find_non_bg_bbox(&one_line).expect("1-line hug must paint");
-        let b2 = find_non_bg_bbox(&two_line).expect("2-line hug must paint");
-        let bo = find_non_bg_bbox(&overflow_hug).expect("overflow hug must paint");
-
-        // All hugged surfaces stay strictly inside outer_rect [20..340, 20..88].
-        for b in [b1, b2, bo] {
-            assert!(
-                b.0 >= 20 && b.2 < 340,
-                "{page_id}: x out of outer_rect: {b:?}"
-            );
-            assert!(
-                b.1 >= 20 && b.3 < 88,
-                "{page_id}: y out of outer_rect: {b:?}"
-            );
-        }
-        // Bottom edge is identical across 1-line and 2-line cues (`valign: "end"`).
-        assert_eq!(b1.3, b2.3, "{page_id}: bottom edge must stay anchored");
-        assert!(
-            b2.1 < b1.1,
-            "{page_id}: 2-line cue must grow upward from bottom"
-        );
-
-        match page_id {
-            "shorts" => {
-                // Centered pill strictly narrower than full 320pt width.
-                assert!(
-                    b1.0 > 100 && b1.2 < 260,
-                    "shorts pill should be centered: {b1:?}"
-                );
-            }
-            "lower-third" => {
-                // Anchored at left edge (`x = 20`) and narrower than full width.
-                assert_eq!(b1.0, 20, "lower-third must start at x=20: {b1:?}");
-                assert!(
-                    b1.2 < 120,
-                    "lower-third 1-line pill should hug width: {b1:?}"
-                );
-            }
-            "full-bar" => {
-                // Full width (`20..339`) with hugged height.
-                assert_eq!(b1.0, 20, "full-bar must span left edge: {b1:?}");
-                assert_eq!(b1.2, 339, "full-bar must span right edge: {b1:?}");
-                assert!(b1.1 > 30, "full-bar 1-line must hug height: {b1:?}");
-            }
-            _ => unreachable!(),
-        }
-    }
-}
-
-// ============================================================================
-// Scenario 3 & 4: `NodeTargetInfo.textFillSlot`, target/child-conflict/payload
-// validation, unconditional `check_text_fills` & `--no-default-features` matrix
-// ============================================================================
-
-#[test]
-fn text_fill_scenario_3_and_4_targets_validation_and_unconditional_check_text_fills() {
-    let latin = default_latin_fonts();
-    let mut multi_fonts = default_latin_fonts();
-    multi_fonts.register(build_synthetic_cjk_font()).unwrap();
-    multi_fonts.register(build_synthetic_arabic_font()).unwrap();
-    let images = ImageAssets::new();
-
-    let make_spec = |themes: serde_json::Value| {
-        json!({
-            "defaultPageSize": { "width": 320.0, "height": 200.0 },
-            "themes": themes,
-            "defaultTheme": "light",
-            "pages": [{
-                "type": "page",
-                "id": "p1",
-                "root": {
-                    "type": "stack",
-                    "gap": 6.0,
-                    "children": [
-                        {
-                            "node": {
-                                "type": "box",
-                                "id": "valid-slot",
-                                "width": 200.0,
-                                "height": 40.0,
-                                "padding": { "top": 6.0, "right": 10.0, "bottom": 6.0, "left": 10.0 },
-                                "child": {
-                                    "type": "text",
-                                    "id": "valid-slot-child",
-                                    "textStyle": "body",
-                                    "runs": [{ "type": "text", "text": "" }]
-                                }
-                            }
-                        },
-                        {
-                            "node": {
-                                "type": "box",
-                                "id": "childless-box",
-                                "width": 100.0,
-                                "height": 20.0
-                            }
-                        },
-                        {
-                            "node": {
-                                "type": "box",
-                                "id": "stack-box",
-                                "width": 100.0,
-                                "height": 20.0,
-                                "child": {
-                                    "type": "stack",
-                                    "children": []
-                                }
-                            }
-                        },
-                        {
-                            "node": {
-                                "type": "text",
-                                "id": "leaf-text",
-                                "textStyle": "body",
-                                "runs": [{ "type": "text", "text": "leaf" }]
-                            }
-                        }
-                    ]
-                }
-            }]
-        })
-    };
-
-    let latin_doc = compile(&make_spec(base_themes()).to_string(), &latin, &images).unwrap();
-
-    // Verify `NodeTargetInfo.text_fill_slot` exclusively on valid `box -> text`.
-    let targets = latin_doc.targets();
-    let nodes = &targets.pages[0].nodes;
-    let find_node = |id: &str| nodes.iter().find(|n| n.id == id).unwrap();
-    let valid_info = find_node("valid-slot");
-    let slot_meta = valid_info
-        .text_fill_slot
-        .as_ref()
-        .expect("valid-slot must expose textFillSlot");
-    assert_eq!(slot_meta.child_id.as_deref(), Some("valid-slot-child"));
-    assert_eq!(slot_meta.inner_rect.width().get(), 180.0);
-    assert_eq!(slot_meta.inner_rect.height().get(), 28.0);
-    assert_eq!(find_node("valid-slot-child").text_fill_slot, None);
-    assert_eq!(find_node("childless-box").text_fill_slot, None);
-    assert_eq!(find_node("stack-box").text_fill_slot, None);
-    assert_eq!(find_node("leaf-text").text_fill_slot, None);
-
-    // Unconditional `check_text_fills` (runs under `--no-default-features` too!).
-    let req = TextFillCheckRequest {
-        max_lines: NonZeroU32::new(1),
-        entries: vec![
-            TextFillCheckEntry {
-                id: Some("clean".to_owned()),
-                page: p1(),
-                target: "valid-slot".to_owned(),
-                text: "Short cue.".to_owned(),
-                max_lines: None,
-            },
-            TextFillCheckEntry {
-                id: Some("missing-glyphs".to_owned()),
-                page: p1(),
-                target: "valid-slot".to_owned(),
-                text: "\u{4E2D}\u{6587} \u{0627}\u{0628}\u{062A}".to_owned(),
-                max_lines: None,
-            },
-            TextFillCheckEntry {
-                id: Some("two-lines-fits".to_owned()),
-                page: p1(),
-                target: "valid-slot".to_owned(),
-                text: "Line 1\nLine 2".to_owned(),
-                max_lines: None,
-            },
-            TextFillCheckEntry {
-                id: Some("vertical-overflow".to_owned()),
-                page: p1(),
-                target: "valid-slot".to_owned(),
-                text: "Line 1\nLine 2\nLine 3".to_owned(),
-                max_lines: NonZeroU32::new(3),
-            },
-            TextFillCheckEntry {
-                id: Some("horizontal-overflow".to_owned()),
-                page: p1(),
-                target: "valid-slot".to_owned(),
-                text: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW".to_owned(),
-                max_lines: None,
-            },
-        ],
-    };
-    let report = latin_doc.check_text_fills(&req).unwrap();
-    assert!(report.has_errors);
-    assert_eq!(report.error_count, 3);
-    assert_eq!(report.warning_count, 1);
-    assert_eq!(report.entries[0].missing_glyph_count, 0);
-    assert!(report.entries[1].missing_glyph_count >= 5);
-    assert!(report.diagnostics.iter().any(|d| {
-        d.code == TextFillDiagnosticCode::MissingGlyph
-            && d.severity == Severity::Error
-            && d.entry_index == 1
-    }));
-    assert!(!report.entries[2].overflows_box);
-    assert!(report.diagnostics.iter().any(|d| {
-        d.code == TextFillDiagnosticCode::LineLimitExceeded
-            && d.severity == Severity::Warning
-            && d.entry_index == 2
-    }));
-    assert!(report.entries[3].overflows_box);
-    assert!(report.diagnostics.iter().any(|d| {
-        d.code == TextFillDiagnosticCode::Overflow
-            && d.severity == Severity::Error
-            && d.entry_index == 3
-    }));
-    assert!(report.entries[4].overflows_box);
-    assert!(report.diagnostics.iter().any(|d| {
-        d.code == TextFillDiagnosticCode::Overflow
-            && d.severity == Severity::Error
-            && d.entry_index == 4
-    }));
-
-    // `max_lines: None` disables line-limit warnings while still checking glyphs & overflow.
-    let no_limit_report = latin_doc
-        .check_text_fills(&TextFillCheckRequest {
-            max_lines: None,
-            entries: vec![
-                TextFillCheckEntry {
-                    id: Some("two-lines-no-limit".to_owned()),
-                    page: p1(),
-                    target: "valid-slot".to_owned(),
-                    text: "Line 1\nLine 2".to_owned(),
-                    max_lines: None,
-                },
-                TextFillCheckEntry {
-                    id: Some("overflow-no-limit".to_owned()),
-                    page: p1(),
-                    target: "valid-slot".to_owned(),
-                    text: "Line 1\nLine 2\nLine 3".to_owned(),
-                    max_lines: None,
-                },
-            ],
-        })
-        .unwrap();
-    assert!(no_limit_report.has_errors);
-    assert_eq!(no_limit_report.error_count, 1);
-    assert_eq!(no_limit_report.warning_count, 0);
-    assert!(!no_limit_report.entries[0].overflows_box);
-    assert!(no_limit_report.entries[1].overflows_box);
-
-    // Multi-script fonts clear missing glyphs.
-    let mut multi_themes = base_themes();
-    multi_themes["light"]["fonts"]["sans"] = json!(["Instrument Sans", "Test CJK", "Test Arabic"]);
-    let multi_doc = compile(&make_spec(multi_themes).to_string(), &multi_fonts, &images).unwrap();
-    let multi_report = multi_doc
-        .check_text_fills(&TextFillCheckRequest {
-            max_lines: None,
-            entries: vec![TextFillCheckEntry {
-                id: Some("multi".to_owned()),
-                page: p1(),
-                target: "valid-slot".to_owned(),
-                text: "\u{4E2D}\u{6587} \u{0627}\u{0628}\u{062A}".to_owned(),
-                max_lines: None,
-            }],
-        })
-        .unwrap();
-    assert!(!multi_report.has_errors);
-    assert_eq!(multi_report.error_count, 0);
-    assert_eq!(multi_report.warning_count, 0);
-    assert_eq!(multi_report.entries[0].missing_glyph_count, 0);
-
-    // Invalid targets, control characters & bad page on `check_text_fills`.
-    for bad_target in ["childless-box", "stack-box", "leaf-text", "unknown-id"] {
-        let err = latin_doc
-            .check_text_fills(&TextFillCheckRequest {
-                max_lines: None,
-                entries: vec![TextFillCheckEntry {
-                    id: None,
-                    page: p1(),
-                    target: bad_target.to_owned(),
-                    text: "Hello".to_owned(),
-                    max_lines: None,
-                }],
-            })
-            .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidFrameState);
-    }
-    let bad_ctrl = latin_doc
-        .check_text_fills(&TextFillCheckRequest {
-            max_lines: None,
-            entries: vec![TextFillCheckEntry {
-                id: None,
-                page: p1(),
-                target: "valid-slot".to_owned(),
-                text: "bad\u{0007}ctrl".to_owned(),
-                max_lines: None,
-            }],
-        })
-        .unwrap_err();
-    assert_eq!(bad_ctrl.code(), ErrorCode::InvalidFrameState);
-
-    let bad_page = latin_doc
-        .check_text_fills(&TextFillCheckRequest {
-            max_lines: None,
-            entries: vec![TextFillCheckEntry {
-                id: None,
-                page: PageSelector::Id("missing-page".to_owned()),
-                target: "valid-slot".to_owned(),
-                text: "ok".to_owned(),
-                max_lines: None,
-            }],
-        })
-        .unwrap_err();
-    assert_eq!(bad_page.code(), ErrorCode::InvalidPageSelector);
-
-    #[cfg(not(feature = "raster"))]
-    {
-        for err in [
-            latin_doc
-                .raster_session(&RasterOptions::default())
-                .unwrap_err(),
-            latin_doc
-                .emit_png(&p1(), &RasterOptions::default())
-                .unwrap_err(),
-            latin_doc
-                .emit_frame(&p1(), &RasterOptions::default())
-                .unwrap_err(),
-        ] {
-            assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
-            assert_eq!(err.ast_path(), None);
-        }
-    }
-
-    #[cfg(feature = "raster")]
-    {
-        let mut sess = latin_doc
-            .raster_session(&RasterOptions {
-                size: RasterSize::Scale { scale: 1.0 },
-            })
-            .unwrap();
-        let baseline = sess.render_frame(&p1(), None).unwrap();
-
-        let invalid_frames = vec![
-            // Unknown node ID
-            FrameState {
-                overrides: vec![TargetOverride {
-                    text_fill: Some(TextFill {
-                        text: "hi".to_owned(),
-                        fit: TextFillFit::Fixed,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "nonexistent".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            },
-            // Childless box
-            FrameState {
-                overrides: vec![TargetOverride {
-                    text_fill: Some(TextFill {
-                        text: "hi".to_owned(),
-                        fit: TextFillFit::Fixed,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "childless-box".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            },
-            // Box -> Stack
-            FrameState {
-                overrides: vec![TargetOverride {
-                    text_fill: Some(TextFill {
-                        text: "hi".to_owned(),
-                        fit: TextFillFit::Fixed,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "stack-box".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            },
-            // Text leaf
-            FrameState {
-                overrides: vec![TargetOverride {
-                    text_fill: Some(TextFill {
-                        text: "hi".to_owned(),
-                        fit: TextFillFit::Fixed,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "leaf-text".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            },
-            // Forbidden control character `\u{0007}`
-            FrameState {
-                overrides: vec![TargetOverride {
-                    text_fill: Some(TextFill {
-                        text: "bad\u{0007}ctrl".to_owned(),
-                        fit: TextFillFit::Fixed,
-                    }),
-                    ..ov(FrameTarget::Node {
-                        id: "valid-slot".to_owned(),
-                    })
-                }],
-                ..Default::default()
-            },
-            // Child override conflict: `textFill` on box + direct override on its child text
-            FrameState {
-                overrides: vec![
-                    TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: "conflict".to_owned(),
-                            fit: TextFillFit::Fixed,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "valid-slot".to_owned(),
-                        })
-                    },
-                    TargetOverride {
-                        opacity: Some(0.5),
-                        ..ov(FrameTarget::Node {
-                            id: "valid-slot-child".to_owned(),
-                        })
-                    },
-                ],
-                ..Default::default()
-            },
-        ];
-
-        for bad_frame in &invalid_frames {
-            for err in [
-                sess.render_frame(&p1(), Some(bad_frame)).unwrap_err(),
-                sess.render_png(&p1(), Some(bad_frame)).unwrap_err(),
-            ] {
-                assert_eq!(err.code(), ErrorCode::InvalidFrameState);
-                assert_eq!(err.ast_path(), None);
-            }
-        }
-
-        // Subsequent clean render matches baseline bit-for-bit (zero pixel corruption).
-        assert_eq!(sess.render_frame(&p1(), None).unwrap(), baseline);
-
-        // `emit_png` / `emit_frame` reject invalid options (`INVALID_RASTER_OPTIONS`) and Pass 3 errors (`EMIT_BLOCKED`).
-        let bad_opts = RasterOptions {
-            size: RasterSize::Scale { scale: 0.0 },
-        };
-        assert_eq!(
-            latin_doc.emit_png(&p1(), &bad_opts).unwrap_err().code(),
-            ErrorCode::InvalidRasterOptions
-        );
-        assert_eq!(
-            latin_doc.emit_frame(&p1(), &bad_opts).unwrap_err().code(),
-            ErrorCode::InvalidRasterOptions
-        );
-
-        let blocked_spec = json!({
-            "defaultPageSize": { "width": 100.0, "height": 40.0 },
-            "themes": base_themes(),
-            "defaultTheme": "light",
-            "pages": [{
-                "type": "page",
-                "id": "p1",
-                "root": {
-                    "type": "box",
-                    "width": 100.0,
-                    "height": 80.0
-                }
-            }]
-        });
-        let blocked_doc = compile(&blocked_spec.to_string(), &latin, &images).unwrap();
-        assert!(blocked_doc.has_errors());
-        let ok_opts = RasterOptions {
-            size: RasterSize::Scale { scale: 1.0 },
-        };
-        assert_eq!(
-            blocked_doc.emit_png(&p1(), &ok_opts).unwrap_err().code(),
-            ErrorCode::EmitBlocked
-        );
-        assert_eq!(
-            blocked_doc.emit_frame(&p1(), &ok_opts).unwrap_err().code(),
-            ErrorCode::EmitBlocked
-        );
     }
 }
 
@@ -5196,7 +4235,7 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
         })
         .unwrap();
 
-    // 1. Resting fast-path byte identity for full-page camera with no pinned nodes.
+    // 1. Resting fast-path byte identity for full-page camera.
     let resting = session.render_frame(&p1(), None).unwrap();
     let resting_png = session.render_png(&p1(), None).unwrap();
     let full_cam = FrameState {
@@ -5207,7 +4246,6 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
                 width: 400.0,
                 height: 225.0,
             },
-            pinned_nodes: vec![],
         }),
         ..FrameState::default()
     };
@@ -5248,7 +4286,6 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
                 width: 200.0,
                 height: 112.5,
             },
-            pinned_nodes: vec![],
         }),
         ..FrameState::default()
     };
@@ -5296,10 +4333,7 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
             .render_frame(
                 &p1(),
                 Some(&FrameState {
-                    camera: Some(CameraSpec {
-                        rect,
-                        pinned_nodes: vec![],
-                    }),
+                    camera: Some(CameraSpec { rect }),
                     ..FrameState::default()
                 }),
             )
@@ -5352,7 +4386,6 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
                         width: 100.0,
                         height: 50.0,
                     },
-                    pinned_nodes: vec![],
                 }),
                 ..FrameState::default()
             }),
@@ -5411,7 +4444,6 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
                         width: 50.5,
                         height: 50.5,
                     },
-                    pinned_nodes: vec![],
                 }),
                 ..FrameState::default()
             }),
@@ -5465,7 +4497,6 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
                         width: 100.0,
                         height: 100.0,
                     },
-                    pinned_nodes: vec![],
                 }),
                 ..FrameState::default()
             }),
@@ -5522,7 +4553,6 @@ fn camera_page_fill_linear_gradient_unmatted_matted_translucent_and_empty_root()
                 width: 100.0,
                 height: 100.0,
             },
-            pinned_nodes: vec![],
         }),
         ..FrameState::default()
     };
@@ -5625,156 +4655,332 @@ fn camera_page_fill_linear_gradient_unmatted_matted_translucent_and_empty_root()
     }
 }
 
-#[cfg(feature = "raster")]
 #[test]
-fn camera_pass2_pinned_hud_paint_order_text_fill_and_transition() {
-    let fonts = default_latin_fonts();
-    let mut themes = chart_themes();
-    themes["light"]["textStyles"]["caption"] = json!({
-        "fontRole": "sans",
-        "size": 10.0,
-        "weight": 400,
-        "leading": 14.0,
-        "color": "#ffffff"
-    });
-    let spec = json!({
-        "defaultPageSize": { "width": 400.0, "height": 225.0 },
-        "themes": themes,
+fn emit_png_and_emit_frame_reject_invalid_options_and_emit_blocked() {
+    let latin = default_latin_fonts();
+    let images = ImageAssets::new();
+    let clean_spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 40.0 },
+        "themes": base_themes(),
         "defaultTheme": "light",
-        "pages": [
-            {
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": { "type": "box", "id": "ok-box", "width": 50.0, "height": 20.0 }
+        }]
+    });
+    let clean_doc = compile(&clean_spec.to_string(), &latin, &images).unwrap();
+    assert!(!clean_doc.has_errors());
+
+    #[cfg(not(feature = "raster"))]
+    {
+        assert_eq!(
+            clean_doc
+                .emit_png(&p1(), &RasterOptions::default())
+                .unwrap_err()
+                .code(),
+            ErrorCode::RasterEmitFailed
+        );
+        assert_eq!(
+            clean_doc
+                .emit_frame(&p1(), &RasterOptions::default())
+                .unwrap_err()
+                .code(),
+            ErrorCode::RasterEmitFailed
+        );
+    }
+
+    #[cfg(feature = "raster")]
+    {
+        let bad_opts = RasterOptions {
+            size: RasterSize::Scale { scale: 0.0 },
+        };
+        assert_eq!(
+            clean_doc.emit_png(&p1(), &bad_opts).unwrap_err().code(),
+            ErrorCode::InvalidRasterOptions
+        );
+        assert_eq!(
+            clean_doc.emit_frame(&p1(), &bad_opts).unwrap_err().code(),
+            ErrorCode::InvalidRasterOptions
+        );
+
+        let blocked_spec = json!({
+            "defaultPageSize": { "width": 100.0, "height": 40.0 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [{
                 "type": "page",
                 "id": "p1",
-                "root": {
-                    "type": "layer",
-                    "children": [
-                        {
-                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
-                            "node": {
-                                "type": "box",
-                                "id": "slide-card",
-                                "width": 100.0,
-                                "height": 80.0,
-                                "fill": { "type": "solid", "color": "#dc2626" }
-                            }
-                        },
-                        {
-                            "inset": { "top": 150.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
-                            "node": {
-                                "type": "box",
-                                "id": "hud-a",
-                                "width": 60.0,
-                                "height": 40.0,
-                                "fill": { "type": "solid", "color": "#2563eb" }
-                            }
-                        },
-                        {
-                            "inset": { "top": 160.0, "right": 0.0, "bottom": 0.0, "left": 50.0 },
-                            "node": {
-                                "type": "box",
-                                "id": "hud-b",
-                                "width": 60.0,
-                                "height": 40.0,
-                                "fill": { "type": "solid", "color": "#16a34a" }
-                            }
-                        },
-                        {
-                            "align": "center",
-                            "valign": "end",
-                            "inset": { "top": 0.0, "right": 0.0, "bottom": 10.0, "left": 0.0 },
-                            "node": {
-                                "type": "box",
-                                "id": "caption-slot",
-                                "width": 320.0,
-                                "height": 34.0,
-                                "padding": { "top": 6.0, "right": 12.0, "bottom": 6.0, "left": 12.0 },
-                                "align": "center",
-                                "valign": "center",
-                                "fill": { "type": "solid", "color": "#111827" },
-                                "child": {
-                                    "type": "text",
-                                    "textStyle": "caption",
-                                    "align": "center",
-                                    "runs": [{ "type": "text", "text": "" }]
-                                }
-                            }
+                "root": { "type": "box", "width": 100.0, "height": 80.0 }
+            }]
+        });
+        let blocked_doc = compile(&blocked_spec.to_string(), &latin, &images).unwrap();
+        assert!(blocked_doc.has_errors());
+        let ok_opts = RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        };
+        assert_eq!(
+            blocked_doc.emit_png(&p1(), &ok_opts).unwrap_err().code(),
+            ErrorCode::EmitBlocked
+        );
+        assert_eq!(
+            blocked_doc.emit_frame(&p1(), &ok_opts).unwrap_err().code(),
+            ErrorCode::EmitBlocked
+        );
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let make_doc = |page_fill: Option<Value>| {
+        let mut p1_obj = serde_json::Map::new();
+        p1_obj.insert("type".to_owned(), json!("page"));
+        p1_obj.insert("id".to_owned(), json!("p1"));
+        if let Some(fill) = page_fill {
+            p1_obj.insert("fill".to_owned(), fill);
+        }
+        p1_obj.insert(
+            "root".to_owned(),
+            json!({
+                "type": "layer",
+                "children": [
+                    {
+                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "card-a",
+                            "width": 100.0,
+                            "height": 80.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
                         }
-                    ]
+                    },
+                    {
+                        "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "card-b",
+                            "width": 100.0,
+                            "height": 80.0,
+                            "fill": { "type": "solid", "color": "#2563eb" }
+                        }
+                    },
+                    {
+                        "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "card-c",
+                            "width": 120.0,
+                            "height": 80.0,
+                            "fill": { "type": "solid", "color": "#111827" }
+                        }
+                    }
+                ]
+            }),
+        );
+        let spec = json!({
+            "defaultPageSize": { "width": 400.0, "height": 225.0 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [
+                Value::Object(p1_obj),
+                {
+                    "type": "page",
+                    "id": "p2",
+                    "fill": { "type": "solid", "color": "#0f172a" },
+                    "root": { "type": "box", "width": 400.0, "height": 225.0 }
                 }
-            },
-            {
-                "type": "page",
-                "id": "p2",
-                "fill": { "type": "solid", "color": "#0f172a" },
-                "root": {
-                    "type": "box",
-                    "width": 400.0,
-                    "height": 225.0
-                }
-            }
-        ]
-    });
-    let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
-    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
-    let mut session = compiled
+            ]
+        });
+        compile(&spec.to_string(), &fonts, &images).unwrap()
+    };
+
+    // 1. Page.fill: None (white wash), resting fast path, single cutout, overlapping cutouts,
+    //    weighted cross-fade, EmphasisBox z-order, and invalid state non-corruption.
+    let doc_none = make_doc(None);
+    let mut sess = doc_none
         .raster_session(&RasterOptions {
             size: RasterSize::Scale { scale: 1.0 },
         })
         .unwrap();
+    let resting = sess.render_frame(&p1(), None).unwrap();
+    let resting_png = sess.render_png(&p1(), None).unwrap();
 
-    let caption_override = TargetOverride {
-        text_fill: Some(TextFill {
-            text: "Pinned HUD caption".to_owned(),
-            fit: TextFillFit::Hug,
-        }),
-        ..ov(FrameTarget::Node {
-            id: "caption-slot".to_owned(),
-        })
-    };
-
-    // Resting render (`camera: None`) with the same caption TextFill serves as the Pass-2
-    // `snap_baseline_y = true` pixel oracle for `caption-slot`.
-    let resting_caption = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![caption_override.clone()],
-                emphasis_boxes: vec![],
-                camera: None,
-            }),
-        )
-        .unwrap();
-
-    // Locate the exact hugged pill bounds inside `[120..280, 181..215]` (disjoint from `hud-b`).
-    let mut pill_x0 = u32::MAX;
-    let mut pill_y0 = u32::MAX;
-    let mut pill_x1 = 0_u32;
-    let mut pill_y1 = 0_u32;
-    for y in 181..215_u32 {
-        for x in 120..280_u32 {
-            if px(&resting_caption, x, y) != [255, 255, 255, 255] {
-                pill_x0 = pill_x0.min(x);
-                pill_y0 = pill_y0.min(y);
-                pill_x1 = pill_x1.max(x + 1);
-                pill_y1 = pill_y1.max(y + 1);
-            }
-        }
+    // Resting identity: opacity == 0.0 and dim_opacity == 1.0 match resting frame bit-for-bit.
+    for resting_spot in [
+        SpotlightSpec {
+            cutouts: vec![SpotlightCutout {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Node {
+                        id: "card-a".to_owned(),
+                    },
+                },
+                padding: 4.0,
+                radius: 4.0,
+                weight: 1.0,
+            }],
+            dim_opacity: 0.25,
+            opacity: 0.0,
+        },
+        SpotlightSpec {
+            cutouts: vec![SpotlightCutout {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Node {
+                        id: "card-a".to_owned(),
+                    },
+                },
+                padding: 4.0,
+                radius: 4.0,
+                weight: 1.0,
+            }],
+            dim_opacity: 1.0,
+            opacity: 1.0,
+        },
+    ] {
+        let state = FrameState {
+            spotlight: Some(resting_spot),
+            ..FrameState::default()
+        };
+        assert_eq!(sess.render_frame(&p1(), Some(&state)).unwrap(), resting);
+        assert_eq!(sess.render_png(&p1(), Some(&state)).unwrap(), resting_png);
     }
+
+    // Single cutout on card-a (dim_opacity = 0.25, opacity = 1.0): card-a stays exact resting,
+    // card-c blends 75% toward #FFFFFF (dark #111827 -> lightened).
+    let single_spot = FrameState {
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![SpotlightCutout {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Node {
+                        id: "card-a".to_owned(),
+                    },
+                },
+                padding: 0.0,
+                radius: 0.0,
+                weight: 1.0,
+            }],
+            dim_opacity: 0.25,
+            opacity: 1.0,
+        }),
+        ..FrameState::default()
+    };
+    let f_single = sess.render_frame(&p1(), Some(&single_spot)).unwrap();
+    assert_all_opaque(&f_single);
+    assert_eq!(px(&f_single, 50, 50), px(&resting, 50, 50)); // inside card-a
+    // Outside cutout: card-c (#111827 = 17, 24, 39) blended 75% toward 255 -> ~(195, 197, 201)
+    let c_dim = px(&f_single, 300, 160);
     assert!(
-        pill_x0 < 180 && pill_x1 > 220 && pill_y0 < 192 && pill_y1 > 206,
-        "expected centered hugged caption pill, found [{pill_x0}..{pill_x1}, {pill_y0}..{pill_y1}]"
+        (190..=202).contains(&c_dim[0])
+            && (192..=204).contains(&c_dim[1])
+            && (196..=208).contains(&c_dim[2]),
+        "expected card-c dimmed ~75% toward white, got {c_dim:?}"
     );
 
-    // 1. Deterministic Pass-2 AST pre-order regardless of `pinnedNodes` input order + Pass-2
-    //    resting caption-slot `snap_baseline_y = true` byte-for-byte parity.
-    //    Camera zooms 2x on [0..200, 0..112.5]; `slide-card` [20..120, 20..100] expands to [40..240, 40..200],
-    //    covering `(55, 165)` where `hud-a` and `hud-b` overlap at resting coords.
-    let make_hud_state = |pinned: Vec<String>| FrameState {
-        overrides: vec![caption_override.clone()],
+    // Overlapping cutouts (card-a & card-b both weight=1.0): shared overlap [80..120, 40..100]
+    // stays 100% resting brightness (zero EvenOdd inversion hole).
+    let overlap_spot = FrameState {
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![
+                SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "card-a".to_owned(),
+                        },
+                    },
+                    padding: 0.0,
+                    radius: 0.0,
+                    weight: 1.0,
+                },
+                SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "card-b".to_owned(),
+                        },
+                    },
+                    padding: 0.0,
+                    radius: 0.0,
+                    weight: 1.0,
+                },
+            ],
+            dim_opacity: 0.25,
+            opacity: 1.0,
+        }),
+        ..FrameState::default()
+    };
+    let f_overlap = sess.render_frame(&p1(), Some(&overlap_spot)).unwrap();
+    assert_all_opaque(&f_overlap);
+    assert_eq!(px(&f_overlap, 50, 50), px(&resting, 50, 50)); // card-a only
+    assert_eq!(px(&f_overlap, 150, 80), px(&resting, 150, 80)); // card-b only
+    assert_eq!(px(&f_overlap, 100, 70), px(&resting, 100, 70)); // A ∩ B overlap
+    assert_eq!(px(&f_overlap, 300, 160), c_dim); // outside dimmed identically
+
+    // Weighted cross-fade (A weight=0.5, B weight=0.5):
+    // - Outside stays at full dim `c_dim` (zero flash)
+    // - Shared overlap A ∩ B stays 100% resting (0.5 + 0.5 = 1.0 saturating)
+    // - Exclusive A \ B and B \ A sit halfway between resting and dimmed!
+    let xfade_spot = FrameState {
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![
+                SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "card-a".to_owned(),
+                        },
+                    },
+                    padding: 0.0,
+                    radius: 0.0,
+                    weight: 0.5,
+                },
+                SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "card-b".to_owned(),
+                        },
+                    },
+                    padding: 0.0,
+                    radius: 0.0,
+                    weight: 0.5,
+                },
+            ],
+            dim_opacity: 0.25,
+            opacity: 1.0,
+        }),
+        ..FrameState::default()
+    };
+    let f_xfade = sess.render_frame(&p1(), Some(&xfade_spot)).unwrap();
+    assert_all_opaque(&f_xfade);
+    assert_eq!(px(&f_xfade, 300, 160), c_dim); // ambient unchanged
+    assert_eq!(px(&f_xfade, 100, 70), px(&resting, 100, 70)); // A ∩ B stays 100% clear
+    let a_half = px(&f_xfade, 50, 50);
+    let a_rest = px(&resting, 50, 50);
+    assert!(
+        a_half[1] > a_rest[1] + 50 && a_half[1] < 200,
+        "A \\ B should be partially dimmed during cross-fade: rest={a_rest:?}, half={a_half:?}"
+    );
+
+    // Paint z-order: EmphasisBox above dimmed surroundings stays full-saturation crisp.
+    let z_order_state = FrameState {
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![SpotlightCutout {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Node {
+                        id: "card-a".to_owned(),
+                    },
+                },
+                padding: 0.0,
+                radius: 0.0,
+                weight: 1.0,
+            }],
+            dim_opacity: 0.2,
+            opacity: 1.0,
+        }),
         emphasis_boxes: vec![EmphasisBox {
             region: EmphasisBoxRegion::Target {
                 target: FrameTarget::Node {
-                    id: "slide-card".to_owned(),
+                    id: "card-c".to_owned(),
                 },
             },
             stroke_color: "#f59e0b".to_owned(),
@@ -5783,342 +4989,254 @@ fn camera_pass2_pinned_hud_paint_order_text_fill_and_transition() {
             radius: 0.0,
             opacity: 1.0,
         }],
-        camera: Some(CameraSpec {
-            rect: CameraRect {
-                x: 0.0,
-                y: 0.0,
-                width: 200.0,
-                height: 112.5,
-            },
-            pinned_nodes: pinned,
+        ..FrameState::default()
+    };
+    let f_z = sess.render_frame(&p1(), Some(&z_order_state)).unwrap();
+    assert_all_opaque(&f_z);
+    // Top stroke of EmphasisBox on card-c sits at x=240..360, y=120 -> crisp #f59e0b above wash.
+    assert_eq!(px(&f_z, 300, 120), [0xf5, 0x9e, 0x0b, 255]);
+
+    // Invalid spotlight returns InvalidFrameState without mutating pixmap.
+    let bad_spot = FrameState {
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![],
+            dim_opacity: 0.25,
+            opacity: 1.0,
         }),
+        ..FrameState::default()
     };
+    assert_eq!(
+        sess.render_frame(&p1(), Some(&bad_spot))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidFrameState
+    );
+    assert_eq!(sess.render_frame(&p1(), None).unwrap(), resting);
 
-    let reversed_order = session
+    // 2. Dark solid Page.fill (#0f172a): outside dims toward #0f172a, not white!
+    let doc_dark = make_doc(Some(json!({ "type": "solid", "color": "#0f172a" })));
+    let mut sess_dark = doc_dark
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let dark_rest = sess_dark.render_frame(&p1(), None).unwrap();
+    let dark_spot = sess_dark
         .render_frame(
             &p1(),
-            Some(&make_hud_state(vec![
-                "caption-slot".to_owned(),
-                "hud-b".to_owned(),
-                "hud-a".to_owned(),
-            ])),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "card-b".to_owned(),
+                            },
+                        },
+                        padding: 0.0,
+                        radius: 0.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.0,
+                    opacity: 1.0,
+                }),
+                ..FrameState::default()
+            }),
         )
         .unwrap();
-    let canonical_order = session
+    assert_eq!(px(&dark_spot, 150, 80), px(&dark_rest, 150, 80));
+    assert_eq!(px(&dark_spot, 50, 50), [0x0f, 0x17, 0x2a, 255]);
+
+    // 3. Semi-transparent solid Page.fill (#2563eb80 over #ffffff): dim_opacity=0 matches bare canvas!
+    let doc_trans = make_doc(Some(json!({ "type": "solid", "color": "#2563eb80" })));
+    let mut sess_trans = doc_trans
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let trans_rest = sess_trans.render_frame(&p1(), None).unwrap();
+    let bare_bg = px(&trans_rest, 5, 5);
+    let trans_spot = sess_trans
         .render_frame(
             &p1(),
-            Some(&make_hud_state(vec![
-                "hud-a".to_owned(),
-                "hud-b".to_owned(),
-                "caption-slot".to_owned(),
-            ])),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Rect {
+                            x: 20.0,
+                            y: 20.0,
+                            width: 100.0,
+                            height: 80.0,
+                        },
+                        padding: 0.0,
+                        radius: 0.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.0,
+                    opacity: 1.0,
+                }),
+                ..FrameState::default()
+            }),
         )
         .unwrap();
-    assert_all_opaque(&reversed_order);
-    assert_eq!(
-        reversed_order, canonical_order,
-        "pinnedNodes input order must produce byte-identical output in AST pre-order"
-    );
+    assert_eq!(px(&trans_spot, 50, 50), px(&trans_rest, 50, 50));
+    assert_eq!(px(&trans_spot, 300, 160), bare_bg);
 
-    // Zoomed slide-card red at (100, 100); hud-a blue at (35, 155); hud-b green on top of hud-a at (60, 170)
-    // and on top of zoomed EmphasisBox bottom edge (y=196..200) at (60, 198).
-    assert_eq!(px(&canonical_order, 100, 100), [0xdc, 0x26, 0x26, 255]);
-    assert_eq!(px(&canonical_order, 35, 155), [0x25, 0x63, 0xeb, 255]);
-    assert_eq!(px(&canonical_order, 60, 170), [0x16, 0xa3, 0x4a, 255]);
-    assert_eq!(px(&canonical_order, 60, 198), [0x16, 0xa3, 0x4a, 255]);
-    // Zoomed EmphasisBox amber visible at right edge (x=240, y=100), while Pass-2 caption-slot's
-    // left padding strip `(pill_x0 + 4, 198)` covers the zoomed EmphasisBox bottom edge.
-    assert_eq!(px(&canonical_order, 240, 100), [0xf5, 0x9e, 0x0b, 255]);
-    assert_eq!(
-        px(&canonical_order, pill_x0 + 4, 198),
-        [0x11, 0x18, 0x27, 255]
-    );
-    // Pinned caption-slot renders both dark `#111827` pill and contrasting `#ffffff` glyph ink,
-    // and its entire opaque interior matches the resting (`camera: None`) render byte-for-byte.
-    let is_dark_pill = |p: [u8; 4]| p[0] < 40 && p[1] < 45 && p[2] < 60;
-    let is_light_ink = |p: [u8; 4]| p[0] > 180 && p[1] > 180 && p[2] > 180;
-    assert!(
-        count_color_in_rect(
-            &canonical_order,
-            pill_x0,
-            pill_y0,
-            pill_x1,
-            pill_y1,
-            is_dark_pill
-        ) > 200,
-        "pinned non-empty hug caption-slot must render dark pill at resting bottom position"
-    );
-    assert!(
-        count_color_in_rect(
-            &canonical_order,
-            pill_x0 + 1,
-            pill_y0 + 1,
-            pill_x1 - 1,
-            pill_y1 - 1,
-            is_light_ink
-        ) > 40,
-        "pinned caption-slot must render contrasting white glyph ink pixels"
-    );
-    assert!(
-        rect_pixels_equal(
-            &canonical_order,
-            &resting_caption,
-            pill_x0 + 1,
-            pill_y0 + 1,
-            pill_x1 - 1,
-            pill_y1 - 1
-        ),
-        "Pass-2 pinned caption-slot interior must match resting render byte-for-byte (snap_baseline_y = true)"
-    );
-
-    // 1b. Falsify Pass-1 `ctx.skip_nodes`: zoom 2x on the bottom-left quadrant [0..200, 112.5..225]
-    //     so `hud-a` [30..90, 150..190], `hud-b` [50..110, 160..200], and `caption-slot` all map
-    //     on-screen in Pass 1 (`hud-a` -> [60..180, 75..155], `hud-b` -> [100..220, 95..175],
-    //     `caption-slot` -> x>=280, y=145..197).
-    let bottom_left_cam = CameraRect {
-        x: 0.0,
-        y: 112.5,
-        width: 200.0,
-        height: 112.5,
+    // 4. LinearGradient Page.fill under CameraSpec zoom + matted Canvas MediaBox clip:
+    //    - Mattes outside MediaBox stay untouched
+    //    - Cutout maps through Pass-1 camera transform
+    //    - Outside wash matches zoomed gradient (dim_opacity = 0 matches bare zoomed gradient)
+    let doc_grad = make_doc(Some(json!({
+        "type": "linearGradient",
+        "start": { "x": 0.0, "y": 0.5 },
+        "end": { "x": 1.0, "y": 0.5 },
+        "stops": [
+            { "offset": 0.0, "color": "#10b98180" },
+            { "offset": 1.0, "color": "#1d4ed880" }
+        ]
+    })));
+    let mut sess_grad = doc_grad
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 600,
+                height: 225,
+            },
+        })
+        .unwrap();
+    // 400x225pt placed at x=[100..500], y=[0..225] with 100px left/right mattes.
+    let grad_rest = sess_grad.render_frame(&p1(), None).unwrap();
+    let cam_2x = CameraSpec {
+        rect: CameraRect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 112.5,
+        },
     };
-    let is_blue = |p: [u8; 4]| p[2] > 200 && p[0] < 80 && p[1] < 130;
-    let is_green = |p: [u8; 4]| p[1] > 140 && p[0] < 60 && p[2] < 100;
-
-    // Control without pinning confirms all three HUD nodes genuinely paint on-screen in Pass 1.
-    let unpinned_bottom = session
+    let grad_zoomed_no_spot = sess_grad
         .render_frame(
             &p1(),
             Some(&FrameState {
-                overrides: vec![caption_override.clone()],
-                emphasis_boxes: vec![],
-                camera: Some(CameraSpec {
-                    rect: bottom_left_cam,
-                    pinned_nodes: vec![],
-                }),
+                camera: Some(cam_2x),
+                ..FrameState::default()
             }),
         )
         .unwrap();
-    assert_eq!(px(&unpinned_bottom, 80, 110), [0x25, 0x63, 0xeb, 255]);
-    assert_eq!(px(&unpinned_bottom, 160, 130), [0x16, 0xa3, 0x4a, 255]);
-    assert!(
-        count_color_in_rect(&unpinned_bottom, 280, 140, 400, 178, is_dark_pill) > 100,
-        "unpinned control must show zoomed caption-slot on-screen in Pass 1"
-    );
-
-    // With pinning enabled, Pass 1 skips all three so zero zoomed ghosts appear on-screen,
-    // while Pass 2 renders each HUD node at its exact resting coordinates.
-    let pinned_bottom = session
+    let grad_zoomed_spot = sess_grad
         .render_frame(
             &p1(),
             Some(&FrameState {
-                overrides: vec![caption_override.clone()],
-                emphasis_boxes: vec![],
-                camera: Some(CameraSpec {
-                    rect: bottom_left_cam,
-                    pinned_nodes: vec![
-                        "hud-a".to_owned(),
-                        "hud-b".to_owned(),
-                        "caption-slot".to_owned(),
-                    ],
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "card-a".to_owned(),
+                            },
+                        },
+                        padding: 0.0,
+                        radius: 0.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.0,
+                    opacity: 1.0,
                 }),
+                camera: Some(cam_2x),
+                ..FrameState::default()
             }),
         )
         .unwrap();
-    assert_all_opaque(&pinned_bottom);
-    assert_eq!(
-        count_color_in_rect(&pinned_bottom, 60, 75, 180, 148, is_blue),
+    assert_all_opaque(&grad_zoomed_spot);
+    // Mattes unchanged from resting gradient.
+    assert!(rect_pixels_equal(
+        &grad_rest,
+        &grad_zoomed_spot,
         0,
-        "pinned hud-a must leave zero zoomed ghost pixels in Pass 1"
-    );
-    assert_eq!(
-        count_color_in_rect(&pinned_bottom, 100, 95, 220, 148, is_green),
         0,
-        "pinned hud-b must leave zero zoomed ghost pixels in Pass 1"
-    );
-    assert_eq!(
-        count_color_in_rect(&pinned_bottom, 280, 140, 400, 178, is_dark_pill),
+        99,
+        225
+    ));
+    assert!(rect_pixels_equal(
+        &grad_rest,
+        &grad_zoomed_spot,
+        501,
         0,
-        "pinned caption-slot must leave zero zoomed ghost pixels in Pass 1"
+        600,
+        225
+    ));
+    // Zoomed card-a [20..120, 20..100] maps to page_px [40..240, 40..200] -> canvas [140..340, 40..200].
+    assert_eq!(
+        px(&grad_zoomed_spot, 200, 100),
+        px(&grad_zoomed_no_spot, 200, 100)
     );
-    assert_eq!(px(&pinned_bottom, 80, 110), [255, 255, 255, 255]);
-    assert_eq!(px(&pinned_bottom, 160, 130), [255, 255, 255, 255]);
-    assert_eq!(px(&pinned_bottom, 35, 155), [0x25, 0x63, 0xeb, 255]);
-    assert_eq!(px(&pinned_bottom, 60, 170), [0x16, 0xa3, 0x4a, 255]);
-    assert!(
-        rect_pixels_equal(&pinned_bottom, &resting_caption, 40, 181, 360, 215),
-        "full pinned caption-slot region must match resting render byte-for-byte"
-    );
+    // Outside card-a inside MediaBox: card-b exclusive area [120..180, 40..100] -> canvas [340..460, 80..200]
+    // washes completely to the zoomed gradient color at that exact X (matching bare zoomed gradient at y=5).
+    let expected_grad_at_400 = px(&grad_zoomed_no_spot, 400, 5);
+    assert_eq!(px(&grad_zoomed_spot, 400, 140), expected_grad_at_400);
 
-    // 2. Pinned slot with `opacity: 0` or empty `fit: Hug` paints zero HUD pixels while slide stays zoomed.
-    let zoom_only = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "hud-a".to_owned(),
-                        })
+    // 5. Cross-page transition with camera + spotlight from_state (`Fade` and `Slide`).
+    let from_state = FrameState {
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![SpotlightCutout {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Node {
+                        id: "card-a".to_owned(),
                     },
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "hud-b".to_owned(),
-                        })
-                    },
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "caption-slot".to_owned(),
-                        })
-                    },
-                ],
-                emphasis_boxes: vec![],
-                camera: Some(CameraSpec {
-                    rect: CameraRect {
-                        x: 0.0,
-                        y: 0.0,
-                        width: 200.0,
-                        height: 112.5,
-                    },
-                    pinned_nodes: vec![],
-                }),
-            }),
-        )
-        .unwrap();
-    let pinned_hidden_op = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "hud-a".to_owned(),
-                        })
-                    },
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "hud-b".to_owned(),
-                        })
-                    },
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "caption-slot".to_owned(),
-                        })
-                    },
-                ],
-                emphasis_boxes: vec![],
-                camera: Some(CameraSpec {
-                    rect: CameraRect {
-                        x: 0.0,
-                        y: 0.0,
-                        width: 200.0,
-                        height: 112.5,
-                    },
-                    pinned_nodes: vec!["caption-slot".to_owned()],
-                }),
-            }),
-        )
-        .unwrap();
-    let pinned_empty_hug = session
-        .render_frame(
-            &p1(),
-            Some(&FrameState {
-                overrides: vec![
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "hud-a".to_owned(),
-                        })
-                    },
-                    TargetOverride {
-                        opacity: Some(0.0),
-                        ..ov(FrameTarget::Node {
-                            id: "hud-b".to_owned(),
-                        })
-                    },
-                    TargetOverride {
-                        text_fill: Some(TextFill {
-                            text: String::new(),
-                            fit: TextFillFit::Hug,
-                        }),
-                        ..ov(FrameTarget::Node {
-                            id: "caption-slot".to_owned(),
-                        })
-                    },
-                ],
-                emphasis_boxes: vec![],
-                camera: Some(CameraSpec {
-                    rect: CameraRect {
-                        x: 0.0,
-                        y: 0.0,
-                        width: 200.0,
-                        height: 112.5,
-                    },
-                    pinned_nodes: vec!["caption-slot".to_owned()],
-                }),
-            }),
-        )
-        .unwrap();
-    assert_eq!(pinned_hidden_op, zoom_only);
-    assert_eq!(pinned_empty_hug, zoom_only);
-
-    // 3. Cross-page `render_transition` with zoomed + pinned `from_state` (`Fade` and `Slide`).
-    let zoomed_from = make_hud_state(vec![
-        "hud-a".to_owned(),
-        "hud-b".to_owned(),
-        "caption-slot".to_owned(),
-    ]);
-    let p2_rest = session.render_frame(&p2(), None).unwrap();
-
+                },
+                padding: 4.0,
+                radius: 4.0,
+                weight: 1.0,
+            }],
+            dim_opacity: 0.25,
+            opacity: 1.0,
+        }),
+        camera: Some(cam_2x),
+        ..FrameState::default()
+    };
+    let p1_from = sess.render_frame(&p1(), Some(&from_state)).unwrap();
+    let p2_rest = sess.render_frame(&p2(), None).unwrap();
     for kind in [
         TransitionKind::Fade {},
         TransitionKind::Slide {
             direction: SlideDirection::Left,
         },
     ] {
-        let f0 = session
+        let f0 = sess
             .render_transition(
                 &p1(),
                 &p2(),
                 &TransitionSpec {
                     kind,
                     progress: 0.0,
-                    from_state: Some(zoomed_from.clone()),
+                    from_state: Some(from_state.clone()),
                     to_state: None,
                 },
             )
             .unwrap();
-        assert_eq!(f0, canonical_order);
+        assert_eq!(f0, p1_from);
 
-        let f_mid = session
+        let f_mid = sess
             .render_transition(
                 &p1(),
                 &p2(),
                 &TransitionSpec {
                     kind,
                     progress: 0.5,
-                    from_state: Some(zoomed_from.clone()),
+                    from_state: Some(from_state.clone()),
                     to_state: None,
                 },
             )
             .unwrap();
         assert_all_opaque(&f_mid);
-        assert_ne!(f_mid, canonical_order);
+        assert_ne!(f_mid, p1_from);
         assert_ne!(f_mid, p2_rest);
 
-        let f1 = session
+        let f1 = sess
             .render_transition(
                 &p1(),
                 &p2(),
                 &TransitionSpec {
                     kind,
                     progress: 1.0,
-                    from_state: Some(zoomed_from.clone()),
+                    from_state: Some(from_state.clone()),
                     to_state: None,
                 },
             )

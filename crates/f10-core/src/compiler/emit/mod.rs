@@ -23,8 +23,8 @@ use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
 pub use crate::compiler::emit::frame::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
-    TransitionSpec, WipeBounds, WipeReveal,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride, Transform2D,
+    TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 #[cfg(feature = "pptx")]
 pub(crate) use crate::compiler::emit::pptx::ValidatedFontMap;

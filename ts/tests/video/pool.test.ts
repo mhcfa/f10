@@ -130,7 +130,6 @@ function buildTwoSceneAnimatedFixture() {
   });
 
   const sb = storyboard({
-    captions: { mode: "sidecar" },
     scenes: [
       scene({
         pageId: "scene1",

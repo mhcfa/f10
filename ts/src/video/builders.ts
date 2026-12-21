@@ -22,13 +22,8 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
-import type { ChartPart, ChartRole, SlideDirection, TextFillFit } from "./runtime.js";
-import {
-  DEFAULT_CAPTION_MAX_LINES,
-  MAX_CAMERA_ZOOM,
-  MAX_VOICE_SPEED,
-  MIN_VOICE_SPEED,
-} from "./spec.js";
+import type { ChartPart, ChartRole, SlideDirection } from "./runtime.js";
+import { MAX_CAMERA_ZOOM, MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
 import type {
   ActionSpec,
   AttentionUntil,
@@ -41,11 +36,8 @@ import type {
   RevealChartOrder,
   RevealDirection,
   SankeyNodeSelector,
-  SceneCaptionsSpec,
   SceneSpec,
   SceneTransitionSpec,
-  StoryboardCaptionMode,
-  StoryboardCaptionsSpec,
   StoryboardDefaultsSpec,
   StoryboardSpec,
   TargetSelector,
@@ -64,14 +56,12 @@ export interface SceneInput {
   readonly id?: string;
   readonly pageId: string;
   readonly transition?: SceneTransitionInput;
-  readonly captions?: SceneCaptionsSpec;
   readonly beats: readonly BeatInput[];
 }
 
 export interface StoryboardInput {
   readonly voice?: VoiceSpec;
   readonly pronunciations?: Readonly<Record<string, string>>;
-  readonly captions?: StoryboardCaptionsSpec;
   readonly defaults?: StoryboardDefaultsSpec;
   readonly targetDurationSec?: number;
   readonly scenes: readonly SceneInput[];
@@ -83,13 +73,6 @@ export interface StoryboardInput {
 
 const HEX_COLOR_RE = /^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
 
-const STORYBOARD_CAPTION_MODES: ReadonlySet<StoryboardCaptionMode> = new Set([
-  "sidecar",
-  "slot",
-  "none",
-]);
-
-const TEXT_FILL_FITS: ReadonlySet<TextFillFit> = new Set(["fixed", "hug"]);
 const SLIDE_DIRECTIONS: ReadonlySet<SlideDirection> = new Set(["left", "right", "up", "down"]);
 const REVEAL_DIRECTIONS: ReadonlySet<RevealDirection> = new Set([
   "none",
@@ -124,7 +107,6 @@ const CHART_MARK_KINDS: ReadonlySet<ChartMarkKind> = new Set([
 const STORYBOARD_KEYS = keysOf<StoryboardSpec>({
   voice: true,
   pronunciations: true,
-  captions: true,
   defaults: true,
   targetDurationSec: true,
   scenes: true,
@@ -134,7 +116,6 @@ const SCENE_KEYS = keysOf<SceneSpec>({
   id: true,
   pageId: true,
   transition: true,
-  captions: true,
   beats: true,
 });
 
@@ -146,14 +127,6 @@ const BEAT_KEYS = keysOf<BeatSpec>({
   durationSec: true,
   pauseAfter: true,
   actions: true,
-});
-
-const CAPTIONS_SPEC_KEYS = keysOf<StoryboardCaptionsSpec & SceneCaptionsSpec>({
-  mode: true,
-  target: true,
-  fit: true,
-  hideWhenEmpty: true,
-  maxLines: true,
 });
 
 const STORYBOARD_DEFAULTS_KEYS = keysOf<StoryboardDefaultsSpec>({
@@ -241,7 +214,10 @@ const ACTION_KEYS_DRAW = keysOf<Extract<ActionSpec, { effect: "draw" }>>({
 const ACTION_KEYS_HIGHLIGHT = keysOf<Extract<ActionSpec, { effect: "highlight" }>>({
   effect: true,
   target: true,
+  rect: true,
   dimOpacity: true,
+  padding: true,
+  radius: true,
   until: true,
   delaySec: true,
 });
@@ -457,7 +433,7 @@ const LABEL_ELEMENT_ID_KEYS = keysOf<{ readonly elementId: string }>({
 });
 
 // ---------------------------------------------------------------------------
-// Primitive validation helpers (1:1 with Rust frame.rs & text_fill.rs bounds)
+// Primitive validation helpers (1:1 with Rust frame.rs bounds)
 // ---------------------------------------------------------------------------
 
 function fail(message: string, astPath?: string): never {
@@ -579,17 +555,6 @@ function assertNonNegativeInteger(value: unknown, astPath: string): number {
     fail(`expected non-negative integer, got ${formatUnknownValue(value)}`, astPath);
   }
   return normalizeZero(value);
-}
-
-function assertPositiveInteger(
-  value: unknown,
-  astPath: string,
-  max = Number.MAX_SAFE_INTEGER,
-): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > max) {
-    fail(`expected positive integer in [1, ${max}], got ${formatUnknownValue(value)}`, astPath);
-  }
-  return value;
 }
 
 function assertFiniteF32(value: unknown, astPath: string): number {
@@ -1091,7 +1056,7 @@ function normalizeTargetSelector(
 }
 
 // ---------------------------------------------------------------------------
-// Normalizers for Voice, Captions, Defaults, Transition, Action, Beat, Scene, Storyboard
+// Normalizers for Voice, Defaults, Transition, Action, Beat, Scene, Storyboard
 // ---------------------------------------------------------------------------
 
 /**
@@ -1261,147 +1226,6 @@ function normalizePronunciations(
     }
     return out;
   });
-}
-
-/**
- * Effective caption configuration for a single scene after applying storyboard defaults.
- *
- * @internal
- */
-export type ResolvedSceneCaptionConfig =
-  | { readonly mode: "sidecar" | "none" }
-  | {
-      readonly mode: "slot";
-      readonly target?: string;
-      readonly fit: TextFillFit;
-      readonly hideWhenEmpty: boolean;
-      readonly maxLines: number;
-    };
-
-/**
- * Single source of truth for scene caption inheritance (`mode`, `target`, `fit`, `hideWhenEmpty`,
- * `maxLines`) shared across builders, target resolver, timeline solver, and audit.
- *
- * @internal
- */
-export function resolveSceneCaptionConfig(
-  storyboardCaptions: StoryboardCaptionsSpec | undefined,
-  sceneCaptions: SceneCaptionsSpec | undefined,
-): ResolvedSceneCaptionConfig {
-  const mode: StoryboardCaptionMode = sceneCaptions?.mode ?? storyboardCaptions?.mode ?? "sidecar";
-  if (mode !== "slot") {
-    return { mode };
-  }
-  const target = sceneCaptions?.target ?? storyboardCaptions?.target;
-  const fit: TextFillFit = sceneCaptions?.fit ?? storyboardCaptions?.fit ?? "fixed";
-  const hideWhenEmpty =
-    fit === "hug"
-      ? true
-      : (sceneCaptions?.hideWhenEmpty ?? storyboardCaptions?.hideWhenEmpty ?? false);
-  const maxLines =
-    sceneCaptions?.maxLines ?? storyboardCaptions?.maxLines ?? DEFAULT_CAPTION_MAX_LINES;
-  return {
-    mode: "slot",
-    ...(target !== undefined ? { target } : {}),
-    fit,
-    hideWhenEmpty,
-    maxLines,
-  };
-}
-
-function hasSlotCaptionFields(captions: StoryboardCaptionsSpec | SceneCaptionsSpec): boolean {
-  return (
-    captions.target !== undefined ||
-    captions.fit !== undefined ||
-    captions.hideWhenEmpty !== undefined ||
-    captions.maxLines !== undefined
-  );
-}
-
-function normalizeCaptionsSpec(
-  raw: unknown,
-  scope: "storyboard" | "scene",
-  astPath: string,
-  seen: Set<object>,
-): StoryboardCaptionsSpec {
-  const label = scope === "storyboard" ? "StoryboardCaptionsSpec" : "SceneCaptionsSpec";
-  assertObjectWithKeys(raw, CAPTIONS_SPEC_KEYS, label, astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const rawMode = getOwnProperty(raw, "mode");
-    const rawTarget = getOwnProperty(raw, "target");
-    const rawFit = getOwnProperty(raw, "fit");
-    const rawHideWhenEmpty = getOwnProperty(raw, "hideWhenEmpty");
-    const rawMaxLines = getOwnProperty(raw, "maxLines");
-
-    const mode =
-      rawMode !== undefined
-        ? assertEnumValue(rawMode, STORYBOARD_CAPTION_MODES, joinAstPath(astPath, "mode"))
-        : undefined;
-    const target =
-      rawTarget !== undefined
-        ? assertNonEmptyString(rawTarget, joinAstPath(astPath, "target"))
-        : undefined;
-    const fit =
-      rawFit !== undefined
-        ? assertEnumValue(rawFit, TEXT_FILL_FITS, joinAstPath(astPath, "fit"))
-        : undefined;
-    const hideWhenEmpty =
-      rawHideWhenEmpty !== undefined
-        ? assertBoolean(rawHideWhenEmpty, joinAstPath(astPath, "hideWhenEmpty"))
-        : undefined;
-    const maxLines =
-      rawMaxLines !== undefined
-        ? assertPositiveInteger(rawMaxLines, joinAstPath(astPath, "maxLines"), 0xffff_ffff)
-        : undefined;
-
-    const out: StoryboardCaptionsSpec = {
-      ...(mode !== undefined ? { mode } : {}),
-      ...(target !== undefined ? { target } : {}),
-      ...(fit !== undefined ? { fit } : {}),
-      ...(hideWhenEmpty !== undefined ? { hideWhenEmpty } : {}),
-      ...(maxLines !== undefined ? { maxLines } : {}),
-    };
-
-    if (hasSlotCaptionFields(out)) {
-      if (mode === "sidecar" || mode === "none") {
-        fail(
-          `caption slot fields (target, fit, hideWhenEmpty, maxLines) are invalid when mode is "${mode}"`,
-          astPath,
-        );
-      }
-      if (scope === "storyboard" && mode === undefined) {
-        fail(
-          'caption slot fields (target, fit, hideWhenEmpty, maxLines) require explicit mode: "slot"',
-          astPath,
-        );
-      }
-    }
-
-    if (fit === "hug" && hideWhenEmpty === false) {
-      fail(
-        'captions.hideWhenEmpty cannot be false when captions.fit is "hug"',
-        joinAstPath(astPath, "hideWhenEmpty"),
-      );
-    }
-
-    return out;
-  });
-}
-
-function normalizeStoryboardCaptions(
-  raw: unknown,
-  astPath: string,
-  seen: Set<object>,
-): StoryboardCaptionsSpec {
-  return normalizeCaptionsSpec(raw, "storyboard", astPath, seen);
-}
-
-function normalizeSceneCaptions(
-  raw: unknown,
-  astPath: string,
-  seen: Set<object>,
-): SceneCaptionsSpec {
-  return normalizeCaptionsSpec(raw, "scene", astPath, seen);
 }
 
 function normalizeStoryboardDefaults(
@@ -1658,18 +1482,45 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
       }
       case "highlight": {
         assertAllowedKeys(raw, ACTION_KEYS_HIGHLIGHT, "ActionSpec", astPath);
-        const target = normalizeTargetSelector(
-          getOwnProperty(raw, "target"),
-          joinAstPath(astPath, "target"),
-          seen,
-        );
+        const rawTarget = getOwnProperty(raw, "target");
+        const rawRect = getOwnProperty(raw, "rect");
+        const hasTarget = rawTarget !== undefined;
+        const hasRect = rawRect !== undefined;
+        if (hasTarget === hasRect) {
+          fail("highlight requires exactly one of `target` or `rect`", astPath);
+        }
+        const target = hasTarget
+          ? normalizeTargetSelector(rawTarget, joinAstPath(astPath, "target"), seen)
+          : undefined;
+        const rect = hasRect
+          ? normalizePositiveRect(rawRect, joinAstPath(astPath, "rect"), seen)
+          : undefined;
         const dimOpacity = optDim();
+        const padding = optNonNeg("padding");
+        const radius = optNonNeg("radius");
+        if (target !== undefined && target.type !== "node") {
+          if (padding !== undefined) {
+            fail(
+              "highlight `padding` is valid only with `target.node(id)` or `rect`",
+              joinAstPath(astPath, "padding"),
+            );
+          }
+          if (radius !== undefined) {
+            fail(
+              "highlight `radius` is valid only with `target.node(id)` or `rect`",
+              joinAstPath(astPath, "radius"),
+            );
+          }
+        }
         const until = optUntil();
         const delaySec = optNonNeg("delaySec");
         return {
           effect: "highlight",
-          target,
+          ...(target !== undefined ? { target } : {}),
+          ...(rect !== undefined ? { rect } : {}),
           ...(dimOpacity !== undefined ? { dimOpacity } : {}),
+          ...(padding !== undefined ? { padding } : {}),
+          ...(radius !== undefined ? { radius } : {}),
           ...(until !== undefined ? { until } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
         };
@@ -1819,7 +1670,6 @@ function normalizeSceneSpec(raw: unknown, astPath: string, seen: Set<object>): S
       joinAstPath(astPath, "pageId"),
     );
     const rawTransition = getOwnProperty(raw, "transition");
-    const rawCaptions = getOwnProperty(raw, "captions");
     const beatsPath = joinAstPath(astPath, "beats");
     const rawBeats = assertDenseArray(getOwnProperty(raw, "beats"), beatsPath);
     const beats: BeatSpec[] = [];
@@ -1841,9 +1691,6 @@ function normalizeSceneSpec(raw: unknown, astPath: string, seen: Set<object>): S
             ),
           }
         : {}),
-      ...(rawCaptions !== undefined
-        ? { captions: normalizeSceneCaptions(rawCaptions, joinAstPath(astPath, "captions"), seen) }
-        : {}),
       beats,
     };
   });
@@ -1852,7 +1699,7 @@ function normalizeSceneSpec(raw: unknown, astPath: string, seen: Set<object>): S
 /**
  * Normalizes and validates a `StoryboardInput` / `StoryboardSpec`.
  * Used by `storyboard()` (which rejects duplicate `beat.id` and deep-freezes) and shared
- * with `resolver.ts` and `audit.ts` for raw unbuilt spec validation.
+ * with `resolver.ts` for raw unbuilt spec validation.
  */
 export function normalizeStoryboardSpec(
   raw: unknown,
@@ -1863,47 +1710,14 @@ export function normalizeStoryboardSpec(
   return withCycleGuard(raw, "storyboard", seen, () => {
     const rawVoice = getOwnProperty(raw, "voice");
     const rawPronunciations = getOwnProperty(raw, "pronunciations");
-    const rawCaptions = getOwnProperty(raw, "captions");
     const rawDefaults = getOwnProperty(raw, "defaults");
     const rawTargetDuration = getOwnProperty(raw, "targetDurationSec");
     const rawScenes = assertDenseArray(getOwnProperty(raw, "scenes"), "scenes");
-
-    const normalizedCaptions =
-      rawCaptions !== undefined
-        ? normalizeStoryboardCaptions(rawCaptions, "captions", seen)
-        : undefined;
 
     const scenes: SceneSpec[] = [];
     const seenBeatIds = new Set<string>();
     for (let s = 0; s < rawScenes.length; s += 1) {
       const normalizedScene = normalizeSceneSpec(rawScenes[s], `scenes[${s}]`, seen);
-      const sceneCaptions = normalizedScene.captions;
-      if (
-        sceneCaptions !== undefined &&
-        sceneCaptions.mode === undefined &&
-        hasSlotCaptionFields(sceneCaptions) &&
-        normalizedCaptions?.mode !== "slot"
-      ) {
-        fail(
-          'scene caption slot fields (target, fit, hideWhenEmpty, maxLines) require mode: "slot" on the scene or storyboard',
-          `scenes[${s}].captions`,
-        );
-      }
-      const resolvedCaptions = resolveSceneCaptionConfig(normalizedCaptions, sceneCaptions);
-      if (resolvedCaptions.mode === "slot") {
-        if (resolvedCaptions.target === undefined) {
-          fail(
-            'captions.target is required when effective caption mode is "slot"',
-            sceneCaptions !== undefined ? `scenes[${s}].captions` : "captions",
-          );
-        }
-        if (resolvedCaptions.fit === "hug" && sceneCaptions?.hideWhenEmpty === false) {
-          fail(
-            'captions.hideWhenEmpty cannot be false when effective captions.fit is "hug"',
-            `scenes[${s}].captions.hideWhenEmpty`,
-          );
-        }
-      }
       if (options?.allowDuplicateBeatIds !== true) {
         for (let b = 0; b < normalizedScene.beats.length; b += 1) {
           const id = normalizedScene.beats[b]?.id;
@@ -1923,7 +1737,6 @@ export function normalizeStoryboardSpec(
       ...(rawPronunciations !== undefined
         ? { pronunciations: normalizePronunciations(rawPronunciations, "pronunciations", seen) }
         : {}),
-      ...(normalizedCaptions !== undefined ? { captions: normalizedCaptions } : {}),
       ...(rawDefaults !== undefined
         ? { defaults: normalizeStoryboardDefaults(rawDefaults, "defaults", seen) }
         : {}),

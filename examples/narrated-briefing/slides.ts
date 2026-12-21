@@ -15,8 +15,6 @@ import {
   fr,
   growthArrow,
   hRule,
-  layer,
-  layerItem,
   list,
   page,
   pieSlice,
@@ -65,8 +63,6 @@ const vesperaTheme: ThemeSpec = theme({
     borderStrong: "#CBD5E1",
     borderCobalt: "#BFDBFE",
     borderTeal: "#99F6E4",
-    captionBg: "#0F172A",
-    captionFg: "#F8FAFC",
   },
   fonts: {
     sans: ["Instrument Sans"],
@@ -271,14 +267,6 @@ const vesperaTheme: ThemeSpec = theme({
       strongColor: "navy",
       tnum: true,
     },
-    caption: {
-      fontRole: "sans",
-      size: 12,
-      weight: 500,
-      leading: 16,
-      color: "captionFg",
-      tnum: true,
-    },
   },
   tableStyles: {
     metrics: {
@@ -327,7 +315,7 @@ const vesperaTheme: ThemeSpec = theme({
 });
 
 // ---------------------------------------------------------------------------
-// Shared video-first slide helpers (16:9 canvas with root-layer caption slot)
+// Shared single-source slide helpers (16:9 canvas for PDF, PPTX, and video)
 // ---------------------------------------------------------------------------
 
 function accentLeftStroke(accentColor: string): BoxStrokeSpec {
@@ -346,28 +334,7 @@ function slideShell(id: string, bookmark: string, content: NodeSpec): PageSpec {
       bookmark,
       fill: "canvas",
     },
-    layer([
-      layerItem(
-        { align: "stretch", valign: "stretch" },
-        box({ padding: [26, 40, 76, 40], align: "stretch", valign: "stretch" }, content),
-      ),
-      layerItem(
-        { align: "center", valign: "end", inset: { bottom: 12 } },
-        box(
-          {
-            id: "caption-slot",
-            width: 848,
-            height: 50,
-            padding: [8, 20],
-            align: "center",
-            valign: "center",
-            fill: "captionBg",
-            radius: 8,
-          },
-          text("caption", "", { align: "center" }),
-        ),
-      ),
-    ]),
+    box({ padding: [28, 40, 28, 40], align: "stretch", valign: "stretch" }, content),
   );
 }
 

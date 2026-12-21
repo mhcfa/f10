@@ -1,7 +1,6 @@
 /**
  * High-level FFmpeg-free Node video check orchestrator (`checkVideo`) unifying Pass 1–3 spatial
- * compilation, unconditional hermetic `checkTextFills()`, audio/estimate duration resolution,
- * and `auditVideoTimeline()`.
+ * compilation, audio/estimate duration resolution, and `auditVideoTimeline()`.
  *
  * Imports sibling modules directly (never `./index.js`, `./audio.js`, or `node:child_process`)
  * so `checkVideo()` and `f10 video check` stay 100% FFmpeg-free.
@@ -14,14 +13,9 @@ import { F10Error } from "../../errors.js";
 import { CompiledDocument, compileWithFileResolver } from "../../runtime.js";
 import type { CompileOptions, FontSet, ImageAssets } from "../../runtime.js";
 import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
-import {
-  auditResolvedVideoTimeline,
-  buildCaptionCheckRequestFromNormalized,
-} from "../../video/audit.js";
+import { auditResolvedVideoTimeline } from "../../video/audit.js";
 import { normalizeStoryboardSpec } from "../../video/builders.js";
 import { resolveNormalizedStoryboard } from "../../video/resolver.js";
-import { checkTextFills } from "../../video/runtime.js";
-import type { TextFillCheckReport } from "../../video/runtime.js";
 import { extractCaptionCues } from "../../video/sidecar.js";
 import type {
   CaptionCue,
@@ -39,7 +33,12 @@ import type {
   ResolvedStoryboardAudio,
   TtsProgressEvent,
 } from "./cache.js";
-import { resolveVideoOption, validateThresholdsOption } from "./config.js";
+import {
+  resolveDerivedVideoConfig,
+  resolveOptionalVideoOption,
+  validateThresholdsOption,
+} from "./config.js";
+import type { VideoConfigOverrides } from "./config.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
 
 export interface CheckVideoOptions {
@@ -64,7 +63,6 @@ export interface VideoCheckResult {
   readonly hasErrors: boolean;
   readonly spatialSummary: DocumentSummary;
   readonly spatialDiagnostics: readonly Diagnostic[];
-  readonly captionReport?: TextFillCheckReport;
   readonly captionCues?: readonly CaptionCue[];
   readonly videoReport: VideoAuditReport;
   readonly audio?: ResolvedStoryboardAudio;
@@ -90,19 +88,20 @@ const CHECK_VIDEO_OPTION_KEYS = keysOf<CheckVideoOptions>({
 });
 
 /**
- * Runs a complete FFmpeg-free spatial + hermetic caption + audio/estimate + temporal video audit.
+ * Internal check orchestrator supporting optional partial CLI video dimension overrides applied
+ * after page-aspect derivation in a single compile pass.
  *
- * Accepts either a raw `DocumentInput` (compiled via Node WASM and disposed automatically) or a
- * caller-owned `CompiledDocument` (reused without disposal; rejects `fonts`/`images` options).
+ * @internal
  */
-export async function checkVideo(
+export async function checkVideoWithOverrides(
   documentInput: DocumentInput | CompiledDocument,
   storyboardInput: StoryboardSpec,
   options?: CheckVideoOptions,
+  videoOverrides?: VideoConfigOverrides,
 ): Promise<VideoCheckResult> {
   const validatedOpts = assertPlainOptions(options, "checkVideo options", CHECK_VIDEO_OPTION_KEYS);
 
-  const videoConfig = resolveVideoOption(
+  const explicitVideo = resolveOptionalVideoOption(
     validatedOpts !== undefined ? getOwnProperty(validatedOpts, "video") : undefined,
   );
   const audioFields = validateResolveAudioOptionFields(validatedOpts, "checkVideo");
@@ -171,14 +170,17 @@ export async function checkVideo(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Normalize once upfront; run unconditional hermetic caption slot check BEFORE audio
-    // resolution so malformed storyboards or invalid TextFill payloads fail fast without TTS calls.
+    // Normalize once upfront BEFORE audio resolution so malformed storyboards fail fast without TTS calls.
     const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
       allowDuplicateBeatIds: true,
     });
-    const captionRequest = buildCaptionCheckRequestFromNormalized(normalizedStoryboard, targets);
-    const captionReport =
-      captionRequest !== undefined ? checkTextFills(compiled, captionRequest) : undefined;
+    const videoConfig = resolveDerivedVideoConfig(
+      explicitVideo,
+      targets,
+      normalizedStoryboard,
+      "final",
+      videoOverrides,
+    );
 
     const estimate = rawEstimate === true;
     const durationSource: "audio" | "estimate" = estimate ? "estimate" : "audio";
@@ -215,7 +217,6 @@ export async function checkVideo(
       ...(audio !== undefined
         ? { beatDurations: audio.beatDurations }
         : { estimateMissingDurations: true }),
-      ...(captionReport !== undefined ? { captionReport } : {}),
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 
@@ -228,7 +229,6 @@ export async function checkVideo(
       hasErrors,
       spatialSummary,
       spatialDiagnostics,
-      ...(captionReport !== undefined ? { captionReport } : {}),
       ...(captionCues !== undefined ? { captionCues } : {}),
       videoReport,
       ...(audio !== undefined ? { audio } : {}),
@@ -239,4 +239,18 @@ export async function checkVideo(
       compiled.dispose();
     }
   }
+}
+
+/**
+ * Runs a complete FFmpeg-free spatial + audio/estimate + temporal video audit.
+ *
+ * Accepts either a raw `DocumentInput` (compiled via Node WASM and disposed automatically) or a
+ * caller-owned `CompiledDocument` (reused without disposal; rejects `fonts`/`images` options).
+ */
+export async function checkVideo(
+  documentInput: DocumentInput | CompiledDocument,
+  storyboardInput: StoryboardSpec,
+  options?: CheckVideoOptions,
+): Promise<VideoCheckResult> {
+  return checkVideoWithOverrides(documentInput, storyboardInput, options);
 }

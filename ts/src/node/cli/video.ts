@@ -25,13 +25,14 @@ import { hydrateAssetManifest } from "../images.js";
 import type { LoudnessStats } from "../video/audio.js";
 import { DEFAULT_TTS_CONCURRENCY } from "../video/cache.js";
 import type { TtsProgressEvent } from "../video/cache.js";
-import { checkVideo } from "../video/check.js";
+import { checkVideoWithOverrides } from "../video/check.js";
 import type { VideoCheckResult } from "../video/check.js";
 import {
   DEFAULT_MAX_IN_FLIGHT,
   DEFAULT_RASTER_WORKERS,
   deriveDraftVideoConfig,
 } from "../video/config.js";
+import type { VideoConfigOverrides } from "../video/config.js";
 import { isVideoError } from "../video/errors.js";
 import type { VideoQuality } from "../video/mux.js";
 import type { RenderVideoResult, VideoRenderProgressEvent } from "../video/render.js";
@@ -54,7 +55,8 @@ export interface VideoCheckCommand {
   readonly slides: string;
   readonly storyboard: string;
   readonly format: VideoCheckFormat;
-  readonly video: VideoConfig;
+  readonly video?: VideoConfig;
+  readonly videoOverrides?: VideoConfigOverrides;
   readonly fontSources: readonly CliFontSource[];
   readonly bundledFonts: boolean;
   readonly baseDir?: string;
@@ -70,7 +72,8 @@ export interface VideoRenderCommand {
   readonly storyboard: string;
   readonly output: string;
   readonly format: VideoCheckFormat;
-  readonly video: VideoConfig;
+  readonly video?: VideoConfig;
+  readonly videoOverrides?: VideoConfigOverrides;
   readonly quality: VideoQuality;
   readonly workers: number;
   readonly maxInFlight: number;
@@ -180,7 +183,7 @@ at most one input, or .js/.mjs/.cjs/.ts/.mts module) without requiring FFmpeg.
 
 Options:
   -f, --format <text|json>    Output format (default: text)
-      --preset <name>         Video canvas preset (${VIDEO_PRESET_NAMES}; default: 1080p)
+      --preset <name>         Video canvas preset (${VIDEO_PRESET_NAMES}; default: page aspect ratio)
       --width <px>            Override canvas width in pixels (integer)
       --height <px>           Override canvas height in pixels (integer)
       --fps <n>               Override frame rate in fps (integer)
@@ -203,7 +206,7 @@ at most one input, or .js/.mjs/.cjs/.ts/.mts module) into a portable BT.709 H.26
 
 Options:
   -o, --output <path>         Output .mp4 file path (required; "-" stdout unsupported)
-      --preset <name>         Video canvas preset (${VIDEO_PRESET_NAMES}; default: 1080p)
+      --preset <name>         Video canvas preset (${VIDEO_PRESET_NAMES}; default: page aspect ratio)
       --draft                 Fast preview render (short edge <= 720px, <= 15fps, ultrafast crf 23)
       --width <px>            Override canvas width in pixels (integer)
       --height <px>           Override canvas height in pixels (integer)
@@ -258,13 +261,51 @@ function parseVideoCheckFormat(raw: string | undefined): VideoCheckFormat {
   throw new CliUsageError(`invalid --format "${raw}" (expected "text" or "json")`);
 }
 
-function parseVideoPreset(raw: string | undefined): VideoConfig {
-  const name = raw ?? "1080p";
-  const preset = VIDEO_PRESET_MAP.get(name);
+function parseOptionalVideoPreset(raw: string | undefined): VideoConfig | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const preset = VIDEO_PRESET_MAP.get(raw);
   if (preset === undefined) {
-    throw new CliUsageError(`unknown --preset "${name}" (expected one of: ${VIDEO_PRESET_NAMES})`);
+    throw new CliUsageError(`unknown --preset "${raw}" (expected one of: ${VIDEO_PRESET_NAMES})`);
   }
   return preset;
+}
+
+function buildCliVideoFields(
+  presetVideo: VideoConfig | undefined,
+  rawWidth: string | undefined,
+  rawHeight: string | undefined,
+  rawFps: string | undefined,
+): { readonly video?: VideoConfig; readonly videoOverrides?: VideoConfigOverrides } {
+  const widthPx =
+    rawWidth !== undefined ? parseStrictBase10SafeInt(rawWidth, "--width") : undefined;
+  const heightPx =
+    rawHeight !== undefined ? parseStrictBase10SafeInt(rawHeight, "--height") : undefined;
+  const fps = rawFps !== undefined ? parseStrictBase10SafeInt(rawFps, "--fps") : undefined;
+
+  if (presetVideo !== undefined) {
+    return {
+      video: {
+        widthPx: widthPx ?? presetVideo.widthPx,
+        heightPx: heightPx ?? presetVideo.heightPx,
+        fps: fps ?? presetVideo.fps,
+      },
+    };
+  }
+  if (widthPx !== undefined && heightPx !== undefined && fps !== undefined) {
+    return { video: { widthPx, heightPx, fps } };
+  }
+  if (widthPx !== undefined || heightPx !== undefined || fps !== undefined) {
+    return {
+      videoOverrides: {
+        ...(widthPx !== undefined ? { widthPx } : {}),
+        ...(heightPx !== undefined ? { heightPx } : {}),
+        ...(fps !== undefined ? { fps } : {}),
+      },
+    };
+  }
+  return {};
 }
 
 function validateVideoInputs(
@@ -353,19 +394,13 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
   const { slides, storyboard: storyboardPath } = validateVideoInputs(parsed.positionals, "check");
 
   const format = parseVideoCheckFormat(parsed.values.format);
-  const baseVideo = parseVideoPreset(parsed.values.preset);
-  const widthPx =
-    parsed.values.width !== undefined
-      ? parseStrictBase10SafeInt(parsed.values.width, "--width")
-      : baseVideo.widthPx;
-  const heightPx =
-    parsed.values.height !== undefined
-      ? parseStrictBase10SafeInt(parsed.values.height, "--height")
-      : baseVideo.heightPx;
-  const fps =
-    parsed.values.fps !== undefined
-      ? parseStrictBase10SafeInt(parsed.values.fps, "--fps")
-      : baseVideo.fps;
+  const presetVideo = parseOptionalVideoPreset(parsed.values.preset);
+  const videoFields = buildCliVideoFields(
+    presetVideo,
+    parsed.values.width,
+    parsed.values.height,
+    parsed.values.fps,
+  );
 
   const rawCacheDir = parsed.values["cache-dir"];
   if (rawCacheDir !== undefined && rawCacheDir.trim().length === 0) {
@@ -392,7 +427,7 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
     slides,
     storyboard: storyboardPath,
     format,
-    video: { widthPx, heightPx, fps },
+    ...videoFields,
     fontSources,
     bundledFonts,
     ...(baseDir !== undefined ? { baseDir } : {}),
@@ -494,21 +529,19 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
 
   const format = parseVideoCheckFormat(parsed.values.format);
   const quality: VideoQuality = parsed.values.draft === true ? "draft" : "final";
-  const presetVideo = parseVideoPreset(parsed.values.preset);
-  const baseVideo = quality === "draft" ? deriveDraftVideoConfig(presetVideo) : presetVideo;
-
-  const widthPx =
-    parsed.values.width !== undefined
-      ? parseStrictBase10SafeInt(parsed.values.width, "--width")
-      : baseVideo.widthPx;
-  const heightPx =
-    parsed.values.height !== undefined
-      ? parseStrictBase10SafeInt(parsed.values.height, "--height")
-      : baseVideo.heightPx;
-  const fps =
-    parsed.values.fps !== undefined
-      ? parseStrictBase10SafeInt(parsed.values.fps, "--fps")
-      : baseVideo.fps;
+  const presetVideo = parseOptionalVideoPreset(parsed.values.preset);
+  const baseVideo =
+    presetVideo !== undefined
+      ? quality === "draft"
+        ? deriveDraftVideoConfig(presetVideo)
+        : presetVideo
+      : undefined;
+  const videoFields = buildCliVideoFields(
+    baseVideo,
+    parsed.values.width,
+    parsed.values.height,
+    parsed.values.fps,
+  );
 
   const workers = parsePositiveIntFlag(parsed.values.workers, DEFAULT_RASTER_WORKERS, "--workers");
   const maxInFlight = parsePositiveIntFlag(
@@ -544,7 +577,7 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
     storyboard: storyboardPath,
     output: rawOutput,
     format,
-    video: { widthPx, heightPx, fps },
+    ...videoFields,
     quality,
     workers,
     maxInFlight,
@@ -751,16 +784,21 @@ async function runVideoCheck(
   try {
     const compiled = helpers.compileLoadedDocument(loadedSlides, fonts);
     try {
-      result = await checkVideo(compiled, loadedStoryboard.storyboard, {
-        video: cmd.video,
-        baseDir: loadedStoryboard.baseDir,
-        ...(cmd.cacheDir !== undefined ? { cacheDir: resolve(io.cwd, cmd.cacheDir) } : {}),
-        offline: cmd.offline,
-        estimate: cmd.estimate,
-        concurrency: cmd.concurrency,
-        ...(ttsOptions !== undefined ? { ttsOptions } : {}),
-        onProgress,
-      });
+      result = await checkVideoWithOverrides(
+        compiled,
+        loadedStoryboard.storyboard,
+        {
+          ...(cmd.video !== undefined ? { video: cmd.video } : {}),
+          baseDir: loadedStoryboard.baseDir,
+          ...(cmd.cacheDir !== undefined ? { cacheDir: resolve(io.cwd, cmd.cacheDir) } : {}),
+          offline: cmd.offline,
+          estimate: cmd.estimate,
+          concurrency: cmd.concurrency,
+          ...(ttsOptions !== undefined ? { ttsOptions } : {}),
+          onProgress,
+        },
+        cmd.videoOverrides,
+      );
     } finally {
       await progressQueue;
       compiled.dispose();
@@ -880,26 +918,31 @@ async function runVideoRender(
     }
 
     try {
-      result = await renderVideoInput(docInputForRender, loadedStoryboard.storyboard, {
-        outputPath,
-        video: cmd.video,
-        quality: cmd.quality,
-        workers: cmd.workers,
-        maxInFlight: cmd.maxInFlight,
-        ...(srtPath !== undefined ? { srtPath } : {}),
-        ...(vttPath !== undefined ? { vttPath } : {}),
-        ffmpegPath,
-        fonts,
-        ...(hydratedImages !== undefined ? { images: hydratedImages } : {}),
-        baseDir: loadedStoryboard.baseDir,
-        ...(cacheDir !== undefined ? { cacheDir } : {}),
-        offline: cmd.offline,
-        estimate: cmd.estimate,
-        concurrency: cmd.concurrency,
-        ...(ttsOptions !== undefined ? { ttsOptions } : {}),
-        onProgress,
-        onRenderProgress,
-      });
+      result = await renderVideoInput(
+        docInputForRender,
+        loadedStoryboard.storyboard,
+        {
+          outputPath,
+          ...(cmd.video !== undefined ? { video: cmd.video } : {}),
+          quality: cmd.quality,
+          workers: cmd.workers,
+          maxInFlight: cmd.maxInFlight,
+          ...(srtPath !== undefined ? { srtPath } : {}),
+          ...(vttPath !== undefined ? { vttPath } : {}),
+          ffmpegPath,
+          fonts,
+          ...(hydratedImages !== undefined ? { images: hydratedImages } : {}),
+          baseDir: loadedStoryboard.baseDir,
+          ...(cacheDir !== undefined ? { cacheDir } : {}),
+          offline: cmd.offline,
+          estimate: cmd.estimate,
+          concurrency: cmd.concurrency,
+          ...(ttsOptions !== undefined ? { ttsOptions } : {}),
+          onProgress,
+          onRenderProgress,
+        },
+        cmd.videoOverrides,
+      );
     } catch (err: unknown) {
       await progressQueue;
       if (

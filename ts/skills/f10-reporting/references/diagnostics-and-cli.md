@@ -1,6 +1,6 @@
 # Diagnostics, Audit, Export, and CLI Reference
 
-`CompiledDocument` inspection and emit API (PDF, debug PDF, PPTX, static PNG/RGBA8), Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and editable PPTX authoring guidance. (For narrated video storyboards, `checkTextFills()`, `checkVideo()`, and `renderVideo()`, see `references/video-and-storyboards.md`.)
+`CompiledDocument` inspection and emit API (PDF, debug PDF, PPTX, static PNG/RGBA8), Markdown layout maps, X-ray debug PDFs, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and editable PPTX authoring guidance. (For narrated video storyboards, `checkVideo()`, and `renderVideo()`, see `references/video-and-storyboards.md`.)
 
 ## 1. `CompiledDocument` API
 
@@ -18,8 +18,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - PPTX readiness: Verify `summary.errorCount === 0` and uniform `summary.pages[].size` within `72..=4032pt` (`DocumentSummary` keeps `canEmitPdf` unchanged).
 - `targets(): DocumentTargets`: Returns a cached, deep-frozen, deterministic AST-order target inventory across every page, succeeding even when Pass 3 emits hard errors:
   - `PageTargets`: `{ page (1-based), pageId?, size: { width, height }, nodes: readonly NodeTargetInfo[] }` listing every named (`id`-bearing) node in AST pre-order.
-  - `NodeTargetInfo`: `{ id, kind, astPath, label?, rect: { x, y, width, height }, detail?, textFillSlot? }`.
-  - `textFillSlot` (`TextFillSlotInfo = { innerRect: Rect, childId?: string }`): Attached exclusively to named `box` nodes whose sole child is a `text` node (addressable by dynamic `TextFill` overrides and `"slot"` captions).
+  - `NodeTargetInfo`: `{ id, kind, astPath, label?, rect: { x, y, width, height }, detail? }`.
   - Composite `detail` (`TargetNodeDetail`) attaches to named `chart`, `table`, `list`, and `diagram` nodes:
     - `chart`: `{ type: "chart", preset, categories, series, marks, sankeyStages?, targets }` pairing each authored-order `ChartTarget` (16-variant union) with optional `label`, emitted `hasShape`/`hasLabel` flags (`false`/`false` on skipped or error-recovered charts), and optional `layoutOrder` (0-based squarified visual rank emitted unconditionally on `treemap` `tile` and `groupedTreemap` `treemapGroup`/`tile` entries, omitted on all other 15 presets).
     - `table`: `{ type: "table", headerRows, bodyRows, columns }` with normalized `firstCellText`, `TableRowKind`, and bottom-up single-span `headerText`.
@@ -46,7 +45,7 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
     2. Invalid `RasterOptions` (`scale <= 0` or `> 64`, zero or `> 16384` edge, or canvas `> 256 MiB`) -> `INVALID_RASTER_OPTIONS`.
     3. Any Pass 3 hard error (`errorCount > 0`) -> `EMIT_BLOCKED` (advisory warnings allowed).
     4. Invalid or out-of-range `page` -> `INVALID_PAGE_SELECTOR`; resolved frames exceeding `16384px` per edge or `256 MiB` -> `RASTER_EMIT_FAILED`.
-  - For dynamic `box -> text` caption-slot auditing and narrated MP4 video rendering, use `checkTextFills(compiled, request)`, `checkVideo()`, and `renderVideo()` from `"f10-engine/video"` (`references/video-and-storyboards.md`).
+  - For narrated MP4 video auditing and rendering, use `checkVideo()` and `renderVideo()` from `"f10-engine/video"` (`references/video-and-storyboards.md`).
 - Disposal: `CompiledDocument` exposes idempotent `dispose()` and `[Symbol.dispose]()`, and `.disposed` never throws. Calling methods on a disposed handle throws `F10Error("HANDLE_DISPOSED")` (no `astPath`).
 
 ### Reading `toMarkdown("layout")` Output
@@ -188,7 +187,7 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
 
 ### `f10 video check` & `f10 video render`
 
-- `f10 video check <slides> <storyboard> [options]`: Runs FFmpeg-free spatial, hermetic caption, TTS/audio (or `--estimate`), and CFR temporal audit.
+- `f10 video check <slides> <storyboard> [options]`: Runs FFmpeg-free spatial, TTS/audio (or `--estimate`), and CFR temporal audit.
 - `f10 video render <slides> <storyboard> -o <path> [options]`: Masters audio (`-16 LUFS` stereo), rasterizes frames via worker pool, muxes BT.709 H.264/AAC CFR `.mp4`, and writes optional atomic `.srt`/`.vtt` sidecars (requires `ffmpeg`; rejects `-` on `-o`/`--srt`/`--vtt`).
 - See `references/video-and-storyboards.md` for full `f10 video` flags, presets, caching, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, and `VideoError`.
 

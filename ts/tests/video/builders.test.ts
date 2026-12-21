@@ -115,13 +115,6 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     const sb = storyboard({
       voice: { provider: "gemini", voiceId: "Kore", speed: 1.05, languageCode: "en-US" },
       pronunciations: { FY26E: "fiscal twenty six estimate" },
-      captions: {
-        mode: "slot",
-        target: "caption-slot",
-        fit: "fixed",
-        hideWhenEmpty: false,
-        maxLines: 2,
-      },
       defaults: {
         beatPauseSec: 0.35,
         sceneEndPauseSec: 0.6,
@@ -136,7 +129,6 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
           id: "s1",
           pageId: "p1",
           transition: "fade",
-          captions: { mode: "slot", fit: "hug", maxLines: 3 },
           beats: [
             beat({
               id: "b1",
@@ -154,6 +146,21 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
                   target: target.bar("bars", 0),
                   dimOpacity: 0.2,
                   until: "nextBeat",
+                },
+                {
+                  effect: "highlight",
+                  target: target.node("hero"),
+                  dimOpacity: 0.25,
+                  padding: 6,
+                  radius: 8,
+                  until: "nextBeat",
+                },
+                {
+                  effect: "highlight",
+                  rect: { x: 20, y: 40, width: 120, height: 60 },
+                  padding: 0,
+                  radius: 4,
+                  until: "sceneEnd",
                 },
                 {
                   effect: "emphasisBox",
@@ -496,122 +503,40 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     expectInvalidValue(() => beat({ caption: "bad\u0007bell" }));
     expectInvalidValue(() => beat({ caption: "bad\rcarriage" }));
 
-    // Strict slot-only caption validation & cross-level inheritance
-    // 1. Slot-only fields rejected on mode: "sidecar", "none", or omitted storyboard mode
-    for (const mode of [undefined, "sidecar", "none"] as const) {
-      for (const slotField of [
-        { target: "cap-slot" },
-        { fit: "fixed" as const },
-        { hideWhenEmpty: true },
-        { maxLines: 2 },
-      ]) {
-        expectInvalidValue(() =>
-          storyboard({
-            captions: mode === undefined ? slotField : { mode, ...slotField },
-            scenes: [],
-          }),
-        );
-      }
+    // Removed `captions` keys on storyboard and scene fail fast with INVALID_VALUE
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [{ captions: { mode: "sidecar" }, scenes: [] }]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        { captions: { mode: "slot", target: "cap-slot" }, scenes: [] },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(scene, undefined, [{ pageId: "p1", captions: { mode: "none" }, beats: [] }]),
+    );
+
+    // Malformed highlight actions (both/neither target & rect, non-positive rect, padding/radius on sub-targets, negative padding/radius)
+    const invalidHighlightActions: readonly unknown[] = [
+      { effect: "highlight" },
+      {
+        effect: "highlight",
+        target: target.node("a"),
+        rect: { x: 0, y: 0, width: 10, height: 10 },
+      },
+      { effect: "highlight", rect: { x: 0, y: 0, width: 0, height: 10 } },
+      { effect: "highlight", rect: { x: 0, y: 0, width: 10, height: -5 } },
+      { effect: "highlight", target: target.node("a"), padding: -1 },
+      { effect: "highlight", target: target.node("a"), radius: -0.5 },
+      { effect: "highlight", target: target.node("a"), padding: Number.NaN },
+      { effect: "highlight", target: target.bar("bars", 0), padding: 4 },
+      { effect: "highlight", target: target.bar("bars", 0), radius: 4 },
+      { effect: "highlight", target: target.tableBodyRow("tbl", 0), padding: 0 },
+      { effect: "highlight", target: target.listItem("lst", 0), radius: 0 },
+    ];
+    for (const badHighlight of invalidHighlightActions) {
+      expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [badHighlight] }]));
     }
-
-    // 2. Scene omitting mode with slot-only fields when storyboard mode !== "slot"
-    expectInvalidValue(() =>
-      storyboard({
-        captions: { mode: "sidecar" },
-        scenes: [{ pageId: "p1", captions: { target: "cap-slot" }, beats: [] }],
-      }),
-    );
-    expectInvalidValue(() =>
-      storyboard({
-        scenes: [{ pageId: "p1", captions: { fit: "hug" }, beats: [] }],
-      }),
-    );
-
-    // 3. Effective mode: "slot" missing effective target
-    expectInvalidValue(() =>
-      storyboard({
-        captions: { mode: "slot" },
-        scenes: [{ pageId: "p1", beats: [] }],
-      }),
-    );
-    expectInvalidValue(() =>
-      storyboard({
-        captions: { mode: "sidecar" },
-        scenes: [{ pageId: "p1", captions: { mode: "slot" }, beats: [] }],
-      }),
-    );
-    // Storyboard with mode: "slot" and no target is valid ONLY if every scene overrides mode or supplies target
-    const perSceneSlotTarget = storyboard({
-      captions: { mode: "slot", fit: "fixed" },
-      scenes: [
-        scene({ pageId: "p1", captions: { target: "slot-a" }, beats: [{ pauseAfter: 1 }] }),
-        scene({ pageId: "p2", captions: { mode: "none" }, beats: [{ pauseAfter: 1 }] }),
-      ],
-    });
-    expect(perSceneSlotTarget.scenes[0]?.captions?.target).toBe("slot-a");
-
-    // 4. Explicit hideWhenEmpty: false paired with fit: "hug"
-    expectInvalidValue(() =>
-      storyboard({
-        captions: { mode: "slot", target: "cap-slot", fit: "hug", hideWhenEmpty: false },
-        scenes: [{ pageId: "p1", beats: [] }],
-      }),
-    );
-    expectInvalidValue(() =>
-      storyboard({
-        captions: { mode: "slot", target: "cap-slot", fit: "hug" },
-        scenes: [{ pageId: "p1", captions: { hideWhenEmpty: false }, beats: [] }],
-      }),
-    );
-    // Scene switching to fit: "hug" under a storyboard with fit: "fixed", hideWhenEmpty: false is valid
-    const hugSwitchOverride = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: false },
-      scenes: [
-        scene({
-          pageId: "p1",
-          captions: { fit: "hug" },
-          beats: [{ pauseAfter: 1 }],
-        }),
-      ],
-    });
-    expect(hugSwitchOverride.scenes[0]?.captions?.fit).toBe("hug");
-    const hugExplicitTrue = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed", hideWhenEmpty: false },
-      scenes: [
-        scene({
-          pageId: "p1",
-          captions: { fit: "hug", hideWhenEmpty: true },
-          beats: [{ pauseAfter: 1 }],
-        }),
-      ],
-    });
-    expect(hugExplicitTrue.scenes[0]?.captions?.fit).toBe("hug");
-
-    // 5. Removed caption keys (style, outerBar, safeZone) rejected as unknown / invalid values
-    expectInvalidValue(() =>
-      Reflect.apply(storyboard, undefined, [
-        {
-          captions: { mode: "slot", target: "cap-slot", style: { fontSize: 16 } },
-          scenes: [],
-        },
-      ]),
-    );
-    expectInvalidValue(() =>
-      Reflect.apply(storyboard, undefined, [
-        {
-          captions: { mode: "outerBar" },
-          scenes: [],
-        },
-      ]),
-    );
-    expectInvalidValue(() =>
-      Reflect.apply(storyboard, undefined, [
-        {
-          captions: { mode: "safeZone" },
-          scenes: [],
-        },
-      ]),
-    );
 
     // Duplicate beat.id across scenes
     expectInvalidValue(() =>

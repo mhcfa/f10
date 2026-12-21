@@ -2,7 +2,7 @@
 
 /**
  * Browser-safe video & temporal rasterization runtime bridge (`RasterSession`, `openRasterSession`,
- * `checkTextFills`, `TEXT_FILL_DIAGNOSTIC_CODES`, and trimmed animation/transition/text-fill types).
+ * and trimmed animation, spotlight, camera, and transition wire types).
  *
  * Zero `node:*`, `process`, `Buffer`, or FFmpeg dependencies; WASM initializes lazily when a
  * compiled document handle is constructed via `f10-engine`.
@@ -11,14 +11,10 @@
 import type { RasterSession as WasmRasterSession } from "#f10-wasm";
 
 import type { ChartTarget, PageSelector, RasterFrame, RasterOptions } from "../audit.js";
-import type { Severity } from "../diagnostics.js";
 import { F10Error, isF10Error } from "../errors.js";
 import {
-  assertJsonAllowedKeys,
   callWasm,
-  isNonNegativeInt,
   isPositiveU32,
-  isSeverity,
   parseJson,
   serializeOptionsJson,
   unwrapCompiledDocument,
@@ -27,7 +23,7 @@ import type { CompiledDocument } from "../runtime.js";
 import { getOwnProperty, isPlainRecord } from "../validate.js";
 
 // ---------------------------------------------------------------------------
-// Pixel size, animation, transition, and dynamic TextFill wire types
+// Pixel size, animation, spotlight, camera, and transition wire types
 // ---------------------------------------------------------------------------
 
 export interface PixelSize {
@@ -96,20 +92,12 @@ export interface StrokeReveal {
   readonly progress: number;
 }
 
-export type TextFillFit = "fixed" | "hug";
-
-export interface TextFill {
-  readonly text: string;
-  readonly fit?: TextFillFit;
-}
-
 export interface TargetOverride {
   readonly target: FrameTarget;
   readonly opacity?: number;
   readonly transform?: Transform2D;
   readonly wipe?: WipeReveal;
   readonly strokeReveal?: StrokeReveal;
-  readonly textFill?: TextFill;
 }
 
 export type EmphasisBoxRegion =
@@ -131,6 +119,19 @@ export interface EmphasisBox {
   readonly opacity?: number;
 }
 
+export interface SpotlightCutout {
+  readonly region: EmphasisBoxRegion;
+  readonly padding?: number;
+  readonly radius?: number;
+  readonly weight?: number;
+}
+
+export interface SpotlightSpec {
+  readonly cutouts: readonly SpotlightCutout[];
+  readonly dimOpacity: number;
+  readonly opacity?: number;
+}
+
 export interface CameraRect {
   readonly x: number;
   readonly y: number;
@@ -140,12 +141,12 @@ export interface CameraRect {
 
 export interface CameraSpec {
   readonly rect: CameraRect;
-  readonly pinnedNodes?: readonly string[];
 }
 
 export interface FrameState {
   readonly overrides?: readonly TargetOverride[];
   readonly emphasisBoxes?: readonly EmphasisBox[];
+  readonly spotlight?: SpotlightSpec;
   readonly camera?: CameraSpec;
 }
 
@@ -162,60 +163,8 @@ export interface TransitionSpec {
   readonly toState?: FrameState;
 }
 
-export const TEXT_FILL_DIAGNOSTIC_CODES = [
-  "MISSING_GLYPH",
-  "LINE_LIMIT_EXCEEDED",
-  "OVERFLOW",
-] as const;
-
-export type TextFillDiagnosticCode = (typeof TEXT_FILL_DIAGNOSTIC_CODES)[number];
-
-const TEXT_FILL_DIAGNOSTIC_CODE_SET: ReadonlySet<string> = new Set(TEXT_FILL_DIAGNOSTIC_CODES);
-
-export function isTextFillDiagnosticCode(value: unknown): value is TextFillDiagnosticCode {
-  return typeof value === "string" && TEXT_FILL_DIAGNOSTIC_CODE_SET.has(value);
-}
-
-export interface TextFillCheckEntry {
-  readonly id?: string;
-  readonly page: PageSelector;
-  readonly target: string;
-  readonly text: string;
-  readonly maxLines?: number;
-}
-
-export interface TextFillCheckRequest {
-  readonly maxLines?: number;
-  readonly entries: readonly TextFillCheckEntry[];
-}
-
-export interface TextFillDiagnostic {
-  readonly code: TextFillDiagnosticCode;
-  readonly severity: Severity;
-  readonly entryIndex: number;
-  readonly entryId?: string;
-  readonly lineCount: number;
-  readonly message: string;
-}
-
-export interface TextFillCheckEntryResult {
-  readonly entryIndex: number;
-  readonly entryId?: string;
-  readonly lineCount: number;
-  readonly overflowsBox: boolean;
-  readonly missingGlyphCount: number;
-}
-
-export interface TextFillCheckReport {
-  readonly hasErrors: boolean;
-  readonly errorCount: number;
-  readonly warningCount: number;
-  readonly entries: readonly TextFillCheckEntryResult[];
-  readonly diagnostics: readonly TextFillDiagnostic[];
-}
-
 // ---------------------------------------------------------------------------
-// Strict finite-number serialization & JSON report decoding
+// Strict finite-number serialization & JSON decoding
 // ---------------------------------------------------------------------------
 
 function assertFiniteNestedNumbers(value: unknown, context: string, seen: WeakSet<object>): void {
@@ -283,142 +232,6 @@ function decodePixelSize(raw: string): PixelSize {
     throw new F10Error("INVALID_JSON", "malformed PixelSize JSON");
   }
   return Object.freeze({ width, height });
-}
-
-const TEXT_FILL_REPORT_KEYS: ReadonlySet<string> = new Set([
-  "hasErrors",
-  "errorCount",
-  "warningCount",
-  "entries",
-  "diagnostics",
-]);
-const TEXT_FILL_ENTRY_RESULT_KEYS: ReadonlySet<string> = new Set([
-  "entryIndex",
-  "entryId",
-  "lineCount",
-  "overflowsBox",
-  "missingGlyphCount",
-]);
-const TEXT_FILL_DIAGNOSTIC_KEYS: ReadonlySet<string> = new Set([
-  "code",
-  "severity",
-  "entryIndex",
-  "entryId",
-  "lineCount",
-  "message",
-]);
-
-/**
- * Internal helper decoding and deeply freezing serialized `TextFillCheckReport` JSON from WASM.
- *
- * @internal
- */
-export function decodeTextFillCheckReport(raw: string): TextFillCheckReport {
-  const parsed = parseJson(raw, "text fill check report");
-  if (!isPlainRecord(parsed)) {
-    throw new F10Error("INVALID_JSON", "expected text fill check report JSON object");
-  }
-  assertJsonAllowedKeys(parsed, TEXT_FILL_REPORT_KEYS, "TextFillCheckReport");
-
-  const hasErrors = getOwnProperty(parsed, "hasErrors");
-  const errorCount = getOwnProperty(parsed, "errorCount");
-  const warningCount = getOwnProperty(parsed, "warningCount");
-  const rawEntries = getOwnProperty(parsed, "entries");
-  const rawDiagnostics = getOwnProperty(parsed, "diagnostics");
-
-  if (
-    typeof hasErrors !== "boolean" ||
-    !isNonNegativeInt(errorCount) ||
-    !isNonNegativeInt(warningCount) ||
-    !Array.isArray(rawEntries) ||
-    !Array.isArray(rawDiagnostics) ||
-    hasErrors !== errorCount > 0
-  ) {
-    throw new F10Error("INVALID_JSON", "malformed TextFillCheckReport payload");
-  }
-
-  const entries: TextFillCheckEntryResult[] = [];
-  for (let idx = 0; idx < rawEntries.length; idx += 1) {
-    const item: unknown = rawEntries[idx];
-    if (!isPlainRecord(item)) {
-      throw new F10Error("INVALID_JSON", `expected object at text fill report entries[${idx}]`);
-    }
-    assertJsonAllowedKeys(item, TEXT_FILL_ENTRY_RESULT_KEYS, `TextFillCheckReport.entries[${idx}]`);
-    const entryIndex = getOwnProperty(item, "entryIndex");
-    const entryId = getOwnProperty(item, "entryId");
-    const lineCount = getOwnProperty(item, "lineCount");
-    const overflowsBox = getOwnProperty(item, "overflowsBox");
-    const missingGlyphCount = getOwnProperty(item, "missingGlyphCount");
-    if (
-      !isNonNegativeInt(entryIndex) ||
-      (entryId !== undefined && typeof entryId !== "string") ||
-      !isNonNegativeInt(lineCount) ||
-      typeof overflowsBox !== "boolean" ||
-      !isNonNegativeInt(missingGlyphCount)
-    ) {
-      throw new F10Error("INVALID_JSON", `malformed TextFillCheckEntryResult at index ${idx}`);
-    }
-    const entry: {
-      entryIndex: number;
-      entryId?: string;
-      lineCount: number;
-      overflowsBox: boolean;
-      missingGlyphCount: number;
-    } = { entryIndex, lineCount, overflowsBox, missingGlyphCount };
-    if (entryId !== undefined) {
-      entry.entryId = entryId;
-    }
-    entries.push(Object.freeze(entry));
-  }
-
-  const diagnostics: TextFillDiagnostic[] = [];
-  for (let idx = 0; idx < rawDiagnostics.length; idx += 1) {
-    const item: unknown = rawDiagnostics[idx];
-    if (!isPlainRecord(item)) {
-      throw new F10Error("INVALID_JSON", `expected object at text fill report diagnostics[${idx}]`);
-    }
-    assertJsonAllowedKeys(
-      item,
-      TEXT_FILL_DIAGNOSTIC_KEYS,
-      `TextFillCheckReport.diagnostics[${idx}]`,
-    );
-    const code = getOwnProperty(item, "code");
-    const severity = getOwnProperty(item, "severity");
-    const entryIndex = getOwnProperty(item, "entryIndex");
-    const entryId = getOwnProperty(item, "entryId");
-    const lineCount = getOwnProperty(item, "lineCount");
-    const message = getOwnProperty(item, "message");
-    if (
-      !isTextFillDiagnosticCode(code) ||
-      !isSeverity(severity) ||
-      !isNonNegativeInt(entryIndex) ||
-      (entryId !== undefined && typeof entryId !== "string") ||
-      !isNonNegativeInt(lineCount) ||
-      typeof message !== "string"
-    ) {
-      throw new F10Error("INVALID_JSON", `malformed TextFillDiagnostic at index ${idx}`);
-    }
-    const diag: {
-      code: TextFillDiagnosticCode;
-      severity: Severity;
-      entryIndex: number;
-      entryId?: string;
-      lineCount: number;
-      message: string;
-    } = { code, severity, entryIndex, lineCount, message };
-    if (entryId !== undefined) {
-      diag.entryId = entryId;
-    }
-    diagnostics.push(Object.freeze(diag));
-  }
-
-  return Object.freeze({
-    hasErrors,
-    errorCount,
-    warningCount,
-    entries: Object.freeze(entries),
-    diagnostics: Object.freeze(diagnostics),
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -548,18 +361,4 @@ export function openRasterSession(
     options !== undefined ? serializeOptionsJson(options, "raster options") : undefined;
   const rawSession = callWasm(() => raw.rasterSession(optionsJson));
   return makeRasterSession(rawSession);
-}
-
-/**
- * Hermetically checks dynamic `TextFill` entries against authored `box -> text` slots in
- * `compiled` using the exact Pass 3 typography, shaping, and `Pt` overflow engine.
- */
-export function checkTextFills(
-  compiled: CompiledDocument,
-  request: TextFillCheckRequest,
-): TextFillCheckReport {
-  const raw = unwrapCompiledDocument(compiled);
-  const requestJson = serializeFiniteFrameJson(request, "text fill check request");
-  const json = callWasm(() => raw.checkTextFills(requestJson));
-  return decodeTextFillCheckReport(json);
 }

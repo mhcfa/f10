@@ -5,14 +5,23 @@
  * Contains zero `node:*` imports so `check.js` and `bin.js` remain FFmpeg-free and worker-free.
  */
 
+import type { DocumentTargets, Size } from "../../audit.js";
 import { F10Error, formatUnknownValue } from "../../errors.js";
 import { assertObjectWithKeys, getOwnProperty, keysOf } from "../../validate.js";
-import { VIDEO_PRESETS } from "../../video/spec.js";
-import type { VideoAuditThresholds, VideoConfig } from "../../video/spec.js";
+import {
+  DEFAULT_VIDEO_MAX_CANVAS_BYTES,
+  DEFAULT_VIDEO_MAX_EDGE_PX,
+  DEFAULT_VIDEO_MIN_EDGE_PX,
+  VIDEO_PRESETS,
+} from "../../video/spec.js";
+import type { StoryboardSpec, VideoAuditThresholds, VideoConfig } from "../../video/spec.js";
+import type { VideoQuality } from "./mux.js";
 
 export const DEFAULT_RASTER_WORKERS = 4;
 export const DEFAULT_MAX_IN_FLIGHT = 8;
 
+const FINAL_TARGET_SHORT_EDGE_PX = 1080;
+const FINAL_DEFAULT_FPS = 30;
 const DRAFT_TARGET_SHORT_EDGE_PX = 720;
 const DRAFT_MAX_FPS = 15;
 
@@ -75,6 +84,146 @@ export function deriveDraftVideoConfig(video: VideoConfig): VideoConfig {
     widthPx: draftWidth,
     heightPx: draftHeight,
     fps: Math.min(fps, DRAFT_MAX_FPS),
+  };
+}
+
+function floorEvenCanvasPx(px: number): number {
+  return Math.min(
+    DEFAULT_VIDEO_MAX_EDGE_PX,
+    Math.max(DEFAULT_VIDEO_MIN_EDGE_PX, Math.floor(px / 2) * 2),
+  );
+}
+
+/**
+ * Derives default video canvas dimensions from a document page size, targeting a `1080px @ 30fps`
+ * (`final`) or `720px @ 15fps` (`draft`) short edge as positive even integers clamped within
+ * `DEFAULT_VIDEO_MAX_EDGE_PX` (`16_384px`) and `DEFAULT_VIDEO_MAX_CANVAS_BYTES` (`256 MiB`).
+ */
+export function deriveDefaultVideoConfig(
+  pageSize: Size,
+  quality: VideoQuality = "final",
+): VideoConfig {
+  const targetShort = quality === "draft" ? DRAFT_TARGET_SHORT_EDGE_PX : FINAL_TARGET_SHORT_EDGE_PX;
+  const fps = quality === "draft" ? DRAFT_MAX_FPS : FINAL_DEFAULT_FPS;
+  const widthPt = pageSize.width;
+  const heightPt = pageSize.height;
+
+  if (!Number.isFinite(widthPt) || !Number.isFinite(heightPt) || widthPt <= 0 || heightPt <= 0) {
+    return VIDEO_PRESETS[quality === "draft" ? "720pDraft" : "1080p"];
+  }
+
+  const shortPt = Math.min(widthPt, heightPt);
+  const longPt = Math.max(widthPt, heightPt);
+  const targetScale = targetShort / shortPt;
+  const edgeCapScale = DEFAULT_VIDEO_MAX_EDGE_PX / longPt;
+  const byteCapScale = Math.sqrt(DEFAULT_VIDEO_MAX_CANVAS_BYTES / (4 * widthPt * heightPt));
+  const maxScale = Math.min(targetScale, edgeCapScale, byteCapScale);
+
+  if (maxScale === targetScale) {
+    const roundedWidth = Math.max(
+      DEFAULT_VIDEO_MIN_EDGE_PX,
+      Math.round((widthPt * maxScale) / 2) * 2,
+    );
+    const roundedHeight = Math.max(
+      DEFAULT_VIDEO_MIN_EDGE_PX,
+      Math.round((heightPt * maxScale) / 2) * 2,
+    );
+    if (
+      roundedWidth <= DEFAULT_VIDEO_MAX_EDGE_PX &&
+      roundedHeight <= DEFAULT_VIDEO_MAX_EDGE_PX &&
+      roundedWidth * roundedHeight * 4 <= DEFAULT_VIDEO_MAX_CANVAS_BYTES
+    ) {
+      return { widthPx: roundedWidth, heightPx: roundedHeight, fps };
+    }
+  }
+
+  return {
+    widthPx: floorEvenCanvasPx(widthPt * maxScale),
+    heightPx: floorEvenCanvasPx(heightPt * maxScale),
+    fps,
+  };
+}
+
+/**
+ * Selects the reference page size for default video canvas derivation: the first scene in
+ * `storyboard.scenes` whose `pageId` resolves in `targets.pages`, falling back to
+ * `targets.pages[0].size`, or `undefined` when no page exists.
+ *
+ * @internal
+ */
+export function selectReferencePageSize(
+  targets: DocumentTargets,
+  storyboard: StoryboardSpec,
+): Size | undefined {
+  const pageSizeById = new Map<string, Size>();
+  for (const page of targets.pages) {
+    if (page.pageId !== undefined && !pageSizeById.has(page.pageId)) {
+      pageSizeById.set(page.pageId, page.size);
+    }
+  }
+  for (const scene of storyboard.scenes) {
+    const size = pageSizeById.get(scene.pageId);
+    if (size !== undefined) {
+      return size;
+    }
+  }
+  return targets.pages[0]?.size;
+}
+
+/**
+ * Partial CLI canvas overrides applied on top of a derived or preset base `VideoConfig`.
+ *
+ * @internal
+ */
+export interface VideoConfigOverrides {
+  readonly widthPx?: number;
+  readonly heightPx?: number;
+  readonly fps?: number;
+}
+
+/**
+ * Validates an optional `video` option fail-fast before document compilation, returning `undefined`
+ * when omitted so callers can derive default dimensions from the document's page aspect ratio.
+ *
+ * @internal
+ */
+export function resolveOptionalVideoOption(rawVideo: unknown): VideoConfig | undefined {
+  if (rawVideo === undefined) {
+    return undefined;
+  }
+  return resolveVideoOption(rawVideo);
+}
+
+/**
+ * Resolves the final `VideoConfig` from an optional explicit `VideoConfig`, document targets +
+ * storyboard reference page aspect ratio, quality preset, and optional partial CLI overrides.
+ *
+ * @internal
+ */
+export function resolveDerivedVideoConfig(
+  explicitVideo: VideoConfig | undefined,
+  targets: DocumentTargets,
+  storyboard: StoryboardSpec,
+  quality: VideoQuality = "final",
+  overrides?: VideoConfigOverrides,
+): VideoConfig {
+  let base: VideoConfig;
+  if (explicitVideo !== undefined) {
+    base = explicitVideo;
+  } else {
+    const refSize = selectReferencePageSize(targets, storyboard);
+    base =
+      refSize !== undefined
+        ? deriveDefaultVideoConfig(refSize, quality)
+        : VIDEO_PRESETS[quality === "draft" ? "720pDraft" : "1080p"];
+  }
+  if (overrides === undefined) {
+    return base;
+  }
+  return {
+    widthPx: overrides.widthPx ?? base.widthPx,
+    heightPx: overrides.heightPx ?? base.heightPx,
+    fps: overrides.fps ?? base.fps,
   };
 }
 

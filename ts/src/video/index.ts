@@ -1,23 +1,11 @@
 /**
  * Browser-safe ES2023 TypeScript barrel for `f10` structured video authoring,
- * caption verification, audit formatting, and sidecar caption export.
+ * audit formatting, and sidecar caption export.
  *
  * Zero `node:*`, DOM, network, or FFmpeg dependencies; WASM initializes lazily.
  */
 
-export { TEXT_FILL_DIAGNOSTIC_CODES, checkTextFills, isTextFillDiagnosticCode } from "./runtime.js";
-export type {
-  ChartPart,
-  ChartRole,
-  SlideDirection,
-  TextFillCheckEntry,
-  TextFillCheckEntryResult,
-  TextFillCheckReport,
-  TextFillCheckRequest,
-  TextFillDiagnostic,
-  TextFillDiagnosticCode,
-  TextFillFit,
-} from "./runtime.js";
+export type { ChartPart, ChartRole, SlideDirection } from "./runtime.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, VIDEO_PRESETS, isVideoAuditDiagnosticCode } from "./spec.js";
 export type {
@@ -33,12 +21,9 @@ export type {
   RevealChartOrder,
   RevealDirection,
   SankeyNodeSelector,
-  SceneCaptionsSpec,
   SceneSpec,
   SceneTransitionSpec,
   SidecarFormatOptions,
-  StoryboardCaptionMode,
-  StoryboardCaptionsSpec,
   StoryboardDefaultsSpec,
   StoryboardSpec,
   TargetSelector,

@@ -1,17 +1,11 @@
 /**
- * Pure temporal video audit (`auditVideoTimeline`), `TextFillCheckRequest` seam for
- * `checkTextFills()`, and token-efficient text audit formatter.
+ * Pure temporal video audit (`auditVideoTimeline`) and token-efficient text audit formatter.
  */
 
-import type { DocumentTargets, PageTargets } from "../audit.js";
-import { F10Error } from "../errors.js";
-import { normalizeStoryboardSpec, resolveSceneCaptionConfig } from "./builders.js";
 import { beatKey, countSpeechUnits, resolveBeatSpeech } from "./pronunciation.js";
 import { describeAction, resolveStoryboard } from "./resolver.js";
 import type { ResolvedStoryboardResult } from "./resolver.js";
-import type { TextFillCheckEntry, TextFillCheckReport, TextFillCheckRequest } from "./runtime.js";
 import {
-  DEFAULT_CAPTION_MAX_LINES,
   DEFAULT_MAX_CJK_CHARS_PER_MIN,
   DEFAULT_MAX_STATIC_HOLD_SEC,
   DEFAULT_MAX_WPM,
@@ -22,7 +16,6 @@ import type {
   AuditVideoTimelineInput,
   BeatDurationInput,
   SolvedVideoTimeline,
-  StoryboardSpec,
   VideoAuditBeatEntry,
   VideoAuditDiagnostic,
   VideoAuditReport,
@@ -34,94 +27,11 @@ import { analyzeResolvedVideoTimeline } from "./timeline.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, isVideoAuditDiagnosticCode };
 
-/**
- * Builds the `TextFillCheckRequest` payload from an already-normalized `StoryboardSpec`.
- *
- * @internal
- */
-export function buildCaptionCheckRequestFromNormalized(
-  storyboard: StoryboardSpec,
-  targets: DocumentTargets,
-): TextFillCheckRequest | undefined {
-  const pageById = new Map<string, PageTargets>();
-  for (const page of targets.pages) {
-    if (page.pageId !== undefined) {
-      pageById.set(page.pageId, page);
-    }
-  }
-
-  const storyboardMaxLines = storyboard.captions?.maxLines ?? DEFAULT_CAPTION_MAX_LINES;
-
-  const entries: TextFillCheckEntry[] = [];
-  for (let s = 0; s < storyboard.scenes.length; s += 1) {
-    const scene = storyboard.scenes[s];
-    if (scene === undefined) {
-      continue;
-    }
-    const capCfg = resolveSceneCaptionConfig(storyboard.captions, scene.captions);
-    if (capCfg.mode !== "slot" || capCfg.target === undefined) {
-      continue;
-    }
-    const pageTargets = pageById.get(scene.pageId);
-    if (pageTargets === undefined) {
-      continue;
-    }
-    const slotNode = pageTargets.nodes.find((node) => node.id === capCfg.target);
-    if (slotNode?.textFillSlot === undefined) {
-      continue;
-    }
-
-    for (let b = 0; b < scene.beats.length; b += 1) {
-      const beat = scene.beats[b];
-      if (beat === undefined) {
-        continue;
-      }
-      const speech = resolveBeatSpeech(beat, storyboard.pronunciations);
-      if (speech.captionText === undefined) {
-        continue;
-      }
-      entries.push({
-        id: beatKey(s, b, beat.id),
-        page: pageTargets.page,
-        target: capCfg.target,
-        text: speech.captionText,
-        ...(capCfg.maxLines !== storyboardMaxLines ? { maxLines: capCfg.maxLines } : {}),
-      });
-    }
-  }
-
-  if (entries.length === 0) {
-    return undefined;
-  }
-
-  return {
-    maxLines: storyboardMaxLines,
-    entries,
-  };
-}
-
-/**
- * Builds the `TextFillCheckRequest` payload for `checkTextFills()` covering every beat with
- * non-empty `captionText` on a `"slot"` scene whose target resolves to a valid `box -> text`
- * slot in `targets`.
- *
- * Invalid pages or non-slot targets are skipped cleanly here (reported by `resolveStoryboard()`).
- * Returns `undefined` when zero valid `"slot"` caption entries exist.
- */
-export function buildCaptionCheckRequest(
-  rawStoryboard: StoryboardSpec,
-  targets: DocumentTargets,
-): TextFillCheckRequest | undefined {
-  const storyboard = normalizeStoryboardSpec(rawStoryboard, { allowDuplicateBeatIds: true });
-  return buildCaptionCheckRequestFromNormalized(storyboard, targets);
-}
-
 export interface AuditResolvedVideoTimelineInput {
   readonly resolved: ResolvedStoryboardResult;
   readonly video: VideoConfig;
   readonly beatDurations?: BeatDurationInput;
   readonly estimateMissingDurations?: boolean;
-  readonly captionReport?: TextFillCheckReport;
   readonly thresholds?: VideoAuditThresholds;
 }
 
@@ -162,11 +72,7 @@ export function auditResolvedVideoTimeline(
     }
   }
 
-  // Build scene/beat audit entries + lookup map for TextFillCheckReport attribution
-  const beatMetaByKey = new Map<
-    string,
-    { readonly sceneIndex: number; readonly beatIndex: number; readonly pageId: string }
-  >();
+  // Build scene/beat audit entries
   const sceneEntries: VideoAuditSceneEntry[] = [];
 
   for (let s = 0; s < storyboard.scenes.length; s += 1) {
@@ -176,7 +82,6 @@ export function auditResolvedVideoTimeline(
     }
     const solvedSc = solvedSceneByIndex.get(s);
     const resolvedPlan = analyzed.resolved.scenes[s];
-    const capCfg = resolveSceneCaptionConfig(storyboard.captions, rawScene.captions);
     const effectiveTransition =
       solvedSc?.transition ??
       (s === storyboard.scenes.length - 1
@@ -190,7 +95,6 @@ export function auditResolvedVideoTimeline(
         continue;
       }
       const key = beatKey(s, b, rawBeat.id);
-      beatMetaByKey.set(key, { sceneIndex: s, beatIndex: b, pageId: rawScene.pageId });
 
       const solvedBeat = solvedSc?.beats.find((sb) => sb.beatIndex === b);
       const speech =
@@ -256,10 +160,6 @@ export function auditResolvedVideoTimeline(
       ...(rawScene.id !== undefined ? { sceneId: rawScene.id } : {}),
       ...(resolvedPlan?.pageTargets !== undefined ? { page: resolvedPlan.pageTargets.page } : {}),
       pageId: rawScene.pageId,
-      captionMode: capCfg.mode,
-      ...(capCfg.mode === "slot" && capCfg.target !== undefined
-        ? { captionTarget: capCfg.target }
-        : {}),
       ...(solvedSc !== undefined ? { startSec: solvedSc.startSec, endSec: solvedSc.endSec } : {}),
       transition: effectiveTransition,
       beats: beatEntries,
@@ -298,55 +198,6 @@ export function auditResolvedVideoTimeline(
     }
   }
 
-  // Integrate optional TextFillCheckReport from checkTextFills()
-  if (input.captionReport !== undefined) {
-    for (const diag of input.captionReport.diagnostics) {
-      const meta = diag.entryId !== undefined ? beatMetaByKey.get(diag.entryId) : undefined;
-      switch (diag.code) {
-        case "MISSING_GLYPH":
-          diagnostics.push({
-            code: "CAPTION_MISSING_GLYPH",
-            severity: "error",
-            ...(meta !== undefined
-              ? { sceneIndex: meta.sceneIndex, beatIndex: meta.beatIndex, pageId: meta.pageId }
-              : {}),
-            ...(diag.entryId !== undefined ? { target: diag.entryId } : {}),
-            message: diag.message,
-          });
-          break;
-        case "LINE_LIMIT_EXCEEDED":
-          diagnostics.push({
-            code: "CAPTION_LINE_LIMIT_EXCEEDED",
-            severity: "warning",
-            ...(meta !== undefined
-              ? { sceneIndex: meta.sceneIndex, beatIndex: meta.beatIndex, pageId: meta.pageId }
-              : {}),
-            ...(diag.entryId !== undefined ? { target: diag.entryId } : {}),
-            message: diag.message,
-          });
-          break;
-        case "OVERFLOW":
-          diagnostics.push({
-            code: "CAPTION_OVERFLOW",
-            severity: "error",
-            ...(meta !== undefined
-              ? { sceneIndex: meta.sceneIndex, beatIndex: meta.beatIndex, pageId: meta.pageId }
-              : {}),
-            ...(diag.entryId !== undefined ? { target: diag.entryId } : {}),
-            message: diag.message,
-          });
-          break;
-        default: {
-          const exhaustive: never = diag.code;
-          throw new F10Error(
-            "INVALID_VALUE",
-            `unexpected TextFillDiagnosticCode: ${String(exhaustive)}`,
-          );
-        }
-      }
-    }
-  }
-
   let errorCount = 0;
   let warningCount = 0;
   for (const d of diagnostics) {
@@ -366,7 +217,6 @@ export function auditResolvedVideoTimeline(
       heightPx: input.video.heightPx,
       fps: input.video.fps,
     },
-    defaultCaptionMode: analyzed.defaultCaptionMode,
     ...(tl !== undefined
       ? {
           totalDurationSec: tl.durationSec,
@@ -389,9 +239,8 @@ export function auditResolvedVideoTimeline(
 }
 
 /**
- * Audits a storyboard against `DocumentTargets`, `VideoConfig`, optional `TextFillCheckReport`,
- * and temporal pacing/budget thresholds, collecting all errors and warnings into a plain
- * JSON-serializable `VideoAuditReport`.
+ * Audits a storyboard against `DocumentTargets`, `VideoConfig`, and temporal pacing/budget
+ * thresholds, collecting all errors and warnings into a plain JSON-serializable `VideoAuditReport`.
  */
 export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditReport {
   const resolved = resolveStoryboard(input.storyboard, input.targets, input.video);
@@ -402,7 +251,6 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     ...(input.estimateMissingDurations !== undefined
       ? { estimateMissingDurations: input.estimateMissingDurations }
       : {}),
-    ...(input.captionReport !== undefined ? { captionReport: input.captionReport } : {}),
     ...(input.thresholds !== undefined ? { thresholds: input.thresholds } : {}),
   }).report;
 }
@@ -435,7 +283,7 @@ export function formatVideoAuditText(report: VideoAuditReport): string {
   const lines: string[] = [];
   const status = report.hasErrors ? "FAIL" : "OK";
   lines.push(
-    `Video Audit [${status}] ${report.video.widthPx}x${report.video.heightPx} @ ${report.video.fps}fps | captions=${report.defaultCaptionMode} | errors=${report.errorCount} warnings=${report.warningCount}`,
+    `Video Audit [${status}] ${report.video.widthPx}x${report.video.heightPx} @ ${report.video.fps}fps | errors=${report.errorCount} warnings=${report.warningCount}`,
   );
 
   if (
@@ -457,10 +305,8 @@ export function formatVideoAuditText(report: VideoAuditReport): string {
       sc.startSec !== undefined && sc.endSec !== undefined
         ? ` [${formatClock(sc.startSec)} - ${formatClock(sc.endSec)}]`
         : "";
-    const captionLabel =
-      sc.captionTarget !== undefined ? `${sc.captionMode}(${sc.captionTarget})` : sc.captionMode;
     lines.push(
-      `Scene ${sc.sceneIndex} (${pagePart}pageId="${sc.pageId}", captions=${captionLabel}, transition=${formatTransitionLabel(sc.transition)})${rangePart}`,
+      `Scene ${sc.sceneIndex} (${pagePart}pageId="${sc.pageId}", transition=${formatTransitionLabel(sc.transition)})${rangePart}`,
     );
     for (const b of sc.beats) {
       const timePrefix =

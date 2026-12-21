@@ -20,7 +20,7 @@ import type {
   TableTargets,
 } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
-import { normalizeStoryboardSpec, resolveSceneCaptionConfig } from "./builders.js";
+import { normalizeStoryboardSpec } from "./builders.js";
 import { normalizeZero } from "./easing.js";
 import type { ChartPart, FrameTarget } from "./runtime.js";
 import {
@@ -278,7 +278,11 @@ export function describeTargetSelector(selector: TargetSelector): string {
 }
 
 export function describeAction(action: ActionSpec): string {
-  if (action.effect === "emphasisBox" || action.effect === "zoom") {
+  if (
+    action.effect === "highlight" ||
+    action.effect === "emphasisBox" ||
+    action.effect === "zoom"
+  ) {
     if (action.target !== undefined) {
       return `${action.effect}(${describeTargetSelector(action.target)})`;
     }
@@ -361,7 +365,6 @@ export interface ResolvedScenePlan {
   readonly sceneIndex: number;
   readonly scene: SceneSpec;
   readonly pageTargets?: PageTargets;
-  readonly captionTarget?: string;
   readonly nodeById: ReadonlyMap<string, NodeTargetInfo>;
   readonly actions: readonly ResolvedActionEntry[];
   /** Set of canonical `frameTargetKey`s having an explicit entrance anywhere in the scene. */
@@ -1388,6 +1391,94 @@ function checkAndExpandAction(
     readonly targetKey: string;
   }[] = [];
 
+  if (action.effect === "highlight") {
+    const hasTarget = action.target !== undefined;
+    const hasRect = action.rect !== undefined;
+    if (hasTarget === hasRect) {
+      return {
+        ok: false,
+        message: "highlight requires exactly one of `target` or `rect`",
+      };
+    }
+    if (action.rect !== undefined) {
+      const r = action.rect;
+      if (
+        !Number.isFinite(r.x) ||
+        !Number.isFinite(r.y) ||
+        !Number.isFinite(r.width) ||
+        !Number.isFinite(r.height) ||
+        Math.fround(r.width) <= 0 ||
+        Math.fround(r.height) <= 0
+      ) {
+        return {
+          ok: false,
+          message: `highlight rect (${r.x}, ${r.y}, ${r.width}x${r.height}) must be finite with positive f32 width and height`,
+        };
+      }
+      return {
+        ok: true,
+        entranceItems: [],
+        autoConnectorLabels: emptyAuto,
+        autoChartMarks: emptyAutoMarks,
+        ownsStackedCategories: false,
+      };
+    }
+    if (resolved === undefined) {
+      return {
+        ok: false,
+        message: "missing target for highlight",
+      };
+    }
+    if (resolved.selectorType === "node") {
+      const r = resolved.ownerNode.rect;
+      if (
+        !Number.isFinite(r.width) ||
+        !Number.isFinite(r.height) ||
+        r.width <= 0 ||
+        r.height <= 0
+      ) {
+        return {
+          ok: false,
+          message: `highlight target node "${resolved.ownerNode.id}" has zero area (${r.width}x${r.height}pt)`,
+        };
+      }
+      return {
+        ok: true,
+        entranceItems: [],
+        autoConnectorLabels: emptyAuto,
+        autoChartMarks: emptyAutoMarks,
+        ownsStackedCategories: false,
+      };
+    }
+    if (action.padding !== undefined || action.radius !== undefined) {
+      return {
+        ok: false,
+        message: `highlight padding/radius is valid only on target.node(id) or rect (got "${resolved.selectorType}")`,
+      };
+    }
+    if (
+      resolved.selectorType === "chart" ||
+      resolved.selectorType === "tableHeaderRow" ||
+      resolved.selectorType === "tableBodyRow" ||
+      resolved.selectorType === "tableColumn" ||
+      resolved.selectorType === "listItem" ||
+      resolved.selectorType === "diagramConnector" ||
+      resolved.selectorType === "diagramBusBranch"
+    ) {
+      return {
+        ok: true,
+        entranceItems: [],
+        autoConnectorLabels: emptyAuto,
+        autoChartMarks: emptyAutoMarks,
+        ownsStackedCategories: false,
+      };
+    }
+    return {
+      ok: false,
+      message: `highlight requires target.node(id), explicit rect, chart sub-target, table row/column, listItem, diagramConnector, or diagramBusBranch (got "${resolved.selectorType}")`,
+    };
+  }
+
   if (action.effect === "emphasisBox") {
     const hasTarget = action.target !== undefined;
     const hasRect = action.rect !== undefined;
@@ -2237,30 +2328,6 @@ function checkAndExpandAction(
       };
     }
 
-    case "highlight": {
-      if (
-        resolved.selectorType === "chart" ||
-        resolved.selectorType === "tableHeaderRow" ||
-        resolved.selectorType === "tableBodyRow" ||
-        resolved.selectorType === "tableColumn" ||
-        resolved.selectorType === "listItem" ||
-        resolved.selectorType === "diagramConnector" ||
-        resolved.selectorType === "diagramBusBranch"
-      ) {
-        return {
-          ok: true,
-          entranceItems: [],
-          autoConnectorLabels: emptyAuto,
-          autoChartMarks: emptyAutoMarks,
-          ownsStackedCategories: false,
-        };
-      }
-      return {
-        ok: false,
-        message: `highlight requires a chart sub-target, table row/column, listItem, diagramConnector, or diagramBusBranch (got "${resolved.selectorType}")`,
-      };
-    }
-
     default:
       return assertExhaustive(action, "ActionSpec");
   }
@@ -2386,10 +2453,14 @@ function attentionConflictKey(
 ): string | undefined {
   switch (action.effect) {
     case "highlight": {
-      if (resolved === undefined) {
-        return undefined;
+      if (resolved !== undefined) {
+        return `highlight:target:${frameTargetKey(resolved.frameTarget)}`;
       }
-      return `highlight:${frameTargetKey(resolved.frameTarget)}`;
+      if (action.rect !== undefined) {
+        const r = action.rect;
+        return `highlight:rect:${r.x},${r.y},${r.width},${r.height}`;
+      }
+      return undefined;
     }
     case "emphasisBox": {
       if (resolved !== undefined) {
@@ -2503,46 +2574,6 @@ export function resolveNormalizedStoryboard(
     const explicitEntranceTargets: FrameTarget[] = [];
     const refNodes = referencedNodesByPage.get(scene.pageId);
 
-    // Validate & reserve author-owned `box -> text` caption slot (including on silent scenes).
-    const captionCfg = resolveSceneCaptionConfig(storyboard.captions, scene.captions);
-    let resolvedCaptionTarget: string | undefined;
-    const reservedCaptionNodeIds = new Set<string>();
-    if (
-      captionCfg.mode === "slot" &&
-      captionCfg.target !== undefined &&
-      pageTargets !== undefined
-    ) {
-      const slotTarget = captionCfg.target;
-      const slotNode = nodeById.get(slotTarget);
-      if (slotNode === undefined) {
-        diagnostics.push({
-          code: "UNKNOWN_TARGET",
-          severity: "error",
-          sceneIndex,
-          pageId: scene.pageId,
-          target: slotTarget,
-          message: `caption slot target "${slotTarget}" does not exist on page "${scene.pageId}"`,
-        });
-      } else if (slotNode.textFillSlot === undefined) {
-        diagnostics.push({
-          code: "INCOMPATIBLE_ACTION_TARGET",
-          severity: "error",
-          sceneIndex,
-          pageId: scene.pageId,
-          target: slotTarget,
-          message: `caption slot target "${slotTarget}" on page "${scene.pageId}" must be a "box" whose sole child is a "text" node (got "${slotNode.kind}")`,
-        });
-      } else {
-        resolvedCaptionTarget = slotTarget;
-        reservedCaptionNodeIds.add(slotNode.id);
-        refNodes?.add(slotNode.id);
-        if (slotNode.textFillSlot.childId !== undefined) {
-          reservedCaptionNodeIds.add(slotNode.textFillSlot.childId);
-          refNodes?.add(slotNode.textFillSlot.childId);
-        }
-      }
-    }
-
     for (let beatIndex = 0; beatIndex < scene.beats.length; beatIndex += 1) {
       const beat = scene.beats[beatIndex];
       if (beat === undefined) {
@@ -2575,7 +2606,9 @@ export function resolveNormalizedStoryboard(
         }
 
         const targetDesc =
-          action.effect === "emphasisBox" || action.effect === "zoom"
+          action.effect === "highlight" ||
+          action.effect === "emphasisBox" ||
+          action.effect === "zoom"
             ? action.target !== undefined
               ? describeTargetSelector(action.target)
               : action.rect !== undefined
@@ -2588,7 +2621,11 @@ export function resolveNormalizedStoryboard(
         }
 
         let resolvedTarget: ResolvedTargetResult | undefined;
-        if (action.effect === "emphasisBox" || action.effect === "zoom") {
+        if (
+          action.effect === "highlight" ||
+          action.effect === "emphasisBox" ||
+          action.effect === "zoom"
+        ) {
           if (action.target !== undefined) {
             const res = resolveTargetSelector(action.target, nodeById);
             if (!res.ok) {
@@ -2628,25 +2665,6 @@ export function resolveNormalizedStoryboard(
           if (resolvedTarget.aliasNode !== undefined) {
             refNodes.add(resolvedTarget.aliasNode.id);
           }
-        }
-
-        // Reject storyboard actions targeting the scene's reserved caption slot or its child text
-        if (
-          resolvedTarget !== undefined &&
-          (reservedCaptionNodeIds.has(resolvedTarget.ownerNode.id) ||
-            (resolvedTarget.aliasNode !== undefined &&
-              reservedCaptionNodeIds.has(resolvedTarget.aliasNode.id)))
-        ) {
-          diagnostics.push({
-            code: "CONFLICTING_ACTION",
-            severity: "error",
-            sceneIndex,
-            beatIndex,
-            pageId: scene.pageId,
-            target: targetDesc,
-            message: `action "${action.effect}" on "${targetDesc}" conflicts with reserved caption slot "${resolvedCaptionTarget ?? ""}" on scene ${sceneIndex}`,
-          });
-          continue;
         }
 
         // Compatibility & entrance expansion
@@ -2751,7 +2769,6 @@ export function resolveNormalizedStoryboard(
       sceneIndex,
       scene,
       ...(pageTargets !== undefined ? { pageTargets } : {}),
-      ...(resolvedCaptionTarget !== undefined ? { captionTarget: resolvedCaptionTarget } : {}),
       nodeById,
       actions: sceneActions,
       explicitEntranceKeys,

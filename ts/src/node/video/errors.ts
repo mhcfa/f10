@@ -54,7 +54,6 @@ function isVideoCheckResultLike(value: unknown): value is VideoCheckResult {
   const spatialSummary: unknown = Reflect.get(value, "spatialSummary");
   const spatialDiagnostics: unknown = Reflect.get(value, "spatialDiagnostics");
   const videoReport: unknown = Reflect.get(value, "videoReport");
-  const captionReport: unknown = Reflect.get(value, "captionReport");
   const captionCues: unknown = Reflect.get(value, "captionCues");
   const audio: unknown = Reflect.get(value, "audio");
 
@@ -81,14 +80,6 @@ function isVideoCheckResultLike(value: unknown): value is VideoCheckResult {
     typeof Reflect.get(videoReport, "hasErrors") !== "boolean" ||
     !Array.isArray(Reflect.get(videoReport, "scenes")) ||
     !Array.isArray(Reflect.get(videoReport, "diagnostics"))
-  ) {
-    return false;
-  }
-
-  if (
-    captionReport !== undefined &&
-    (!isNonArrayObject(captionReport) ||
-      typeof Reflect.get(captionReport, "hasErrors") !== "boolean")
   ) {
     return false;
   }

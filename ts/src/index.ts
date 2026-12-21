@@ -36,7 +36,6 @@ export type {
   TableTargets,
   TargetNodeDetail,
   TargetNodeKind,
-  TextFillSlotInfo,
   WrapperDisplay,
 } from "./audit.js";
 

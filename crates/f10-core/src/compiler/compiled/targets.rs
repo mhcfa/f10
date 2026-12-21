@@ -17,8 +17,7 @@ use crate::compiler::bind::{
 };
 use crate::compiler::compiled::CompiledDocument;
 use crate::compiler::ingest::ValidatedConnectorLabel;
-use crate::compiler::inspect::{laid_out_box_inner_rect, laid_out_chart_scene, normalize_inline};
-use crate::compiler::text_fill::resolve_bound_text_fill_slot;
+use crate::compiler::inspect::{laid_out_chart_scene, normalize_inline};
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::spec::TableRowKind;
 
@@ -58,15 +57,6 @@ pub enum TargetNodeKind {
     Rule,
 }
 
-/// Metadata attached to `NodeTargetInfo` for addressable `box` nodes whose sole child is `text`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextFillSlotInfo {
-    pub inner_rect: Rect,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub child_id: Option<String>,
-}
-
 /// Addressable named node entry (`id` set on the node) with resolved geometry and optional sub-target inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,8 +69,6 @@ pub struct NodeTargetInfo {
     pub rect: Rect,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<TargetNodeDetail>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text_fill_slot: Option<TextFillSlotInfo>,
 }
 
 /// Composite sub-target detail attached to named `chart`, `table`, `list`, and `diagram` nodes.
@@ -319,20 +307,6 @@ pub(super) fn extract_document_targets(compiled: &CompiledDocument) -> DocumentT
                     | BoundNode::Image(_)
                     | BoundNode::Rule(_) => None,
                 };
-                let text_fill_slot = resolve_bound_text_fill_slot(doc, node_id).and_then(
-                    |(_bound_box, child_node_id, _bound_text)| {
-                        let inner_rect =
-                            laid_out.and_then(|node| laid_out_box_inner_rect(&node.kind))?;
-                        let child_id = doc
-                            .node(child_node_id)
-                            .and_then(|node| node.element_id.as_ref())
-                            .map(|id| id.as_str().to_owned());
-                        Some(TextFillSlotInfo {
-                            inner_rect,
-                            child_id,
-                        })
-                    },
-                );
                 nodes.push(NodeTargetInfo {
                     id: element_id.as_str().to_owned(),
                     kind,
@@ -340,7 +314,6 @@ pub(super) fn extract_document_targets(compiled: &CompiledDocument) -> DocumentT
                     label: bound_node.label.clone(),
                     rect,
                     detail,
-                    text_fill_slot,
                 });
             }
             PageTargets {

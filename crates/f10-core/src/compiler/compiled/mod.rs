@@ -18,7 +18,7 @@ pub use targets::{
     DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets,
     ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo,
     TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
-    TargetNodeDetail, TargetNodeKind, TextFillSlotInfo,
+    TargetNodeDetail, TargetNodeKind,
 };
 
 use crate::charts::{ChartPart, ChartRole, ChartTarget};
@@ -27,15 +27,11 @@ use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{
     self, CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
     PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection,
-    StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
-    WipeBounds, WipeReveal,
+    SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor,
+    TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
-use crate::compiler::text_fill::{
-    self, TextFill, TextFillCheckEntry, TextFillCheckEntryResult, TextFillCheckReport,
-    TextFillCheckRequest, TextFillDiagnostic, TextFillDiagnosticCode, TextFillFit,
-};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
 use crate::error::{EmitTarget, F10Error};
 use crate::fonts::FontSet;
@@ -69,24 +65,17 @@ const _: fn() = || {
     assert_send_sync::<TargetOverride>();
     assert_send_sync::<EmphasisBoxRegion>();
     assert_send_sync::<EmphasisBox>();
+    assert_send_sync::<SpotlightCutout>();
+    assert_send_sync::<SpotlightSpec>();
     assert_send_sync::<CameraRect>();
     assert_send_sync::<CameraSpec>();
-    assert_send_sync::<TextFillFit>();
-    assert_send_sync::<TextFill>();
     assert_send_sync::<FrameState>();
     assert_send_sync::<SlideDirection>();
     assert_send_sync::<TransitionKind>();
     assert_send_sync::<TransitionSpec>();
-    assert_send_sync::<TextFillDiagnosticCode>();
-    assert_send_sync::<TextFillCheckEntry>();
-    assert_send_sync::<TextFillCheckRequest>();
-    assert_send_sync::<TextFillDiagnostic>();
-    assert_send_sync::<TextFillCheckEntryResult>();
-    assert_send_sync::<TextFillCheckReport>();
     assert_send_sync::<DocumentTargets>();
     assert_send_sync::<PageTargets>();
     assert_send_sync::<TargetNodeKind>();
-    assert_send_sync::<TextFillSlotInfo>();
     assert_send_sync::<NodeTargetInfo>();
     assert_send_sync::<TargetNodeDetail>();
     assert_send_sync::<ChartMarkKind>();
@@ -281,20 +270,6 @@ impl CompiledDocument {
     /// Returns the unconditional per-page semantic target inventory of all named (`id`-bearing) nodes.
     pub fn targets(&self) -> DocumentTargets {
         targets::extract_document_targets(self)
-    }
-
-    /// Hermetically audits dynamic `TextFill` strings against authored `box -> text` slots and the
-    /// document's `FontSet` without requiring rasterization (`--no-default-features` safe).
-    pub fn check_text_fills(
-        &self,
-        request: &TextFillCheckRequest,
-    ) -> Result<TextFillCheckReport, F10Error> {
-        text_fill::check_text_fills(
-            &self.inner.doc,
-            &self.inner.layout,
-            &self.inner.fonts,
-            request,
-        )
     }
 
     /// Renders a deterministic Markdown audit report for the requested view and page filter.

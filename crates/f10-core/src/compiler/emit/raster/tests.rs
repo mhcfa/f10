@@ -1284,7 +1284,6 @@ fn table_rows_share_split_transform_normalizes_identity_and_compares_resolved_ma
         transform,
         wipe: None,
         stroke_reveal: None,
-        text_fill: None,
     };
 
     // 1. Explicit identity Transform2D on row 0 matches untargeted row 1.

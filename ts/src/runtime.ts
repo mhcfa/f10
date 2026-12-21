@@ -41,7 +41,6 @@ import type {
   TableRowTargetInfo,
   TargetNodeDetail,
   TargetNodeKind,
-  TextFillSlotInfo,
 } from "./audit.js";
 import { BUILT_DOCUMENT_KEYS, isBuiltDocument, isGenuineUint8Array } from "./built.js";
 import type { DocumentInput } from "./built.js";
@@ -161,8 +160,7 @@ function assertInitialized(): void {
   );
 }
 
-/** @internal */
-export function isNonNegativeInt(value: unknown): value is number {
+function isNonNegativeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
@@ -179,8 +177,7 @@ function isFontSlant(value: unknown): value is FontSlant {
   return value === "normal" || value === "italic" || value === "oblique";
 }
 
-/** @internal */
-export function isSeverity(value: unknown): value is Severity {
+function isSeverity(value: unknown): value is Severity {
   return value === "error" || value === "warning";
 }
 
@@ -254,19 +251,6 @@ export function serializeOptionsJson(options: unknown, context: string): string 
       throw err;
     }
     throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
-  }
-}
-
-/** @internal */
-export function assertJsonAllowedKeys(
-  obj: object,
-  allowed: ReadonlySet<string>,
-  context: string,
-): void {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) {
-      throw new F10Error("INVALID_JSON", `unexpected key "${key}" in ${context}`);
-    }
   }
 }
 
@@ -1191,23 +1175,6 @@ function decodeDiagramDetail(raw: object, context: string): TargetNodeDetail {
   });
 }
 
-const TEXT_FILL_SLOT_KEYS: ReadonlySet<string> = new Set(["innerRect", "childId"]);
-
-function decodeTextFillSlotInfo(raw: unknown, context: string): TextFillSlotInfo {
-  if (!isPlainRecord(raw)) {
-    throw new F10Error("INVALID_JSON", `expected TextFillSlotInfo object at ${context}`);
-  }
-  assertJsonAllowedKeys(raw, TEXT_FILL_SLOT_KEYS, context);
-  const innerRect = decodeRect(getOwnProperty(raw, "innerRect"), `${context}.innerRect`);
-  const childId = getOwnProperty(raw, "childId");
-  if (childId !== undefined && (typeof childId !== "string" || childId.length === 0)) {
-    throw new F10Error("INVALID_JSON", `malformed TextFillSlotInfo.childId at ${context}`);
-  }
-  return childId !== undefined
-    ? Object.freeze({ innerRect, childId })
-    : Object.freeze({ innerRect });
-}
-
 function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
   if (!isPlainRecord(raw)) {
     throw new F10Error("INVALID_JSON", `expected NodeTargetInfo object at ${context}`);
@@ -1227,7 +1194,6 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
   }
   const rect = decodeRect(getOwnProperty(raw, "rect"), `${context}.rect`);
   const rawDetail = getOwnProperty(raw, "detail");
-  const rawTextFillSlot = getOwnProperty(raw, "textFillSlot");
 
   let detail: TargetNodeDetail | undefined;
   switch (kind) {
@@ -1273,17 +1239,6 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
       break;
   }
 
-  let textFillSlot: TextFillSlotInfo | undefined;
-  if (rawTextFillSlot !== undefined) {
-    if (kind !== "box") {
-      throw new F10Error(
-        "INVALID_JSON",
-        `unexpected textFillSlot for kind "${kind}" at ${context}`,
-      );
-    }
-    textFillSlot = decodeTextFillSlotInfo(rawTextFillSlot, `${context}.textFillSlot`);
-  }
-
   const out: {
     id: string;
     kind: TargetNodeKind;
@@ -1291,16 +1246,12 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
     label?: string;
     rect: Rect;
     detail?: TargetNodeDetail;
-    textFillSlot?: TextFillSlotInfo;
   } = { id, kind, astPath, rect };
   if (label !== undefined) {
     out.label = label;
   }
   if (detail !== undefined) {
     out.detail = detail;
-  }
-  if (textFillSlot !== undefined) {
-    out.textFillSlot = textFillSlot;
   }
   return Object.freeze(out);
 }

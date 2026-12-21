@@ -265,18 +265,14 @@ function assertCaptionCueArray(
 }
 
 /**
- * Extracts ordered 1-based `CaptionCue` entries from a solved timeline,
- * omitting `"none"`-caption scenes and silent beats while including `"sidecar"`
- * and `"slot"` scenes.
+ * Extracts ordered 1-based `CaptionCue` entries from a solved timeline for every beat with
+ * non-empty `captionText`.
  */
 export function extractCaptionCues(timeline: SolvedVideoTimeline): readonly CaptionCue[] {
   const cues: CaptionCue[] = [];
   let cueIndex = 1;
 
   for (const scene of timeline.scenes) {
-    if (scene.captionMode === "none") {
-      continue;
-    }
     for (const beat of scene.beats) {
       if (beat.captionText === undefined || beat.captionText.trim().length === 0) {
         continue;

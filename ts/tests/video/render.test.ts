@@ -34,6 +34,7 @@ import {
 } from "../../src/index.js";
 import { compile } from "../../src/node/index.js";
 import { checkVideo } from "../../src/node/video/check.js";
+import { deriveDefaultVideoConfig, selectReferencePageSize } from "../../src/node/video/config.js";
 import { isVideoError } from "../../src/node/video/errors.js";
 import { renderVideo } from "../../src/node/video/render.js";
 import type { VideoRenderProgressEvent } from "../../src/node/video/render.js";
@@ -49,6 +50,47 @@ const VALID_PNG_1X1 = new Uint8Array([
 ]);
 
 const tempDirs: string[] = [];
+
+function makeSizedPagesDoc(pages: readonly { id: string; width: number; height: number }[]) {
+  const t = theme({
+    colors: { bg: "#FFFFFF", ink: "#111827" },
+    fonts: { sans: ["Instrument Sans"] },
+    textStyles: {
+      title: { fontRole: "sans", size: 22, weight: 700, leading: 26, color: "ink" },
+    },
+    tableStyles: {},
+  });
+  return document({
+    defaultPageSize: { width: pages[0]?.width ?? 960, height: pages[0]?.height ?? 540 },
+    themes: { light: t },
+    defaultTheme: "light",
+    pages: pages.map((p) =>
+      page(
+        { id: p.id, size: { width: p.width, height: p.height }, fill: "bg" },
+        box({ padding: 24 }, text("title", `Page ${p.id}`, { id: `title-${p.id}` })),
+      ),
+    ),
+  });
+}
+
+function makeSimpleAspectStoryboard(pageId: string) {
+  return storyboard({
+    scenes: [
+      scene({
+        pageId,
+        beats: [
+          beat({
+            id: "b0",
+            caption: "Derived dimensions check.",
+            durationSec: 0.5,
+            pauseAfter: 0.1,
+            actions: [{ effect: "reveal", target: target.node(`title-${pageId}`) }],
+          }),
+        ],
+      }),
+    ],
+  });
+}
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -198,8 +240,8 @@ function makeSimpleDoc(opts?: { readonly overflow?: boolean; readonly withCaptio
   });
 }
 
-describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, transitions, slot captions, and sidecars", () => {
-  it("renders a 2-scene BuiltDocument (assetFile + CONNECTOR_COLLISION warning + revealChart/reveal/highlight + fade + slot captions) with atomic .srt/.vtt and zero temp leaks", async () => {
+describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, transitions, page-level spotlight, and sidecars", () => {
+  it("renders a 2-scene BuiltDocument (assetFile + CONNECTOR_COLLISION warning + revealChart/reveal/highlight + fade) with atomic .srt/.vtt and zero temp leaks", async () => {
     const workDir = makeTempDir("f10-render-s5-");
     const outDir = join(workDir, "out");
     writeFileSync(join(workDir, "logo.png"), VALID_PNG_1X1);
@@ -268,16 +310,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
                     }),
                   ]),
                 ),
-                box({
-                  id: "cap-slot",
-                  width: 448,
-                  height: 36,
-                  fill: "ink",
-                  padding: [4, 10],
-                  align: "stretch",
-                  valign: "center",
-                  child: text("caption", "", { align: "center" }),
-                }),
               ]),
             ),
           }),
@@ -304,16 +336,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
                     { id: "revChart" },
                   ),
                 }),
-                box({
-                  id: "cap-slot",
-                  width: 448,
-                  height: 36,
-                  fill: "ink",
-                  padding: [4, 10],
-                  align: "stretch",
-                  valign: "center",
-                  child: text("caption", "", { align: "center" }),
-                }),
               ]),
             ),
           }),
@@ -323,7 +345,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     });
 
     const sb = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
       scenes: [
         scene({
           pageId: "intro",
@@ -511,8 +532,8 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
   }, 20_000);
 });
 
-describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target/slot errors), --estimate / all-silent render, validation, and failure cleanup", () => {
-  it("blocks spatial OVERFLOW, CAPTION_MISSING_GLYPH, CAPTION_OVERFLOW, odd widthPx, UNKNOWN_TARGET, and non-slot INCOMPATIBLE_ACTION_TARGET before creating output dirs or invoking TTS/FFmpeg", async () => {
+describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors, odd width), --estimate / all-silent render, page-aspect defaults, validation, and failure cleanup", () => {
+  it("blocks spatial OVERFLOW, odd widthPx, UNKNOWN_TARGET, and INCOMPATIBLE_ACTION_TARGET before creating output dirs or invoking TTS/FFmpeg", async () => {
     const dir = makeTempDir("f10-render-gate-");
     let ttsCalls = 0;
     const forbiddenTtsOptions = {
@@ -568,97 +589,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(overflowOutDir)).toBe(false);
 
-    // (b) Slot caption CAPTION_MISSING_GLYPH (CJK char without CJK font) -> VIDEO_RENDER_BLOCKED, 0 TTS/FFmpeg calls
-    const cjkSb = storyboard({
-      voice: { provider: "openai", voiceId: "alloy" },
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
-      scenes: [
-        scene({
-          pageId: "slide1",
-          beats: [
-            beat({
-              id: "b0",
-              caption: "季度营收增长",
-              actions: [{ effect: "reveal", target: target.node("hero") }],
-            }),
-          ],
-        }),
-      ],
-    });
-    const captionOutDir = join(dir, "never-created-caption");
-    try {
-      await renderVideo(slotDoc, cjkSb, {
-        outputPath: join(captionOutDir, "out.mp4"),
-        ttsOptions: forbiddenTtsOptions,
-        ffmpegPath: spyFfmpeg,
-      });
-      throw new Error("expected VIDEO_RENDER_BLOCKED");
-    } catch (err: unknown) {
-      expect(isVideoError(err)).toBe(true);
-      if (isVideoError(err)) {
-        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
-        expect(
-          err.checkResult?.videoReport.diagnostics.some(
-            (d) => d.code === "CAPTION_MISSING_GLYPH" && d.severity === "error",
-          ),
-        ).toBe(true);
-      }
-    }
-    expect(ttsCalls).toBe(0);
-    expect(existsSync(ffmpegMarker)).toBe(false);
-    expect(existsSync(captionOutDir)).toBe(false);
-
-    // (c) Slot caption CAPTION_OVERFLOW (Spec Scenario 7a) -> checkVideo hasErrors + renderVideo VIDEO_RENDER_BLOCKED before TTS/FFmpeg
-    const capOverflowSb = storyboard({
-      voice: { provider: "openai", voiceId: "alloy" },
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed", maxLines: 2 },
-      scenes: [
-        scene({
-          pageId: "slide1",
-          beats: [
-            beat({
-              id: "b-overflow",
-              caption:
-                "This intentionally long multi-line caption overflows the compact 220x36pt caption slot vertically across four wrapped lines.",
-              actions: [{ effect: "reveal", target: target.node("hero") }],
-            }),
-          ],
-        }),
-      ],
-    });
-    const checkOverflowRes = await checkVideo(slotDoc, capOverflowSb, { estimate: true });
-    expect(checkOverflowRes.hasErrors).toBe(true);
-    expect(
-      checkOverflowRes.videoReport.diagnostics.some(
-        (d) => d.code === "CAPTION_OVERFLOW" && d.severity === "error",
-      ),
-    ).toBe(true);
-
-    const capOverflowOutDir = join(dir, "never-created-cap-overflow");
-    try {
-      await renderVideo(slotDoc, capOverflowSb, {
-        outputPath: join(capOverflowOutDir, "out.mp4"),
-        ttsOptions: forbiddenTtsOptions,
-        ffmpegPath: spyFfmpeg,
-      });
-      throw new Error("expected VIDEO_RENDER_BLOCKED");
-    } catch (err: unknown) {
-      expect(isVideoError(err)).toBe(true);
-      if (isVideoError(err)) {
-        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
-        expect(err.checkResult?.hasErrors).toBe(true);
-        expect(
-          err.checkResult?.videoReport.diagnostics.some(
-            (d) => d.code === "CAPTION_OVERFLOW" && d.severity === "error",
-          ),
-        ).toBe(true);
-      }
-    }
-    expect(ttsCalls).toBe(0);
-    expect(existsSync(ffmpegMarker)).toBe(false);
-    expect(existsSync(capOverflowOutDir)).toBe(false);
-
-    // (d) Odd widthPx: 1921 -> VIDEO_RENDER_BLOCKED, 0 TTS/FFmpeg calls, 0 parent dir
+    // (b) Odd widthPx: 1921 -> VIDEO_RENDER_BLOCKED, 0 TTS/FFmpeg calls, 0 parent dir
     const oddOutDir = join(dir, "never-created-odd");
     try {
       await renderVideo(makeSimpleDoc(), cleanSb, {
@@ -681,7 +612,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(oddOutDir)).toBe(false);
 
-    // (e) Static UNKNOWN_TARGET (Spec Scenario 7b) -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg (WITHOUT estimate: true!)
+    // (c) Static UNKNOWN_TARGET -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg (WITHOUT estimate: true!)
     const badTargetSb = storyboard({
       voice: { provider: "openai", voiceId: "alloy" },
       scenes: [
@@ -718,27 +649,26 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(temporalOutDir)).toBe(false);
 
-    // (f) Static non-slot INCOMPATIBLE_ACTION_TARGET (Spec Scenario 7b) -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg
-    const badSlotSb = storyboard({
+    // (d) Static INCOMPATIBLE_ACTION_TARGET (`draw` on a box node) -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg
+    const badActionSb = storyboard({
       voice: { provider: "openai", voiceId: "alloy" },
-      captions: { mode: "slot", target: "bad-slot", fit: "fixed" },
       scenes: [
         scene({
           pageId: "slide1",
           beats: [
             beat({
               id: "b0",
-              caption: "Invalid slot target.",
-              actions: [{ effect: "reveal", target: target.node("hero") }],
+              caption: "Incompatible action target.",
+              actions: [{ effect: "draw", target: target.node("bad-slot") }],
             }),
           ],
         }),
       ],
     });
-    const badSlotOutDir = join(dir, "never-created-bad-slot");
+    const badActionOutDir = join(dir, "never-created-bad-action");
     try {
-      await renderVideo(slotDoc, badSlotSb, {
-        outputPath: join(badSlotOutDir, "out.mp4"),
+      await renderVideo(slotDoc, badActionSb, {
+        outputPath: join(badActionOutDir, "out.mp4"),
         ttsOptions: forbiddenTtsOptions,
         ffmpegPath: spyFfmpeg,
       });
@@ -756,7 +686,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
     }
     expect(ttsCalls).toBe(0);
     expect(existsSync(ffmpegMarker)).toBe(false);
-    expect(existsSync(badSlotOutDir)).toBe(false);
+    expect(existsSync(badActionOutDir)).toBe(false);
 
     // (g) Duplicate beat.id on raw JSON -> VIDEO_RENDER_BLOCKED (INVALID_BEAT_TIMING) before TTS/FFmpeg
     const dupBeatOutDir = join(dir, "never-created-dup-beat");
@@ -1132,4 +1062,162 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, missing glyph, static target
       expect(readdirSync(isolatedTmp)).toEqual([]);
     });
   }, 20_000);
+
+  it("derives page-aspect default video dimensions in deriveDefaultVideoConfig, checkVideo, and renderVideo (Scenarios 2 & 3)", async () => {
+    // 1. Direct unit checks across standard, international, and extreme aspect ratios
+    expect(deriveDefaultVideoConfig({ width: 612, height: 792 }, "final")).toEqual({
+      widthPx: 1080,
+      heightPx: 1398,
+      fps: 30,
+    });
+    expect(deriveDefaultVideoConfig({ width: 612, height: 792 }, "draft")).toEqual({
+      widthPx: 720,
+      heightPx: 932,
+      fps: 15,
+    });
+    expect(deriveDefaultVideoConfig({ width: 540, height: 675 }, "final")).toEqual({
+      widthPx: 1080,
+      heightPx: 1350,
+      fps: 30,
+    });
+    expect(deriveDefaultVideoConfig({ width: 540, height: 675 }, "draft")).toEqual({
+      widthPx: 720,
+      heightPx: 900,
+      fps: 15,
+    });
+    expect(deriveDefaultVideoConfig({ width: 960, height: 540 }, "final")).toEqual({
+      widthPx: 1920,
+      heightPx: 1080,
+      fps: 30,
+    });
+    expect(deriveDefaultVideoConfig({ width: 960, height: 540 }, "draft")).toEqual({
+      widthPx: 1280,
+      heightPx: 720,
+      fps: 15,
+    });
+    expect(deriveDefaultVideoConfig({ width: 540, height: 960 }, "final")).toEqual({
+      widthPx: 1080,
+      heightPx: 1920,
+      fps: 30,
+    });
+    expect(deriveDefaultVideoConfig({ width: 540, height: 540 }, "final")).toEqual({
+      widthPx: 1080,
+      heightPx: 1080,
+      fps: 30,
+    });
+    expect(deriveDefaultVideoConfig({ width: 595.28, height: 841.89 }, "final")).toEqual({
+      widthPx: 1080,
+      heightPx: 1528,
+      fps: 30,
+    });
+    expect(deriveDefaultVideoConfig({ width: 595.28, height: 841.89 }, "draft")).toEqual({
+      widthPx: 720,
+      heightPx: 1018,
+      fps: 15,
+    });
+
+    // Extreme aspect ratio (1:25) clamped within <= 16_384px edge cap and <= 256 MiB byte cap
+    for (const extremeSize of [
+      { width: 100, height: 2500 },
+      { width: 2500, height: 100 },
+    ]) {
+      for (const q of ["final", "draft"] as const) {
+        const cfg = deriveDefaultVideoConfig(extremeSize, q);
+        expect(cfg.widthPx % 2).toBe(0);
+        expect(cfg.heightPx % 2).toBe(0);
+        expect(cfg.widthPx).toBeGreaterThanOrEqual(2);
+        expect(cfg.heightPx).toBeGreaterThanOrEqual(2);
+        expect(cfg.widthPx).toBeLessThanOrEqual(16_384);
+        expect(cfg.heightPx).toBeLessThanOrEqual(16_384);
+        expect(cfg.widthPx * cfg.heightPx * 4).toBeLessThanOrEqual(256 * 1024 * 1024);
+      }
+    }
+
+    // 2. selectReferencePageSize prefers first referenced scene's page size on mixed-size docs
+    const mixedTargets = {
+      pages: [
+        { page: 1, pageId: "wide", size: { width: 960, height: 540 }, nodes: [] },
+        { page: 2, pageId: "letter", size: { width: 612, height: 792 }, nodes: [] },
+      ],
+    };
+    const sbLetterFirst = storyboard({
+      scenes: [
+        scene({ pageId: "letter", beats: [beat({ id: "b0", durationSec: 0.5 })] }),
+        scene({ pageId: "wide", beats: [beat({ id: "b1", durationSec: 0.5 })] }),
+      ],
+    });
+    expect(selectReferencePageSize(mixedTargets, sbLetterFirst)).toEqual({
+      width: 612,
+      height: 792,
+    });
+    const sbMissingPage = storyboard({
+      scenes: [scene({ pageId: "nope", beats: [beat({ id: "b0", durationSec: 0.5 })] })],
+    });
+    expect(selectReferencePageSize(mixedTargets, sbMissingPage)).toEqual({
+      width: 960,
+      height: 540,
+    });
+    expect(selectReferencePageSize({ pages: [] }, sbMissingPage)).toBeUndefined();
+
+    // 3. End-to-end checkVideo defaults for US Letter, 4:5, 16:9, and mixed-size documents
+    const letterCheck = await checkVideo(
+      makeSizedPagesDoc([{ id: "p", width: 612, height: 792 }]),
+      makeSimpleAspectStoryboard("p"),
+      { estimate: true },
+    );
+    expect(letterCheck.hasErrors).toBe(false);
+    expect(letterCheck.videoReport.video).toEqual({ widthPx: 1080, heightPx: 1398, fps: 30 });
+
+    const fourFiveDoc = makeSizedPagesDoc([{ id: "p", width: 540, height: 675 }]);
+    const fourFiveCheck = await checkVideo(fourFiveDoc, makeSimpleAspectStoryboard("p"), {
+      estimate: true,
+    });
+    expect(fourFiveCheck.hasErrors).toBe(false);
+    expect(fourFiveCheck.videoReport.video).toEqual({ widthPx: 1080, heightPx: 1350, fps: 30 });
+
+    const wideCheck = await checkVideo(
+      makeSizedPagesDoc([{ id: "p", width: 960, height: 540 }]),
+      makeSimpleAspectStoryboard("p"),
+      { estimate: true },
+    );
+    expect(wideCheck.hasErrors).toBe(false);
+    expect(wideCheck.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
+
+    const mixedDoc = makeSizedPagesDoc([
+      { id: "wide", width: 960, height: 540 },
+      { id: "letter", width: 612, height: 792 },
+    ]);
+    const mixedCheck = await checkVideo(mixedDoc, makeSimpleAspectStoryboard("letter"), {
+      estimate: true,
+    });
+    expect(mixedCheck.hasErrors).toBe(false);
+    expect(mixedCheck.videoReport.video).toEqual({ widthPx: 1080, heightPx: 1398, fps: 30 });
+
+    // 4. End-to-end renderVideo draft derives 720x900 @ 15fps for 4:5 page; explicit video preserved under draft
+    const dir = makeTempDir("f10-render-aspect-");
+    const derivedDraftOut = join(dir, "four-five-draft.mp4");
+    const derivedDraft = await renderVideo(fourFiveDoc, makeSimpleAspectStoryboard("p"), {
+      outputPath: derivedDraftOut,
+      quality: "draft",
+      estimate: true,
+      workers: 1,
+    });
+    expect(derivedDraft.video).toEqual({ widthPx: 720, heightPx: 900, fps: 15 });
+    const draftProbe = await probeMp4(derivedDraftOut);
+    expect(draftProbe.video.width).toBe(720);
+    expect(draftProbe.video.height).toBe(900);
+
+    const explicitDraftOut = join(dir, "explicit-draft.mp4");
+    const explicitDraft = await renderVideo(fourFiveDoc, makeSimpleAspectStoryboard("p"), {
+      outputPath: explicitDraftOut,
+      video: { widthPx: 320, heightPx: 240, fps: 15 },
+      quality: "draft",
+      estimate: true,
+      workers: 1,
+    });
+    expect(explicitDraft.video).toEqual({ widthPx: 320, heightPx: 240, fps: 15 });
+    const explicitProbe = await probeMp4(explicitDraftOut);
+    expect(explicitProbe.video.width).toBe(320);
+    expect(explicitProbe.video.height).toBe(240);
+  }, 30_000);
 });

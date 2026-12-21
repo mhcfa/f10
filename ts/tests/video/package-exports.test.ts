@@ -130,7 +130,7 @@ afterAll(() => {
 });
 
 describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, and browser/root isolation', () => {
-  it("resolves Node 'f10-engine/video' to dist/node/video/index.js with exact Object.is parity on all 13 browser-safe symbols, 6 Node symbols, frozen target namespace, zero internal leaks, and lazy WASM init", async () => {
+  it("resolves Node 'f10-engine/video' to dist/node/video/index.js with exact Object.is parity on all 10 browser-safe symbols, 6 Node symbols, frozen target namespace, zero internal leaks, and lazy WASM init", async () => {
     const nodeBarrelSrc = readFileSync(resolve(REPO_ROOT, "ts/src/node/video/index.ts"), "utf8");
     expect(nodeBarrelSrc).not.toMatch(/\bexport\s+\*/);
 
@@ -144,15 +144,12 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `import * as distNodeVideo from ${JSON.stringify(DIST_VIDEO_NODE_URL)};`,
         `assert.strictEqual(pkgRoot.isInitialized(), false);`,
         `const expectedBrowserKeys = [`,
-        `  "TEXT_FILL_DIAGNOSTIC_CODES",`,
         `  "VIDEO_AUDIT_DIAGNOSTIC_CODES",`,
         `  "VIDEO_PRESETS",`,
         `  "beat",`,
-        `  "checkTextFills",`,
         `  "formatSrt",`,
         `  "formatVideoAuditText",`,
         `  "formatVtt",`,
-        `  "isTextFillDiagnosticCode",`,
         `  "isVideoAuditDiagnosticCode",`,
         `  "scene",`,
         `  "storyboard",`,
@@ -168,25 +165,25 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `];`,
         `const browserKeys = Object.keys(distBrowserVideo).sort();`,
         `assert.deepStrictEqual(browserKeys, expectedBrowserKeys);`,
-        `assert.strictEqual(browserKeys.length, 13, \`expected 13 browser-safe video exports, got \${browserKeys.length}\`);`,
+        `assert.strictEqual(browserKeys.length, 10, \`expected 10 browser-safe video exports, got \${browserKeys.length}\`);`,
         `const nodeKeys = Object.keys(distNodeVideo).sort();`,
         `const pkgKeys = Object.keys(pkgVideo).sort();`,
         `assert.deepStrictEqual(pkgKeys, nodeKeys);`,
         `assert.deepStrictEqual(nodeKeys, [...expectedBrowserKeys, ...expectedNodeOnlyKeys].sort());`,
-        `assert.strictEqual(nodeKeys.length, 19, \`expected 13 browser + 6 Node video exports = 19, got \${nodeKeys.length}\`);`,
+        `assert.strictEqual(nodeKeys.length, 16, \`expected 10 browser + 6 Node video exports = 16, got \${nodeKeys.length}\`);`,
         `for (const key of browserKeys) {`,
         `  assert.strictEqual(Object.is(pkgVideo[key], distBrowserVideo[key]), true, \`Object.is mismatch for \${key}\`);`,
         `}`,
         `assert.strictEqual(Object.isFrozen(pkgVideo.target), true);`,
         `assert.strictEqual(Object.keys(pkgVideo.target).length, 25);`,
-        `for (const expectedRuntimeExport of [`,
+        `for (const removedExport of [`,
         `  "TEXT_FILL_DIAGNOSTIC_CODES",`,
         `  "isTextFillDiagnosticCode",`,
         `  "checkTextFills",`,
         `]) {`,
-        `  assert.strictEqual(expectedRuntimeExport in distBrowserVideo, true, \`missing browser \${expectedRuntimeExport}\`);`,
-        `  assert.strictEqual(expectedRuntimeExport in pkgVideo, true, \`missing node \${expectedRuntimeExport}\`);`,
-        `  assert.strictEqual(expectedRuntimeExport in pkgRoot, false, \`leaked root \${expectedRuntimeExport}\`);`,
+        `  assert.strictEqual(removedExport in distBrowserVideo, false, \`unexpected browser \${removedExport}\`);`,
+        `  assert.strictEqual(removedExport in pkgVideo, false, \`unexpected node \${removedExport}\`);`,
+        `  assert.strictEqual(removedExport in pkgRoot, false, \`leaked root \${removedExport}\`);`,
         `}`,
         `for (const trimmedOrInternal of [`,
         `  "DEFAULT_REVEAL_CHART_TIMING",`,
@@ -220,6 +217,11 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  "resolveStoryboardAudio",`,
         `  "masterNarrationAudio",`,
         `  "deriveDraftVideoConfig",`,
+        `  "deriveDefaultVideoConfig",`,
+        `  "selectReferencePageSize",`,
+        `  "resolveOptionalVideoOption",`,
+        `  "resolveDerivedVideoConfig",`,
+        `  "checkVideoWithOverrides",`,
         `  // Internal Node video helpers`,
         `  "DEFAULT_TRIM_OPTIONS",`,
         `  "createSilenceWavPcm16",`,
@@ -281,22 +283,31 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
 
-    // Scenario 7: verify built .d.ts type export counts (43 browser / 60 Node) and RevealChartOrder / no GrowBarsOrder
+    // Verify built .d.ts type export counts (33 browser / 50 Node) and removed types stay absent
     const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
     const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
     const browserTypes = countExportedTypes(browserDts);
     const nodeTypes = countExportedTypes(nodeDts);
 
-    expect(browserTypes).toHaveLength(43);
-    expect(nodeTypes).toHaveLength(60);
+    expect(browserTypes).toHaveLength(33);
+    expect(nodeTypes).toHaveLength(50);
     expect(browserTypes).toContain("RevealChartOrder");
     expect(nodeTypes).toContain("RevealChartOrder");
-    expect(browserTypes).not.toContain("GrowBarsOrder");
-    expect(nodeTypes).not.toContain("GrowBarsOrder");
-    expect(browserTypes).not.toContain("CameraRect");
-    expect(nodeTypes).not.toContain("CameraRect");
-    expect(browserTypes).not.toContain("CameraSpec");
-    expect(nodeTypes).not.toContain("CameraSpec");
+    for (const removedType of [
+      "GrowBarsOrder",
+      "CameraRect",
+      "CameraSpec",
+      "SpotlightCutout",
+      "SpotlightSpec",
+      "TextFillFit",
+      "TextFillCheckReport",
+      "StoryboardCaptionMode",
+      "StoryboardCaptionsSpec",
+      "SceneCaptionsSpec",
+    ]) {
+      expect(browserTypes).not.toContain(removedType);
+      expect(nodeTypes).not.toContain(removedType);
+    }
     for (const t of browserTypes) {
       expect(nodeTypes).toContain(t);
     }
@@ -463,9 +474,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       expect(res.hasErrors).toBe(false);
       expect(res.durationSource).toBe("estimate");
       expect(Object.hasOwn(res, "audio")).toBe(false);
-      // Omitted captions.mode defaults to "sidecar", so captionReport is omitted.
       expect(Object.hasOwn(res, "captionReport")).toBe(false);
-      expect(res.videoReport.defaultCaptionMode).toBe("sidecar");
       expect(res.captionCues).toHaveLength(1);
       expect(formatSrt(res.captionCues ?? [])).toContain("Hello world.");
       expect(formatVtt(res.captionCues ?? [])).toContain("Hello world.");
@@ -477,29 +486,27 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       compiled.dispose();
     }
 
-    // Invalid caption options fail BEFORE burning TTS calls.
+    // Invalid/removed storyboard fields (like `captions`) fail BEFORE burning TTS calls.
     let ttsCalled = false;
+    const rawInvalidSb: unknown = {
+      voice: { provider: "openai", voiceId: "alloy" },
+      captions: { mode: "sidecar" },
+      scenes: [scene({ pageId: "slide1", beats: [beat({ id: "b0", caption: "Hi" })] })],
+    };
     await expect(
-      checkVideo(
+      Reflect.apply(checkVideo, undefined, [
         doc,
-        {
-          voice: { provider: "openai", voiceId: "alloy" },
-          captions: {
-            mode: "sidecar",
-            target: "hero",
-          },
-          scenes: [scene({ pageId: "slide1", beats: [beat({ id: "b0", caption: "Hi" })] })],
-        },
+        rawInvalidSb,
         {
           ttsOptions: {
             apiKey: "sk-test",
             fetch: () => {
               ttsCalled = true;
-              return Promise.reject(new Error("TTS must not run when caption check fails"));
+              return Promise.reject(new Error("TTS must not run when storyboard validation fails"));
             },
           },
         },
-      ),
+      ]),
     ).rejects.toBeInstanceOf(F10Error);
     expect(ttsCalled).toBe(false);
   });

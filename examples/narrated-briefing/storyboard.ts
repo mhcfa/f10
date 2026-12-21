@@ -17,12 +17,6 @@ export default storyboard({
     SLA: "service level agreement",
     "R&D": "research and development",
   },
-  captions: {
-    mode: "slot",
-    target: "caption-slot",
-    fit: "hug",
-    maxLines: 2,
-  },
   targetDurationSec: 60,
   scenes: [
     scene({
@@ -140,6 +134,14 @@ export default storyboard({
             },
             {
               effect: "highlight",
+              target: target.node("panel-diagram"),
+              padding: 6,
+              radius: 8,
+              delaySec: 0,
+              until: "nextBeat",
+            },
+            {
+              effect: "highlight",
               target: target.diagramBusBranch(
                 "fabric-diagram",
                 { fromAnchor: "scheduler" },
@@ -161,6 +163,14 @@ export default storyboard({
               maxZoom: 2.2,
               delaySec: 0,
               durationSec: 0.6,
+              until: "sceneEnd",
+            },
+            {
+              effect: "highlight",
+              target: target.node("metrics-card"),
+              padding: 6,
+              radius: 8,
+              delaySec: 0,
               until: "sceneEnd",
             },
             {
@@ -194,6 +204,14 @@ export default storyboard({
             },
             {
               effect: "highlight",
+              target: target.node("donut-card"),
+              padding: 6,
+              radius: 8,
+              delaySec: 0.6,
+              until: "nextBeat",
+            },
+            {
+              effect: "highlight",
               target: target.slice("capex-donut", "AI Clusters"),
               delaySec: 0.7,
               until: "nextBeat",
@@ -212,7 +230,7 @@ export default storyboard({
             },
             {
               effect: "emphasisBox",
-              rect: { x: 40, y: 410, width: 880, height: 54 },
+              rect: { x: 40, y: 458, width: 880, height: 54 },
               strokeColor: "#1D4ED8",
               strokeWidth: 2,
               padding: 3,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { F10Error } from "../../src/errors.js";
+import type { VideoCheckResult } from "../../src/node/video/check.js";
 import {
   VIDEO_ERROR_CODES,
   VideoError,
@@ -152,9 +153,9 @@ describe("VideoError contract", () => {
     expect(Object.hasOwn(minimal, "workerId")).toBe(false);
     expect(Object.hasOwn(minimal, "checkResult")).toBe(false);
 
-    const sampleCheckResult = {
+    const sampleCheckResult: VideoCheckResult = {
       hasErrors: true,
-      durationSource: "estimate" as const,
+      durationSource: "estimate",
       spatialSummary: {
         pageCount: 1,
         nodeCount: 1,
@@ -170,7 +171,6 @@ describe("VideoError contract", () => {
         errorCount: 0,
         warningCount: 0,
         video: { widthPx: 1920, heightPx: 1080, fps: 30 },
-        defaultCaptionMode: "sidecar" as const,
         scenes: [],
         unreferencedTargets: [],
         diagnostics: [],

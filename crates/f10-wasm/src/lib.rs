@@ -10,8 +10,7 @@ use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 use crate::bridge::{
     PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
     parse_frame_state, parse_markdown_options, parse_markdown_view, parse_page_selector,
-    parse_pptx_options, parse_raster_options, parse_text_fill_check_request, parse_transition_spec,
-    serialize_json,
+    parse_pptx_options, parse_raster_options, parse_transition_spec, serialize_json,
 };
 use crate::error::WasmErrorPayload;
 
@@ -359,22 +358,6 @@ impl CompiledDocument {
             .map_err(|err| WasmErrorPayload::from(err).into_js_error())
     }
 
-    /// Verifies dynamic `TextFill` strings hermetically against authored `box -> text` slots
-    /// and this compiled document's `FontSet`; works unconditionally regardless of Cargo features.
-    #[wasm_bindgen(js_name = checkTextFills)]
-    pub fn check_text_fills(
-        &self,
-        #[wasm_bindgen(js_name = requestJson)] request_json: &str,
-    ) -> Result<String, JsValue> {
-        let request =
-            parse_text_fill_check_request(request_json).map_err(WasmErrorPayload::into_js_error)?;
-        let report = self
-            .inner
-            .check_text_fills(&request)
-            .map_err(|err| WasmErrorPayload::from(err).into_js_error())?;
-        serialize_json(&report, "text fill check report").map_err(WasmErrorPayload::into_js_error)
-    }
-
     /// Creates an owned stateful `RasterSession` for deterministic RGBA8 and PNG frame rendering;
     /// rejects invalid options, disabled `raster` feature, or hard Pass 3 errors (`EMIT_BLOCKED`).
     #[wasm_bindgen(js_name = rasterSession)]
@@ -705,23 +688,6 @@ mod tests {
             assert_ne!(wasm_pptx, wasm_mapped_pptx);
         }
 
-        let tf_req_json = r#"{"maxLines":2,"entries":[{"id":"c1","page":1,"target":"hello-slot","text":"Hello WASM slot"}]}"#;
-        let Ok(wasm_tf) = wasm_doc.check_text_fills(tf_req_json) else {
-            panic!("wasm check_text_fills() should succeed");
-        };
-        let Ok(parsed_tf_req) =
-            serde_json::from_str::<f10_core::text_fill::TextFillCheckRequest>(tf_req_json)
-        else {
-            panic!("text fill request should parse");
-        };
-        let Ok(core_tf_report) = core_doc.check_text_fills(&parsed_tf_req) else {
-            panic!("core check_text_fills() should succeed");
-        };
-        let Ok(core_tf) = serde_json::to_string(&core_tf_report) else {
-            panic!("core text fill report should serialize");
-        };
-        assert_eq!(wasm_tf, core_tf);
-
         #[cfg(feature = "raster")]
         {
             use std::num::NonZeroU32;
@@ -775,7 +741,7 @@ mod tests {
             };
             assert_eq!(wasm_anim_rgba, core_anim_frame.pixels());
 
-            let cam_state_json = r#"{"overrides":[{"target":{"type":"node","id":"hello-slot"},"textFill":{"text":"Pinned WASM","fit":"hug"}}],"camera":{"rect":{"x":0,"y":0,"width":200,"height":100},"pinnedNodes":["hello-slot"]}}"#;
+            let cam_state_json = r#"{"spotlight":{"cutouts":[{"region":{"type":"target","target":{"type":"node","id":"hello-slot"}},"padding":4,"radius":4,"weight":1}],"dimOpacity":0.25,"opacity":1},"camera":{"rect":{"x":0,"y":0,"width":200,"height":100}}}"#;
             let Ok(cam_state) = serde_json::from_str::<FrameState>(cam_state_json) else {
                 panic!("cam_state should parse");
             };

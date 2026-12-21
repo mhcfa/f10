@@ -8,7 +8,6 @@ pub(crate) mod emit;
 pub(crate) mod ingest;
 pub(crate) mod inspect;
 pub(crate) mod layout;
-pub(crate) mod text_fill;
 
 pub use compiled::{
     ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, CompiledDocument,
@@ -16,19 +15,15 @@ pub use compiled::{
     DiagramTargets, DocumentSummary, DocumentTargets, ListItemTargetInfo, ListTargets,
     MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary, PageTargets, SankeyStageTargetInfo,
     TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
-    TargetNodeDetail, TargetNodeKind, TextFillSlotInfo,
+    TargetNodeDetail, TargetNodeKind,
 };
 pub use emit::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, PptxOptions,
-    RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection, StrokeReveal,
-    TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds,
-    WipeReveal,
+    RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection, SpotlightCutout,
+    SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeBounds, WipeReveal,
 };
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
-pub use text_fill::{
-    TextFill, TextFillCheckEntry, TextFillCheckEntryResult, TextFillCheckReport,
-    TextFillCheckRequest, TextFillDiagnostic, TextFillDiagnosticCode, TextFillFit,
-};
 
 use crate::diagnostic::Diagnostic;
 use crate::error::F10Error;

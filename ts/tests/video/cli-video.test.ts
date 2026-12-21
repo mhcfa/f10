@@ -22,7 +22,6 @@ import {
   document,
   image,
   page,
-  stack,
   text,
   theme,
 } from "../../src/index.js";
@@ -113,7 +112,7 @@ function makeToneWav(sampleRate: number, durationSec: number): Uint8Array {
 function makeCleanSlides(opts?: {
   readonly overflow?: boolean;
   readonly extraUnusedId?: boolean;
-  readonly withCaptionSlot?: boolean;
+  readonly pageSize?: { readonly width: number; readonly height: number };
 }) {
   const baseTheme = theme({
     colors: { bg: "#FFFFFF", ink: "#111827" },
@@ -124,6 +123,7 @@ function makeCleanSlides(opts?: {
     tableStyles: {},
   });
 
+  const size = opts?.pageSize ?? { width: 960, height: 540 };
   const mainNode =
     opts?.overflow === true
       ? box({
@@ -137,37 +137,23 @@ function makeCleanSlides(opts?: {
         })
       : box({
           id: "hero",
-          width: 400,
-          height: 120,
+          width: Math.min(400, Math.max(40, size.width - 20)),
+          height: Math.min(120, Math.max(30, size.height - 20)),
           child:
             opts?.extraUnusedId === true
               ? box({ id: "unusedBox", width: 200, height: 60, child: text("body", "Hello") })
               : text("body", "Hello structured video"),
         });
 
-  const rootNode =
-    opts?.withCaptionSlot === true
-      ? stack({ gap: 16 }, [
-          mainNode,
-          box({
-            id: "cap-slot",
-            width: 480,
-            height: 48,
-            padding: [6, 12],
-            child: text("body", ""),
-          }),
-        ])
-      : mainNode;
-
   return document({
     defaultTheme: "base",
-    defaultPageSize: { width: 960, height: 540 },
+    defaultPageSize: size,
     themes: { base: baseTheme },
     pages: [
       page({
         id: "slide1",
-        size: { width: 960, height: 540 },
-        root: rootNode,
+        size,
+        root: mainNode,
       }),
     ],
   });
@@ -480,24 +466,23 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
     expect(noAuth.stderr).toContain("error[TTS_AUTH_MISSING]:");
   });
 
-  it("exits 1 and surfaces spatial Pass 3 errors, temporal errors, odd --width, and caption MISSING_GLYPH in one pass", async () => {
+  it("exits 1 and surfaces spatial Pass 3 errors, temporal errors, and odd --width in one pass", async () => {
     const dir = makeTempDir("f10-cli-vid-fail1-");
     writeFileSync(
       join(dir, "overflow.json"),
-      JSON.stringify(makeCleanSlides({ overflow: true, withCaptionSlot: true })),
+      JSON.stringify(makeCleanSlides({ overflow: true })),
       "utf8",
     );
 
-    // Combined spatial OVERFLOW + temporal UNKNOWN_TARGET + caption MISSING_GLYPH (CJK char without CJK font)
+    // Combined spatial OVERFLOW + temporal UNKNOWN_TARGET
     const sbErrors = storyboard({
-      captions: { mode: "slot", target: "cap-slot", fit: "fixed" },
       scenes: [
         scene({
           pageId: "slide1",
           beats: [
             beat({
               id: "b0",
-              caption: "季度营收增长",
+              caption: "Quarterly update.",
               actions: [{ effect: "reveal", target: target.node("missingNode") }],
             }),
           ],
@@ -516,7 +501,6 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
     expect(textFail.stdout).toContain("`OVERFLOW`");
     expect(textFail.stdout).toContain("\n\nVideo Audit [FAIL]");
     expect(textFail.stdout).toContain("[UNKNOWN_TARGET]");
-    expect(textFail.stdout).toContain("[CAPTION_MISSING_GLYPH]");
 
     // Odd --width 1921 flows into validateVideoConfig and exits 1 (not usage exit 2!)
     writeFileSync(join(dir, "clean.json"), JSON.stringify(makeCleanSlides()), "utf8");
@@ -690,8 +674,8 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
       expect(res.stderr).toBe("");
     }
 
-    // Verify --draft scaling across presets and explicit --fps / --width overrides
-    const draft1080 = parseCliArgs([
+    // Verify --draft parsing with/without --preset and explicit --fps overrides
+    const draftAuto = parseCliArgs([
       "video",
       "render",
       "slides.json",
@@ -700,11 +684,11 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
       "out.mp4",
       "--draft",
     ]);
-    expect(draft1080).toMatchObject({
+    expect(draftAuto).toMatchObject({
       kind: "video-render",
       quality: "draft",
-      video: { widthPx: 1280, heightPx: 720, fps: 15 },
     });
+    expect("video" in draftAuto && draftAuto.video !== undefined).toBe(false);
 
     const draftVertical = parseCliArgs([
       "video",
@@ -735,6 +719,26 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
       "24",
     ]);
     expect(draftOverrideFps).toMatchObject({
+      kind: "video-render",
+      quality: "draft",
+      videoOverrides: { fps: 24 },
+    });
+    expect("video" in draftOverrideFps && draftOverrideFps.video !== undefined).toBe(false);
+
+    const draftPresetOverrideFps = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "out.mp4",
+      "--draft",
+      "--preset",
+      "1080p",
+      "--fps",
+      "24",
+    ]);
+    expect(draftPresetOverrideFps).toMatchObject({
       kind: "video-render",
       quality: "draft",
       video: { widthPx: 1280, heightPx: 720, fps: 24 },
@@ -1322,21 +1326,6 @@ const briefingTheme = theme({
   },
 });
 
-const captionSlot = () =>
-  box(
-    {
-      id: "caption-slot",
-      width: 896,
-      height: 44,
-      fill: "ink",
-      padding: [6, 14],
-      radius: 4,
-      align: "stretch",
-      valign: "center",
-    },
-    text("caption", "", { align: "center" }),
-  );
-
 export default document({
   defaultTheme: "briefing",
   defaultPageSize: { width: 960, height: 540 },
@@ -1371,7 +1360,6 @@ export default document({
               ),
             ),
           ),
-          captionSlot(),
         ]),
       ),
     ),
@@ -1485,7 +1473,6 @@ export default document({
               ),
             ]),
           ),
-          captionSlot(),
         ]),
       ),
     ),
@@ -1507,7 +1494,6 @@ export default document({
               text("title", "Deterministic Multi-Format Delivery"),
             ),
           ),
-          captionSlot(),
         ]),
       ),
     ),
@@ -1526,7 +1512,6 @@ export default storyboard({
     YoY: "year over year",
     NRR: "net revenue retention",
   },
-  captions: { mode: "slot", target: "caption-slot", fit: "fixed", maxLines: 2 },
   scenes: [
     scene({
       pageId: "revenue",
@@ -1661,10 +1646,6 @@ export default storyboard({
       durationSec: 0.35,
     });
     expect(checkJson.video.scenes[2]?.transition).toEqual({ type: "cut" });
-    for (const sc of checkJson.video.scenes) {
-      expect(sc.captionMode).toBe("slot");
-      expect(sc.captionTarget).toBe("caption-slot");
-    }
 
     // Pronunciations expanded into spokenText while keeping compact captionText
     const revIntro = checkJson.video.scenes[0]?.beats[0];
@@ -1735,5 +1716,116 @@ export default storyboard({
     expect(srtText).toContain("FY26E adds $92M ARR (+28% YoY) on\nenterprise deals.");
     expect(vttText).toContain("rev-intro\n00:00:00.000 -->");
     expect(vttText).toContain("FY26E adds $92M ARR (+28% YoY) on\nenterprise deals.");
+  }, 60_000);
+
+  it("derives page-aspect default canvas dimensions on US Letter, 4:5, A4, extreme ratios, and supports explicit CLI overrides", async () => {
+    const dir = makeTempDir("f10-cli-vid-aspect-");
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Single-source portrait walkthrough.",
+              durationSec: 0.4,
+              pauseAfter: 0.2,
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.2 }],
+            }),
+          ],
+        }),
+      ],
+    });
+    const sbPath = join(dir, "sb.json");
+    writeFileSync(sbPath, JSON.stringify(sb), "utf8");
+
+    const cases = [
+      {
+        name: "letter",
+        size: { width: 612, height: 792 },
+        expectedFinal: { widthPx: 1080, heightPx: 1398, fps: 30 },
+        expectedDraft: { widthPx: 720, heightPx: 932, fps: 15 },
+      },
+      {
+        name: "portrait4x5",
+        size: { width: 540, height: 675 },
+        expectedFinal: { widthPx: 1080, heightPx: 1350, fps: 30 },
+        expectedDraft: { widthPx: 720, heightPx: 900, fps: 15 },
+      },
+      {
+        name: "a4",
+        size: { width: 595.28, height: 841.89 },
+        expectedFinal: { widthPx: 1080, heightPx: 1528, fps: 30 },
+        expectedDraft: { widthPx: 720, heightPx: 1018, fps: 15 },
+      },
+      {
+        name: "extreme",
+        size: { width: 100, height: 2500 },
+        expectedFinal: { widthPx: 654, heightPx: 16384, fps: 30 },
+        expectedDraft: { widthPx: 654, heightPx: 16384, fps: 15 },
+      },
+    ] as const;
+
+    for (const c of cases) {
+      const slidesPath = join(dir, `${c.name}.json`);
+      writeFileSync(slidesPath, JSON.stringify(makeCleanSlides({ pageSize: c.size })), "utf8");
+
+      const checkRes = await captureCli(
+        ["video", "check", slidesPath, sbPath, "--estimate", "-f", "json"],
+        { cwd: dir },
+      );
+      expect(checkRes.exitCode, c.name).toBe(0);
+      expect(parseJsonOutput(checkRes.stdout).video.video).toEqual(c.expectedFinal);
+    }
+
+    // Partial --width override preserves derived height & fps; explicit --preset overrides aspect ratio
+    const letterPath = join(dir, "letter.json");
+    const partialOverride = await captureCli(
+      ["video", "check", letterPath, sbPath, "--estimate", "--width", "900", "-f", "json"],
+      { cwd: dir },
+    );
+    expect(partialOverride.exitCode).toBe(0);
+    expect(parseJsonOutput(partialOverride.stdout).video.video).toEqual({
+      widthPx: 900,
+      heightPx: 1398,
+      fps: 30,
+    });
+
+    const explicitPreset = await captureCli(
+      ["video", "check", letterPath, sbPath, "--estimate", "--preset", "720pDraft", "-f", "json"],
+      { cwd: dir },
+    );
+    expect(explicitPreset.exitCode).toBe(0);
+    expect(parseJsonOutput(explicitPreset.stdout).video.video).toEqual({
+      widthPx: 1280,
+      heightPx: 720,
+      fps: 15,
+    });
+
+    // End-to-end draft render on US Letter -> 720x932 @ 15fps MP4 without --preset
+    const letterMp4 = join(dir, "letter-draft.mp4");
+    const renderLetter = await captureCli(
+      [
+        "video",
+        "render",
+        letterPath,
+        sbPath,
+        "--draft",
+        "--estimate",
+        "-o",
+        letterMp4,
+        "-f",
+        "json",
+        "-q",
+      ],
+      { cwd: dir },
+    );
+    expect(renderLetter.exitCode, renderLetter.stderr).toBe(0);
+    const letterJson = parseRenderJsonOutput(renderLetter.stdout);
+    expect(letterJson.video).toEqual({ widthPx: 720, heightPx: 932, fps: 15 });
+    const letterProbe = await probeMp4(letterMp4);
+    expect(letterProbe.video.width).toBe(720);
+    expect(letterProbe.video.height).toBe(932);
+    expect(letterProbe.video.rFrameRate).toBe("15/1");
   }, 60_000);
 });

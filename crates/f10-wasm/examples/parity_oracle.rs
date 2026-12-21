@@ -5,13 +5,15 @@ use std::collections::BTreeSet;
 use std::env;
 use std::error::Error;
 use std::fs;
+#[cfg(feature = "raster")]
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use f10_core::text_fill::{TextFillCheckEntry, TextFillCheckRequest};
+#[cfg(any(feature = "svg", feature = "raster"))]
+use f10_core::PageSelector;
 use f10_core::{
     DebugPdfOptions, DiagnosticCode, ErrorCode, FontSet, ImageAssets, MarkdownOptions,
-    MarkdownView, PageSelector, compile,
+    MarkdownView, compile,
 };
 use f10_fonts::DEFAULT_LATIN_FONTS;
 use serde_json::{Value, json};
@@ -23,11 +25,9 @@ use f10_core::WrapperDisplay;
 #[cfg(feature = "raster")]
 use f10_core::raster::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterOptions,
-    RasterSize, SlideDirection, StrokeReveal, TargetOverride, Transform2D, TransformAnchor,
-    TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    RasterSize, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride,
+    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
-#[cfg(feature = "raster")]
-use f10_core::text_fill::{TextFill, TextFillFit};
 #[cfg(feature = "raster")]
 use f10_core::{ChartPart, ChartRole, ChartTarget, CompiledDocument};
 #[cfg(feature = "pptx")]
@@ -460,32 +460,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
         .into());
     }
 
-    let tf_req = TextFillCheckRequest {
-        max_lines: NonZeroU32::new(2),
-        entries: vec![
-            TextFillCheckEntry {
-                id: Some("cue-1".to_owned()),
-                page: PageSelector::Number(NonZeroU32::MIN),
-                target: "caption-slot".to_owned(),
-                text: "Revenue climbed 125% across the fiscal year.".to_owned(),
-                max_lines: None,
-            },
-            TextFillCheckEntry {
-                id: Some("cue-missing".to_owned()),
-                page: PageSelector::Id("scene1".to_owned()),
-                target: "caption-slot".to_owned(),
-                text: "Unsupported glyph: \u{4E2D}\u{6587}".to_owned(),
-                max_lines: None,
-            },
-        ],
-    };
-    let tf_req_json = serde_json::to_string(&tf_req)?;
-    let tf_report = compiled.check_text_fills(&tf_req)?;
-    let tf_report_json = serde_json::to_string(&tf_report)?;
-
     fs::write(dir.join("spec.json"), &spec_json)?;
-    fs::write(dir.join("text_fill_request.json"), &tf_req_json)?;
-    fs::write(dir.join("text_fill_report.json"), &tf_report_json)?;
 
     #[cfg(feature = "raster")]
     {
@@ -511,7 +486,6 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     }),
                     wipe: None,
                     stroke_reveal: None,
-                    text_fill: None,
                 },
                 TargetOverride {
                     target: FrameTarget::Node {
@@ -521,7 +495,6 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     transform: None,
                     wipe: None,
                     stroke_reveal: Some(StrokeReveal { progress: 0.6 }),
-                    text_fill: None,
                 },
                 TargetOverride {
                     target: FrameTarget::ChartRole {
@@ -535,7 +508,6 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                         bounds: WipeBounds::Target,
                     }),
                     stroke_reveal: None,
-                    text_fill: None,
                 },
                 TargetOverride {
                     target: FrameTarget::Chart {
@@ -551,20 +523,6 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     }),
                     wipe: None,
                     stroke_reveal: None,
-                    text_fill: None,
-                },
-                TargetOverride {
-                    target: FrameTarget::Node {
-                        id: "caption-slot".to_owned(),
-                    },
-                    opacity: None,
-                    transform: None,
-                    wipe: None,
-                    stroke_reveal: None,
-                    text_fill: Some(TextFill {
-                        text: "Q4 reached record highs.".to_owned(),
-                        fit: TextFillFit::Hug,
-                    }),
                 },
             ],
             emphasis_boxes: vec![EmphasisBox {
@@ -581,6 +539,33 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                 radius: 4.0,
                 opacity: 1.0,
             }],
+            spotlight: Some(SpotlightSpec {
+                cutouts: vec![
+                    SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "rev-chart".to_owned(),
+                            },
+                        },
+                        padding: 4.0,
+                        radius: 6.0,
+                        weight: 1.0,
+                    },
+                    SpotlightCutout {
+                        region: EmphasisBoxRegion::Rect {
+                            x: 20.0,
+                            y: 16.0,
+                            width: 240.0,
+                            height: 36.0,
+                        },
+                        padding: 2.0,
+                        radius: 4.0,
+                        weight: 0.5,
+                    },
+                ],
+                dim_opacity: 0.25,
+                opacity: 1.0,
+            }),
             camera: None,
         };
         let state_json = serde_json::to_string(&frame_state)?;
@@ -610,9 +595,9 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     transform: None,
                     wipe: None,
                     stroke_reveal: None,
-                    text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),
+                spotlight: None,
                 camera: None,
             }),
             to_state: Some(FrameState {
@@ -624,9 +609,9 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     transform: None,
                     wipe: None,
                     stroke_reveal: None,
-                    text_fill: None,
                 }],
                 emphasis_boxes: Vec::new(),
+                spotlight: None,
                 camera: None,
             }),
         };
@@ -653,19 +638,7 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
         fs::write(dir.join("transition_slide.png"), &slide_png)?;
 
         let camera_state = FrameState {
-            overrides: vec![TargetOverride {
-                target: FrameTarget::Node {
-                    id: "caption-slot".to_owned(),
-                },
-                opacity: None,
-                transform: None,
-                wipe: None,
-                stroke_reveal: None,
-                text_fill: Some(TextFill {
-                    text: "Zoomed into Q4 bar with pinned caption.".to_owned(),
-                    fit: TextFillFit::Hug,
-                }),
-            }],
+            overrides: Vec::new(),
             emphasis_boxes: vec![EmphasisBox {
                 region: EmphasisBoxRegion::Target {
                     target: FrameTarget::Chart {
@@ -680,6 +653,20 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                 radius: 4.0,
                 opacity: 1.0,
             }],
+            spotlight: Some(SpotlightSpec {
+                cutouts: vec![SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "rev-chart".to_owned(),
+                        },
+                    },
+                    padding: 4.0,
+                    radius: 4.0,
+                    weight: 1.0,
+                }],
+                dim_opacity: 0.25,
+                opacity: 1.0,
+            }),
             camera: Some(CameraSpec {
                 rect: CameraRect {
                     x: 240.0,
@@ -687,7 +674,6 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                     width: 320.0,
                     height: 180.0,
                 },
-                pinned_nodes: vec!["caption-slot".to_owned()],
             }),
         };
         let camera_state_json = serde_json::to_string(&camera_state)?;

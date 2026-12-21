@@ -231,11 +231,6 @@ export type TargetNodeDetail =
   | ({ readonly type: "list" } & ListTargets)
   | ({ readonly type: "diagram" } & DiagramTargets);
 
-export interface TextFillSlotInfo {
-  readonly innerRect: Rect;
-  readonly childId?: string;
-}
-
 export interface NodeTargetInfo {
   readonly id: string;
   readonly kind: TargetNodeKind;
@@ -243,7 +238,6 @@ export interface NodeTargetInfo {
   readonly label?: string;
   readonly rect: Rect;
   readonly detail?: TargetNodeDetail;
-  readonly textFillSlot?: TextFillSlotInfo;
 }
 
 export interface PageTargets {

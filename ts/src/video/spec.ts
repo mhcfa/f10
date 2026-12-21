@@ -12,8 +12,6 @@ import type {
   ChartRole,
   FrameState,
   SlideDirection,
-  TextFillCheckReport,
-  TextFillFit,
   TransitionSpec,
 } from "./runtime.js";
 
@@ -31,8 +29,6 @@ export const DEFAULT_VOICE_SPEED = 1.0;
 export const MIN_VOICE_SPEED = 0.25;
 export const MAX_VOICE_SPEED = 4.0;
 export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts";
-
-export const DEFAULT_CAPTION_MAX_LINES = 2;
 
 export const DEFAULT_BEAT_PAUSE_SEC = 0.35;
 export const DEFAULT_SCENE_END_PAUSE_SEC = 0.6;
@@ -85,7 +81,6 @@ export const DEFAULT_ZOOM_PADDING_PT = 24;
 export const DEFAULT_ZOOM_MAX_ZOOM = 3.5;
 export const MAX_CAMERA_ZOOM = 64;
 export const DEFAULT_ZOOM_DURATION_SEC = 0.6;
-export const MIN_ZOOM_SAFE_BAND_RATIO = 0.25;
 export const CAMERA_BOUNDS_EPS_PT = 1e-3;
 
 export const DEFAULT_SIDECAR_MIN_CHARS_PER_LINE = 10;
@@ -98,12 +93,10 @@ export const DEFAULT_MAX_CJK_CHARS_PER_MIN = 320;
 export const DEFAULT_MAX_STATIC_HOLD_SEC = 8.0;
 
 // ---------------------------------------------------------------------------
-// Core storyboard, voice, caption & video configuration specs
+// Core storyboard, voice & video configuration specs
 // ---------------------------------------------------------------------------
 
 export type IndexOrName = number | string;
-
-export type StoryboardCaptionMode = "sidecar" | "slot" | "none";
 
 export type VoiceSpec =
   | {
@@ -133,22 +126,6 @@ export type VoiceSpec =
       readonly provider: "prerecorded";
       readonly baseDir?: string;
     };
-
-export interface StoryboardCaptionsSpec {
-  readonly mode?: StoryboardCaptionMode;
-  readonly target?: string;
-  readonly fit?: TextFillFit;
-  readonly hideWhenEmpty?: boolean;
-  readonly maxLines?: number;
-}
-
-export interface SceneCaptionsSpec {
-  readonly mode?: StoryboardCaptionMode;
-  readonly target?: string;
-  readonly fit?: TextFillFit;
-  readonly hideWhenEmpty?: boolean;
-  readonly maxLines?: number;
-}
 
 export interface StoryboardDefaultsSpec {
   readonly beatPauseSec?: number;
@@ -293,8 +270,11 @@ export type ActionSpec =
   // Attention (2)
   | {
       readonly effect: "highlight";
-      readonly target: TargetSelector;
+      readonly target?: TargetSelector;
+      readonly rect?: Rect;
       readonly dimOpacity?: number;
+      readonly padding?: number;
+      readonly radius?: number;
       readonly until?: AttentionUntil;
       readonly delaySec?: number;
     }
@@ -335,14 +315,12 @@ export interface SceneSpec {
   readonly id?: string;
   readonly pageId: string;
   readonly transition?: SceneTransitionSpec;
-  readonly captions?: SceneCaptionsSpec;
   readonly beats: readonly BeatSpec[];
 }
 
 export interface StoryboardSpec {
   readonly voice?: VoiceSpec;
   readonly pronunciations?: Readonly<Record<string, string>>;
-  readonly captions?: StoryboardCaptionsSpec;
   readonly defaults?: StoryboardDefaultsSpec;
   readonly targetDurationSec?: number;
   readonly scenes: readonly SceneSpec[];
@@ -423,10 +401,6 @@ export interface SolvedScene {
   readonly sceneId?: string;
   readonly page: number;
   readonly pageId: string;
-  readonly captionMode: StoryboardCaptionMode;
-  readonly captionTarget?: string;
-  readonly captionFit?: TextFillFit;
-  readonly captionHideWhenEmpty?: boolean;
   readonly startFrame: number;
   readonly transitionStartFrame: number;
   readonly endFrame: number;
@@ -440,7 +414,6 @@ export interface SolvedScene {
 
 export interface SolvedVideoTimeline {
   readonly video: VideoConfig;
-  readonly defaultCaptionMode: StoryboardCaptionMode;
   readonly totalFrames: number;
   readonly durationSec: number;
   readonly scenes: readonly SolvedScene[];
@@ -480,11 +453,8 @@ export const VIDEO_AUDIT_DIAGNOSTIC_CODES = [
   "INVALID_TRANSITION_DURATION",
   "INVALID_BEAT_TIMING",
   "MISSING_BEAT_DURATION",
-  "CAPTION_MISSING_GLYPH",
-  "CAPTION_OVERFLOW",
   // Advisory warnings
   "UNREFERENCED_TARGET",
-  "CAPTION_LINE_LIMIT_EXCEEDED",
   "HIGH_SPEECH_PACE",
   "LONG_STATIC_HOLD",
   "DURATION_BUDGET_EXCEEDED",
@@ -518,7 +488,6 @@ export interface VideoAuditThresholds {
 }
 
 export interface AuditVideoTimelineInput extends SolveVideoTimelineInput {
-  readonly captionReport?: TextFillCheckReport;
   readonly thresholds?: VideoAuditThresholds;
 }
 
@@ -543,8 +512,6 @@ export interface VideoAuditSceneEntry {
   readonly sceneId?: string;
   readonly page?: number;
   readonly pageId: string;
-  readonly captionMode: StoryboardCaptionMode;
-  readonly captionTarget?: string;
   readonly startSec?: number;
   readonly endSec?: number;
   readonly transition: SceneTransitionSpec;
@@ -556,7 +523,6 @@ export interface VideoAuditReport {
   readonly errorCount: number;
   readonly warningCount: number;
   readonly video: VideoConfig;
-  readonly defaultCaptionMode: StoryboardCaptionMode;
   readonly totalDurationSec?: number;
   readonly totalFrames?: number;
   readonly uniqueRenderUnits?: number;
