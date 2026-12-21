@@ -1,5 +1,5 @@
-//! Progressive geometric arc-length stroke reveal engine (`LineTo`, `Close`; rejects quadratic
-//! and cubic Bézier segments with `F10Error::RasterEmitFailed`), cached `Path::dash` pre-dashing
+//! Progressive geometric arc-length stroke reveal engine (`LineTo`, adaptive 5-point
+//! Gauss-Legendre + De Casteljau `QuadTo`/`CubicTo`, `Close`), cached `Path::dash` pre-dashing
 //! (`0 px` dash drift), `LaidOutConnector::Bus` junction-split fan-out, and arrowhead/marker helpers.
 
 use indexmap::IndexMap;
@@ -21,11 +21,44 @@ use crate::spec::{ArrowHead, PortSide, Rgba};
 /// 2D point in page-space `pt`.
 type Point2 = (f64, f64);
 
+/// Quadratic Bézier control triple `(p0, p1, p2)`.
+type QuadCtrl = (Point2, Point2, Point2);
+
+/// Cubic Bézier control quadruple `(p0, p1, p2, p3)`.
+type CubicCtrl = (Point2, Point2, Point2, Point2);
+
 /// Maximum cached pre-dashed resting paths retained per `RasterSession` (guards against scale churn).
 const MAX_DASHED_CACHE_ENTRIES: usize = 4096;
 
+/// Adaptive Gauss-Legendre arc-length tolerance in `pt`.
+const ARC_LEN_TOL_PT: f64 = 1e-4;
+
+/// Maximum De Casteljau recursion depth for adaptive arc-length integration.
+const ARC_LEN_MAX_DEPTH: u8 = 8;
+
+/// Maximum bisection iterations for curved Bézier arc-length inversion.
+const BISECTION_MAX_STEPS: u8 = 24;
+
 /// Minimum remaining arc length in `pt` emitted as a trailing segment (suppresses rogue miter spikes).
 const STUB_EPS_PT: f64 = 1e-6;
+
+/// 5-point Gauss-Legendre quadrature nodes mapped from `[-1, 1]` to `[0, 1]`.
+const GL5_T: [f64; 5] = [
+    0.046_910_077_030_668_004,
+    0.230_765_344_947_158_45,
+    0.5,
+    0.769_234_655_052_841_5,
+    0.953_089_922_969_331_9,
+];
+
+/// 5-point Gauss-Legendre quadrature weights mapped from `[-1, 1]` to `[0, 1]`.
+const GL5_W: [f64; 5] = [
+    0.118_463_442_528_094_54,
+    0.239_314_335_249_683_24,
+    0.284_444_444_444_444_44,
+    0.239_314_335_249_683_24,
+    0.118_463_442_528_094_54,
+];
 
 /// Deterministic cache key for a pre-dashed resting subpath (`Send + Sync + 'static`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -144,30 +177,141 @@ impl DashedPathCache {
     }
 }
 
-/// Parsed single piecewise-linear segment in `f64` page-`pt` space.
+/// Parsed single geometric curve segment in `f64` page-`pt` space.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct LineSeg {
-    pub p0: Point2,
-    pub p1: Point2,
-    pub len: f64,
+pub(super) enum CurveSeg {
+    Line {
+        p0: Point2,
+        p1: Point2,
+        len: f64,
+    },
+    Quad {
+        p0: Point2,
+        p1: Point2,
+        p2: Point2,
+        len: f64,
+    },
+    Cubic {
+        p0: Point2,
+        p1: Point2,
+        p2: Point2,
+        p3: Point2,
+        len: f64,
+    },
 }
 
-impl LineSeg {
+impl CurveSeg {
+    pub(super) const fn len(&self) -> f64 {
+        match *self {
+            Self::Line { len, .. } | Self::Quad { len, .. } | Self::Cubic { len, .. } => len,
+        }
+    }
+
+    pub(super) const fn end_point(&self) -> Point2 {
+        match *self {
+            Self::Line { p1, .. } => p1,
+            Self::Quad { p2, .. } => p2,
+            Self::Cubic { p3, .. } => p3,
+        }
+    }
+
     pub(super) fn push_full(&self, pb: &mut PathBuilder) {
-        pb.line_to(self.p1.0 as f32, self.p1.1 as f32);
+        match *self {
+            Self::Line { p1, .. } => pb.line_to(p1.0 as f32, p1.1 as f32),
+            Self::Quad { p1, p2, .. } => {
+                pb.quad_to(p1.0 as f32, p1.1 as f32, p2.0 as f32, p2.1 as f32);
+            }
+            Self::Cubic { p1, p2, p3, .. } => {
+                pb.cubic_to(
+                    p1.0 as f32,
+                    p1.1 as f32,
+                    p2.0 as f32,
+                    p2.1 as f32,
+                    p3.0 as f32,
+                    p3.1 as f32,
+                );
+            }
+        }
     }
 
     pub(super) fn split_at_dist(&self, dist: f64) -> Self {
-        let t = if self.len > 0.0 {
-            (dist / self.len).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let pt = lerp2(self.p0, self.p1, t);
-        Self {
-            p0: self.p0,
-            p1: pt,
-            len: dist.max(0.0),
+        match *self {
+            Self::Line { p0, p1, len } => {
+                let t = if len > 0.0 {
+                    (dist / len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pt = lerp2(p0, p1, t);
+                Self::Line {
+                    p0,
+                    p1: pt,
+                    len: dist.max(0.0),
+                }
+            }
+            Self::Quad { p0, p1, p2, len } => {
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                let target = dist.clamp(0.0, len);
+                for _ in 0..BISECTION_MAX_STEPS {
+                    let mid = 0.5 * (lo + hi);
+                    let (q0, q1, q2) = split_quad_left(p0, p1, p2, mid);
+                    let l = quad_arc_length(q0, q1, q2);
+                    if (l - target).abs() <= STUB_EPS_PT {
+                        lo = mid;
+                        hi = mid;
+                        break;
+                    }
+                    if l < target {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let t = 0.5 * (lo + hi);
+                let (q0, q1, q2) = split_quad_left(p0, p1, p2, t);
+                Self::Quad {
+                    p0: q0,
+                    p1: q1,
+                    p2: q2,
+                    len: target,
+                }
+            }
+            Self::Cubic {
+                p0,
+                p1,
+                p2,
+                p3,
+                len,
+            } => {
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                let target = dist.clamp(0.0, len);
+                for _ in 0..BISECTION_MAX_STEPS {
+                    let mid = 0.5 * (lo + hi);
+                    let (c0, c1, c2, c3) = split_cubic_left(p0, p1, p2, p3, mid);
+                    let l = cubic_arc_length(c0, c1, c2, c3);
+                    if (l - target).abs() <= STUB_EPS_PT {
+                        lo = mid;
+                        hi = mid;
+                        break;
+                    }
+                    if l < target {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let t = 0.5 * (lo + hi);
+                let (c0, c1, c2, c3) = split_cubic_left(p0, p1, p2, p3, t);
+                Self::Cubic {
+                    p0: c0,
+                    p1: c1,
+                    p2: c2,
+                    p3: c3,
+                    len: target,
+                }
+            }
         }
     }
 }
@@ -176,7 +320,7 @@ impl LineSeg {
 #[derive(Debug, Clone)]
 pub(super) struct ParsedSubpath {
     pub start: Point2,
-    pub segments: Vec<LineSeg>,
+    pub segments: Vec<CurveSeg>,
     pub closed: bool,
     pub total_len: f64,
 }
@@ -197,6 +341,11 @@ impl ParsedSubpath {
             seg.push_full(&mut pb);
         }
         if self.closed {
+            if let Some(last) = self.segments.last()
+                && !matches!(last, CurveSeg::Line { .. })
+            {
+                last.push_full(&mut pb);
+            }
             pb.close();
         }
         pb.finish()
@@ -210,10 +359,9 @@ pub(super) struct ParsedPath {
     pub total_len: f64,
 }
 
-/// Parses a piecewise-linear `tiny_skia::Path` into logical subpaths measured in `f64` page `pt`.
-///
-/// Fails fast with `F10Error::RasterEmitFailed` on `PathSegment::QuadTo` or `PathSegment::CubicTo`.
-pub(super) fn parse_path(path: &Path) -> Result<ParsedPath, F10Error> {
+/// Parses a `tiny_skia::Path` (`LineTo`, `QuadTo`, `CubicTo`, `Close`) into logical subpaths
+/// measured in `f64` page `pt` via adaptive 5-point Gauss-Legendre + De Casteljau quadrature.
+pub(super) fn parse_path(path: &Path) -> ParsedPath {
     let mut subpaths: Vec<ParsedSubpath> = Vec::new();
     let mut current: Option<(ParsedSubpath, Point2)> = None;
 
@@ -246,7 +394,7 @@ pub(super) fn parse_path(path: &Path) -> Result<ParsedPath, F10Error> {
                     let next = (f64::from(p.x), f64::from(p.y));
                     let len = (next.0 - cur_pt.0).hypot(next.1 - cur_pt.1);
                     if len > 0.0 {
-                        sp.segments.push(LineSeg {
+                        sp.segments.push(CurveSeg::Line {
                             p0: *cur_pt,
                             p1: next,
                             len,
@@ -256,22 +404,47 @@ pub(super) fn parse_path(path: &Path) -> Result<ParsedPath, F10Error> {
                     *cur_pt = next;
                 }
             }
-            PathSegment::QuadTo(_, _) => {
-                return Err(F10Error::RasterEmitFailed {
-                    reason: "stroke reveal does not support quadratic Bézier path segments"
-                        .to_owned(),
-                });
+            PathSegment::QuadTo(p1, p2) => {
+                if let Some((sp, cur_pt)) = current.as_mut() {
+                    let c1 = (f64::from(p1.x), f64::from(p1.y));
+                    let c2 = (f64::from(p2.x), f64::from(p2.y));
+                    let len = quad_arc_length(*cur_pt, c1, c2);
+                    if len > 0.0 {
+                        sp.segments.push(CurveSeg::Quad {
+                            p0: *cur_pt,
+                            p1: c1,
+                            p2: c2,
+                            len,
+                        });
+                        sp.total_len += len;
+                    }
+                    *cur_pt = c2;
+                }
             }
-            PathSegment::CubicTo(_, _, _) => {
-                return Err(F10Error::RasterEmitFailed {
-                    reason: "stroke reveal does not support cubic Bézier path segments".to_owned(),
-                });
+            PathSegment::CubicTo(p1, p2, p3) => {
+                if let Some((sp, cur_pt)) = current.as_mut() {
+                    let c1 = (f64::from(p1.x), f64::from(p1.y));
+                    let c2 = (f64::from(p2.x), f64::from(p2.y));
+                    let c3 = (f64::from(p3.x), f64::from(p3.y));
+                    let len = cubic_arc_length(*cur_pt, c1, c2, c3);
+                    if len > 0.0 {
+                        sp.segments.push(CurveSeg::Cubic {
+                            p0: *cur_pt,
+                            p1: c1,
+                            p2: c2,
+                            p3: c3,
+                            len,
+                        });
+                        sp.total_len += len;
+                    }
+                    *cur_pt = c3;
+                }
             }
             PathSegment::Close => {
                 if let Some((sp, cur_pt)) = current.as_mut() {
                     let len = (sp.start.0 - cur_pt.0).hypot(sp.start.1 - cur_pt.1);
                     if len > 0.0 {
-                        sp.segments.push(LineSeg {
+                        sp.segments.push(CurveSeg::Line {
                             p0: *cur_pt,
                             p1: sp.start,
                             len,
@@ -288,10 +461,10 @@ pub(super) fn parse_path(path: &Path) -> Result<ParsedPath, F10Error> {
     flush(&mut current, &mut subpaths);
 
     let total_len = subpaths.iter().map(|sp| sp.total_len).sum();
-    Ok(ParsedPath {
+    ParsedPath {
         subpaths,
         total_len,
-    })
+    }
 }
 
 /// Appends the geometric truncation of `sp` up to arc-length `budget` onto `pb`.
@@ -313,6 +486,11 @@ pub(super) fn append_truncated_subpath(sp: &ParsedSubpath, budget: f64, pb: &mut
             seg.push_full(pb);
         }
         if sp.closed {
+            if let Some(last) = sp.segments.last()
+                && !matches!(last, CurveSeg::Line { .. })
+            {
+                last.push_full(pb);
+            }
             pb.close();
         }
         return;
@@ -329,7 +507,7 @@ pub(super) fn append_truncated_subpath(sp: &ParsedSubpath, budget: f64, pb: &mut
             pb.move_to(sp.start.0 as f32, sp.start.1 as f32);
             started = true;
         }
-        let seg_len = seg.len;
+        let seg_len = seg.len();
         if remaining >= seg_len - STUB_EPS_PT {
             seg.push_full(pb);
             remaining = (remaining - seg_len).max(0.0);
@@ -349,63 +527,140 @@ pub(super) fn append_revealed_subpath(
     page_transform: &Transform,
     dashed_cache: &mut DashedPathCache,
     pb: &mut PathBuilder,
-) -> Result<(), F10Error> {
+) {
     if sp.segments.is_empty() || sp.total_len <= 0.0 || budget <= STUB_EPS_PT {
-        return Ok(());
+        return;
     }
 
     let clamped = budget.clamp(0.0, sp.total_len);
 
     let Some(pattern) = dash_pattern else {
         append_truncated_subpath(sp, clamped, pb);
-        return Ok(());
+        return;
     };
 
     let Some(resting_path) = sp.to_skia_path() else {
-        return Ok(());
+        return;
     };
     let Some(cached_dashed) = dashed_cache.get_or_dash(&resting_path, pattern, page_transform)
     else {
-        return Ok(());
+        return;
     };
-    let parsed_dashes = parse_path(cached_dashed)?;
+    let parsed_dashes = parse_path(cached_dashed);
     if parsed_dashes.subpaths.is_empty() {
-        return Ok(());
+        return;
     }
+
+    if clamped >= sp.total_len - STUB_EPS_PT {
+        for dash_sp in &parsed_dashes.subpaths {
+            append_truncated_subpath(dash_sp, dash_sp.total_len, pb);
+        }
+        return;
+    }
+
+    let on = f64::from(pattern[0]);
+    let off = f64::from(pattern[1]);
+    let period = on + off;
+    if period <= 0.0 {
+        return;
+    }
+
+    let emit_dash = |k: usize, dash_sp: &ParsedSubpath, pb: &mut PathBuilder| -> bool {
+        let s0 = (k as f64) * period;
+        let s1 = s0 + on;
+        if clamped <= s0 + STUB_EPS_PT {
+            return false;
+        }
+        if clamped >= s1 - STUB_EPS_PT {
+            append_truncated_subpath(dash_sp, dash_sp.total_len, pb);
+            true
+        } else {
+            let local_d = (clamped - s0).min(dash_sp.total_len);
+            append_truncated_subpath(dash_sp, local_d, pb);
+            false
+        }
+    };
 
     if !sp.closed {
-        let on = f64::from(pattern[0]);
-        let off = f64::from(pattern[1]);
-        let period = on + off;
-        if period > 0.0 {
-            for (k, dash_sp) in parsed_dashes.subpaths.iter().enumerate() {
-                let s0 = (k as f64) * period;
-                let s1 = s0 + on;
-                if clamped <= s0 + STUB_EPS_PT {
-                    break;
-                }
-                if clamped >= s1 - STUB_EPS_PT {
-                    append_truncated_subpath(dash_sp, dash_sp.total_len, pb);
-                } else {
-                    let local_d = (clamped - s0).min(dash_sp.total_len);
-                    append_truncated_subpath(dash_sp, local_d, pb);
-                    break;
-                }
-            }
-        }
-    } else if parsed_dashes.total_len > 0.0 {
-        let mut rem = (clamped / sp.total_len) * parsed_dashes.total_len;
-        for dash_sp in &parsed_dashes.subpaths {
-            if rem <= STUB_EPS_PT {
+        for (k, dash_sp) in parsed_dashes.subpaths.iter().enumerate() {
+            if !emit_dash(k, dash_sp, pb) {
                 break;
             }
-            let d = rem.min(dash_sp.total_len);
-            append_truncated_subpath(dash_sp, d, pb);
-            rem = (rem - dash_sp.total_len).max(0.0);
+        }
+    } else {
+        // `tiny_skia::Path::dash` skips dash `k = 0` on closed contours and emits `[0, on]` at the
+        // very end (standalone if the contour ended in a gap, or appended onto the final dash if
+        // the contour ended inside an ON interval). Unwrap it so dashes reveal in chronological
+        // `[0 .. sp.total_len]` order with zero drift against `resting_path.dash(...)`.
+        let n = parsed_dashes.subpaths.len();
+        let last = &parsed_dashes.subpaths[n - 1];
+        let (first_dash_0, tail_dash_m) =
+            unwrap_closed_wrap_dash(last, sp.start, on.min(sp.total_len));
+
+        if let Some(ref d0) = first_dash_0
+            && !emit_dash(0, d0, pb)
+        {
+            return;
+        }
+        for (idx, dash_sp) in parsed_dashes.subpaths[..n - 1].iter().enumerate() {
+            if !emit_dash(idx + 1, dash_sp, pb) {
+                return;
+            }
+        }
+        if let Some(ref dm) = tail_dash_m {
+            let _ = emit_dash(n, dm, pb);
+        }
+    }
+}
+
+/// Splits `tiny_skia::Path::dash`'s final closed-contour subpath into `(dash_0, tail_dash_m)`.
+fn unwrap_closed_wrap_dash(
+    last: &ParsedSubpath,
+    sp_start: Point2,
+    expected_head_len: f64,
+) -> (Option<ParsedSubpath>, Option<ParsedSubpath>) {
+    const JOIN_EPS_PT: f64 = 1e-3;
+    let close_to_start =
+        |pt: Point2| -> bool { (pt.0 - sp_start.0).hypot(pt.1 - sp_start.1) <= JOIN_EPS_PT };
+
+    if close_to_start(last.start) {
+        return (Some(last.clone()), None);
+    }
+
+    let mut best_split: Option<(usize, f64)> = None;
+    let mut prefix_len = 0.0_f64;
+    for (idx, seg) in last.segments.iter().enumerate() {
+        prefix_len += seg.len();
+        if close_to_start(seg.end_point()) {
+            let suffix_len = (last.total_len - prefix_len).max(0.0);
+            let err = (suffix_len - expected_head_len).abs();
+            if best_split.is_none_or(|(_, best_err)| err < best_err) {
+                best_split = Some((idx, err));
+            }
         }
     }
 
-    Ok(())
+    if let Some((split_idx, _)) = best_split {
+        let tail_segs = last.segments[..=split_idx].to_vec();
+        let tail_len: f64 = tail_segs.iter().map(CurveSeg::len).sum();
+        let head_segs = last.segments[split_idx + 1..].to_vec();
+        let head_len: f64 = head_segs.iter().map(CurveSeg::len).sum();
+        let head = (!head_segs.is_empty() && head_len > 0.0).then_some(ParsedSubpath {
+            start: sp_start,
+            segments: head_segs,
+            closed: false,
+            total_len: head_len,
+        });
+        let tail = (!tail_segs.is_empty() && tail_len > 0.0).then_some(ParsedSubpath {
+            start: last.start,
+            segments: tail_segs,
+            closed: false,
+            total_len: tail_len,
+        });
+        (head, tail)
+    } else {
+        (None, Some(last.clone()))
+    }
 }
 
 /// Strokes `path` with sequential `StrokeReveal`, using exact resting `stroke_path_in_page` at
@@ -429,7 +684,7 @@ pub(super) fn stroke_path_with_reveal(
         return Ok(());
     }
 
-    let parsed = parse_path(path)?;
+    let parsed = parse_path(path);
     if parsed.subpaths.is_empty() || parsed.total_len <= 0.0 {
         return Ok(());
     }
@@ -444,7 +699,7 @@ pub(super) fn stroke_path_with_reveal(
             break;
         }
         let d = rem.min(sp.total_len);
-        append_revealed_subpath(sp, d, pattern, &page_ts, dashed_cache, &mut pb)?;
+        append_revealed_subpath(sp, d, pattern, &page_ts, dashed_cache, &mut pb);
         rem = (rem - sp.total_len).max(0.0);
     }
 
@@ -1118,7 +1373,7 @@ fn paint_bus_crossbar_params(
     Ok(())
 }
 
-/// Projects `pt` onto an ordered slice of piecewise-linear `ParsedSubpath`s, returning
+/// Projects `pt` onto an ordered slice of `ParsedSubpath`s, returning
 /// `(subpath_index, arc_len_on_subpath)` of the nearest point (for along-stroke marker reveal).
 pub(super) fn project_point_onto_subpaths(
     pt: Point2,
@@ -1130,29 +1385,208 @@ pub(super) fn project_point_onto_subpaths(
     for (sp_idx, sp) in subpaths.iter().enumerate() {
         let mut acc = 0.0_f64;
         for seg in &sp.segments {
-            let LineSeg { p0, p1, len } = *seg;
-            let dx = p1.0 - p0.0;
-            let dy = p1.1 - p0.1;
-            let denom = dx * dx + dy * dy;
-            let t = if denom > 0.0 {
-                (((pt.0 - p0.0) * dx + (pt.1 - p0.1) * dy) / denom).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let proj = (p0.0 + t * dx, p0.1 + t * dy);
-            let d2 = (pt.0 - proj.0).powi(2) + (pt.1 - proj.1).powi(2);
-            if d2 < best_dist_sq {
-                best_dist_sq = d2;
-                best = Some((sp_idx, acc + t * len));
+            let seg_len = seg.len();
+            match *seg {
+                CurveSeg::Line { p0, p1, len } => {
+                    let dx = p1.0 - p0.0;
+                    let dy = p1.1 - p0.1;
+                    let denom = dx * dx + dy * dy;
+                    let t = if denom > 0.0 {
+                        (((pt.0 - p0.0) * dx + (pt.1 - p0.1) * dy) / denom).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let proj = (p0.0 + t * dx, p0.1 + t * dy);
+                    let d2 = (pt.0 - proj.0).powi(2) + (pt.1 - proj.1).powi(2);
+                    if d2 < best_dist_sq {
+                        best_dist_sq = d2;
+                        best = Some((sp_idx, acc + t * len));
+                    }
+                }
+                CurveSeg::Quad { p0, p1, p2, len } => {
+                    const SAMPLES: usize = 16;
+                    for i in 0..=SAMPLES {
+                        let t = (i as f64) / (SAMPLES as f64);
+                        let p = eval_quad(p0, p1, p2, t);
+                        let d2 = (pt.0 - p.0).powi(2) + (pt.1 - p.1).powi(2);
+                        if d2 < best_dist_sq {
+                            best_dist_sq = d2;
+                            best = Some((sp_idx, acc + t * len));
+                        }
+                    }
+                }
+                CurveSeg::Cubic {
+                    p0,
+                    p1,
+                    p2,
+                    p3,
+                    len,
+                } => {
+                    const SAMPLES: usize = 16;
+                    for i in 0..=SAMPLES {
+                        let t = (i as f64) / (SAMPLES as f64);
+                        let p = eval_cubic(p0, p1, p2, p3, t);
+                        let d2 = (pt.0 - p.0).powi(2) + (pt.1 - p.1).powi(2);
+                        if d2 < best_dist_sq {
+                            best_dist_sq = d2;
+                            best = Some((sp_idx, acc + t * len));
+                        }
+                    }
+                }
             }
-            acc += len;
+            acc += seg_len;
         }
     }
 
     best
 }
 
+// ============================================================================
+// Pure f64 Bézier geometry & adaptive 5-point Gauss-Legendre arc-length helpers
+// ============================================================================
+
 #[inline]
 fn lerp2(a: Point2, b: Point2, t: f64) -> Point2 {
     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+}
+
+#[inline]
+fn eval_quad(p0: Point2, p1: Point2, p2: Point2, t: f64) -> Point2 {
+    let mt = 1.0 - t;
+    (
+        mt * mt * p0.0 + 2.0 * mt * t * p1.0 + t * t * p2.0,
+        mt * mt * p0.1 + 2.0 * mt * t * p1.1 + t * t * p2.1,
+    )
+}
+
+#[inline]
+fn quad_deriv(p0: Point2, p1: Point2, p2: Point2, t: f64) -> Point2 {
+    let mt = 1.0 - t;
+    (
+        2.0 * mt * (p1.0 - p0.0) + 2.0 * t * (p2.0 - p1.0),
+        2.0 * mt * (p1.1 - p0.1) + 2.0 * t * (p2.1 - p1.1),
+    )
+}
+
+fn split_quad_left(p0: Point2, p1: Point2, p2: Point2, t: f64) -> QuadCtrl {
+    let q0 = lerp2(p0, p1, t);
+    let q1 = lerp2(p1, p2, t);
+    let r = lerp2(q0, q1, t);
+    (p0, q0, r)
+}
+
+fn split_quad_half(p0: Point2, p1: Point2, p2: Point2) -> (QuadCtrl, QuadCtrl) {
+    let q0 = lerp2(p0, p1, 0.5);
+    let q1 = lerp2(p1, p2, 0.5);
+    let m = lerp2(q0, q1, 0.5);
+    ((p0, q0, m), (m, q1, p2))
+}
+
+fn gl5_quad_len(p0: Point2, p1: Point2, p2: Point2) -> f64 {
+    let mut sum = 0.0_f64;
+    for i in 0..5 {
+        let d = quad_deriv(p0, p1, p2, GL5_T[i]);
+        sum += GL5_W[i] * d.0.hypot(d.1);
+    }
+    sum
+}
+
+fn quad_arc_length(p0: Point2, p1: Point2, p2: Point2) -> f64 {
+    quad_arc_length_rec(p0, p1, p2, gl5_quad_len(p0, p1, p2), ARC_LEN_TOL_PT, 0)
+}
+
+fn quad_arc_length_rec(p0: Point2, p1: Point2, p2: Point2, whole: f64, tol: f64, depth: u8) -> f64 {
+    let ((l0, l1, l2), (r0, r1, r2)) = split_quad_half(p0, p1, p2);
+    let left = gl5_quad_len(l0, l1, l2);
+    let right = gl5_quad_len(r0, r1, r2);
+    if depth >= ARC_LEN_MAX_DEPTH || ((left + right) - whole).abs() <= tol {
+        left + right
+    } else {
+        quad_arc_length_rec(l0, l1, l2, left, tol * 0.5, depth + 1)
+            + quad_arc_length_rec(r0, r1, r2, right, tol * 0.5, depth + 1)
+    }
+}
+
+#[inline]
+fn eval_cubic(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: f64) -> Point2 {
+    let mt = 1.0 - t;
+    let mt2 = mt * mt;
+    let t2 = t * t;
+    (
+        mt2 * mt * p0.0 + 3.0 * mt2 * t * p1.0 + 3.0 * mt * t2 * p2.0 + t2 * t * p3.0,
+        mt2 * mt * p0.1 + 3.0 * mt2 * t * p1.1 + 3.0 * mt * t2 * p2.1 + t2 * t * p3.1,
+    )
+}
+
+#[inline]
+fn cubic_deriv(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: f64) -> Point2 {
+    let mt = 1.0 - t;
+    let a = 3.0 * mt * mt;
+    let b = 6.0 * mt * t;
+    let c = 3.0 * t * t;
+    (
+        a * (p1.0 - p0.0) + b * (p2.0 - p1.0) + c * (p3.0 - p2.0),
+        a * (p1.1 - p0.1) + b * (p2.1 - p1.1) + c * (p3.1 - p2.1),
+    )
+}
+
+fn split_cubic_left(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: f64) -> CubicCtrl {
+    let q0 = lerp2(p0, p1, t);
+    let q1 = lerp2(p1, p2, t);
+    let q2 = lerp2(p2, p3, t);
+    let r0 = lerp2(q0, q1, t);
+    let r1 = lerp2(q1, q2, t);
+    let s = lerp2(r0, r1, t);
+    (p0, q0, r0, s)
+}
+
+fn split_cubic_half(p0: Point2, p1: Point2, p2: Point2, p3: Point2) -> (CubicCtrl, CubicCtrl) {
+    let q0 = lerp2(p0, p1, 0.5);
+    let q1 = lerp2(p1, p2, 0.5);
+    let q2 = lerp2(p2, p3, 0.5);
+    let r0 = lerp2(q0, q1, 0.5);
+    let r1 = lerp2(q1, q2, 0.5);
+    let m = lerp2(r0, r1, 0.5);
+    ((p0, q0, r0, m), (m, r1, q2, p3))
+}
+
+fn gl5_cubic_len(p0: Point2, p1: Point2, p2: Point2, p3: Point2) -> f64 {
+    let mut sum = 0.0_f64;
+    for i in 0..5 {
+        let d = cubic_deriv(p0, p1, p2, p3, GL5_T[i]);
+        sum += GL5_W[i] * d.0.hypot(d.1);
+    }
+    sum
+}
+
+fn cubic_arc_length(p0: Point2, p1: Point2, p2: Point2, p3: Point2) -> f64 {
+    cubic_arc_length_rec(
+        p0,
+        p1,
+        p2,
+        p3,
+        gl5_cubic_len(p0, p1, p2, p3),
+        ARC_LEN_TOL_PT,
+        0,
+    )
+}
+
+fn cubic_arc_length_rec(
+    p0: Point2,
+    p1: Point2,
+    p2: Point2,
+    p3: Point2,
+    whole: f64,
+    tol: f64,
+    depth: u8,
+) -> f64 {
+    let ((l0, l1, l2, l3), (r0, r1, r2, r3)) = split_cubic_half(p0, p1, p2, p3);
+    let left = gl5_cubic_len(l0, l1, l2, l3);
+    let right = gl5_cubic_len(r0, r1, r2, r3);
+    if depth >= ARC_LEN_MAX_DEPTH || ((left + right) - whole).abs() <= tol {
+        left + right
+    } else {
+        cubic_arc_length_rec(l0, l1, l2, l3, left, tol * 0.5, depth + 1)
+            + cubic_arc_length_rec(r0, r1, r2, r3, right, tol * 0.5, depth + 1)
+    }
 }

@@ -14,9 +14,10 @@ use crate::compile;
 use crate::compiler::emit::RasterOptions;
 #[cfg(feature = "raster")]
 use crate::compiler::emit::frame::{
-    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride, Transform2D,
-    TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+    FrameState, FrameTarget, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal,
+    TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
+    WipeBounds, WipeReveal,
 };
 #[cfg(feature = "raster")]
 use crate::compiler::emit::{RasterFrame, RasterOptions, RasterSize};
@@ -1505,10 +1506,14 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                         id: "focus-card".to_owned(),
                     },
                 },
-                stroke_color: "#dc2626".to_owned(),
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#dc2626".to_owned()),
                 stroke_width: 2.0,
+                fill_color: None,
+                fill_blend: EmphasisFillBlend::Auto,
                 padding: 4.0,
                 radius: 0.0,
+                progress: 1.0,
                 opacity: 1.0,
             },
             EmphasisBox {
@@ -1519,10 +1524,14 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                         part: Some(ChartPart::Label),
                     },
                 },
-                stroke_color: "#16a34a".to_owned(),
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#16a34a".to_owned()),
                 stroke_width: 2.0,
+                fill_color: None,
+                fill_blend: EmphasisFillBlend::Auto,
                 padding: 4.0,
                 radius: 0.0,
+                progress: 1.0,
                 opacity: 1.0,
             },
             EmphasisBox {
@@ -1532,10 +1541,14 @@ fn inc3_scenario_4_chart_only_wipe_reveal_stacked_area_baseline_and_emphasis_box
                     width: 80.0,
                     height: 50.0,
                 },
-                stroke_color: "#f59e0b".to_owned(),
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#f59e0b".to_owned()),
                 stroke_width: 2.0,
+                fill_color: None,
+                fill_blend: EmphasisFillBlend::Auto,
                 padding: 0.0,
                 radius: 4.0,
+                progress: 1.0,
                 opacity: 1.0,
             },
         ],
@@ -4273,10 +4286,14 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
                     id: "red-card".to_owned(),
                 },
             },
-            stroke_color: "#f59e0b".to_owned(),
+            style: EmphasisStyle::Box,
+            stroke_color: Some("#f59e0b".to_owned()),
             stroke_width: 2.0,
+            fill_color: None,
+            fill_blend: EmphasisFillBlend::Auto,
             padding: 4.0,
             radius: 0.0,
+            progress: 1.0,
             opacity: 1.0,
         }],
         camera: Some(CameraSpec {
@@ -4983,10 +5000,14 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
                     id: "card-c".to_owned(),
                 },
             },
-            stroke_color: "#f59e0b".to_owned(),
+            style: EmphasisStyle::Box,
+            stroke_color: Some("#f59e0b".to_owned()),
             stroke_width: 4.0,
+            fill_color: None,
+            fill_blend: EmphasisFillBlend::Auto,
             padding: 0.0,
             radius: 0.0,
+            progress: 1.0,
             opacity: 1.0,
         }],
         ..FrameState::default()
@@ -5242,5 +5263,665 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
             )
             .unwrap();
         assert_eq!(f1, p2_rest);
+    }
+}
+
+// ============================================================================
+// Track 2: TableCell, DiagramAnchor, and active EmphasisBox (box/underline/wash)
+// ============================================================================
+
+#[cfg(feature = "raster")]
+#[test]
+fn track2_table_cell_overrides_colspan_vertical_rules_and_diagram_anchors() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 280.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 16.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "table",
+                                "id": "fin",
+                                "tableStyle": "grid",
+                                "columns": [
+                                    { "width": { "type": "pt", "value": 100.0 } },
+                                    { "width": { "type": "pt", "value": 100.0 } },
+                                    { "width": { "type": "pt", "value": 100.0 } }
+                                ],
+                                "headers": [{
+                                    "cells": [
+                                        { "runs": [{ "type": "text", "text": "Metric" }] },
+                                        { "colSpan": 2, "runs": [{ "type": "text", "text": "Merged Hdr" }] }
+                                    ]
+                                }],
+                                "rows": [
+                                    {
+                                        "kind": "section",
+                                        "cells": [
+                                            { "colSpan": 3, "runs": [{ "type": "text", "text": "Section Row" }] }
+                                        ]
+                                    },
+                                    {
+                                        "kind": "data",
+                                        "cells": [
+                                            { "fill": { "type": "solid", "color": "#2563eb" }, "runs": [{ "type": "text", "text": "C0" }] },
+                                            { "fill": { "type": "solid", "color": "#dc2626" }, "runs": [{ "type": "text", "text": "C1" }] },
+                                            { "fill": { "type": "solid", "color": "#f59e0b" }, "runs": [{ "type": "text", "text": "C2" }] }
+                                        ]
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "diagram",
+                                "id": "flow",
+                                "child": {
+                                    "type": "row",
+                                    "gap": 20.0,
+                                    "children": [
+                                        {
+                                            "node": {
+                                                "type": "box",
+                                                "id": "dual-card",
+                                                "anchor": "card-a",
+                                                "width": 90.0,
+                                                "height": 40.0,
+                                                "fill": { "type": "solid", "color": "#2563eb" }
+                                            }
+                                        },
+                                        {
+                                            "node": {
+                                                "type": "box",
+                                                "anchor": "card-b",
+                                                "width": 90.0,
+                                                "height": 40.0,
+                                                "fill": { "type": "solid", "color": "#dc2626" }
+                                            }
+                                        }
+                                    ]
+                                },
+                                "connectors": []
+                            }
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let targets = compiled.targets();
+    let fin_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "fin")
+        .unwrap();
+    let crate::targets::TargetNodeDetail::Table(tbl) = fin_node.detail.as_ref().unwrap() else {
+        panic!("expected TableTargets");
+    };
+    let data_row = &tbl.body_rows[1];
+    let c0_rect = data_row.cells[0].rect;
+    let c1_rect = data_row.cells[1].rect;
+    let c2_rect = data_row.cells[2].rect;
+
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let resting = session.render_frame(&p1(), None).unwrap();
+
+    // 1. Hide col 0 and col 2 cells on body row 1 -> col 1 stays full red, col 0 & col 2 vanish,
+    //    and colRule between col 0 and col 1 stays visible (max(0.0, 1.0) = 1.0), while hiding
+    //    both col 1 and col 2 dims the vertical rule between them to 0.
+    let focus_c1 = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableCell {
+                    id: "fin".to_owned(),
+                    section: TableSection::Body,
+                    row_index: 1,
+                    col_index: 0,
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableCell {
+                    id: "fin".to_owned(),
+                    section: TableSection::Body,
+                    row_index: 1,
+                    col_index: 2,
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let frame_c1 = session.render_frame(&p1(), Some(&focus_c1)).unwrap();
+    assert_all_opaque(&frame_c1);
+    let c0_mid_x = (c0_rect.x().get() + c0_rect.width().get() * 0.5) as u32;
+    let c1_mid_x = (c1_rect.x().get() + c1_rect.width().get() * 0.5) as u32;
+    let c2_mid_x = (c2_rect.x().get() + c2_rect.width().get() * 0.5) as u32;
+    let data_mid_y = (data_row.rect.y().get() + data_row.rect.height().get() * 0.5) as u32;
+    assert_eq!(px(&frame_c1, c0_mid_x, data_mid_y), [255, 255, 255, 255]);
+    assert_eq!(px(&frame_c1, c1_mid_x, data_mid_y), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&frame_c1, c2_mid_x, data_mid_y), [255, 255, 255, 255]);
+
+    // Dimming col 1 and col 2 cells on row 1 dims the interior vertical rule between col 1 & col 2.
+    let hide_c1_c2 = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableCell {
+                    id: "fin".to_owned(),
+                    section: TableSection::Body,
+                    row_index: 1,
+                    col_index: 1,
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableCell {
+                    id: "fin".to_owned(),
+                    section: TableSection::Body,
+                    row_index: 1,
+                    col_index: 2,
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let frame_hide_12 = session.render_frame(&p1(), Some(&hide_c1_c2)).unwrap();
+    let is_green_rule = |p: [u8; 4]| p[1] > 140 && p[0] < 80 && p[2] < 100;
+    let rule_12_x0 = (c1_rect.x().get() + c1_rect.width().get()) as u32;
+    let rule_12_x1 = (c2_rect.x().get()).ceil() as u32 + 1;
+    let row_y0 = data_row.rect.y().get() as u32 + 2;
+    let row_y1 = (data_row.rect.y().get() + data_row.rect.height().get()) as u32 - 2;
+    assert!(
+        count_color_in_rect(
+            &resting,
+            rule_12_x0,
+            row_y0,
+            rule_12_x1,
+            row_y1,
+            is_green_rule
+        ) > 0
+    );
+    assert_eq!(
+        count_color_in_rect(
+            &frame_hide_12,
+            rule_12_x0,
+            row_y0,
+            rule_12_x1,
+            row_y1,
+            is_green_rule
+        ),
+        0,
+        "vertical rule between two hidden cells must vanish"
+    );
+
+    // 2. Spanning header cell (`colSpan: 2` covering col 1 & col 2): targeting colIndex=2 resolves
+    //    to the owning merged cell; targeting both colIndex=1 and colIndex=2 rejects with InvalidFrameState.
+    let hide_merged_hdr = FrameState {
+        overrides: vec![TargetOverride {
+            opacity: Some(0.0),
+            ..ov(FrameTarget::TableCell {
+                id: "fin".to_owned(),
+                section: TableSection::Header,
+                row_index: 0,
+                col_index: 2,
+            })
+        }],
+        ..Default::default()
+    };
+    let hdr_frame = session.render_frame(&p1(), Some(&hide_merged_hdr)).unwrap();
+    assert!(!rect_pixels_equal(
+        &resting,
+        &hdr_frame,
+        112,
+        12,
+        305,
+        (tbl.header_rows[0].rect.y().get() + tbl.header_rows[0].rect.height().get()) as u32
+    ));
+    let dup_merged = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.5),
+                ..ov(FrameTarget::TableCell {
+                    id: "fin".to_owned(),
+                    section: TableSection::Header,
+                    row_index: 0,
+                    col_index: 1,
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.3),
+                ..ov(FrameTarget::TableCell {
+                    id: "fin".to_owned(),
+                    section: TableSection::Header,
+                    row_index: 0,
+                    col_index: 2,
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        session
+            .render_frame(&p1(), Some(&dup_merged))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidFrameState
+    );
+
+    // 3. DiagramAnchor dimming & dual-tagged (`id` + `anchor`) duplicate rejection.
+    let dim_card_b = FrameState {
+        overrides: vec![TargetOverride {
+            opacity: Some(0.0),
+            ..ov(FrameTarget::DiagramAnchor {
+                id: "flow".to_owned(),
+                anchor: "card-b".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+    let diag_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "flow")
+        .unwrap();
+    let crate::targets::TargetNodeDetail::Diagram(diag) = diag_node.detail.as_ref().unwrap() else {
+        panic!("expected DiagramTargets");
+    };
+    let b_rect = diag.anchors[1].rect;
+    let f_diag = session.render_frame(&p1(), Some(&dim_card_b)).unwrap();
+    let bx = (b_rect.x().get() + 20.0) as u32;
+    let by = (b_rect.y().get() + 20.0) as u32;
+    assert_eq!(px(&resting, bx, by), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&f_diag, bx, by), [255, 255, 255, 255]);
+
+    let dup_dual = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.5),
+                ..ov(FrameTarget::Node {
+                    id: "dual-card".to_owned(),
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.3),
+                ..ov(FrameTarget::DiagramAnchor {
+                    id: "flow".to_owned(),
+                    anchor: "card-a".to_owned(),
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        session
+            .render_frame(&p1(), Some(&dup_dual))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidFrameState
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn track2_active_emphasis_box_underline_and_wash_on_light_and_dark_pages() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let make_doc = |page_fill: &str, ink_color: &str| {
+        let mut themes = chart_themes();
+        themes["light"]["colors"]["ink"] = json!(ink_color);
+        let spec = json!({
+            "defaultPageSize": { "width": 300.0, "height": 160.0 },
+            "themes": themes,
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": page_fill },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 40.0, "right": 40.0, "bottom": 40.0, "left": 40.0 },
+                    "child": {
+                        "type": "box",
+                        "id": "target-box",
+                        "width": 160.0,
+                        "height": 60.0,
+                        "child": {
+                            "type": "box",
+                            "width": 40.0,
+                            "height": 60.0,
+                            "fill": { "type": "solid", "color": ink_color }
+                        }
+                    }
+                }
+            }]
+        });
+        compile(&spec.to_string(), &fonts, &images).unwrap()
+    };
+
+    // 1. Light paper (`#FBF9F5`) with dark ink (`#111827`):
+    //    - `wash` with `Auto` selects `BlendMode::Multiply`, sweeps left-to-right across progress,
+    //      preserves dark ink contrast, keeps `alpha == 255`, and preserves Multiply on release fade (`opacity: 0.5`).
+    let light_doc = make_doc("#FBF9F5", "#111827");
+    let mut light_sess = light_doc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let light_rest = light_sess.render_frame(&p1(), None).unwrap();
+
+    let make_wash = |blend: EmphasisFillBlend, progress: f32, opacity: f32| FrameState {
+        emphasis_boxes: vec![EmphasisBox {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "target-box".to_owned(),
+                },
+            },
+            style: EmphasisStyle::Wash,
+            stroke_color: None,
+            stroke_width: 2.0,
+            fill_color: Some("#F5C54259".to_owned()),
+            fill_blend: blend,
+            padding: 0.0,
+            radius: 4.0,
+            progress,
+            opacity,
+        }],
+        ..Default::default()
+    };
+
+    let wash_0 = light_sess
+        .render_frame(&p1(), Some(&make_wash(EmphasisFillBlend::Auto, 0.0, 1.0)))
+        .unwrap();
+    let wash_50 = light_sess
+        .render_frame(&p1(), Some(&make_wash(EmphasisFillBlend::Auto, 0.5, 1.0)))
+        .unwrap();
+    let wash_100 = light_sess
+        .render_frame(&p1(), Some(&make_wash(EmphasisFillBlend::Auto, 1.0, 1.0)))
+        .unwrap();
+    let wash_mul_100 = light_sess
+        .render_frame(
+            &p1(),
+            Some(&make_wash(EmphasisFillBlend::Multiply, 1.0, 1.0)),
+        )
+        .unwrap();
+    let wash_so_100 = light_sess
+        .render_frame(
+            &p1(),
+            Some(&make_wash(EmphasisFillBlend::SourceOver, 1.0, 1.0)),
+        )
+        .unwrap();
+    let wash_rel_50 = light_sess
+        .render_frame(&p1(), Some(&make_wash(EmphasisFillBlend::Auto, 1.0, 0.5)))
+        .unwrap();
+    let wash_mul_rel_50 = light_sess
+        .render_frame(
+            &p1(),
+            Some(&make_wash(EmphasisFillBlend::Multiply, 1.0, 0.5)),
+        )
+        .unwrap();
+    let wash_so_rel_50 = light_sess
+        .render_frame(
+            &p1(),
+            Some(&make_wash(EmphasisFillBlend::SourceOver, 1.0, 0.5)),
+        )
+        .unwrap();
+    let wash_rel_0 = light_sess
+        .render_frame(&p1(), Some(&make_wash(EmphasisFillBlend::Auto, 1.0, 0.0)))
+        .unwrap();
+
+    assert_all_opaque(&wash_50);
+    assert_all_opaque(&wash_100);
+    assert_all_opaque(&wash_rel_50);
+    assert_eq!(wash_0, light_rest);
+    assert_eq!(wash_rel_0, light_rest);
+    assert_eq!(
+        wash_100, wash_mul_100,
+        "Auto on light paper #FBF9F5 must equal Multiply bit-for-bit"
+    );
+    assert_eq!(
+        wash_rel_50, wash_mul_rel_50,
+        "release fade opacity=0.5 must preserve Multiply bit-for-bit"
+    );
+    // Dark ink pixel at (55, 70) stays much darker under Multiply than SourceOver!
+    let ink_mul = px(&wash_100, 55, 70);
+    let ink_so = px(&wash_so_100, 55, 70);
+    assert!(
+        ink_mul[0] < ink_so[0] && ink_mul[1] < ink_so[1],
+        "Multiply must preserve dark ink contrast vs SourceOver: mul={ink_mul:?} vs so={ink_so:?}"
+    );
+    assert!(
+        px(&wash_rel_50, 55, 70)[0] < px(&wash_so_rel_50, 55, 70)[0],
+        "release fade must NOT revert Multiply to SourceOver"
+    );
+    // Left-to-right sweep at progress=0.5: left half tinted (x=100), right half untouched paper (x=160).
+    assert_ne!(px(&wash_50, 100, 70), px(&light_rest, 100, 70));
+    assert_eq!(px(&wash_50, 160, 70), px(&light_rest, 160, 70));
+    assert_ne!(px(&wash_100, 160, 70), px(&light_rest, 160, 70));
+
+    // 2. Dark page (`#0F172A`) with light ink (`#F8FAFC`):
+    //    - `wash` with `Auto` selects `BlendMode::Screen`, preserving bright light ink!
+    let dark_doc = make_doc("#0F172A", "#F8FAFC");
+    let mut dark_sess = dark_doc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let dark_auto = dark_sess
+        .render_frame(&p1(), Some(&make_wash(EmphasisFillBlend::Auto, 1.0, 1.0)))
+        .unwrap();
+    let dark_screen = dark_sess
+        .render_frame(&p1(), Some(&make_wash(EmphasisFillBlend::Screen, 1.0, 1.0)))
+        .unwrap();
+    let dark_mul = dark_sess
+        .render_frame(
+            &p1(),
+            Some(&make_wash(EmphasisFillBlend::Multiply, 1.0, 1.0)),
+        )
+        .unwrap();
+    assert_all_opaque(&dark_auto);
+    assert_eq!(
+        dark_auto, dark_screen,
+        "Auto on dark page #0F172A must equal Screen bit-for-bit"
+    );
+    // Bright light ink at (55, 70) stays brighter under Screen than Multiply!
+    assert!(px(&dark_auto, 55, 70)[2] > px(&dark_mul, 55, 70)[2]);
+
+    // 3. `Underline` draws left-to-right along the bottom edge (`y = 40 + 60 = 100`, `x = 40..200`).
+    let make_underline = |progress: f32| FrameState {
+        emphasis_boxes: vec![EmphasisBox {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "target-box".to_owned(),
+                },
+            },
+            style: EmphasisStyle::Underline,
+            stroke_color: Some("#DC2626".to_owned()),
+            stroke_width: 3.0,
+            fill_color: None,
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 0.0,
+            radius: 0.0,
+            progress,
+            opacity: 1.0,
+        }],
+        ..Default::default()
+    };
+    let is_red = |p: [u8; 4]| p[0] > 190 && p[1] < 80 && p[2] < 80;
+    let ul_25 = light_sess
+        .render_frame(&p1(), Some(&make_underline(0.25)))
+        .unwrap();
+    let ul_100 = light_sess
+        .render_frame(&p1(), Some(&make_underline(1.0)))
+        .unwrap();
+    assert!(count_color_in_rect(&ul_25, 40, 97, 82, 103, is_red) > 20);
+    assert_eq!(
+        count_color_in_rect(&ul_25, 100, 97, 200, 103, is_red),
+        0,
+        "underline at progress=0.25 must not draw right half"
+    );
+    assert!(count_color_in_rect(&ul_100, 100, 97, 200, 103, is_red) > 80);
+    // Top edge (`y = 38..43`) must remain untouched for `Underline`.
+    assert_eq!(count_color_in_rect(&ul_100, 40, 38, 200, 43, is_red), 0);
+
+    // 4. `Box` with `radius > 0` and optional `fillColor` draws progressively without failing on curves.
+    let make_box = |progress: f32| FrameState {
+        emphasis_boxes: vec![EmphasisBox {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "target-box".to_owned(),
+                },
+            },
+            style: EmphasisStyle::Box,
+            stroke_color: Some("#DC2626".to_owned()),
+            stroke_width: 3.0,
+            fill_color: Some("#F5C54259".to_owned()),
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 4.0,
+            radius: 8.0,
+            progress,
+            opacity: 1.0,
+        }],
+        ..Default::default()
+    };
+    let box_25 = light_sess
+        .render_frame(&p1(), Some(&make_box(0.25)))
+        .unwrap();
+    let box_50 = light_sess
+        .render_frame(&p1(), Some(&make_box(0.50)))
+        .unwrap();
+    let box_100 = light_sess
+        .render_frame(&p1(), Some(&make_box(1.00)))
+        .unwrap();
+    let r25 = count_color_in_rect(&box_25, 30, 30, 210, 110, is_red);
+    let r50 = count_color_in_rect(&box_50, 30, 30, 210, 110, is_red);
+    let r100 = count_color_in_rect(&box_100, 30, 30, 210, 110, is_red);
+    assert!(r25 > 30 && r50 > r25 && r100 > r50);
+    // Fill also tints interior pixel (120, 70) at p=1.0.
+    assert_ne!(px(&box_100, 120, 70), px(&light_rest, 120, 70));
+
+    // 5. Invalid style/color combinations rejected upfront with InvalidFrameState.
+    for bad_eb in [
+        // underline + fillColor forbidden
+        EmphasisBox {
+            region: EmphasisBoxRegion::Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            style: EmphasisStyle::Underline,
+            stroke_color: Some("#DC2626".to_owned()),
+            stroke_width: 2.0,
+            fill_color: Some("#F5C54259".to_owned()),
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 0.0,
+            radius: 0.0,
+            progress: 1.0,
+            opacity: 1.0,
+        },
+        // wash + strokeColor forbidden
+        EmphasisBox {
+            region: EmphasisBoxRegion::Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            style: EmphasisStyle::Wash,
+            stroke_color: Some("#DC2626".to_owned()),
+            stroke_width: 2.0,
+            fill_color: Some("#F5C54259".to_owned()),
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 0.0,
+            radius: 0.0,
+            progress: 1.0,
+            opacity: 1.0,
+        },
+        // box without strokeColor forbidden
+        EmphasisBox {
+            region: EmphasisBoxRegion::Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            style: EmphasisStyle::Box,
+            stroke_color: None,
+            stroke_width: 2.0,
+            fill_color: Some("#F5C54259".to_owned()),
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 0.0,
+            radius: 0.0,
+            progress: 1.0,
+            opacity: 1.0,
+        },
+        // wash without fillColor forbidden
+        EmphasisBox {
+            region: EmphasisBoxRegion::Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            style: EmphasisStyle::Wash,
+            stroke_color: None,
+            stroke_width: 2.0,
+            fill_color: None,
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 0.0,
+            radius: 0.0,
+            progress: 1.0,
+            opacity: 1.0,
+        },
+        // progress out of [0, 1] forbidden
+        EmphasisBox {
+            region: EmphasisBoxRegion::Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            style: EmphasisStyle::Box,
+            stroke_color: Some("#DC2626".to_owned()),
+            stroke_width: 2.0,
+            fill_color: None,
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 0.0,
+            radius: 0.0,
+            progress: 1.1,
+            opacity: 1.0,
+        },
+    ] {
+        let err = light_sess
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    emphasis_boxes: vec![bad_eb],
+                    ..Default::default()
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidFrameState);
     }
 }

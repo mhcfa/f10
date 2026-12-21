@@ -2907,38 +2907,122 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
         ]);
       }
 
-      // Table targets: normalized firstCellText + bottom-up single-span headerText.
+      // Table targets: normalized firstCellText + bottom-up single-span headerText + page-space rects & physical cells.
       const tableNode = byId.get("kpi-table");
-      expect(tableNode?.detail).toEqual({
-        type: "table",
-        headerRows: [{ index: 0, firstCellText: "Metric" }, { index: 1 }],
-        bodyRows: [
+      expect(tableNode?.detail?.type).toBe("table");
+      if (tableNode?.detail?.type === "table") {
+        expect(
+          tableNode.detail.headerRows.map(({ index, firstCellText }) => ({
+            index,
+            ...(firstCellText !== undefined ? { firstCellText } : {}),
+          })),
+        ).toEqual([{ index: 0, firstCellText: "Metric" }, { index: 1 }]);
+        expect(
+          tableNode.detail.bodyRows.map(({ index, kind, firstCellText }) => ({
+            index,
+            kind,
+            ...(firstCellText !== undefined ? { firstCellText } : {}),
+          })),
+        ).toEqual([
           { index: 0, kind: "data", firstCellText: "Core Rev" },
           { index: 1, kind: "subtotal", firstCellText: "Subtotal" },
           { index: 2, kind: "total", firstCellText: "Total" },
-        ],
-        columns: [
+        ]);
+        expect(
+          tableNode.detail.columns.map(({ index, headerText }) => ({
+            index,
+            ...(headerText !== undefined ? { headerText } : {}),
+          })),
+        ).toEqual([
           { index: 0, headerText: "Metric" },
           { index: 1, headerText: "FY25" },
           { index: 2, headerText: "FY26" },
-        ],
-      });
+        ]);
+        for (const hr of tableNode.detail.headerRows) {
+          expect(hr.rect.width).toBeGreaterThan(0);
+          expect(hr.rect.height).toBeGreaterThan(0);
+          expect(hr.cells.length).toBeGreaterThan(0);
+          for (const c of hr.cells) {
+            expect(c.rect.width).toBeGreaterThan(0);
+            expect(c.rect.height).toBeGreaterThan(0);
+          }
+        }
+        expect(tableNode.detail.headerRows[0]?.cells.map((c) => [c.colStart, c.colSpan])).toEqual([
+          [0, 1],
+          [1, 2],
+        ]);
+        for (const br of tableNode.detail.bodyRows) {
+          expect(br.rect.width).toBeGreaterThan(0);
+          expect(br.rect.height).toBeGreaterThan(0);
+          expect(br.cells).toHaveLength(3);
+        }
+        for (const col of tableNode.detail.columns) {
+          expect(col.rect.width).toBeGreaterThan(0);
+          expect(col.rect.height).toBeGreaterThan(0);
+        }
+      }
 
-      // List targets: DFS pre-order depth + normalized text.
+      // List targets: DFS pre-order depth + normalized text + positive page-space rect.
       const listNode = byId.get("takeaways");
-      expect(listNode?.detail).toEqual({
-        type: "list",
-        items: [
+      expect(listNode?.detail?.type).toBe("list");
+      if (listNode?.detail?.type === "list") {
+        expect(
+          listNode.detail.items.map((item) => ({
+            index: item.index,
+            depth: item.depth,
+            text: item.text,
+          })),
+        ).toEqual([
           { index: 0, depth: 0, text: "Line 1 Line 2" },
           { index: 1, depth: 1, text: "Sub item" },
-        ],
-      });
+        ]);
+        for (const item of listNode.detail.items) {
+          expect(item.rect.width).toBeGreaterThan(0);
+          expect(item.rect.height).toBeGreaterThan(0);
+        }
+      }
 
-      // Diagram targets: edge + bus with optional elementId on connector labels.
+      // Diagram targets: lexical anchors + edge + bus with optional elementId and page-space rects on labels.
       const diagNode = byId.get("arch-diagram");
-      expect(diagNode?.detail).toEqual({
-        type: "diagram",
-        connectors: [
+      expect(diagNode?.detail?.type).toBe("diagram");
+      if (diagNode?.detail?.type === "diagram") {
+        expect(diagNode.detail.anchors.map((a) => a.name)).toEqual(["src", "dst-a", "dst-b"]);
+        for (const a of diagNode.detail.anchors) {
+          expect(a.rect.width).toBeGreaterThan(0);
+          expect(a.rect.height).toBeGreaterThan(0);
+        }
+        expect(
+          diagNode.detail.connectors.map((c) =>
+            c.kind === "edge"
+              ? {
+                  kind: c.kind,
+                  index: c.index,
+                  fromAnchor: c.fromAnchor,
+                  toAnchor: c.toAnchor,
+                  labels: c.labels.map(({ index, elementId }) => ({
+                    index,
+                    ...(elementId !== undefined ? { elementId } : {}),
+                  })),
+                }
+              : {
+                  kind: c.kind,
+                  index: c.index,
+                  fromAnchor: c.fromAnchor,
+                  labels: c.labels.map(({ index, elementId }) => ({
+                    index,
+                    ...(elementId !== undefined ? { elementId } : {}),
+                  })),
+                  branches: c.branches.map((br) => ({
+                    index: br.index,
+                    toAnchor: br.toAnchor,
+                    labels: br.labels.map(({ index, elementId }) => ({
+                      index,
+                      ...(elementId !== undefined ? { elementId } : {}),
+                    })),
+                  })),
+                },
+          ),
+        ).toEqual([
           {
             kind: "edge",
             index: 0,
@@ -2964,8 +3048,8 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
               },
             ],
           },
-        ],
-      });
+        ]);
+      }
     } finally {
       compiled.dispose();
     }
@@ -3438,15 +3522,65 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
                 rect: baseRect,
                 detail: {
                   type: "diagram",
+                  anchors: [],
                   connectors: [
                     {
                       kind: "edge",
                       index: 0,
                       fromAnchor: "a",
                       toAnchor: "b",
-                      labels: [{ index: 0, elementId: 99 }],
+                      labels: [{ index: 0, elementId: 99, rect: baseRect }],
                     },
                   ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing table row cells / rect or invalid table cell colSpan == 0
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "t",
+                kind: "table",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "table",
+                  headerRows: [],
+                  bodyRows: [
+                    {
+                      index: 0,
+                      kind: "data",
+                      rect: baseRect,
+                      cells: [{ colStart: 0, colSpan: 0, rect: baseRect }],
+                    },
+                  ],
+                  columns: [{ index: 0, rect: baseRect }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing diagram anchors array
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "d",
+                kind: "diagram",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "diagram",
+                  connectors: [],
                 },
               },
             ],

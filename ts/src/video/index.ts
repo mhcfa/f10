@@ -5,7 +5,14 @@
  * Zero `node:*`, DOM, network, or FFmpeg dependencies; WASM initializes lazily.
  */
 
-export type { ChartPart, ChartRole, SlideDirection } from "./runtime.js";
+export type {
+  ChartPart,
+  ChartRole,
+  EmphasisFillBlend,
+  EmphasisStyle,
+  SlideDirection,
+  TableSection,
+} from "./runtime.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, VIDEO_PRESETS, isVideoAuditDiagnosticCode } from "./spec.js";
 export type {

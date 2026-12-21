@@ -510,7 +510,7 @@ function makeRichDocumentTargets(): DocumentTargets {
       },
     },
 
-    // Table
+    // Table (with colSpan section row & page-space rects)
     {
       id: "tbl",
       kind: "table",
@@ -518,14 +518,49 @@ function makeRichDocumentTargets(): DocumentTargets {
       rect: RECT,
       detail: {
         type: "table",
-        headerRows: [{ index: 0, firstCellText: "Metric" }],
+        headerRows: [
+          {
+            index: 0,
+            firstCellText: "Metric",
+            rect: { x: 0, y: 0, width: 100, height: 15 },
+            cells: [
+              { colStart: 0, colSpan: 1, rect: { x: 0, y: 0, width: 50, height: 15 } },
+              { colStart: 1, colSpan: 1, rect: { x: 50, y: 0, width: 50, height: 15 } },
+            ],
+          },
+        ],
         bodyRows: [
-          { index: 0, kind: "data", firstCellText: "Revenue" },
-          { index: 1, kind: "total", firstCellText: "EBITDA" },
+          {
+            index: 0,
+            kind: "data",
+            firstCellText: "Revenue",
+            rect: { x: 0, y: 15, width: 100, height: 15 },
+            cells: [
+              { colStart: 0, colSpan: 1, rect: { x: 0, y: 15, width: 50, height: 15 } },
+              { colStart: 1, colSpan: 1, rect: { x: 50, y: 15, width: 50, height: 15 } },
+            ],
+          },
+          {
+            index: 1,
+            kind: "total",
+            firstCellText: "EBITDA",
+            rect: { x: 0, y: 30, width: 100, height: 15 },
+            cells: [
+              { colStart: 0, colSpan: 1, rect: { x: 0, y: 30, width: 50, height: 15 } },
+              { colStart: 1, colSpan: 1, rect: { x: 50, y: 30, width: 50, height: 15 } },
+            ],
+          },
+          {
+            index: 2,
+            kind: "section",
+            firstCellText: "SECTION",
+            rect: { x: 0, y: 45, width: 100, height: 15 },
+            cells: [{ colStart: 0, colSpan: 2, rect: { x: 0, y: 45, width: 100, height: 15 } }],
+          },
         ],
         columns: [
-          { index: 0, headerText: "Metric" },
-          { index: 1, headerText: "FY26E" },
+          { index: 0, headerText: "Metric", rect: { x: 0, y: 0, width: 50, height: 60 } },
+          { index: 1, headerText: "FY26E", rect: { x: 50, y: 0, width: 50, height: 60 } },
         ],
       },
     },
@@ -538,13 +573,13 @@ function makeRichDocumentTargets(): DocumentTargets {
       detail: {
         type: "list",
         items: [
-          { index: 0, depth: 0, text: "Parent A" },
-          { index: 1, depth: 1, text: "Child A1" },
-          { index: 2, depth: 0, text: "Parent B" },
+          { index: 0, depth: 0, text: "Parent A", rect: { x: 0, y: 0, width: 100, height: 15 } },
+          { index: 1, depth: 1, text: "Child A1", rect: { x: 10, y: 15, width: 90, height: 15 } },
+          { index: 2, depth: 0, text: "Parent B", rect: { x: 0, y: 30, width: 100, height: 15 } },
         ],
       },
     },
-    // Diagram with edge + bus + named & unnamed labels
+    // Diagram with anchors (flat + nested + dual-tagged) + edge + bus + named & unnamed labels
     {
       id: "diag",
       kind: "diagram",
@@ -552,21 +587,42 @@ function makeRichDocumentTargets(): DocumentTargets {
       rect: RECT,
       detail: {
         type: "diagram",
+        anchors: [
+          { name: "a", rect: { x: 0, y: 0, width: 40, height: 20 } },
+          {
+            name: "b",
+            rect: { x: 50, y: 0, width: 40, height: 20 },
+            elementId: "hero-box",
+          },
+          { name: "parent", rect: { x: 0, y: 25, width: 100, height: 30 } },
+          { name: "childA", rect: { x: 5, y: 30, width: 40, height: 20 }, parentAnchor: "parent" },
+          { name: "childB", rect: { x: 55, y: 30, width: 40, height: 20 }, parentAnchor: "parent" },
+          { name: "zero-anchor", rect: { x: 0, y: 0, width: 0, height: 0 } },
+        ],
         connectors: [
           {
             kind: "edge",
             index: 0,
             fromAnchor: "a",
             toAnchor: "b",
-            labels: [{ index: 0, elementId: "lbl-text" }, { index: 1 }],
+            labels: [
+              { index: 0, elementId: "lbl-text", rect: { x: 20, y: 5, width: 25, height: 10 } },
+              { index: 1, rect: { x: 20, y: 18, width: 25, height: 10 } },
+            ],
           },
           {
             kind: "bus",
             index: 1,
             fromAnchor: "hub",
-            labels: [{ index: 0, elementId: "lbl-box" }],
+            labels: [
+              { index: 0, elementId: "lbl-box", rect: { x: 40, y: 20, width: 20, height: 10 } },
+            ],
             branches: [
-              { index: 0, toAnchor: "leaf-1", labels: [{ index: 0 }] },
+              {
+                index: 0,
+                toAnchor: "leaf-1",
+                labels: [{ index: 0, rect: { x: 60, y: 25, width: 18, height: 10 } }],
+              },
               { index: 1, toAnchor: "leaf-2", labels: [] },
             ],
           },
@@ -581,6 +637,7 @@ function makeRichDocumentTargets(): DocumentTargets {
       rect: RECT,
       detail: {
         type: "diagram",
+        anchors: [],
         connectors: [],
       },
     },
@@ -1522,13 +1579,38 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     expect(validRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(validRes.unreferencedTargets.some((u) => u.nodeId === "hero-box")).toBe(false);
 
-    // 2. Non-node selectors (including named diagramConnectorLabel alias) emit INCOMPATIBLE_ACTION_TARGET.
-    const nonNodeZooms: readonly ActionSpec[] = [
+    // 2. Unsupported zoom selectors (chart, chartRole, diagramConnector, diagramBusBranch) emit INCOMPATIBLE_ACTION_TARGET.
+    const unsupportedZooms: readonly ActionSpec[] = [
       { effect: "zoom", target: target.bar("c-timeline", 0) },
-      { effect: "zoom", target: target.tableBodyRow("tbl", 0) },
       { effect: "zoom", target: target.chartRole("c-timeline", "data") },
-      { effect: "zoom", target: target.listItem("lst", 0) },
       { effect: "zoom", target: target.diagramConnector("diag", 0) },
+      { effect: "zoom", target: target.diagramBusBranch("diag", { fromAnchor: "hub" }, 0) },
+    ];
+    const unsupportedRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: unsupportedZooms.map((a) => ({ actions: [a] })),
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      unsupportedRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(unsupportedZooms.length);
+
+    // 2b. Track 2 sub-target & multi-target zoom selectors resolve cleanly with page-space rects,
+    //     while empty targets[] and zero-area sub-targets emit INCOMPATIBLE_ACTION_TARGET (Scenario 5).
+    const supportedSubTargetZooms: readonly ActionSpec[] = [
+      { effect: "zoom", target: target.diagramAnchor("diag", "a") },
+      { effect: "zoom", target: target.tableHeaderRow("tbl", 0) },
+      { effect: "zoom", target: target.tableBodyRow("tbl", "EBITDA") },
+      { effect: "zoom", target: target.tableColumn("tbl", "FY26E") },
+      { effect: "zoom", target: target.tableCell("tbl", { row: "Revenue", column: "FY26E" }) },
+      { effect: "zoom", target: target.listItem("lst", 0) },
       {
         effect: "zoom",
         target: target.diagramConnectorLabel("diag", {
@@ -1538,15 +1620,50 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       },
       {
         effect: "zoom",
-        target: target.diagramConnectorLabel("diag", { connector: 0, label: 0 }),
+        target: target.diagramConnectorLabel("diag", { connector: 0, label: 1 }),
+      },
+      {
+        effect: "zoom",
+        targets: [target.diagramAnchor("diag", "a"), target.diagramAnchor("diag", "b")],
       },
     ];
-    const nonNodeRes = resolveStoryboard(
+    const supportedZoomRes = resolveStoryboard(
       storyboard({
         scenes: [
           scene({
             pageId: "p1",
-            beats: nonNodeZooms.map((a) => ({ actions: [a] })),
+            beats: supportedSubTargetZooms.map((a) => ({ actions: [a] })),
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(supportedZoomRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    const badSubTargetZoomRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { actions: [{ effect: "zoom", targets: [] }] },
+              { actions: [{ effect: "highlight", targets: [] }] },
+              {
+                actions: [{ effect: "zoom", target: target.diagramAnchor("diag", "zero-anchor") }],
+              },
+              {
+                actions: [
+                  {
+                    effect: "zoom",
+                    targets: [
+                      target.diagramAnchor("diag", "a"),
+                      target.diagramAnchor("diag", "zero-anchor"),
+                    ],
+                  },
+                ],
+              },
+            ],
           }),
         ],
       }),
@@ -1554,8 +1671,8 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       VIDEO_PRESETS["1080p"],
     );
     expect(
-      nonNodeRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
-    ).toHaveLength(nonNodeZooms.length);
+      badSubTargetZoomRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(4);
 
     // 3. Zero-area node and out-of-page-bounds explicit rect emit INCOMPATIBLE_ACTION_TARGET.
     const customTargets: DocumentTargets = {
@@ -1635,5 +1752,161 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       (d) => d.code === "CONFLICTING_ACTION" && d.severity === "error",
     );
     expect(conflicts).toHaveLength(1);
+  });
+
+  it("resolves Track 2 tableCell (with colSpan canonicalization), diagramAnchor (with elementId aliasing), and window-overlap-aware CONFLICTING_ACTION (Scenarios 2, 3 & 5)", () => {
+    const nodeById = new Map<string, NodeTargetInfo>(
+      (docTargets.pages[0]?.nodes ?? []).map((n) => [n.id, n]),
+    );
+    // 1. tableCell canonicalizes colSpan > 1 columns to owning cell.colStart
+    const spannedRes = resolveTargetSelector(
+      target.tableCell("tbl", { row: "SECTION", column: "FY26E" }),
+      nodeById,
+    );
+    expect(spannedRes).toMatchObject({
+      ok: true,
+      selectorType: "tableCell",
+      frameTarget: { type: "tableCell", id: "tbl", section: "body", rowIndex: 2, colIndex: 0 },
+      rect: { x: 0, y: 45, width: 100, height: 15 },
+    });
+
+    const headerCellRes = resolveTargetSelector(
+      target.tableCell("tbl", { section: "header", row: 0, column: "FY26E" }),
+      nodeById,
+    );
+    expect(headerCellRes).toMatchObject({
+      ok: true,
+      selectorType: "tableCell",
+      frameTarget: { type: "tableCell", id: "tbl", section: "header", rowIndex: 0, colIndex: 1 },
+      rect: { x: 50, y: 0, width: 50, height: 15 },
+    });
+
+    // 2. diagramAnchor with elementId canonicalizes to { type: "node", id } while preserving selectorType & diagramAnchorName
+    const aliasedAnchor = resolveTargetSelector(target.diagramAnchor("diag", "b"), nodeById);
+    expect(aliasedAnchor).toMatchObject({
+      ok: true,
+      selectorType: "diagramAnchor",
+      diagramAnchorName: "b",
+      frameTarget: { type: "node", id: "hero-box" },
+      rect: { x: 50, y: 0, width: 40, height: 20 },
+    });
+    const plainAnchor = resolveTargetSelector(target.diagramAnchor("diag", "childA"), nodeById);
+    expect(plainAnchor).toMatchObject({
+      ok: true,
+      selectorType: "diagramAnchor",
+      diagramAnchorName: "childA",
+      frameTarget: { type: "diagramAnchor", id: "diag", anchor: "childA" },
+      rect: { x: 5, y: 30, width: 40, height: 20 },
+    });
+
+    // Aliased diagramAnchor must NOT masquerade as whole-diagram `draw`
+    const badDrawOnAlias = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [{ actions: [{ effect: "draw", target: target.diagramAnchor("diag", "b") }] }],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      badDrawOnAlias.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(1);
+
+    // Targeting aliased diagramAnchor marks BOTH diagram and alias node referenced
+    const aliasRefRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { actions: [{ effect: "highlight", target: target.diagramAnchor("diag", "b") }] },
+            ],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(aliasRefRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(aliasRefRes.unreferencedTargets.some((u) => u.nodeId === "diag")).toBe(false);
+    expect(aliasRefRes.unreferencedTargets.some((u) => u.nodeId === "hero-box")).toBe(false);
+
+    // 3. Disjoint A -> B -> A windows ([0, 0.33), [0.33, 0.66), [0.66, nextBeat)) succeed cleanly (Scenario 2)
+    const disjointRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "highlight", target: target.node("title"), at: 0, untilAt: 0.33 },
+                  { effect: "highlight", target: target.node("hero-box"), at: 0.33, untilAt: 0.66 },
+                  {
+                    effect: "highlight",
+                    target: target.node("title"),
+                    at: 0.66,
+                    until: "nextBeat",
+                  },
+                  { effect: "emphasisBox", target: target.node("title"), at: 0, untilAt: 0.4 },
+                  {
+                    effect: "emphasisBox",
+                    target: target.node("title"),
+                    at: 0.4,
+                    until: "nextBeat",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(disjointRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // 4. Overlapping fractional windows, delaySec + fractional on same target, and two columns of one colSpan cell conflict
+    const overlapRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "highlight", target: target.node("title"), at: 0, untilAt: 0.6 },
+                  { effect: "highlight", target: target.node("title"), at: 0.5, until: "nextBeat" },
+                ],
+              },
+              {
+                actions: [
+                  { effect: "highlight", target: target.node("title"), delaySec: 0 },
+                  { effect: "highlight", target: target.node("title"), at: 0.5, until: "nextBeat" },
+                ],
+              },
+              {
+                actions: [
+                  {
+                    effect: "highlight",
+                    targets: [
+                      target.tableCell("tbl", { row: "SECTION", column: 0 }),
+                      target.tableCell("tbl", { row: "SECTION", column: 1 }),
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(overlapRes.diagnostics.filter((d) => d.code === "CONFLICTING_ACTION")).toHaveLength(3);
   });
 });

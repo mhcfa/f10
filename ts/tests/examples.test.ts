@@ -900,6 +900,40 @@ describe("examples/meridian-grid E2E showcase", () => {
     const seenEffects = new Set(allActions.map((a) => a.effect));
     expect([...seenEffects].toSorted()).toEqual(["emphasisBox", "highlight", "zoom"]);
 
+    // Track 2 Scenario 7: zero hardcoded zoom rects; exercises at/untilAt, target.tableCell,
+    // target.diagramAnchor, multi-target highlight/zoom, and ink-drawn emphasisBox (box/underline/wash).
+    const zoomActions = allActions.filter((a) => a.effect === "zoom");
+    expect(zoomActions.some((z) => z.rect !== undefined)).toBe(false);
+    expect(zoomActions.some((z) => z.targets !== undefined && z.targets.length > 1)).toBe(true);
+    const allSelectors = allActions.flatMap((a) => {
+      const out = [];
+      if ("target" in a && a.target !== undefined) {
+        out.push(a.target);
+      }
+      if ("targets" in a && a.targets !== undefined) {
+        out.push(...a.targets);
+      }
+      return out;
+    });
+    expect(allSelectors.some((s) => s.type === "tableCell")).toBe(true);
+    expect(allSelectors.some((s) => s.type === "diagramAnchor")).toBe(true);
+    expect(
+      allActions.some(
+        (a) =>
+          (a.effect === "highlight" || a.effect === "emphasisBox") &&
+          (a.at !== undefined || a.untilAt !== undefined),
+      ),
+    ).toBe(true);
+    expect(
+      allActions.some(
+        (a) => a.effect === "highlight" && a.targets !== undefined && a.targets.length > 1,
+      ),
+    ).toBe(true);
+    const emphasisStyles = new Set(
+      allActions.filter((a) => a.effect === "emphasisBox").map((a) => a.style ?? "box"),
+    );
+    expect(emphasisStyles).toEqual(new Set(["box", "underline", "wash"]));
+
     // Programmatic checkVideo: zero errors/warnings, auto-derived US Letter 1080x1398 @ 30fps
     using compiled = compile(doc, { baseDir });
     const checkResult = await checkVideo(compiled, storyboard, { estimate: true });

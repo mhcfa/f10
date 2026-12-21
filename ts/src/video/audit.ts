@@ -2,6 +2,7 @@
  * Pure temporal video audit (`auditVideoTimeline`) and token-efficient text audit formatter.
  */
 
+import { F10Error, formatUnknownValue } from "../errors.js";
 import { beatKey, countSpeechUnits, resolveBeatSpeech } from "./pronunciation.js";
 import { describeAction, resolveStoryboard } from "./resolver.js";
 import type { ResolvedStoryboardResult } from "./resolver.js";
@@ -49,6 +50,13 @@ export interface AuditedVideoTimeline {
 export function auditResolvedVideoTimeline(
   input: AuditResolvedVideoTimelineInput,
 ): AuditedVideoTimeline {
+  const rawWarnUnref = input.thresholds?.warnUnreferencedTargets;
+  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
+    );
+  }
   const analyzed = analyzeResolvedVideoTimeline({
     resolved: input.resolved,
     video: input.video,
@@ -59,6 +67,18 @@ export function auditResolvedVideoTimeline(
   });
   const storyboard = analyzed.resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...analyzed.diagnostics];
+
+  if (rawWarnUnref === true) {
+    for (const u of analyzed.resolved.unreferencedTargets) {
+      diagnostics.push({
+        code: "UNREFERENCED_TARGET",
+        severity: "warning",
+        pageId: u.pageId,
+        target: u.nodeId,
+        message: `named node "${u.nodeId}" on page "${u.pageId}" is never referenced by any storyboard action`,
+      });
+    }
+  }
 
   const maxWpm = input.thresholds?.maxWpm ?? DEFAULT_MAX_WPM;
   const maxCjkCpm = input.thresholds?.maxCjkCharsPerMin ?? DEFAULT_MAX_CJK_CHARS_PER_MIN;

@@ -18,7 +18,12 @@ use crate::compiler::bind::{
 use crate::compiler::compiled::CompiledDocument;
 use crate::compiler::ingest::ValidatedConnectorLabel;
 use crate::compiler::inspect::{laid_out_chart_scene, normalize_inline};
+use crate::compiler::layout::table::LaidOutTableRow;
+use crate::compiler::layout::{
+    LaidOutDocument, LaidOutList, LaidOutListItem, LaidOutListMarker, LaidOutNode, LaidOutNodeKind,
+};
 use crate::geometry::{Point, Pt, Rect, Size};
+use crate::id::NodeId;
 use crate::spec::TableRowKind;
 
 /// Whole-document semantic target inventory returned unconditionally by `CompiledDocument::targets()`.
@@ -140,6 +145,15 @@ pub struct ChartTargets {
     pub targets: Vec<ChartTargetEntry>,
 }
 
+/// Physical cell descriptor for a named `table` row (`col_start`, `col_span`, and page-space `rect`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableCellTargetInfo {
+    pub col_start: usize,
+    pub col_span: NonZeroU32,
+    pub rect: Rect,
+}
+
 /// Header row entry for a named `table` node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +161,8 @@ pub struct TableRowTargetInfo {
     pub index: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_cell_text: Option<String>,
+    pub rect: Rect,
+    pub cells: Vec<TableCellTargetInfo>,
 }
 
 /// Body row entry for a named `table` node.
@@ -157,6 +173,8 @@ pub struct TableBodyRowTargetInfo {
     pub kind: TableRowKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_cell_text: Option<String>,
+    pub rect: Rect,
+    pub cells: Vec<TableCellTargetInfo>,
 }
 
 /// Column descriptor for a named `table` node with bottom-up single-span header text.
@@ -166,6 +184,7 @@ pub struct TableColumnTargetInfo {
     pub index: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header_text: Option<String>,
+    pub rect: Rect,
 }
 
 /// Sub-target inventory for a named `table` node.
@@ -184,6 +203,7 @@ pub struct ListItemTargetInfo {
     pub index: usize,
     pub depth: u32,
     pub text: String,
+    pub rect: Rect,
 }
 
 /// Sub-target inventory for a named `list` node.
@@ -193,13 +213,26 @@ pub struct ListTargets {
     pub items: Vec<ListItemTargetInfo>,
 }
 
-/// Diagram connector label descriptor carrying the label root node's optional `element_id`.
+/// Diagram connector label descriptor carrying the label root node's optional `element_id` and page-space `rect`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramConnectorLabelTargetInfo {
     pub index: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
+    pub rect: Rect,
+}
+
+/// Diagram lexical anchor descriptor in AST pre-order (`parent_anchor` references nearest enclosing anchor in the same diagram).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagramAnchorTargetInfo {
+    pub name: String,
+    pub rect: Rect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_anchor: Option<String>,
 }
 
 /// Diagram bus branch descriptor with target anchor and branch-attached labels.
@@ -235,6 +268,7 @@ pub enum DiagramConnectorTargetInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramTargets {
+    pub anchors: Vec<DiagramAnchorTargetInfo>,
     pub connectors: Vec<DiagramConnectorTargetInfo>,
 }
 
@@ -273,30 +307,21 @@ pub(super) fn extract_document_targets(compiled: &CompiledDocument) -> DocumentT
                     continue;
                 };
                 let laid_out = layout.node(node_id);
-                let rect = laid_out.map_or(
-                    Rect::from_origin_size(
-                        Point {
-                            x: Pt::ZERO,
-                            y: Pt::ZERO,
-                        },
-                        Size::ZERO,
-                    ),
-                    |node| node.rect,
-                );
+                let rect = laid_out.map_or(Rect::ZERO, |node| node.rect);
                 let kind = target_node_kind(&bound_node.kind);
                 let detail = match &bound_node.kind {
                     BoundNode::Chart(chart) => {
                         let scene = laid_out.and_then(|node| laid_out_chart_scene(&node.kind));
                         Some(TargetNodeDetail::Chart(extract_chart_targets(chart, scene)))
                     }
-                    BoundNode::Table(table) => {
-                        Some(TargetNodeDetail::Table(extract_table_targets(table)))
-                    }
+                    BoundNode::Table(table) => Some(TargetNodeDetail::Table(
+                        extract_table_targets(table, laid_out),
+                    )),
                     BoundNode::List(list) => {
-                        Some(TargetNodeDetail::List(extract_list_targets(list)))
+                        Some(TargetNodeDetail::List(extract_list_targets(list, laid_out)))
                     }
                     BoundNode::Diagram(diagram) => Some(TargetNodeDetail::Diagram(
-                        extract_diagram_targets(doc, diagram),
+                        extract_diagram_targets(doc, layout, node_id, diagram),
                     )),
                     BoundNode::Box(_)
                     | BoundNode::Stack(_)
@@ -906,12 +931,89 @@ fn column_header_text(header_rows: &[&BoundTableRow], col_idx: usize) -> Option<
     None
 }
 
-fn extract_table_targets(table: &BoundTable) -> TableTargets {
+fn pt_f64(value: f64) -> Pt {
+    Pt::new("coord", value as f32).unwrap_or(Pt::ZERO)
+}
+
+fn pt_non_neg_f64(value: f64) -> Pt {
+    Pt::non_negative("size", value.max(0.0) as f32).unwrap_or(Pt::ZERO)
+}
+
+fn rect_from_f64_xywh(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    let size = Size::new(pt_non_neg_f64(w), pt_non_neg_f64(h)).unwrap_or(Size::ZERO);
+    Rect::from_origin_size(
+        Point {
+            x: pt_f64(x),
+            y: pt_f64(y),
+        },
+        size,
+    )
+}
+
+fn translate_rect(origin: Point, local: Rect) -> Rect {
+    rect_from_f64_xywh(
+        f64::from(origin.x.get()) + f64::from(local.x().get()),
+        f64::from(origin.y.get()) + f64::from(local.y().get()),
+        f64::from(local.width().get()),
+        f64::from(local.height().get()),
+    )
+}
+
+fn extract_table_targets(table: &BoundTable, laid_out_node: Option<&LaidOutNode>) -> TableTargets {
+    let laid_out_table = laid_out_node.and_then(|node| match &node.kind {
+        LaidOutNodeKind::Table(tbl) => Some((node.rect, tbl)),
+        LaidOutNodeKind::Box { .. }
+        | LaidOutNodeKind::Stack
+        | LaidOutNodeKind::Row
+        | LaidOutNodeKind::Grid(_)
+        | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
+        | LaidOutNodeKind::Text(_)
+        | LaidOutNodeKind::List(_)
+        | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
+        | LaidOutNodeKind::Rule => None,
+    });
+    let table_origin = laid_out_table.map(|(rect, _)| rect.origin());
+
     let mut header_row_refs: Vec<&BoundTableRow> = Vec::new();
     let mut header_rows: Vec<TableRowTargetInfo> = Vec::new();
     let mut body_rows: Vec<TableBodyRowTargetInfo> = Vec::new();
 
-    for row in &table.rows {
+    for (raw_row_idx, row) in table.rows.iter().enumerate() {
+        let laid_out_row: Option<(Rect, &LaidOutTableRow)> =
+            laid_out_table.and_then(|(table_rect, tbl)| {
+                tbl.rows.get(raw_row_idx).map(|lo_row| {
+                    let row_rect = rect_from_f64_xywh(
+                        f64::from(table_rect.x().get()),
+                        f64::from(table_rect.y().get()) + f64::from(lo_row.y.get()),
+                        f64::from(tbl.tracks_total_width.get()),
+                        f64::from(lo_row.height.get()),
+                    );
+                    (row_rect, lo_row)
+                })
+            });
+        let row_rect = laid_out_row.map_or(Rect::ZERO, |(rect, _)| rect);
+        let cells: Vec<TableCellTargetInfo> = row
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(cell_idx, cell)| {
+                let cell_rect = match (table_origin, laid_out_row) {
+                    (Some(origin), Some((_, lo_row))) => lo_row
+                        .cells
+                        .get(cell_idx)
+                        .map_or(Rect::ZERO, |lo_cell| translate_rect(origin, lo_cell.rect)),
+                    (None, _) | (_, None) => Rect::ZERO,
+                };
+                TableCellTargetInfo {
+                    col_start: cell.col_start,
+                    col_span: cell.col_span,
+                    rect: cell_rect,
+                }
+            })
+            .collect();
+
         let kind = match row.kind {
             BoundTableRowKind::Header => {
                 let index = header_rows.len();
@@ -919,6 +1021,8 @@ fn extract_table_targets(table: &BoundTable) -> TableTargets {
                 header_rows.push(TableRowTargetInfo {
                     index,
                     first_cell_text: first_cell_text(row),
+                    rect: row_rect,
+                    cells,
                 });
                 continue;
             }
@@ -932,13 +1036,33 @@ fn extract_table_targets(table: &BoundTable) -> TableTargets {
             index,
             kind,
             first_cell_text: first_cell_text(row),
+            rect: row_rect,
+            cells,
         });
     }
 
     let columns = (0..table.columns.len())
-        .map(|index| TableColumnTargetInfo {
-            index,
-            header_text: column_header_text(&header_row_refs, index),
+        .map(|index| {
+            let rect = laid_out_table.map_or(Rect::ZERO, |(table_rect, tbl)| {
+                match (tbl.col_starts.get(index), tbl.col_ends.get(index)) {
+                    (Some(col_start), Some(col_end)) => {
+                        let start_f64 = f64::from(col_start.get());
+                        let end_f64 = f64::from(col_end.get());
+                        rect_from_f64_xywh(
+                            f64::from(table_rect.x().get()) + start_f64,
+                            f64::from(table_rect.y().get()),
+                            (end_f64 - start_f64).max(0.0),
+                            f64::from(table_rect.height().get()),
+                        )
+                    }
+                    (None, _) | (_, None) => Rect::ZERO,
+                }
+            });
+            TableColumnTargetInfo {
+                index,
+                header_text: column_header_text(&header_row_refs, index),
+                rect,
+            }
         })
         .collect();
 
@@ -949,26 +1073,151 @@ fn extract_table_targets(table: &BoundTable) -> TableTargets {
     }
 }
 
-fn collect_list_items(items: &[BoundListItem], depth: u32, out: &mut Vec<ListItemTargetInfo>) {
+fn list_item_page_rect(list_origin: Point, leading: Pt, item: &LaidOutListItem) -> Rect {
+    let ox = f64::from(list_origin.x.get());
+    let oy = f64::from(list_origin.y.get());
+    let (mx0, my0, mx1, my1) = match &item.marker {
+        LaidOutListMarker::Disc { center, diameter } => {
+            let r = f64::from(diameter.get()) * 0.5;
+            let cx = f64::from(center.x.get());
+            let cy = f64::from(center.y.get());
+            (cx - r, cy - r, cx + r, cy + r)
+        }
+        LaidOutListMarker::Square { rect } | LaidOutListMarker::Dash { rect } => {
+            let x = f64::from(rect.x().get());
+            let y = f64::from(rect.y().get());
+            (
+                x,
+                y,
+                x + f64::from(rect.width().get()),
+                y + f64::from(rect.height().get()),
+            )
+        }
+        LaidOutListMarker::Number { origin, paragraph } => {
+            let x = f64::from(origin.x.get());
+            let y = f64::from(origin.y.get());
+            (
+                x,
+                y,
+                x + f64::from(paragraph.width.get()),
+                y + f64::from(paragraph.height.get()),
+            )
+        }
+    };
+    let tx0 = f64::from(item.text_origin.x.get());
+    let ty0 = f64::from(item.text_origin.y.get());
+    let th = match item.paragraph.first_baseline() {
+        Some(_) => f64::from(item.paragraph.height.get()),
+        None => f64::from(leading.get()),
+    };
+    let tx1 = tx0 + f64::from(item.paragraph.width.get());
+    let ty1 = ty0 + th;
+
+    let min_x = mx0.min(tx0);
+    let min_y = my0.min(ty0);
+    let max_x = mx1.max(tx1);
+    let max_y = my1.max(ty1);
+    rect_from_f64_xywh(
+        ox + min_x,
+        oy + min_y,
+        (max_x - min_x).max(0.0),
+        (max_y - min_y).max(0.0),
+    )
+}
+
+fn collect_list_items(
+    items: &[BoundListItem],
+    depth: u32,
+    leading: Pt,
+    laid_out: Option<(Point, &LaidOutList)>,
+    out: &mut Vec<ListItemTargetInfo>,
+) {
     for item in items {
         let index = out.len();
+        let rect = laid_out.map_or(Rect::ZERO, |(origin, lo_list)| {
+            lo_list.items.get(index).map_or(Rect::ZERO, |lo_item| {
+                list_item_page_rect(origin, leading, lo_item)
+            })
+        });
         out.push(ListItemTargetInfo {
             index,
             depth,
             text: normalize_runs(&item.runs),
+            rect,
         });
-        collect_list_items(&item.children, depth.saturating_add(1), out);
+        collect_list_items(
+            &item.children,
+            depth.saturating_add(1),
+            leading,
+            laid_out,
+            out,
+        );
     }
 }
 
-fn extract_list_targets(list: &BoundList) -> ListTargets {
+fn extract_list_targets(list: &BoundList, laid_out_node: Option<&LaidOutNode>) -> ListTargets {
+    let laid_out = laid_out_node.and_then(|node| match &node.kind {
+        LaidOutNodeKind::List(lo_list) => Some((node.rect.origin(), lo_list)),
+        LaidOutNodeKind::Box { .. }
+        | LaidOutNodeKind::Stack
+        | LaidOutNodeKind::Row
+        | LaidOutNodeKind::Grid(_)
+        | LaidOutNodeKind::Layer
+        | LaidOutNodeKind::Diagram(_)
+        | LaidOutNodeKind::Text(_)
+        | LaidOutNodeKind::Table(_)
+        | LaidOutNodeKind::Image { .. }
+        | LaidOutNodeKind::Chart(_)
+        | LaidOutNodeKind::Rule => None,
+    });
     let mut items = Vec::new();
-    collect_list_items(&list.items, 0, &mut items);
+    collect_list_items(&list.items, 0, list.leading, laid_out, &mut items);
     ListTargets { items }
+}
+
+fn nearest_diagram_parent_anchor(
+    doc: &BoundDocument,
+    diagram_node_id: NodeId,
+    box_node_id: NodeId,
+) -> Option<String> {
+    let mut current = doc.node(box_node_id)?.parent;
+    let max_steps = doc.node_count();
+    for _ in 0..max_steps {
+        let ancestor_id = current?;
+        if ancestor_id == diagram_node_id {
+            return None;
+        }
+        let ancestor = doc.node(ancestor_id)?;
+        match &ancestor.kind {
+            BoundNode::Diagram(_) => return None,
+            BoundNode::Box(bound_box) => {
+                if let Some(anc_anchor) = &bound_box.anchor {
+                    return Some(anc_anchor.as_str().to_owned());
+                }
+            }
+            BoundNode::Stack(_)
+            | BoundNode::Row(_)
+            | BoundNode::Grid(_)
+            | BoundNode::Layer(_)
+            | BoundNode::Text(_)
+            | BoundNode::List(_)
+            | BoundNode::Table(_)
+            | BoundNode::Image(_)
+            | BoundNode::Chart(_)
+            | BoundNode::Rule(_) => {}
+        }
+        let next = ancestor.parent;
+        if next == Some(ancestor_id) || next == Some(box_node_id) {
+            return None;
+        }
+        current = next;
+    }
+    None
 }
 
 fn extract_connector_labels(
     doc: &BoundDocument,
+    layout: &LaidOutDocument,
     labels: &[ValidatedConnectorLabel],
 ) -> Vec<DiagramConnectorLabelTargetInfo> {
     labels
@@ -980,11 +1229,31 @@ fn extract_connector_labels(
                 .node(label.node)
                 .and_then(|node| node.element_id.as_ref())
                 .map(|id| id.as_str().to_owned()),
+            rect: layout.node(label.node).map_or(Rect::ZERO, |n| n.rect),
         })
         .collect()
 }
 
-fn extract_diagram_targets(doc: &BoundDocument, diagram: &BoundDiagram) -> DiagramTargets {
+fn extract_diagram_targets(
+    doc: &BoundDocument,
+    layout: &LaidOutDocument,
+    diagram_node_id: NodeId,
+    diagram: &BoundDiagram,
+) -> DiagramTargets {
+    let anchors = diagram
+        .anchors
+        .iter()
+        .map(|(anchor_id, &box_node_id)| DiagramAnchorTargetInfo {
+            name: anchor_id.as_str().to_owned(),
+            rect: layout.node(box_node_id).map_or(Rect::ZERO, |n| n.rect),
+            element_id: doc
+                .node(box_node_id)
+                .and_then(|node| node.element_id.as_ref())
+                .map(|id| id.as_str().to_owned()),
+            parent_anchor: nearest_diagram_parent_anchor(doc, diagram_node_id, box_node_id),
+        })
+        .collect();
+
     let connectors = diagram
         .connectors
         .iter()
@@ -994,12 +1263,12 @@ fn extract_diagram_targets(doc: &BoundDocument, diagram: &BoundDiagram) -> Diagr
                 index,
                 from_anchor: edge.from.anchor.as_str().to_owned(),
                 to_anchor: edge.to.anchor.as_str().to_owned(),
-                labels: extract_connector_labels(doc, &edge.labels),
+                labels: extract_connector_labels(doc, layout, &edge.labels),
             },
             BoundConnector::Bus(bus) => DiagramConnectorTargetInfo::Bus {
                 index,
                 from_anchor: bus.from.anchor.as_str().to_owned(),
-                labels: extract_connector_labels(doc, &bus.labels),
+                labels: extract_connector_labels(doc, layout, &bus.labels),
                 branches: bus
                     .branches
                     .iter()
@@ -1007,12 +1276,15 @@ fn extract_diagram_targets(doc: &BoundDocument, diagram: &BoundDiagram) -> Diagr
                     .map(|(branch_index, branch)| DiagramBusBranchTargetInfo {
                         index: branch_index,
                         to_anchor: branch.to.anchor.as_str().to_owned(),
-                        labels: extract_connector_labels(doc, &branch.labels),
+                        labels: extract_connector_labels(doc, layout, &branch.labels),
                     })
                     .collect(),
             },
         })
         .collect();
 
-    DiagramTargets { connectors }
+    DiagramTargets {
+        anchors,
+        connectors,
+    }
 }

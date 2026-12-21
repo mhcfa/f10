@@ -333,10 +333,11 @@ pub(crate) enum BoundConnector {
     Bus(BoundBusConnector),
 }
 
-/// Bound `diagram` pass-through container with concrete connector strokes.
+/// Bound `diagram` pass-through container with lexical anchors and concrete connector strokes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundDiagram {
     pub child: NodeId,
+    pub anchors: IndexMap<AnchorId, NodeId>,
     pub connectors: Vec<BoundConnector>,
 }
 

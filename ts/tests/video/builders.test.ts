@@ -20,9 +20,9 @@ function expectInvalidValue(fn: () => unknown): F10Error {
 }
 
 describe("storyboard DSL, frozen target namespace, and canonical selectors (Scenarios 6 & 8)", () => {
-  it("exposes a frozen 25-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
+  it("exposes a frozen 27-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
     expect(Object.isFrozen(target)).toBe(true);
-    expect(Object.keys(target)).toHaveLength(25);
+    expect(Object.keys(target)).toHaveLength(27);
     expect(Object.keys(builders).filter((k) => k.endsWith("Target"))).toEqual([]);
 
     const selectors = [
@@ -52,7 +52,10 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       target.tableHeaderRow("tbl", 0),
       target.tableBodyRow("tbl", "EBITDA"),
       target.tableColumn("tbl", "FY26E"),
+      target.tableCell("tbl", { row: "EBITDA", column: "FY26E" }),
+      target.tableCell("tbl", { section: "header", row: 0, column: 1 }),
       target.listItem("lst", 2),
+      target.diagramAnchor("diag", "core"),
       target.diagramConnector("diag", 0),
       target.diagramConnector("diag", { fromAnchor: "a", toAnchor: "b" }),
       target.diagramConnector("diag", { fromAnchor: "hub" }),
@@ -68,10 +71,29 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       }),
     ];
 
-    expect(selectors).toHaveLength(33);
+    expect(selectors).toHaveLength(36);
     for (const sel of selectors) {
       expect(Object.isFrozen(sel)).toBe(true);
     }
+
+    expect(target.tableCell("tbl", { row: "EBITDA", column: "FY26E" })).toEqual({
+      type: "tableCell",
+      id: "tbl",
+      row: "EBITDA",
+      column: "FY26E",
+    });
+    expect(target.tableCell("tbl", { section: "header", row: 0, column: 1 })).toEqual({
+      type: "tableCell",
+      id: "tbl",
+      section: "header",
+      row: 0,
+      column: 1,
+    });
+    expect(target.diagramAnchor("diag", "core")).toEqual({
+      type: "diagramAnchor",
+      id: "diag",
+      anchor: "core",
+    });
 
     expect(target.node("hero")).toEqual({ type: "node", id: "hero" });
     expect(target.mark("rev", { kind: "growthArrow", index: 0 }, "stroke")).toEqual({
@@ -230,7 +252,6 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       { effect: "emphasisBox", target: target.node("hero"), releaseDurationSec: 0.25 },
       { effect: "emphasisBox", target: target.node("hero"), pulse: false },
       { effect: "emphasisBox", target: target.node("hero"), strokeStyle: "dashed" },
-      { effect: "emphasisBox", target: target.node("hero"), fillColor: "#0F766E" },
       { effect: "revealChart", target: target.node("bars"), unknownKey: true },
       { effect: "revealChart", target: target.node("bars"), order: "row" },
       { effect: "revealChart", target: target.node("bars"), durationSec: 0 },
@@ -647,6 +668,190 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       { effect: "zoom", rect: { x: 0, y: 0, width: 100, height: 100, extra: 1 } },
     ];
     for (const badAction of invalidZoomActions) {
+      expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [badAction] }]));
+    }
+  });
+
+  it("validates Track 2 fractional timing (at/untilAt), multi-target targets[], emphasisBox styles/wash, and tableCell/diagramAnchor builders", () => {
+    const validSb = storyboard({
+      defaults: {
+        emphasisColor: "#1B6B63",
+        emphasisWashColor: "#F5C54259",
+      },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({
+              id: "b-t2",
+              caption: "Precision focus",
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.tableCell("tbl", { row: "EBITDA", column: 0 }),
+                    target.tableCell("tbl", { row: "EBITDA", column: "FY26E" }),
+                  ],
+                  at: 0,
+                  untilAt: 0.5,
+                  dimOpacity: 0.3,
+                },
+                {
+                  effect: "highlight",
+                  targets: [target.node("card-a"), target.node("card-b")],
+                  padding: 4,
+                  radius: 6,
+                  at: 0.5,
+                  until: "nextBeat",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.tableCell("tbl", { row: 0, column: 1 }),
+                  style: "box",
+                  strokeColor: "#1B6B63",
+                  fillColor: "#F5C54240",
+                  fillBlend: "multiply",
+                  durationSec: 0.4,
+                  at: 0.2,
+                  untilAt: 0.8,
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.diagramAnchor("diag", "core"),
+                  style: "underline",
+                  strokeColor: "#8F2D2A",
+                  strokeWidth: 2,
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.node("quote"),
+                  style: "wash",
+                  fillColor: "#F5C54259",
+                  fillBlend: "auto",
+                  at: 0.1,
+                  untilAt: 0.9,
+                },
+                {
+                  effect: "zoom",
+                  targets: [
+                    target.diagramAnchor("diag", "core"),
+                    target.diagramAnchor("diag", "gridos"),
+                  ],
+                  paddingPt: 12,
+                },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+    expect(Object.isFrozen(validSb)).toBe(true);
+    expect(validSb.defaults?.emphasisWashColor).toBe("#F5C54259");
+
+    // Invalid Track 2 defaults & target builders
+    expectInvalidValue(() => storyboard({ defaults: { emphasisWashColor: "yellow" }, scenes: [] }));
+    expectInvalidValue(() =>
+      Reflect.apply(target.tableCell, undefined, ["tbl", { row: 0, column: 0, section: "footer" }]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(target.tableCell, undefined, ["tbl", { row: -1, column: 0 }]),
+    );
+    expectInvalidValue(() => target.diagramAnchor("diag", ""));
+
+    // Invalid fractional timing, targets[] exclusivity, padding/radius on mixed targets, and emphasisBox styles (Scenarios 2 & 4)
+    const invalidTrack2Actions: readonly unknown[] = [
+      // highlight fractional timing errors
+      { effect: "highlight", target: target.node("a"), at: 0.2, delaySec: 0.1 },
+      { effect: "highlight", target: target.node("a"), untilAt: 0.5, until: "nextBeat" },
+      { effect: "highlight", target: target.node("a"), untilAt: 0.5, delaySec: 0.1 },
+      { effect: "highlight", target: target.node("a"), at: 0.5, untilAt: 0.5 },
+      { effect: "highlight", target: target.node("a"), at: 0.7, untilAt: 0.4 },
+      { effect: "highlight", target: target.node("a"), at: 1.0 },
+      { effect: "highlight", target: target.node("a"), at: -0.1 },
+      { effect: "highlight", target: target.node("a"), untilAt: 0 },
+      { effect: "highlight", target: target.node("a"), untilAt: 1.1 },
+      // emphasisBox fractional timing errors
+      { effect: "emphasisBox", target: target.node("a"), at: 0.2, delaySec: 0 },
+      { effect: "emphasisBox", target: target.node("a"), untilAt: 0.5, until: "sceneEnd" },
+      { effect: "emphasisBox", target: target.node("a"), untilAt: 0.5, delaySec: 0 },
+      { effect: "emphasisBox", target: target.node("a"), at: 0.6, untilAt: 0.6 },
+      { effect: "emphasisBox", target: target.node("a"), at: 1.0 },
+      { effect: "emphasisBox", target: target.node("a"), untilAt: 0 },
+      // target / targets / rect mutual exclusivity
+      {
+        effect: "highlight",
+        target: target.node("a"),
+        targets: [target.node("b")],
+      },
+      {
+        effect: "highlight",
+        targets: [target.node("a")],
+        rect: { x: 0, y: 0, width: 10, height: 10 },
+      },
+      {
+        effect: "zoom",
+        target: target.node("a"),
+        targets: [target.node("b")],
+      },
+      {
+        effect: "zoom",
+        targets: [target.node("a")],
+        rect: { x: 0, y: 0, width: 10, height: 10 },
+      },
+      // padding/radius rejected when targets[] contains any non-node selector
+      {
+        effect: "highlight",
+        targets: [target.node("a"), target.diagramAnchor("diag", "core")],
+        padding: 4,
+      },
+      {
+        effect: "highlight",
+        targets: [target.tableCell("tbl", { row: 0, column: 0 })],
+        radius: 4,
+      },
+      // emphasisBox style/color/blend/duration validation
+      {
+        effect: "emphasisBox",
+        target: target.node("a"),
+        style: "underline",
+        fillColor: "#F5C54259",
+      },
+      {
+        effect: "emphasisBox",
+        target: target.node("a"),
+        style: "wash",
+        strokeColor: "#1B6B63",
+      },
+      {
+        effect: "emphasisBox",
+        target: target.node("a"),
+        style: "wash",
+        strokeWidth: 2,
+      },
+      {
+        effect: "emphasisBox",
+        target: target.node("a"),
+        style: "glow",
+      },
+      {
+        effect: "emphasisBox",
+        target: target.node("a"),
+        style: "wash",
+        fillBlend: "overlay",
+      },
+      {
+        effect: "emphasisBox",
+        target: target.node("a"),
+        style: "wash",
+        fillColor: "not-a-hex",
+      },
+      {
+        effect: "emphasisBox",
+        target: target.node("a"),
+        durationSec: 0,
+      },
+    ];
+    for (const badAction of invalidTrack2Actions) {
       expectInvalidValue(() => Reflect.apply(beat, undefined, [{ actions: [badAction] }]));
     }
   });

@@ -43,6 +43,12 @@ export type ChartPart =
   | "label"
   | "backdrop";
 
+export type TableSection = "header" | "body";
+
+export type EmphasisStyle = "box" | "underline" | "wash";
+
+export type EmphasisFillBlend = "auto" | "multiply" | "screen" | "sourceOver";
+
 export type FrameTarget =
   | { readonly type: "node"; readonly id: string }
   | { readonly type: "chartRole"; readonly id: string; readonly role: ChartRole }
@@ -55,6 +61,13 @@ export type FrameTarget =
   | { readonly type: "tableHeaderRow"; readonly id: string; readonly index: number }
   | { readonly type: "tableBodyRow"; readonly id: string; readonly index: number }
   | { readonly type: "tableColumn"; readonly id: string; readonly index: number }
+  | {
+      readonly type: "tableCell";
+      readonly id: string;
+      readonly section?: TableSection;
+      readonly rowIndex: number;
+      readonly colIndex: number;
+    }
   | { readonly type: "listItem"; readonly id: string; readonly index: number }
   | { readonly type: "diagramConnector"; readonly id: string; readonly index: number }
   | {
@@ -69,6 +82,11 @@ export type FrameTarget =
       readonly connectorIndex: number;
       readonly branchIndex?: number;
       readonly labelIndex: number;
+    }
+  | {
+      readonly type: "diagramAnchor";
+      readonly id: string;
+      readonly anchor: string;
     };
 
 export type TransformAnchor = { readonly type: "center" } | { readonly type: "baseline" };
@@ -112,10 +130,14 @@ export type EmphasisBoxRegion =
 
 export interface EmphasisBox {
   readonly region: EmphasisBoxRegion;
-  readonly strokeColor: string;
+  readonly style?: EmphasisStyle;
+  readonly strokeColor?: string;
   readonly strokeWidth?: number;
+  readonly fillColor?: string;
+  readonly fillBlend?: EmphasisFillBlend;
   readonly padding?: number;
   readonly radius?: number;
+  readonly progress?: number;
   readonly opacity?: number;
 }
 

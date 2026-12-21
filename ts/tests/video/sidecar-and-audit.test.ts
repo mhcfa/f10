@@ -315,10 +315,34 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
       ],
     });
 
+    // Default policy (Track 2 Scenario 6): unreferencedTargets stays populated while
+    // UNREFERENCED_TARGET warning is opt-in via thresholds.warnUnreferencedTargets: true.
+    const defaultReport = auditVideoTimeline({
+      storyboard: warnSb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 10 },
+    });
+
+    expect(defaultReport.hasErrors).toBe(false);
+    expect(defaultReport.errorCount).toBe(0);
+    const defaultWarnCodes = new Set(defaultReport.diagnostics.map((d) => d.code));
+    expect(defaultWarnCodes).toEqual(
+      new Set([
+        "HIGH_SPEECH_PACE",
+        "LONG_STATIC_HOLD",
+        "DURATION_BUDGET_EXCEEDED",
+        "ACTION_EXCEEDS_BEAT",
+        "ATTENTION_BEFORE_ENTRANCE",
+      ]),
+    );
+    expect(defaultReport.unreferencedTargets).toEqual([{ pageId: "p1", nodeId: "unused-on-p1" }]);
+
+    // Opt-in thresholds.warnUnreferencedTargets: true emits UNREFERENCED_TARGET warnings.
     const warnReport = auditVideoTimeline({
       storyboard: warnSb,
       targets,
       video: { widthPx: 1280, heightPx: 720, fps: 10 },
+      thresholds: { warnUnreferencedTargets: true },
     });
 
     expect(warnReport.hasErrors).toBe(false);
@@ -335,6 +359,27 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
       ]),
     );
     expect(warnReport.unreferencedTargets).toEqual([{ pageId: "p1", nodeId: "unused-on-p1" }]);
+
+    // Non-boolean thresholds.warnUnreferencedTargets throws F10Error("INVALID_VALUE").
+    for (const badFlag of ["true", 1, null]) {
+      let caught: unknown;
+      try {
+        Reflect.apply(auditVideoTimeline, undefined, [
+          {
+            storyboard: warnSb,
+            targets,
+            video: { widthPx: 1280, heightPx: 720, fps: 10 },
+            thresholds: { warnUnreferencedTargets: badFlag },
+          },
+        ]);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+      }
+    }
 
     // Verify text formatting (no `captions=...` in header or scene lines)
     const text = formatVideoAuditText(warnReport);

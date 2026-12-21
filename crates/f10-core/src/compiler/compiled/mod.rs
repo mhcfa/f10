@@ -14,21 +14,21 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use targets::{
-    ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, DiagramBusBranchTargetInfo,
-    DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets,
-    ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo,
-    TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
-    TargetNodeDetail, TargetNodeKind,
+    ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, DiagramAnchorTargetInfo,
+    DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
+    DiagramTargets, DocumentTargets, ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets,
+    SankeyStageTargetInfo, TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo,
+    TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
 };
 
 use crate::charts::{ChartPart, ChartRole, ChartTarget};
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{
-    self, CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-    PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection,
-    SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor,
-    TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    self, CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+    FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TableSection, TargetOverride,
+    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
@@ -56,6 +56,7 @@ const _: fn() = || {
     assert_send_sync::<ChartRole>();
     assert_send_sync::<ChartPart>();
     assert_send_sync::<ChartTarget>();
+    assert_send_sync::<TableSection>();
     assert_send_sync::<FrameTarget>();
     assert_send_sync::<TransformAnchor>();
     assert_send_sync::<Transform2D>();
@@ -63,6 +64,8 @@ const _: fn() = || {
     assert_send_sync::<WipeReveal>();
     assert_send_sync::<StrokeReveal>();
     assert_send_sync::<TargetOverride>();
+    assert_send_sync::<EmphasisStyle>();
+    assert_send_sync::<EmphasisFillBlend>();
     assert_send_sync::<EmphasisBoxRegion>();
     assert_send_sync::<EmphasisBox>();
     assert_send_sync::<SpotlightCutout>();
@@ -84,12 +87,14 @@ const _: fn() = || {
     assert_send_sync::<ChartTargetEntry>();
     assert_send_sync::<ChartTargets>();
     assert_send_sync::<crate::spec::TableRowKind>();
+    assert_send_sync::<TableCellTargetInfo>();
     assert_send_sync::<TableRowTargetInfo>();
     assert_send_sync::<TableBodyRowTargetInfo>();
     assert_send_sync::<TableColumnTargetInfo>();
     assert_send_sync::<TableTargets>();
     assert_send_sync::<ListItemTargetInfo>();
     assert_send_sync::<ListTargets>();
+    assert_send_sync::<DiagramAnchorTargetInfo>();
     assert_send_sync::<DiagramConnectorLabelTargetInfo>();
     assert_send_sync::<DiagramBusBranchTargetInfo>();
     assert_send_sync::<DiagramConnectorTargetInfo>();

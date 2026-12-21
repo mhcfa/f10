@@ -15,6 +15,7 @@ import type {
   ChartTarget,
   ChartTargetEntry,
   DebugPdfOptions,
+  DiagramAnchorTargetInfo,
   DiagramBusBranchTargetInfo,
   DiagramConnectorLabelTargetInfo,
   DiagramConnectorTargetInfo,
@@ -37,6 +38,7 @@ import type {
   SankeyStageTargetInfo,
   Size,
   TableBodyRowTargetInfo,
+  TableCellTargetInfo,
   TableColumnTargetInfo,
   TableRowTargetInfo,
   TargetNodeDetail,
@@ -986,6 +988,26 @@ function decodeChartDetail(raw: object, context: string): TargetNodeDetail {
   return Object.freeze(out);
 }
 
+function decodeTableCells(raw: unknown, context: string): readonly TableCellTargetInfo[] {
+  if (!Array.isArray(raw)) {
+    throw new F10Error("INVALID_JSON", `expected array at ${context}`);
+  }
+  const out: TableCellTargetInfo[] = raw.map((entry: unknown, idx: number) => {
+    const entryCtx = `${context}[${idx}]`;
+    if (!isPlainRecord(entry)) {
+      throw new F10Error("INVALID_JSON", `expected object at ${entryCtx}`);
+    }
+    const colStart = getOwnProperty(entry, "colStart");
+    const colSpan = getOwnProperty(entry, "colSpan");
+    if (!isNonNegativeInt(colStart) || !isU32(colSpan) || colSpan < 1) {
+      throw new F10Error("INVALID_JSON", `malformed TableCellTargetInfo at ${entryCtx}`);
+    }
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
+    return Object.freeze({ colStart, colSpan, rect });
+  });
+  return Object.freeze(out);
+}
+
 function decodeTableDetail(raw: object, context: string): TargetNodeDetail {
   const rawHeaderRows = getOwnProperty(raw, "headerRows");
   const rawBodyRows = getOwnProperty(raw, "bodyRows");
@@ -1007,9 +1029,11 @@ function decodeTableDetail(raw: object, context: string): TargetNodeDetail {
     ) {
       throw new F10Error("INVALID_JSON", `malformed TableRowTargetInfo at ${entryCtx}`);
     }
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
+    const cells = decodeTableCells(getOwnProperty(entry, "cells"), `${entryCtx}.cells`);
     return firstCellText !== undefined
-      ? Object.freeze({ index, firstCellText })
-      : Object.freeze({ index });
+      ? Object.freeze({ index, firstCellText, rect, cells })
+      : Object.freeze({ index, rect, cells });
   });
 
   const bodyRows: TableBodyRowTargetInfo[] = rawBodyRows.map((entry: unknown, idx: number) => {
@@ -1027,9 +1051,11 @@ function decodeTableDetail(raw: object, context: string): TargetNodeDetail {
     ) {
       throw new F10Error("INVALID_JSON", `malformed TableBodyRowTargetInfo at ${entryCtx}`);
     }
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
+    const cells = decodeTableCells(getOwnProperty(entry, "cells"), `${entryCtx}.cells`);
     return firstCellText !== undefined
-      ? Object.freeze({ index, kind, firstCellText })
-      : Object.freeze({ index, kind });
+      ? Object.freeze({ index, kind, firstCellText, rect, cells })
+      : Object.freeze({ index, kind, rect, cells });
   });
 
   const columns: TableColumnTargetInfo[] = rawColumns.map((entry: unknown, idx: number) => {
@@ -1042,9 +1068,10 @@ function decodeTableDetail(raw: object, context: string): TargetNodeDetail {
     if (!isNonNegativeInt(index) || (headerText !== undefined && typeof headerText !== "string")) {
       throw new F10Error("INVALID_JSON", `malformed TableColumnTargetInfo at ${entryCtx}`);
     }
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
     return headerText !== undefined
-      ? Object.freeze({ index, headerText })
-      : Object.freeze({ index });
+      ? Object.freeze({ index, headerText, rect })
+      : Object.freeze({ index, rect });
   });
 
   return Object.freeze({
@@ -1071,7 +1098,8 @@ function decodeListDetail(raw: object, context: string): TargetNodeDetail {
     if (!isNonNegativeInt(index) || !isU32(depth) || typeof text !== "string") {
       throw new F10Error("INVALID_JSON", `malformed ListItemTargetInfo at ${entryCtx}`);
     }
-    return Object.freeze({ index, depth, text });
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
+    return Object.freeze({ index, depth, text, rect });
   });
   return Object.freeze({
     type: "list" as const,
@@ -1099,12 +1127,54 @@ function decodeDiagramConnectorLabels(
         `malformed DiagramConnectorLabelTargetInfo at ${entryCtx}`,
       );
     }
-    return elementId !== undefined ? Object.freeze({ index, elementId }) : Object.freeze({ index });
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
+    return elementId !== undefined
+      ? Object.freeze({ index, elementId, rect })
+      : Object.freeze({ index, rect });
+  });
+  return Object.freeze(out);
+}
+
+function decodeDiagramAnchors(raw: unknown, context: string): readonly DiagramAnchorTargetInfo[] {
+  if (!Array.isArray(raw)) {
+    throw new F10Error("INVALID_JSON", `expected array at ${context}`);
+  }
+  const out: DiagramAnchorTargetInfo[] = raw.map((entry: unknown, idx: number) => {
+    const entryCtx = `${context}[${idx}]`;
+    if (!isPlainRecord(entry)) {
+      throw new F10Error("INVALID_JSON", `expected object at ${entryCtx}`);
+    }
+    const name = getOwnProperty(entry, "name");
+    const elementId = getOwnProperty(entry, "elementId");
+    const parentAnchor = getOwnProperty(entry, "parentAnchor");
+    if (
+      typeof name !== "string" ||
+      name.length === 0 ||
+      (elementId !== undefined && typeof elementId !== "string") ||
+      (parentAnchor !== undefined && typeof parentAnchor !== "string")
+    ) {
+      throw new F10Error("INVALID_JSON", `malformed DiagramAnchorTargetInfo at ${entryCtx}`);
+    }
+    const rect = decodeRect(getOwnProperty(entry, "rect"), `${entryCtx}.rect`);
+    const decoded: {
+      name: string;
+      rect: Rect;
+      elementId?: string;
+      parentAnchor?: string;
+    } = { name, rect };
+    if (elementId !== undefined) {
+      decoded.elementId = elementId;
+    }
+    if (parentAnchor !== undefined) {
+      decoded.parentAnchor = parentAnchor;
+    }
+    return Object.freeze(decoded);
   });
   return Object.freeze(out);
 }
 
 function decodeDiagramDetail(raw: object, context: string): TargetNodeDetail {
+  const anchors = decodeDiagramAnchors(getOwnProperty(raw, "anchors"), `${context}.anchors`);
   const rawConnectors = getOwnProperty(raw, "connectors");
   if (!Array.isArray(rawConnectors)) {
     throw new F10Error("INVALID_JSON", `expected array at ${context}.connectors`);
@@ -1171,6 +1241,7 @@ function decodeDiagramDetail(raw: object, context: string): TargetNodeDetail {
   );
   return Object.freeze({
     type: "diagram" as const,
+    anchors,
     connectors: Object.freeze(connectors),
   });
 }

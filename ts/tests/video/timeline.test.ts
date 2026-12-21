@@ -225,13 +225,38 @@ function makeTimelineTargets(): DocumentTargets {
       rect: RECT,
       detail: {
         type: "table",
-        headerRows: [{ index: 0, firstCellText: "Metric" }],
-        bodyRows: [
-          { index: 0, kind: "data", firstCellText: "Revenue" },
-          { index: 1, kind: "data", firstCellText: "COGS" },
-          { index: 2, kind: "total", firstCellText: "EBITDA" },
+        headerRows: [
+          {
+            index: 0,
+            firstCellText: "Metric",
+            rect: { x: 0, y: 0, width: 100, height: 12 },
+            cells: [{ colStart: 0, colSpan: 1, rect: { x: 0, y: 0, width: 100, height: 12 } }],
+          },
         ],
-        columns: [{ index: 0, headerText: "Metric" }],
+        bodyRows: [
+          {
+            index: 0,
+            kind: "data",
+            firstCellText: "Revenue",
+            rect: { x: 0, y: 12, width: 100, height: 12 },
+            cells: [{ colStart: 0, colSpan: 1, rect: { x: 0, y: 12, width: 100, height: 12 } }],
+          },
+          {
+            index: 1,
+            kind: "data",
+            firstCellText: "COGS",
+            rect: { x: 0, y: 24, width: 100, height: 12 },
+            cells: [{ colStart: 0, colSpan: 1, rect: { x: 0, y: 24, width: 100, height: 12 } }],
+          },
+          {
+            index: 2,
+            kind: "total",
+            firstCellText: "EBITDA",
+            rect: { x: 0, y: 36, width: 100, height: 14 },
+            cells: [{ colStart: 0, colSpan: 1, rect: { x: 0, y: 36, width: 100, height: 14 } }],
+          },
+        ],
+        columns: [{ index: 0, headerText: "Metric", rect: { x: 0, y: 0, width: 100, height: 50 } }],
       },
     },
     {
@@ -242,9 +267,9 @@ function makeTimelineTargets(): DocumentTargets {
       detail: {
         type: "list",
         items: [
-          { index: 0, depth: 0, text: "Item 1" },
-          { index: 1, depth: 1, text: "Sub 1a" },
-          { index: 2, depth: 0, text: "Item 2" },
+          { index: 0, depth: 0, text: "Item 1", rect: { x: 0, y: 0, width: 100, height: 15 } },
+          { index: 1, depth: 1, text: "Sub 1a", rect: { x: 10, y: 15, width: 90, height: 15 } },
+          { index: 2, depth: 0, text: "Item 2", rect: { x: 0, y: 30, width: 100, height: 15 } },
         ],
       },
     },
@@ -255,13 +280,22 @@ function makeTimelineTargets(): DocumentTargets {
       rect: RECT,
       detail: {
         type: "diagram",
+        anchors: [
+          { name: "a", rect: { x: 0, y: 0, width: 30, height: 20 } },
+          { name: "b", rect: { x: 40, y: 0, width: 30, height: 20 } },
+          { name: "hub", rect: { x: 0, y: 25, width: 30, height: 20 } },
+          { name: "c1", rect: { x: 40, y: 25, width: 25, height: 20 } },
+          { name: "c2", rect: { x: 70, y: 25, width: 25, height: 20 } },
+        ],
         connectors: [
           {
             kind: "edge",
             index: 0,
             fromAnchor: "a",
             toAnchor: "b",
-            labels: [{ index: 0, elementId: "lbl-edge" }],
+            labels: [
+              { index: 0, elementId: "lbl-edge", rect: { x: 30, y: 5, width: 10, height: 10 } },
+            ],
           },
           {
             kind: "bus",
@@ -3591,16 +3625,69 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
               rect: { x: 320, y: 140, width: 252, height: 120 },
               detail: {
                 type: "table",
-                headerRows: [{ index: 0, firstCellText: "Metric" }],
+                headerRows: [
+                  {
+                    index: 0,
+                    firstCellText: "Metric",
+                    rect: { x: 320, y: 140, width: 252, height: 30 },
+                    cells: [
+                      { colStart: 0, colSpan: 1, rect: { x: 320, y: 140, width: 100, height: 30 } },
+                      { colStart: 1, colSpan: 1, rect: { x: 420, y: 140, width: 76, height: 30 } },
+                      { colStart: 2, colSpan: 1, rect: { x: 496, y: 140, width: 76, height: 30 } },
+                    ],
+                  },
+                ],
                 bodyRows: [
-                  { index: 0, kind: "data", firstCellText: "Revenue" },
-                  { index: 1, kind: "subtotal", firstCellText: "Adj. EBITDA" },
-                  { index: 2, kind: "total", firstCellText: "Free Cash Flow" },
+                  {
+                    index: 0,
+                    kind: "data",
+                    firstCellText: "Revenue",
+                    rect: { x: 320, y: 170, width: 252, height: 30 },
+                    cells: [
+                      { colStart: 0, colSpan: 1, rect: { x: 320, y: 170, width: 100, height: 30 } },
+                      { colStart: 1, colSpan: 1, rect: { x: 420, y: 170, width: 76, height: 30 } },
+                      { colStart: 2, colSpan: 1, rect: { x: 496, y: 170, width: 76, height: 30 } },
+                    ],
+                  },
+                  {
+                    index: 1,
+                    kind: "subtotal",
+                    firstCellText: "Adj. EBITDA",
+                    rect: { x: 320, y: 200, width: 252, height: 30 },
+                    cells: [
+                      { colStart: 0, colSpan: 1, rect: { x: 320, y: 200, width: 100, height: 30 } },
+                      { colStart: 1, colSpan: 1, rect: { x: 420, y: 200, width: 76, height: 30 } },
+                      { colStart: 2, colSpan: 1, rect: { x: 496, y: 200, width: 76, height: 30 } },
+                    ],
+                  },
+                  {
+                    index: 2,
+                    kind: "total",
+                    firstCellText: "Free Cash Flow",
+                    rect: { x: 320, y: 230, width: 252, height: 30 },
+                    cells: [
+                      { colStart: 0, colSpan: 1, rect: { x: 320, y: 230, width: 100, height: 30 } },
+                      { colStart: 1, colSpan: 1, rect: { x: 420, y: 230, width: 76, height: 30 } },
+                      { colStart: 2, colSpan: 1, rect: { x: 496, y: 230, width: 76, height: 30 } },
+                    ],
+                  },
                 ],
                 columns: [
-                  { index: 0, headerText: "Metric" },
-                  { index: 1, headerText: "FY25" },
-                  { index: 2, headerText: "FY26E" },
+                  {
+                    index: 0,
+                    headerText: "Metric",
+                    rect: { x: 320, y: 140, width: 100, height: 120 },
+                  },
+                  {
+                    index: 1,
+                    headerText: "FY25",
+                    rect: { x: 420, y: 140, width: 76, height: 120 },
+                  },
+                  {
+                    index: 2,
+                    headerText: "FY26E",
+                    rect: { x: 496, y: 140, width: 76, height: 120 },
+                  },
                 ],
               },
             },
@@ -3612,9 +3699,24 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
               detail: {
                 type: "list",
                 items: [
-                  { index: 0, depth: 0, text: "Grid queues" },
-                  { index: 1, depth: 0, text: "Cell supply" },
-                  { index: 2, depth: 0, text: "FX" },
+                  {
+                    index: 0,
+                    depth: 0,
+                    text: "Grid queues",
+                    rect: { x: 40, y: 310, width: 244, height: 40 },
+                  },
+                  {
+                    index: 1,
+                    depth: 0,
+                    text: "Cell supply",
+                    rect: { x: 40, y: 350, width: 244, height: 40 },
+                  },
+                  {
+                    index: 2,
+                    depth: 0,
+                    text: "FX",
+                    rect: { x: 40, y: 390, width: 244, height: 40 },
+                  },
                 ],
               },
             },
@@ -3643,13 +3745,25 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
               rect: { x: 320, y: 316, width: 252, height: 124 },
               detail: {
                 type: "diagram",
+                anchors: [
+                  { name: "a", rect: { x: 320, y: 316, width: 50, height: 40 } },
+                  { name: "b", rect: { x: 390, y: 316, width: 50, height: 40 } },
+                  { name: "c", rect: { x: 460, y: 316, width: 50, height: 40 } },
+                  { name: "d", rect: { x: 520, y: 316, width: 50, height: 40 } },
+                ],
                 connectors: [
                   {
                     kind: "edge",
                     index: 0,
                     fromAnchor: "a",
                     toAnchor: "b",
-                    labels: [{ index: 0, elementId: "lbl-d0" }],
+                    labels: [
+                      {
+                        index: 0,
+                        elementId: "lbl-d0",
+                        rect: { x: 340, y: 340, width: 40, height: 12 },
+                      },
+                    ],
                   },
                   {
                     kind: "bus",
@@ -3657,7 +3771,17 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
                     fromAnchor: "b",
                     labels: [],
                     branches: [
-                      { index: 0, toAnchor: "c", labels: [{ index: 0, elementId: "lbl-d1" }] },
+                      {
+                        index: 0,
+                        toAnchor: "c",
+                        labels: [
+                          {
+                            index: 0,
+                            elementId: "lbl-d1",
+                            rect: { x: 420, y: 340, width: 40, height: 12 },
+                          },
+                        ],
+                      },
                       { index: 1, toAnchor: "d", labels: [] },
                     ],
                   },
@@ -6274,5 +6398,763 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
     expect(
       warnAudit.diagnostics.filter((d) => d.code === "ATTENTION_BEFORE_ENTRANCE"),
     ).toHaveLength(1);
+  });
+});
+
+const overridesMap = (state: FrameState) =>
+  new Map((state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+
+function effectiveTblPnlCellOp(state: FrameState, rowIndex: number, colIndex: number): number {
+  const m = overridesMap(state);
+  const rOp =
+    m.get(frameTargetKey({ type: "tableBodyRow", id: "tbl-pnl", index: rowIndex }))?.opacity ?? 1;
+  const cOp =
+    m.get(
+      frameTargetKey({
+        type: "tableCell",
+        id: "tbl-pnl",
+        section: "body",
+        rowIndex,
+        colIndex,
+      }),
+    )?.opacity ?? 1;
+  return rOp * cOp;
+}
+
+function makeTrack2Targets(): DocumentTargets {
+  return {
+    pages: [
+      {
+        page: 1,
+        pageId: "p1",
+        size: { width: 960, height: 540 },
+        nodes: [
+          {
+            id: "card-a",
+            kind: "box",
+            astPath: "card-a",
+            rect: { x: 40, y: 40, width: 160, height: 80 },
+          },
+          {
+            id: "card-b",
+            kind: "box",
+            astPath: "card-b",
+            rect: { x: 240, y: 40, width: 160, height: 80 },
+          },
+          {
+            id: "dual-stage5",
+            kind: "box",
+            astPath: "dual-stage5",
+            rect: { x: 740, y: 300, width: 120, height: 60 },
+          },
+          {
+            id: "tbl-pnl",
+            kind: "table",
+            astPath: "tbl-pnl",
+            rect: { x: 40, y: 150, width: 400, height: 150 },
+            detail: {
+              type: "table",
+              headerRows: [
+                {
+                  index: 0,
+                  firstCellText: "Line Item",
+                  rect: { x: 40, y: 150, width: 400, height: 30 },
+                  cells: [
+                    { colStart: 0, colSpan: 1, rect: { x: 40, y: 150, width: 160, height: 30 } },
+                    { colStart: 1, colSpan: 1, rect: { x: 200, y: 150, width: 120, height: 30 } },
+                    { colStart: 2, colSpan: 1, rect: { x: 320, y: 150, width: 120, height: 30 } },
+                  ],
+                },
+              ],
+              bodyRows: [
+                {
+                  index: 0,
+                  kind: "section",
+                  firstCellText: "INCOME STATEMENT",
+                  rect: { x: 40, y: 180, width: 400, height: 30 },
+                  cells: [
+                    { colStart: 0, colSpan: 3, rect: { x: 40, y: 180, width: 400, height: 30 } },
+                  ],
+                },
+                {
+                  index: 1,
+                  kind: "data",
+                  firstCellText: "Adj. EBITDA",
+                  rect: { x: 40, y: 210, width: 400, height: 30 },
+                  cells: [
+                    { colStart: 0, colSpan: 1, rect: { x: 40, y: 210, width: 160, height: 30 } },
+                    { colStart: 1, colSpan: 1, rect: { x: 200, y: 210, width: 120, height: 30 } },
+                    { colStart: 2, colSpan: 1, rect: { x: 320, y: 210, width: 120, height: 30 } },
+                  ],
+                },
+                {
+                  index: 2,
+                  kind: "total",
+                  firstCellText: "Free Cash Flow",
+                  rect: { x: 40, y: 240, width: 400, height: 30 },
+                  cells: [
+                    { colStart: 0, colSpan: 1, rect: { x: 40, y: 240, width: 160, height: 30 } },
+                    { colStart: 1, colSpan: 1, rect: { x: 200, y: 240, width: 120, height: 30 } },
+                    { colStart: 2, colSpan: 1, rect: { x: 320, y: 240, width: 120, height: 30 } },
+                  ],
+                },
+                {
+                  index: 3,
+                  kind: "data",
+                  firstCellText: "Capex",
+                  rect: { x: 40, y: 270, width: 400, height: 30 },
+                  cells: [
+                    { colStart: 0, colSpan: 1, rect: { x: 40, y: 270, width: 160, height: 30 } },
+                    { colStart: 1, colSpan: 1, rect: { x: 200, y: 270, width: 120, height: 30 } },
+                    { colStart: 2, colSpan: 1, rect: { x: 320, y: 270, width: 120, height: 30 } },
+                  ],
+                },
+              ],
+              columns: [
+                {
+                  index: 0,
+                  headerText: "Line Item",
+                  rect: { x: 40, y: 150, width: 160, height: 150 },
+                },
+                { index: 1, headerText: "FY25", rect: { x: 200, y: 150, width: 120, height: 150 } },
+                {
+                  index: 2,
+                  headerText: "FY26E",
+                  rect: { x: 320, y: 150, width: 120, height: 150 },
+                },
+              ],
+            },
+          },
+          {
+            id: "lst-risks",
+            kind: "list",
+            astPath: "lst-risks",
+            rect: { x: 40, y: 330, width: 220, height: 90 },
+            detail: {
+              type: "list",
+              items: [
+                {
+                  index: 0,
+                  depth: 0,
+                  text: "Grid queues",
+                  rect: { x: 40, y: 330, width: 220, height: 30 },
+                },
+                {
+                  index: 1,
+                  depth: 0,
+                  text: "Cell supply",
+                  rect: { x: 40, y: 360, width: 220, height: 30 },
+                },
+                {
+                  index: 2,
+                  depth: 0,
+                  text: "Policy risk",
+                  rect: { x: 40, y: 390, width: 220, height: 30 },
+                },
+              ],
+            },
+          },
+          {
+            id: "arch",
+            kind: "diagram",
+            astPath: "arch",
+            rect: { x: 480, y: 150, width: 420, height: 240 },
+            detail: {
+              type: "diagram",
+              anchors: [
+                { name: "parent", rect: { x: 490, y: 160, width: 180, height: 120 } },
+                {
+                  name: "childA",
+                  rect: { x: 500, y: 180, width: 70, height: 80 },
+                  parentAnchor: "parent",
+                },
+                {
+                  name: "childB",
+                  rect: { x: 585, y: 180, width: 70, height: 80 },
+                  parentAnchor: "parent",
+                },
+                { name: "other", rect: { x: 700, y: 160, width: 180, height: 120 } },
+                {
+                  name: "otherChild",
+                  rect: { x: 720, y: 180, width: 140, height: 80 },
+                  parentAnchor: "other",
+                },
+                {
+                  name: "stage5",
+                  rect: { x: 740, y: 300, width: 120, height: 60 },
+                  elementId: "dual-stage5",
+                },
+              ],
+              connectors: [
+                {
+                  kind: "edge",
+                  index: 0,
+                  fromAnchor: "childA",
+                  toAnchor: "otherChild",
+                  labels: [],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function makeFinalBeatTransitionStoryboard(
+  transition: { readonly type: "fade"; readonly durationSec: number } | { readonly type: "cut" },
+) {
+  return storyboard({
+    defaults: { beatPauseSec: 0, sceneEndPauseSec: 0 },
+    scenes: [
+      scene({
+        pageId: "p1",
+        transition,
+        beats: [
+          {
+            id: "b-final",
+            durationSec: 1.0,
+            pauseAfter: 0.6,
+            actions: [
+              {
+                effect: "highlight",
+                target: target.node("card-a"),
+                at: 0.9,
+                until: "sceneEnd",
+              },
+              {
+                effect: "emphasisBox",
+                target: target.node("card-b"),
+                style: "underline",
+                at: 0.7,
+                durationSec: 0.5,
+                until: "sceneEnd",
+              },
+            ],
+          },
+        ],
+      }),
+      scene({
+        pageId: "p2",
+        beats: [{ id: "b-next", durationSec: 1.0, pauseAfter: 0.4 }],
+      }),
+    ],
+  });
+}
+
+describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells, nested diagram anchors, active emphasisBox, and multi-target zoom", () => {
+  const fps20 = { widthPx: 960, heightPx: 540, fps: 20 } as const;
+
+  it("Scenario 1 & 2: cohort-keyed intra-beat fractional handoffs scale with beatDurations, stay zero-flash across midpoints, eliminate LONG_STATIC_HOLD, and reject speechDurationSec === 0", () => {
+    const targets = makeTrack2Targets();
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0",
+              caption: "First grid queues, then cell supply.",
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.listItem("lst-risks", 0),
+                  dimOpacity: 0.3,
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "highlight",
+                  target: target.listItem("lst-risks", 1),
+                  dimOpacity: 0.3,
+                  at: 0.5,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b1",
+              durationSec: 1.0,
+              pauseAfter: 0,
+            },
+          ],
+        }),
+      ],
+    });
+
+    // Solve the same storyboard at 4.0s vs 8.0s beat duration -> handoff shifts strictly to 0.5 * speechDurationSec
+    for (const dur of [4.0, 8.0] as const) {
+      const tl = solveVideoTimeline({
+        storyboard: sb,
+        targets,
+        video: fps20,
+        beatDurations: { b0: dur, b1: 1.0 },
+      });
+      const handoffFrame = Math.round(0.5 * dur * fps20.fps);
+      const releaseEndFrame = Math.round((0.5 * dur + 0.4) * fps20.fps);
+
+      let prevA = 1.0;
+      let prevB = 0.3;
+      let sawMidpoint = false;
+      for (let f = handoffFrame; f <= releaseEndFrame; f += 1) {
+        const unit = tl.stateAt(f);
+        expect(unit.type).toBe("frame");
+        if (unit.type !== "frame") {
+          continue;
+        }
+        assertNoDuplicateOverrideTargets(unit.state);
+        const ovs = overridesMap(unit.state);
+        const opA =
+          ovs.get(frameTargetKey({ type: "listItem", id: "lst-risks", index: 0 }))?.opacity ?? 1;
+        const opB =
+          ovs.get(frameTargetKey({ type: "listItem", id: "lst-risks", index: 1 }))?.opacity ?? 1;
+        const opPeer =
+          ovs.get(frameTargetKey({ type: "listItem", id: "lst-risks", index: 2 }))?.opacity ?? 1;
+
+        // Peer stays strictly constant at 0.30 across every single midpoint frame (ZERO flash!)
+        expect(opPeer).toBeCloseTo(0.3, 9);
+        // A dims monotonically 1.0 -> 0.30, B brightens monotonically 0.30 -> 1.0
+        expect(opA).toBeLessThanOrEqual(prevA + 1e-9);
+        expect(opB).toBeGreaterThanOrEqual(prevB - 1e-9);
+        if (opA < 0.95 && opA > 0.35) {
+          sawMidpoint = true;
+          expect(opA + opB).toBeCloseTo(1.3, 6);
+        }
+        prevA = opA;
+        prevB = opB;
+      }
+      expect(sawMidpoint).toBe(true);
+      expect(prevA).toBeCloseTo(0.3, 6);
+      expect(prevB).toBeCloseTo(1.0, 6);
+    }
+
+    // Splitting a 9.0s beat with an intra-beat handoff avoids LONG_STATIC_HOLD (threshold 8.0s)
+    const audit9s = auditVideoTimeline({
+      storyboard: sb,
+      targets,
+      video: fps20,
+      beatDurations: { b0: 9.0, b1: 1.0 },
+    });
+    expect(audit9s.hasErrors).toBe(false);
+    expect(audit9s.diagnostics.some((d) => d.code === "LONG_STATIC_HOLD")).toBe(false);
+
+    // Scenario 2: Disjoint A -> B -> A solves cleanly with zero flash
+    const abaTl = solveVideoTimeline({
+      storyboard: storyboard({
+        defaults: { releaseDurationSec: 0.3, beatPauseSec: 0, sceneEndPauseSec: 0 },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                id: "b-aba",
+                durationSec: 6.0,
+                actions: [
+                  {
+                    effect: "highlight",
+                    target: target.listItem("lst-risks", 0),
+                    dimOpacity: 0.3,
+                    at: 0,
+                    untilAt: 0.33,
+                  },
+                  {
+                    effect: "highlight",
+                    target: target.listItem("lst-risks", 1),
+                    dimOpacity: 0.3,
+                    at: 0.33,
+                    untilAt: 0.66,
+                  },
+                  {
+                    effect: "highlight",
+                    target: target.listItem("lst-risks", 0),
+                    dimOpacity: 0.3,
+                    at: 0.66,
+                    until: "sceneEnd",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets,
+      video: fps20,
+    });
+    const fReturnA = abaTl.stateAt(Math.round(5.0 * fps20.fps));
+    expect(fReturnA.type).toBe("frame");
+    if (fReturnA.type === "frame") {
+      const m = overridesMap(fReturnA.state);
+      expect(
+        m.get(frameTargetKey({ type: "listItem", id: "lst-risks", index: 0 })),
+      ).toBeUndefined();
+      expect(
+        m.get(frameTargetKey({ type: "listItem", id: "lst-risks", index: 1 }))?.opacity,
+      ).toBeCloseTo(0.3, 6);
+      expect(
+        m.get(frameTargetKey({ type: "listItem", id: "lst-risks", index: 2 }))?.opacity,
+      ).toBeCloseTo(0.3, 6);
+    }
+
+    // Scenario 2: Fractional timing on speechDurationSec === 0 beat emits INVALID_BEAT_TIMING
+    const zeroSpeechAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                id: "silent-0",
+                pauseAfter: 2.0,
+                actions: [
+                  { effect: "highlight", target: target.listItem("lst-risks", 0), at: 0.5 },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets,
+      video: fps20,
+    });
+    expect(zeroSpeechAudit.hasErrors).toBe(true);
+    expect(zeroSpeechAudit.diagnostics.some((d) => d.code === "INVALID_BEAT_TIMING")).toBe(true);
+  });
+
+  it("Scenario 3: unified table row+cell spotlight keeps headers crisp, emits O(R+C) overrides, handles colSpan, and eliminates dark dips on cross-row cell handoffs", () => {
+    const targets = makeTrack2Targets();
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-cells",
+              durationSec: 4.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.tableCell("tbl-pnl", { row: "Adj. EBITDA", column: 0 }),
+                    target.tableCell("tbl-pnl", { row: "Adj. EBITDA", column: "FY26E" }),
+                  ],
+                  dimOpacity: 0.3,
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.tableCell("tbl-pnl", { row: "Free Cash Flow", column: 0 }),
+                    target.tableCell("tbl-pnl", { row: "Free Cash Flow", column: "FY26E" }),
+                  ],
+                  dimOpacity: 0.3,
+                  at: 0.5,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video: fps20 });
+
+    // Steady hold on step 1 (t = 1.0s): header crisp (no tableHeaderRow override), O(R+C) overrides
+    const fHold1 = tl.stateAt(20);
+    expect(fHold1.type).toBe("frame");
+    if (fHold1.type === "frame") {
+      assertNoDuplicateOverrideTargets(fHold1.state);
+      const ovs = fHold1.state.overrides ?? [];
+      expect(ovs.some((o) => o.target.type === "tableHeaderRow")).toBe(false);
+      // Untouched rows (0, 2, 3) must emit ZERO cell overrides (only row-level dimming)
+      expect(
+        ovs.filter(
+          (o) =>
+            o.target.type === "tableCell" &&
+            (o.target.rowIndex === 0 || o.target.rowIndex === 2 || o.target.rowIndex === 3),
+        ),
+      ).toHaveLength(0);
+      // Row 1: col 0 & col 2 at 1.0, col 1 at 0.30
+      expect(effectiveTblPnlCellOp(fHold1.state, 1, 0)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlCellOp(fHold1.state, 1, 1)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlCellOp(fHold1.state, 1, 2)).toBeCloseTo(1.0, 9);
+      // Untouched row 3 at 0.30
+      expect(effectiveTblPnlCellOp(fHold1.state, 3, 2)).toBeCloseTo(0.3, 9);
+    }
+
+    // Cross-row handoff midpoint (t = 2.0s .. 2.4s = frames 40..48):
+    // non-targeted cell col 1 on BOTH outgoing row 1 and incoming row 2 stays strictly at 0.30 (ZERO dark dip!)
+    for (let f = 40; f <= 48; f += 1) {
+      const u = tl.stateAt(f);
+      expect(u.type).toBe("frame");
+      if (u.type !== "frame") {
+        continue;
+      }
+      assertNoDuplicateOverrideTargets(u.state);
+      expect(effectiveTblPnlCellOp(u.state, 1, 1)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlCellOp(u.state, 2, 1)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlCellOp(u.state, 3, 0)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlCellOp(u.state, 0, 0)).toBeCloseTo(0.3, 9);
+    }
+  });
+
+  it("Scenario 4: active emphasisBox draws progressively with easeOutCubic on entry, holds at progress=1, and dissolves opacity on release across box/underline/wash", () => {
+    const targets = makeTrack2Targets();
+    const sb = storyboard({
+      defaults: {
+        emphasisColor: "#1B6B63",
+        emphasisWashColor: "#F5C54259",
+        releaseDurationSec: 0.4,
+        beatPauseSec: 0,
+        sceneEndPauseSec: 0,
+      },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0",
+              durationSec: 4.0,
+              actions: [
+                {
+                  effect: "emphasisBox",
+                  target: target.node("card-a"),
+                  style: "wash",
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.node("card-b"),
+                  style: "underline",
+                  durationSec: 0.5,
+                  at: 0.5,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video: fps20 });
+    // t = 0.0: omitted (resting opening frame `{}`)
+    const f0 = tl.stateAt(0);
+    expect(f0.type === "frame" && f0.state).toEqual({});
+
+    // t = 0.15s (frame 3, mid-draw of 0.35s default): progress in (0, 1), opacity === 1, wash uses default emphasisWashColor
+    const f3 = tl.stateAt(3);
+    expect(f3.type).toBe("frame");
+    if (f3.type === "frame") {
+      const eb = f3.state.emphasisBoxes?.[0];
+      expect(eb?.style).toBe("wash");
+      expect(eb?.fillColor).toBe("#F5C54259");
+      expect(eb?.fillBlend).toBe("auto");
+      expect(eb?.strokeColor).toBeUndefined();
+      expect(eb?.opacity).toBe(1);
+      expect(eb?.progress).toBeGreaterThan(0);
+      expect(eb?.progress).toBeLessThan(1);
+    }
+
+    // t = 1.0s (frame 20, hold): progress === 1, opacity === 1
+    const f20 = tl.stateAt(20);
+    expect(f20.type).toBe("frame");
+    if (f20.type === "frame") {
+      expect(f20.state.emphasisBoxes?.[0]?.progress).toBe(1);
+      expect(f20.state.emphasisBoxes?.[0]?.opacity).toBe(1);
+    }
+
+    // t = 2.2s (frame 44, mid-release of wash + mid-draw of underline):
+    // wash has progress === 1 and opacity === 0.5; underline has 0 < progress < 1 and opacity === 1
+    const f44 = tl.stateAt(44);
+    expect(f44.type).toBe("frame");
+    if (f44.type === "frame") {
+      const wash = f44.state.emphasisBoxes?.find((e) => e.style === "wash");
+      const ul = f44.state.emphasisBoxes?.find((e) => e.style === "underline");
+      expect(wash?.progress).toBe(1);
+      expect(wash?.opacity).toBeCloseTo(0.5, 6);
+      expect(ul?.strokeColor).toBe("#1B6B63");
+      expect(ul?.fillColor).toBeUndefined();
+      expect(ul?.opacity).toBe(1);
+      expect(ul?.progress).toBeGreaterThan(0);
+      expect(ul?.progress).toBeLessThan(1);
+    }
+  });
+
+  it("Scenario 5: nested diagram anchors apply top-down relative opacity without double-dimming or elementId clashes, and multi-target zoom frames the exact union rect", () => {
+    const targets = makeTrack2Targets();
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-nested",
+              durationSec: 4.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.diagramAnchor("arch", "childA"),
+                  dimOpacity: 0.3,
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.diagramAnchor("arch", "otherChild"),
+                    target.diagramAnchor("arch", "stage5"),
+                  ],
+                  dimOpacity: 0.3,
+                  at: 0.5,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "zoom",
+                  targets: [
+                    target.diagramAnchor("arch", "childA"),
+                    target.diagramAnchor("arch", "stage5"),
+                  ],
+                  paddingPt: 10,
+                  durationSec: 0.5,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video: fps20 });
+
+    // Hold on step 1 (t = 1.0s = frame 20):
+    // parent & childA stay at 1.0 (no override); childB & other dim to 0.3;
+    // otherChild emits NO override (inherits 0.3 from `other` with ZERO double-dimming!);
+    // dual-tagged stage5 emits `{ type: "node", id: "dual-stage5", opacity: 0.3 }`!
+    const f20 = tl.stateAt(20);
+    expect(f20.type).toBe("frame");
+    if (f20.type === "frame") {
+      assertNoDuplicateOverrideTargets(f20.state);
+      const m = overridesMap(f20.state);
+      expect(
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "parent" })),
+      ).toBeUndefined();
+      expect(
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "childA" })),
+      ).toBeUndefined();
+      expect(
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "childB" }))?.opacity,
+      ).toBeCloseTo(0.3, 9);
+      expect(
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "other" }))?.opacity,
+      ).toBeCloseTo(0.3, 9);
+      expect(
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "otherChild" })),
+      ).toBeUndefined();
+      expect(m.get(frameTargetKey({ type: "node", id: "dual-stage5" }))?.opacity).toBeCloseTo(
+        0.3,
+        9,
+      );
+      expect(
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "stage5" })),
+      ).toBeUndefined();
+
+      // Verify exact multi-target union zoom rect:
+      // childA = (500, 180, 70x80), stage5 = (740, 300, 120x60) -> union = (500, 180, 360x180), +10pt pad -> (490, 170, 380x200)
+      // zoom = min(3.5, min(960/380, 540/200)) = 960/380 -> vw = 380, vh = 540 / (960/380) = 213.75
+      expect(f20.state.camera?.rect.width).toBeCloseTo(380, 6);
+      expect(f20.state.camera?.rect.height).toBeCloseTo(213.75, 6);
+      expect(f20.state.camera?.rect.x).toBeCloseTo(490, 6);
+      expect(f20.state.camera?.rect.y).toBeCloseTo(163.125, 6);
+    }
+
+    // Cross-subtree handoff midpoint (t = 2.2s = frame 44): childB stays strictly at effective 0.30!
+    const f44 = tl.stateAt(44);
+    expect(f44.type).toBe("frame");
+    if (f44.type === "frame") {
+      assertNoDuplicateOverrideTargets(f44.state);
+      const m = overridesMap(f44.state);
+      const opParent =
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "parent" }))?.opacity ??
+        1;
+      const opChildBRel =
+        m.get(frameTargetKey({ type: "diagramAnchor", id: "arch", anchor: "childB" }))?.opacity ??
+        1;
+      expect(opParent).toBeCloseTo(0.65, 6);
+      expect(opParent * opChildBRel).toBeCloseTo(0.3, 6);
+    }
+  });
+
+  it("ACTION_EXCEEDS_BEAT clamps highlight and emphasisBox against transitionStartSec on a scene's final beat", () => {
+    const baseTargets = makeTrack2Targets();
+    const twoPageTargets: DocumentTargets = {
+      pages: [
+        ...baseTargets.pages,
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "p2-card",
+              kind: "box",
+              astPath: "p2-card",
+              rect: { x: 40, y: 40, width: 160, height: 80 },
+            },
+          ],
+        },
+      ],
+    };
+
+    // Beat 0: durationSec = 1.0, pauseAfter = 0.6 -> endSec = 1.60s.
+    // With fade(0.6s), transitionStartSec = 1.00s so beatLimit = 1.00s.
+    // highlight at 0.90s ends ramp-in at 1.10s (between 1.00s and 1.60s).
+    // emphasisBox at 0.70s (durationSec = 0.50s) ends draw at 1.20s (between 1.00s and 1.60s).
+    const fadeAudit = auditVideoTimeline({
+      storyboard: makeFinalBeatTransitionStoryboard({ type: "fade", durationSec: 0.6 }),
+      targets: twoPageTargets,
+      video: fps20,
+    });
+    expect(fadeAudit.hasErrors).toBe(false);
+    const exceeds = fadeAudit.diagnostics.filter((d) => d.code === "ACTION_EXCEEDS_BEAT");
+    expect(exceeds).toHaveLength(2);
+    expect(exceeds).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "ACTION_EXCEEDS_BEAT",
+          severity: "warning",
+          sceneIndex: 0,
+          beatIndex: 0,
+          pageId: "p1",
+          target: "card-a",
+          message: 'highlight ramp-in on "card-a" ends at 1.10s, exceeding beat limit 1.00s',
+        }),
+        expect.objectContaining({
+          code: "ACTION_EXCEEDS_BEAT",
+          severity: "warning",
+          sceneIndex: 0,
+          beatIndex: 0,
+          pageId: "p1",
+          target: "card-b",
+          message: 'emphasisBox draw on "card-b" ends at 1.20s, exceeding beat limit 1.00s',
+        }),
+      ]),
+    );
+
+    // Control: with a cut transition (beatLimit === endSec === 1.60s), neither action exceeds the beat.
+    const cutAudit = auditVideoTimeline({
+      storyboard: makeFinalBeatTransitionStoryboard({ type: "cut" }),
+      targets: twoPageTargets,
+      video: fps20,
+    });
+    expect(cutAudit.hasErrors).toBe(false);
+    expect(cutAudit.diagnostics.filter((d) => d.code === "ACTION_EXCEEDS_BEAT")).toHaveLength(0);
   });
 });

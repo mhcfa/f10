@@ -111,7 +111,7 @@ fn solve_diagram_phase1(
         height: AxisConstraint::Unbounded,
     };
 
-    let anchor_count = count_lexical_anchors(solver.doc, bound_diagram.child);
+    let anchor_count = bound_diagram.anchors.len();
 
     let mut laid_out_connectors = Vec::with_capacity(bound_diagram.connectors.len());
     for (conn_idx, connector) in bound_diagram.connectors.iter().enumerate() {
@@ -143,70 +143,6 @@ fn solve_diagram_phase1(
         connectors: laid_out_connectors,
         collisions: Vec::new(),
     }
-}
-
-/// Counts anchored `box`es belonging strictly to this `diagram`'s lexical scope (stopping at nested `diagram`s).
-fn count_lexical_anchors(doc: &BoundDocument, root: NodeId) -> usize {
-    let mut count = 0_usize;
-    let mut stack = vec![root];
-    let max_visits = doc.node_count();
-    let mut visits = 0_usize;
-
-    while let Some(node_id) = stack.pop() {
-        if visits >= max_visits {
-            break;
-        }
-        visits += 1;
-        let Some(node) = doc.node(node_id) else {
-            continue;
-        };
-        match &node.kind {
-            BoundNode::Box(bound_box) => {
-                if bound_box.anchor.is_some() {
-                    count += 1;
-                }
-                if let Some(child_id) = bound_box.child {
-                    stack.push(child_id);
-                }
-            }
-            BoundNode::Stack(s) => {
-                for item in &s.children {
-                    stack.push(item.node);
-                }
-            }
-            BoundNode::Row(r) => {
-                for item in &r.children {
-                    stack.push(item.node);
-                }
-            }
-            BoundNode::Grid(g) => match &g.items {
-                ValidatedGridItems::Pinned(items) => {
-                    for item in items {
-                        stack.push(item.node);
-                    }
-                }
-                ValidatedGridItems::Auto(items) => {
-                    for item in items {
-                        stack.push(item.node);
-                    }
-                }
-            },
-            BoundNode::Layer(l) => {
-                for item in &l.children {
-                    stack.push(item.node);
-                }
-            }
-            BoundNode::Diagram(_)
-            | BoundNode::Text(_)
-            | BoundNode::List(_)
-            | BoundNode::Table(_)
-            | BoundNode::Image(_)
-            | BoundNode::Chart(_)
-            | BoundNode::Rule(_) => {}
-        }
-    }
-
-    count
 }
 
 fn target_rect(placed: &[Option<LaidOutNode>], target_node: NodeId) -> Rect {

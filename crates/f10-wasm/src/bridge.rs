@@ -118,7 +118,10 @@ pub(crate) fn load_bundled_latin_fonts() -> Result<f10_core::FontSet, WasmErrorP
 mod tests {
     use std::num::NonZeroU32;
 
-    use f10_core::raster::{FrameState, RasterOptions, RasterSize, SlideDirection, TransitionKind};
+    use f10_core::raster::{
+        EmphasisFillBlend, EmphasisStyle, FrameState, FrameTarget, RasterOptions, RasterSize,
+        SlideDirection, TableSection, TransitionKind,
+    };
     use f10_core::{
         DebugPdfOptions, ErrorCode, MarkdownOptions, MarkdownView, PageSelector, PptxOptions,
         WrapperDisplay,
@@ -512,7 +515,10 @@ mod tests {
             r#"{"overrides":[{"target":{"type":"node","id":"card"},"strokeReveal":{"progress":0.5,"markers":"alongStroke"}}]}"#,
             r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"strokeColor":"#000000","scale":1.0}]}"##,
             r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"strokeColor":"#000000","strokeStyle":"dashed"}]}"##,
-            r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"strokeColor":"#000000","fillColor":"#ffffff"}]}"##,
+            r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"style":"halo","strokeColor":"#000000"}]}"##,
+            r##"{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":10,"height":10},"style":"wash","fillColor":"#f5c54259","fillBlend":"overlay"}]}"##,
+            r#"{"overrides":[{"target":{"type":"tableCell","id":"tbl","section":"footer","rowIndex":0,"colIndex":0}}]}"#,
+            r#"{"overrides":[{"target":{"type":"diagramAnchor","id":"diag","anchor":"a","extra":1}}]}"#,
         ] {
             let Err(err) = parse_frame_state(Some(bad)) else {
                 panic!("expected INVALID_JSON for frame state {bad:?}");
@@ -521,6 +527,49 @@ mod tests {
             assert_eq!(err.ast_path, None);
             assert!(err.message.contains("frame state"));
         }
+
+        // Track 2 FrameState JSON round-trip (`tableCell` default/header, `diagramAnchor`, active `emphasisBoxes`).
+        let Ok(Some(track2_fs)) = parse_frame_state(Some(
+            r##"{"overrides":[{"target":{"type":"tableCell","id":"tbl","rowIndex":1,"colIndex":2},"opacity":0.3},{"target":{"type":"tableCell","id":"tbl","section":"header","rowIndex":0,"colIndex":1},"opacity":0.5},{"target":{"type":"diagramAnchor","id":"diag","anchor":"stage-a"},"opacity":0.4}],"emphasisBoxes":[{"region":{"type":"target","target":{"type":"tableCell","id":"tbl","rowIndex":1,"colIndex":2}},"style":"wash","fillColor":"#F5C54259","fillBlend":"auto","progress":0.6,"opacity":0.8},{"region":{"type":"rect","x":10,"y":20,"width":80,"height":18},"style":"underline","strokeColor":"#2563EB","strokeWidth":2.5,"progress":0.5}]}"##,
+        )) else {
+            panic!("valid Track 2 frame state JSON should parse");
+        };
+        assert_eq!(track2_fs.overrides.len(), 3);
+        assert_eq!(
+            track2_fs.overrides[0].target,
+            FrameTarget::TableCell {
+                id: "tbl".to_owned(),
+                section: TableSection::Body,
+                row_index: 1,
+                col_index: 2,
+            }
+        );
+        assert_eq!(
+            track2_fs.overrides[1].target,
+            FrameTarget::TableCell {
+                id: "tbl".to_owned(),
+                section: TableSection::Header,
+                row_index: 0,
+                col_index: 1,
+            }
+        );
+        assert_eq!(
+            track2_fs.overrides[2].target,
+            FrameTarget::DiagramAnchor {
+                id: "diag".to_owned(),
+                anchor: "stage-a".to_owned(),
+            }
+        );
+        assert_eq!(track2_fs.emphasis_boxes.len(), 2);
+        assert_eq!(track2_fs.emphasis_boxes[0].style, EmphasisStyle::Wash);
+        assert_eq!(
+            track2_fs.emphasis_boxes[0].fill_blend,
+            EmphasisFillBlend::Auto
+        );
+        assert_eq!(track2_fs.emphasis_boxes[0].progress, 0.6);
+        assert_eq!(track2_fs.emphasis_boxes[1].style, EmphasisStyle::Underline);
+        assert_eq!(track2_fs.emphasis_boxes[1].progress, 0.5);
+        assert_eq!(track2_fs.emphasis_boxes[1].opacity, 1.0);
 
         let Ok(parsed_tr) =
             parse_transition_spec(r#"{"kind":{"type":"slide","direction":"left"},"progress":0.5}"#)

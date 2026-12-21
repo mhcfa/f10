@@ -16,13 +16,14 @@ import type {
   DocumentTargets,
   NodeTargetInfo,
   PageTargets,
+  Rect,
   Size,
   TableTargets,
 } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
 import { normalizeStoryboardSpec } from "./builders.js";
 import { normalizeZero } from "./easing.js";
-import type { ChartPart, FrameTarget } from "./runtime.js";
+import type { ChartPart, FrameTarget, TableSection } from "./runtime.js";
 import {
   CAMERA_BOUNDS_EPS_PT,
   DEFAULT_VIDEO_MAX_CANVAS_BYTES,
@@ -82,6 +83,16 @@ const DRAW_STROKE_MARKS: ReadonlySet<ChartMarkKind> = new Set([
   "categoryLine",
   "growthArrow",
   "lineOverlay",
+]);
+const ZOOMABLE_SELECTOR_TYPES: ReadonlySet<TargetSelector["type"]> = new Set([
+  "node",
+  "diagramAnchor",
+  "tableHeaderRow",
+  "tableBodyRow",
+  "tableColumn",
+  "tableCell",
+  "listItem",
+  "diagramConnectorLabel",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -151,8 +162,12 @@ export function frameTargetKey(target: FrameTarget): string {
       return `tableBodyRow:${JSON.stringify(target.id)}:${target.index}`;
     case "tableColumn":
       return `tableColumn:${JSON.stringify(target.id)}:${target.index}`;
+    case "tableCell":
+      return `tableCell:${JSON.stringify(target.id)}:${target.section ?? "body"}:${target.rowIndex}:${target.colIndex}`;
     case "listItem":
       return `listItem:${JSON.stringify(target.id)}:${target.index}`;
+    case "diagramAnchor":
+      return `diagramAnchor:${JSON.stringify(target.id)}:${JSON.stringify(target.anchor)}`;
     case "diagramConnector":
       return `diagramConnector:${JSON.stringify(target.id)}:${target.index}`;
     case "diagramBusBranch":
@@ -261,8 +276,14 @@ export function describeTargetSelector(selector: TargetSelector): string {
       return `${selector.id}.bodyRow(${formatIndexOrName(selector.row)})`;
     case "tableColumn":
       return `${selector.id}.column(${formatIndexOrName(selector.column)})`;
+    case "tableCell": {
+      const sec = selector.section ?? "body";
+      return `${selector.id}.cell(${sec},${formatIndexOrName(selector.row)},${formatIndexOrName(selector.column)})`;
+    }
     case "listItem":
       return `${selector.id}.item(${formatIndexOrName(selector.item)})`;
+    case "diagramAnchor":
+      return `${selector.id}.anchor(${JSON.stringify(selector.anchor)})`;
     case "diagramConnector":
       return `${selector.id}.${describeDiagramConnectorSelector(selector.connector)}`;
     case "diagramBusBranch":
@@ -286,6 +307,9 @@ export function describeAction(action: ActionSpec): string {
     if (action.target !== undefined) {
       return `${action.effect}(${describeTargetSelector(action.target)})`;
     }
+    if ("targets" in action && action.targets !== undefined) {
+      return `${action.effect}([${action.targets.map(describeTargetSelector).join(", ")}])`;
+    }
     if (action.rect !== undefined) {
       return `${action.effect}(rect:${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`;
     }
@@ -303,9 +327,9 @@ export interface ResolvedTargetResult {
   readonly frameTarget: FrameTarget;
   /** Owning top-level named node (e.g., the chart/table/list/diagram or the node itself). */
   readonly ownerNode: NodeTargetInfo;
-  /** For `diagramConnectorLabel` with `elementId`, the resolved label `NodeTargetInfo`. */
+  /** For `diagramConnectorLabel` or `diagramAnchor` with `elementId`, the resolved `NodeTargetInfo`. */
   readonly aliasNode?: NodeTargetInfo;
-  /** Original selector type preserved even after `diagramConnectorLabel` -> `node` normalization. */
+  /** Original selector type preserved even after `diagramConnectorLabel` / `diagramAnchor` -> `node` normalization. */
   readonly selectorType: TargetSelector["type"];
   /** Resolved chart mark kind when targeting a chart `mark`. */
   readonly chartMarkKind?: ChartMarkKind;
@@ -313,6 +337,10 @@ export interface ResolvedTargetResult {
   readonly diagramConnector?: DiagramConnectorTargetInfo;
   /** Resolved bus branch index when targeting `diagramBusBranch`. */
   readonly diagramBranchIndex?: number;
+  /** Resolved diagram anchor name when targeting `diagramAnchor`. */
+  readonly diagramAnchorName?: string;
+  /** Page-space bounding rect for targets that expose layout geometry (`node`, `diagramAnchor`, `table*`, `listItem`, `diagramConnectorLabel`). */
+  readonly rect?: Rect;
 }
 
 export interface TargetResolutionFailure {
@@ -337,6 +365,7 @@ export interface ResolvedActionEntry {
   readonly action: ActionSpec;
   readonly targetDescription: string;
   readonly resolvedTarget?: ResolvedTargetResult;
+  readonly resolvedTargets?: readonly ResolvedTargetResult[];
   /** Populated for the 4 entrance actions: canonical targets entered by this action. */
   readonly entranceItems: readonly EntranceOwnershipEntry[];
   /**
@@ -371,6 +400,13 @@ export interface ResolvedScenePlan {
   readonly explicitEntranceKeys: ReadonlySet<string>;
   /** All canonical `FrameTarget`s having an explicit entrance anywhere in the scene. */
   readonly explicitEntranceTargets: readonly FrameTarget[];
+}
+
+export function actionResolvedTargets(entry: ResolvedActionEntry): readonly ResolvedTargetResult[] {
+  if (entry.resolvedTargets !== undefined) {
+    return entry.resolvedTargets;
+  }
+  return entry.resolvedTarget !== undefined ? [entry.resolvedTarget] : [];
 }
 
 export interface ResolvedStoryboardResult {
@@ -1023,6 +1059,7 @@ export function resolveTargetSelector(
         frameTarget: { type: "node", id: ownerNode.id },
         ownerNode,
         selectorType: "node",
+        rect: ownerNode.rect,
       };
     case "chartRole": {
       if (ownerNode.kind !== "chart" || ownerNode.detail?.type !== "chart") {
@@ -1066,11 +1103,13 @@ export function resolveTargetSelector(
       if (!row.ok) {
         return row;
       }
+      const rowObj = ownerNode.detail.headerRows[row.index];
       return {
         ok: true,
         frameTarget: { type: "tableHeaderRow", id: ownerNode.id, index: row.index },
         ownerNode,
         selectorType: "tableHeaderRow",
+        ...(rowObj !== undefined ? { rect: rowObj.rect } : {}),
       };
     }
     case "tableBodyRow": {
@@ -1090,11 +1129,13 @@ export function resolveTargetSelector(
       if (!row.ok) {
         return row;
       }
+      const rowObj = ownerNode.detail.bodyRows[row.index];
       return {
         ok: true,
         frameTarget: { type: "tableBodyRow", id: ownerNode.id, index: row.index },
         ownerNode,
         selectorType: "tableBodyRow",
+        ...(rowObj !== undefined ? { rect: rowObj.rect } : {}),
       };
     }
     case "tableColumn": {
@@ -1114,11 +1155,66 @@ export function resolveTargetSelector(
       if (!col.ok) {
         return col;
       }
+      const colObj = ownerNode.detail.columns[col.index];
       return {
         ok: true,
         frameTarget: { type: "tableColumn", id: ownerNode.id, index: col.index },
         ownerNode,
         selectorType: "tableColumn",
+        ...(colObj !== undefined ? { rect: colObj.rect } : {}),
+      };
+    }
+    case "tableCell": {
+      if (ownerNode.kind !== "table" || ownerNode.detail?.type !== "table") {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `tableCell target "${ownerNode.id}" references a "${ownerNode.kind}" node, expected "table"`,
+        };
+      }
+      const section: TableSection = selector.section ?? "body";
+      const rows = section === "header" ? ownerNode.detail.headerRows : ownerNode.detail.bodyRows;
+      const row = resolveIndexOrName(
+        rows.map((r) => r.firstCellText),
+        selector.row,
+        section === "header" ? "tableHeaderRow" : "tableBodyRow",
+        ownerNode.id,
+      );
+      if (!row.ok) {
+        return row;
+      }
+      const col = resolveIndexOrName(
+        ownerNode.detail.columns.map((c) => c.headerText),
+        selector.column,
+        "tableColumn",
+        ownerNode.id,
+      );
+      if (!col.ok) {
+        return col;
+      }
+      const rowObj = rows[row.index];
+      const cell = rowObj?.cells.find(
+        (c) => c.colStart <= col.index && col.index < c.colStart + c.colSpan,
+      );
+      if (cell === undefined) {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `tableCell (${section}, row ${row.index}, col ${col.index}) has no owning physical cell on "${ownerNode.id}"`,
+        };
+      }
+      return {
+        ok: true,
+        frameTarget: {
+          type: "tableCell",
+          id: ownerNode.id,
+          section,
+          rowIndex: row.index,
+          colIndex: cell.colStart,
+        },
+        ownerNode,
+        selectorType: "tableCell",
+        rect: cell.rect,
       };
     }
     case "listItem": {
@@ -1138,11 +1234,50 @@ export function resolveTargetSelector(
       if (!item.ok) {
         return item;
       }
+      const itemObj = ownerNode.detail.items[item.index];
       return {
         ok: true,
         frameTarget: { type: "listItem", id: ownerNode.id, index: item.index },
         ownerNode,
         selectorType: "listItem",
+        ...(itemObj !== undefined ? { rect: itemObj.rect } : {}),
+      };
+    }
+    case "diagramAnchor": {
+      if (ownerNode.kind !== "diagram" || ownerNode.detail?.type !== "diagram") {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `diagramAnchor target "${ownerNode.id}" references a "${ownerNode.kind}" node, expected "diagram"`,
+        };
+      }
+      const anchorInfo = ownerNode.detail.anchors.find((a) => a.name === selector.anchor);
+      if (anchorInfo === undefined) {
+        return {
+          ok: false,
+          code: "UNKNOWN_TARGET",
+          message: `unknown diagramAnchor ${JSON.stringify(selector.anchor)} on diagram "${ownerNode.id}"`,
+        };
+      }
+      if (anchorInfo.elementId !== undefined) {
+        const aliasNode = nodeById.get(anchorInfo.elementId);
+        return {
+          ok: true,
+          frameTarget: { type: "node", id: anchorInfo.elementId },
+          ownerNode,
+          ...(aliasNode !== undefined ? { aliasNode } : {}),
+          selectorType: "diagramAnchor",
+          diagramAnchorName: anchorInfo.name,
+          rect: anchorInfo.rect,
+        };
+      }
+      return {
+        ok: true,
+        frameTarget: { type: "diagramAnchor", id: ownerNode.id, anchor: anchorInfo.name },
+        ownerNode,
+        selectorType: "diagramAnchor",
+        diagramAnchorName: anchorInfo.name,
+        rect: anchorInfo.rect,
       };
     }
     case "diagramConnector": {
@@ -1294,6 +1429,7 @@ export function resolveTargetSelector(
           selectorType: "diagramConnectorLabel",
           diagramConnector: conn.connector,
           ...(branchIndex !== undefined ? { diagramBranchIndex: branchIndex } : {}),
+          rect: labelInfo.rect,
         };
       }
 
@@ -1318,6 +1454,7 @@ export function resolveTargetSelector(
         selectorType: "diagramConnectorLabel",
         diagramConnector: conn.connector,
         ...(branchIndex !== undefined ? { diagramBranchIndex: branchIndex } : {}),
+        rect: labelInfo.rect,
       };
     }
     default:
@@ -1375,9 +1512,22 @@ interface ActionCompatibilityError {
   readonly message: string;
 }
 
+function isPositiveFiniteRect(r: Rect | undefined): boolean {
+  return (
+    r !== undefined &&
+    Number.isFinite(r.x) &&
+    Number.isFinite(r.y) &&
+    Number.isFinite(r.width) &&
+    Number.isFinite(r.height) &&
+    r.width > 0 &&
+    r.height > 0
+  );
+}
+
 function checkAndExpandAction(
   action: ActionSpec,
   resolved: ResolvedTargetResult | undefined,
+  resolvedTargets: readonly ResolvedTargetResult[] | undefined,
   pageSize: Size,
 ): ActionCompatibilityResult | ActionCompatibilityError {
   const emptyAuto: readonly {
@@ -1393,11 +1543,12 @@ function checkAndExpandAction(
 
   if (action.effect === "highlight") {
     const hasTarget = action.target !== undefined;
+    const hasTargets = action.targets !== undefined;
     const hasRect = action.rect !== undefined;
-    if (hasTarget === hasRect) {
+    if ((hasTarget ? 1 : 0) + (hasTargets ? 1 : 0) + (hasRect ? 1 : 0) !== 1) {
       return {
         ok: false,
-        message: "highlight requires exactly one of `target` or `rect`",
+        message: "highlight requires exactly one of `target`, `targets`, or `rect`",
       };
     }
     if (action.rect !== undefined) {
@@ -1423,59 +1574,62 @@ function checkAndExpandAction(
         ownsStackedCategories: false,
       };
     }
-    if (resolved === undefined) {
+    if (hasTargets && action.targets.length === 0) {
+      return {
+        ok: false,
+        message: "highlight `targets` must not be empty",
+      };
+    }
+    const resolvedList = resolvedTargets ?? (resolved !== undefined ? [resolved] : []);
+    if (resolvedList.length === 0) {
       return {
         ok: false,
         message: "missing target for highlight",
       };
     }
-    if (resolved.selectorType === "node") {
-      const r = resolved.ownerNode.rect;
-      if (
-        !Number.isFinite(r.width) ||
-        !Number.isFinite(r.height) ||
-        r.width <= 0 ||
-        r.height <= 0
-      ) {
-        return {
-          ok: false,
-          message: `highlight target node "${resolved.ownerNode.id}" has zero area (${r.width}x${r.height}pt)`,
-        };
-      }
-      return {
-        ok: true,
-        entranceItems: [],
-        autoConnectorLabels: emptyAuto,
-        autoChartMarks: emptyAutoMarks,
-        ownsStackedCategories: false,
-      };
-    }
-    if (action.padding !== undefined || action.radius !== undefined) {
+    const allNodes = resolvedList.every((item) => item.selectorType === "node");
+    if (!allNodes && (action.padding !== undefined || action.radius !== undefined)) {
+      const nonNode = resolvedList.find((item) => item.selectorType !== "node");
       return {
         ok: false,
-        message: `highlight padding/radius is valid only on target.node(id) or rect (got "${resolved.selectorType}")`,
+        message: `highlight padding/radius is valid only on target.node(id), all-node targets, or rect (got "${nonNode?.selectorType ?? "unknown"}")`,
       };
     }
-    if (
-      resolved.selectorType === "chart" ||
-      resolved.selectorType === "tableHeaderRow" ||
-      resolved.selectorType === "tableBodyRow" ||
-      resolved.selectorType === "tableColumn" ||
-      resolved.selectorType === "listItem" ||
-      resolved.selectorType === "diagramConnector" ||
-      resolved.selectorType === "diagramBusBranch"
-    ) {
+    for (const item of resolvedList) {
+      if (item.selectorType === "node") {
+        const r = item.ownerNode.rect;
+        if (!isPositiveFiniteRect(r)) {
+          return {
+            ok: false,
+            message: `highlight target node "${item.ownerNode.id}" has zero area (${r.width}x${r.height}pt)`,
+          };
+        }
+        continue;
+      }
+      if (
+        item.selectorType === "chart" ||
+        item.selectorType === "tableHeaderRow" ||
+        item.selectorType === "tableBodyRow" ||
+        item.selectorType === "tableColumn" ||
+        item.selectorType === "tableCell" ||
+        item.selectorType === "listItem" ||
+        item.selectorType === "diagramAnchor" ||
+        item.selectorType === "diagramConnector" ||
+        item.selectorType === "diagramBusBranch"
+      ) {
+        continue;
+      }
       return {
-        ok: true,
-        entranceItems: [],
-        autoConnectorLabels: emptyAuto,
-        autoChartMarks: emptyAutoMarks,
-        ownsStackedCategories: false,
+        ok: false,
+        message: `highlight requires target.node(id), explicit rect, chart sub-target, table row/column/cell, listItem, diagramAnchor, diagramConnector, or diagramBusBranch (got "${item.selectorType}")`,
       };
     }
     return {
-      ok: false,
-      message: `highlight requires target.node(id), explicit rect, chart sub-target, table row/column, listItem, diagramConnector, or diagramBusBranch (got "${resolved.selectorType}")`,
+      ok: true,
+      entranceItems: [],
+      autoConnectorLabels: emptyAuto,
+      autoChartMarks: emptyAutoMarks,
+      ownsStackedCategories: false,
     };
   }
 
@@ -1515,37 +1669,42 @@ function checkAndExpandAction(
 
   if (action.effect === "zoom") {
     const hasTarget = action.target !== undefined;
+    const hasTargets = action.targets !== undefined;
     const hasRect = action.rect !== undefined;
-    if (hasTarget === hasRect) {
+    if ((hasTarget ? 1 : 0) + (hasTargets ? 1 : 0) + (hasRect ? 1 : 0) !== 1) {
       return {
         ok: false,
-        message: "zoom requires exactly one of `target` or `rect`",
+        message: "zoom requires exactly one of `target`, `targets`, or `rect`",
       };
     }
-    if (hasTarget) {
-      if (resolved === undefined) {
+    if (hasTargets && action.targets.length === 0) {
+      return {
+        ok: false,
+        message: "zoom `targets` must not be empty",
+      };
+    }
+    if (hasTarget || hasTargets) {
+      const resolvedList = resolvedTargets ?? (resolved !== undefined ? [resolved] : []);
+      if (resolvedList.length === 0) {
         return {
           ok: false,
           message: "missing target for zoom",
         };
       }
-      if (resolved.selectorType !== "node") {
-        return {
-          ok: false,
-          message: `zoom requires a named node target (target.node(id)) or explicit rect (got "${resolved.selectorType}")`,
-        };
-      }
-      const r = resolved.ownerNode.rect;
-      if (
-        !Number.isFinite(r.width) ||
-        !Number.isFinite(r.height) ||
-        r.width <= 0 ||
-        r.height <= 0
-      ) {
-        return {
-          ok: false,
-          message: `zoom target node "${resolved.ownerNode.id}" has zero area (${r.width}x${r.height}pt)`,
-        };
+      for (const item of resolvedList) {
+        if (!ZOOMABLE_SELECTOR_TYPES.has(item.selectorType)) {
+          return {
+            ok: false,
+            message: `zoom does not support "${item.selectorType}" target on "${item.ownerNode.id}" (supported: node, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
+          };
+        }
+        const r = item.rect;
+        if (!isPositiveFiniteRect(r)) {
+          return {
+            ok: false,
+            message: `zoom target "${item.ownerNode.id}" (${item.selectorType}) has zero area (${r?.width ?? 0}x${r?.height ?? 0}pt)`,
+          };
+        }
       }
     } else if (action.rect !== undefined) {
       const r = action.rect;
@@ -2068,7 +2227,7 @@ function checkAndExpandAction(
         }
       };
 
-      if (ft.type === "node") {
+      if (resolved.selectorType === "node") {
         if (owner.kind === "rule") {
           return singleEntrance();
         }
@@ -2231,7 +2390,7 @@ function checkAndExpandAction(
     }
 
     case "revealRows": {
-      if (ft.type === "node") {
+      if (resolved.selectorType === "node") {
         if (owner.kind === "table" && owner.detail?.type === "table") {
           const tbl: TableTargets = owner.detail;
           const items: EntranceOwnershipEntry[] = [];
@@ -2440,6 +2599,41 @@ export function frameTargetsOverlapForEntrance(
     return true;
   }
 
+  // Table cell vs Table row / Table column on same table
+  const cellOverlaps = (
+    cell: Extract<FrameTarget, { readonly type: "tableCell" }>,
+    other: FrameTarget,
+  ): boolean => {
+    if (other.id !== cell.id) {
+      return false;
+    }
+    const sec = cell.section ?? "body";
+    if (other.type === "tableHeaderRow") {
+      return sec === "header" && other.index === cell.rowIndex;
+    }
+    if (other.type === "tableBodyRow") {
+      return sec === "body" && other.index === cell.rowIndex;
+    }
+    if (other.type === "tableColumn") {
+      const owner = nodeById.get(cell.id);
+      if (owner?.detail?.type === "table") {
+        const rows = sec === "header" ? owner.detail.headerRows : owner.detail.bodyRows;
+        const info = rows[cell.rowIndex]?.cells.find((c) => c.colStart === cell.colIndex);
+        if (info !== undefined) {
+          return info.colStart <= other.index && other.index < info.colStart + info.colSpan;
+        }
+      }
+      return cell.colIndex === other.index;
+    }
+    return false;
+  };
+  if (a.type === "tableCell" && cellOverlaps(a, b)) {
+    return true;
+  }
+  if (b.type === "tableCell" && cellOverlaps(b, a)) {
+    return true;
+  }
+
   return false;
 }
 
@@ -2447,33 +2641,75 @@ export function frameTargetsOverlapForEntrance(
 // Whole-storyboard resolution & validation
 // ---------------------------------------------------------------------------
 
-function attentionConflictKey(
+interface AttentionConflictWindow {
+  readonly usesDelaySec: boolean;
+  readonly start: number;
+  readonly end: number;
+}
+
+function attentionWindowsOverlap(a: AttentionConflictWindow, b: AttentionConflictWindow): boolean {
+  if (a.usesDelaySec || b.usesDelaySec) {
+    return true;
+  }
+  return a.start < b.end && b.start < a.end;
+}
+
+function attentionConflictSpec(
   action: ActionSpec,
   resolved: ResolvedTargetResult | undefined,
-): string | undefined {
+  resolvedTargets: readonly ResolvedTargetResult[] | undefined,
+): { readonly keys: readonly string[]; readonly window: AttentionConflictWindow } | undefined {
   switch (action.effect) {
     case "highlight": {
-      if (resolved !== undefined) {
-        return `highlight:target:${frameTargetKey(resolved.frameTarget)}`;
+      const list = resolvedTargets ?? (resolved !== undefined ? [resolved] : []);
+      const keys =
+        list.length > 0
+          ? list.map((r) => `highlight:target:${frameTargetKey(r.frameTarget)}`)
+          : action.rect !== undefined
+            ? [
+                `highlight:rect:${action.rect.x},${action.rect.y},${action.rect.width},${action.rect.height}`,
+              ]
+            : [];
+      if (keys.length === 0) {
+        return undefined;
       }
-      if (action.rect !== undefined) {
-        const r = action.rect;
-        return `highlight:rect:${r.x},${r.y},${r.width},${r.height}`;
-      }
-      return undefined;
+      return {
+        keys,
+        window: {
+          usesDelaySec: action.delaySec !== undefined,
+          start: action.at ?? 0,
+          end: action.untilAt ?? Number.POSITIVE_INFINITY,
+        },
+      };
     }
     case "emphasisBox": {
-      if (resolved !== undefined) {
-        return `emphasisBox:target:${frameTargetKey(resolved.frameTarget)}`;
+      const key =
+        resolved !== undefined
+          ? `emphasisBox:target:${frameTargetKey(resolved.frameTarget)}`
+          : action.rect !== undefined
+            ? `emphasisBox:rect:${action.rect.x},${action.rect.y},${action.rect.width},${action.rect.height}`
+            : undefined;
+      if (key === undefined) {
+        return undefined;
       }
-      if (action.rect !== undefined) {
-        const r = action.rect;
-        return `emphasisBox:rect:${r.x},${r.y},${r.width},${r.height}`;
-      }
-      return undefined;
+      return {
+        keys: [key],
+        window: {
+          usesDelaySec: action.delaySec !== undefined,
+          start: action.at ?? 0,
+          end: action.untilAt ?? Number.POSITIVE_INFINITY,
+        },
+      };
     }
     case "zoom":
-      return "zoom";
+      return {
+        keys: ["zoom"],
+        window: {
+          usesDelaySec: true,
+          start: 0,
+          end: Number.POSITIVE_INFINITY,
+        },
+      };
     case "reveal":
     case "revealRows":
     case "revealChart":
@@ -2596,7 +2832,7 @@ export function resolveNormalizedStoryboard(
         }
       }
 
-      const beatAttentionKeys = new Set<string>();
+      const beatAttentionWindows = new Map<string, AttentionConflictWindow[]>();
       const actions = beat.actions ?? [];
 
       for (let actionIndex = 0; actionIndex < actions.length; actionIndex += 1) {
@@ -2611,9 +2847,11 @@ export function resolveNormalizedStoryboard(
           action.effect === "zoom"
             ? action.target !== undefined
               ? describeTargetSelector(action.target)
-              : action.rect !== undefined
-                ? `rect(${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`
-                : action.effect
+              : "targets" in action && action.targets !== undefined
+                ? `[${action.targets.map(describeTargetSelector).join(", ")}]`
+                : action.rect !== undefined
+                  ? `rect(${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`
+                  : action.effect
             : describeTargetSelector(action.target);
 
         if (pageTargets === undefined) {
@@ -2621,6 +2859,7 @@ export function resolveNormalizedStoryboard(
         }
 
         let resolvedTarget: ResolvedTargetResult | undefined;
+        let resolvedTargets: ResolvedTargetResult[] | undefined;
         if (
           action.effect === "highlight" ||
           action.effect === "emphasisBox" ||
@@ -2641,6 +2880,30 @@ export function resolveNormalizedStoryboard(
               continue;
             }
             resolvedTarget = res;
+          } else if ("targets" in action && action.targets !== undefined) {
+            const list: ResolvedTargetResult[] = [];
+            let failed = false;
+            for (const sel of action.targets) {
+              const res = resolveTargetSelector(sel, nodeById);
+              if (!res.ok) {
+                diagnostics.push({
+                  code: res.code,
+                  severity: "error",
+                  sceneIndex,
+                  beatIndex,
+                  pageId: scene.pageId,
+                  target: describeTargetSelector(sel),
+                  message: res.message,
+                });
+                failed = true;
+              } else {
+                list.push(res);
+              }
+            }
+            if (failed) {
+              continue;
+            }
+            resolvedTargets = list;
           }
         } else {
           const res = resolveTargetSelector(action.target, nodeById);
@@ -2659,16 +2922,25 @@ export function resolveNormalizedStoryboard(
           resolvedTarget = res;
         }
 
-        // Record referenced node IDs (owner node + alias label node if present)
-        if (refNodes !== undefined && resolvedTarget !== undefined) {
-          refNodes.add(resolvedTarget.ownerNode.id);
-          if (resolvedTarget.aliasNode !== undefined) {
-            refNodes.add(resolvedTarget.aliasNode.id);
+        // Record referenced node IDs (owner node + alias label/anchor node if present)
+        if (refNodes !== undefined) {
+          const refsToAdd =
+            resolvedTargets ?? (resolvedTarget !== undefined ? [resolvedTarget] : []);
+          for (const rt of refsToAdd) {
+            refNodes.add(rt.ownerNode.id);
+            if (rt.aliasNode !== undefined) {
+              refNodes.add(rt.aliasNode.id);
+            }
           }
         }
 
         // Compatibility & entrance expansion
-        const compat = checkAndExpandAction(action, resolvedTarget, pageTargets.size);
+        const compat = checkAndExpandAction(
+          action,
+          resolvedTarget,
+          resolvedTargets,
+          pageTargets.size,
+        );
         if (!compat.ok) {
           diagnostics.push({
             code: "INCOMPATIBLE_ACTION_TARGET",
@@ -2730,10 +3002,27 @@ export function resolveNormalizedStoryboard(
           }
         }
 
-        // Same-beat attention conflict detection
-        const conflictKey = attentionConflictKey(action, resolvedTarget);
-        if (conflictKey !== undefined) {
-          if (beatAttentionKeys.has(conflictKey)) {
+        // Same-beat window-overlap-aware attention conflict detection
+        const conflictSpec = attentionConflictSpec(action, resolvedTarget, resolvedTargets);
+        if (conflictSpec !== undefined) {
+          let hasConflict = false;
+          const seenInAction = new Set<string>();
+          for (const key of conflictSpec.keys) {
+            if (seenInAction.has(key)) {
+              hasConflict = true;
+              break;
+            }
+            seenInAction.add(key);
+            const existingWindows = beatAttentionWindows.get(key);
+            if (
+              existingWindows !== undefined &&
+              existingWindows.some((w) => attentionWindowsOverlap(w, conflictSpec.window))
+            ) {
+              hasConflict = true;
+              break;
+            }
+          }
+          if (hasConflict) {
             diagnostics.push({
               code: "CONFLICTING_ACTION",
               severity: "error",
@@ -2745,7 +3034,11 @@ export function resolveNormalizedStoryboard(
             });
             continue;
           }
-          beatAttentionKeys.add(conflictKey);
+          for (const key of conflictSpec.keys) {
+            const existingWindows = beatAttentionWindows.get(key) ?? [];
+            existingWindows.push(conflictSpec.window);
+            beatAttentionWindows.set(key, existingWindows);
+          }
         }
 
         if (!hasDuplicateEntrance) {
@@ -2756,6 +3049,7 @@ export function resolveNormalizedStoryboard(
             action,
             targetDescription: targetDesc,
             ...(resolvedTarget !== undefined ? { resolvedTarget } : {}),
+            ...(resolvedTargets !== undefined ? { resolvedTargets } : {}),
             entranceItems: compat.entranceItems,
             autoConnectorLabels: compat.autoConnectorLabels,
             autoChartMarks: compat.autoChartMarks,
@@ -2776,7 +3070,8 @@ export function resolveNormalizedStoryboard(
     });
   }
 
-  // Collect UNREFERENCED_TARGET warnings strictly for pages referenced by >= 1 scene
+  // Collect unreferenced targets strictly for pages referenced by >= 1 scene.
+  // UNREFERENCED_TARGET diagnostics are opt-in in `audit.ts` via `thresholds.warnUnreferencedTargets`.
   const unreferencedTargets: { readonly pageId: string; readonly nodeId: string }[] = [];
   for (const pageTargets of referencedPagesInOrder) {
     const pid = pageTargets.pageId;
@@ -2787,13 +3082,6 @@ export function resolveNormalizedStoryboard(
     for (const node of pageTargets.nodes) {
       if (refSet === undefined || !refSet.has(node.id)) {
         unreferencedTargets.push({ pageId: pid, nodeId: node.id });
-        diagnostics.push({
-          code: "UNREFERENCED_TARGET",
-          severity: "warning",
-          pageId: pid,
-          target: node.id,
-          message: `named node "${node.id}" on page "${pid}" is never referenced by any storyboard action`,
-        });
       }
     }
   }

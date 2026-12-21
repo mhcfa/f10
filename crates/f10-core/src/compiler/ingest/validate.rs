@@ -912,7 +912,14 @@ impl<'a> IngestBuilder<'a> {
             connectors.push(validated_connector);
         }
 
-        Ok((label, ValidatedDiagram { child, connectors }))
+        Ok((
+            label,
+            ValidatedDiagram {
+                child,
+                anchors: local_anchors,
+                connectors,
+            },
+        ))
     }
 
     fn validate_edge(

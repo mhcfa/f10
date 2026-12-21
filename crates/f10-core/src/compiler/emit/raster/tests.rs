@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use tiny_skia::{Color, Mask, PathBuilder, PathSegment, Pixmap, Transform};
 
 use super::chart::{ChartRasterContext, paint_chart_scene};
-use super::paint::{MaskPool, RenderTarget, paint_box_stroke};
+use super::paint::{
+    MaskPool, RenderTarget, paint_box_stroke, resolve_emphasis_fill_blend, rounded_rect_path,
+};
 use super::stroke::{
     DashedPathCache, append_revealed_subpath, parse_path, stroke_path_with_reveal,
 };
@@ -21,11 +23,15 @@ use crate::charts::{
     ChartTextAnchor, ChartTextBaseline, ChartViewport,
 };
 use crate::compile;
-use crate::compiler::bind::{BoundBoxStroke, BoundRunStyle, BoundStrokeSide, FontStackId};
+use crate::compiler::bind::{
+    BoundBoxStroke, BoundFill, BoundGradientStop, BoundRunStyle, BoundStrokeSide, FontStackId,
+};
 use crate::compiler::emit::frame::{
-    Transform2D, TransformAnchor, ValidatedTableOverrides, ValidatedTargetOverride,
+    EmphasisFillBlend, Transform2D, TransformAnchor, ValidatedTableOverrides,
+    ValidatedTargetOverride,
 };
 use crate::compiler::emit::{RasterOptions, RasterSize, StrokeReveal};
+use crate::compiler::ingest::ValidatedGradientPoint;
 use crate::compiler::inspect::PageSelector;
 use crate::error::ErrorCode;
 use crate::fonts::FontSet;
@@ -1100,21 +1106,106 @@ fn paint_chart_scene_zero_area_clip_rect_keeps_text_cursor_aligned() {
 }
 
 #[test]
-fn stroke_reveal_rejects_curves_preserves_open_truncation_zero_dash_drift_and_miter_guard() {
-    // 1. Quadratic and cubic Bézier curves fail fast with `F10Error::RasterEmitFailed`.
+fn stroke_reveal_supports_bezier_curves_rounded_rect_open_truncation_zero_dash_drift_and_miter_guard()
+ {
+    // 1. Quadratic and cubic Bézier curves integrate exact geometric arc length (<= 1e-3 pt).
     let mut quad_pb = PathBuilder::new();
-    quad_pb.move_to(10.0, 20.0);
-    quad_pb.quad_to(60.0, 90.0, 110.0, 20.0);
+    quad_pb.move_to(0.0, 0.0);
+    quad_pb.quad_to(50.0, 100.0, 100.0, 0.0);
     let quad_path = quad_pb.finish().unwrap();
-    let quad_err = parse_path(&quad_path).unwrap_err();
-    assert_eq!(quad_err.code(), ErrorCode::RasterEmitFailed);
+    let parsed_quad = parse_path(&quad_path);
+    assert_eq!(parsed_quad.subpaths.len(), 1);
+    // Exact arc length of y = 2x - 0.02x^2 on [0, 100]: 50 * (sqrt(5) + 0.5 * asinh(2)) ≈ 147.89428575pt.
+    assert!(
+        (parsed_quad.total_len - 147.894_285_75).abs() < 1e-3,
+        "unexpected quad arc length: {}",
+        parsed_quad.total_len
+    );
 
-    let mut cubic_pb = PathBuilder::new();
-    cubic_pb.move_to(10.0, 20.0);
-    cubic_pb.cubic_to(10.0, 20.0, 50.0, 90.0, 110.0, 20.0);
-    let cubic_path = cubic_pb.finish().unwrap();
-    let cubic_err = parse_path(&cubic_path).unwrap_err();
-    assert_eq!(cubic_err.code(), ErrorCode::RasterEmitFailed);
+    let r = 20.0_f32;
+    let rounded = rounded_rect_path(10.0, 10.0, 120.0, 80.0, r).unwrap();
+    let parsed_rr = parse_path(&rounded);
+    assert_eq!(parsed_rr.subpaths.len(), 1);
+    assert!(parsed_rr.subpaths[0].closed);
+    // Exact perimeter of 120x80 rounded rect with r=20: 2*(80 + 40) + 2*pi*20 ≈ 365.6637pt (KAPPA circle approx within 0.05pt).
+    let expected_perim = 2.0 * (80.0 + 40.0) + 2.0 * std::f64::consts::PI * f64::from(r);
+    assert!(
+        (parsed_rr.total_len - expected_perim).abs() < 0.05,
+        "unexpected rounded_rect perimeter: {} vs {}",
+        parsed_rr.total_len,
+        expected_perim
+    );
+
+    // Monotonic progressive ink growth across a curved rounded_rect_path (`radius > 0`),
+    // plus curved dashed `0 px` drift and cache hit reuse.
+    let render_curved =
+        |style: StrokeStyle, progress: f32, cache: &mut DashedPathCache| -> Pixmap {
+            let mut pm = Pixmap::new(150, 110).unwrap();
+            pm.fill(Color::WHITE);
+            let mut pool = MaskPool::new();
+            let mut target = RenderTarget::new(&mut pm, &mut pool, 1.0, 0.0, 0.0);
+            let side = BoundStrokeSide {
+                weight: pt(3.0),
+                color: rgba(0x25, 0x63, 0xeb, 255),
+                style,
+            };
+            stroke_path_with_reveal(
+                &mut target,
+                cache,
+                &rounded,
+                side,
+                StrokeReveal { progress },
+            )
+            .unwrap();
+            target.finish();
+            pm
+        };
+    let count_ink = |pm: &Pixmap| -> usize {
+        pm.data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| **p != [255, 255, 255, 255])
+            .count()
+    };
+
+    let mut rr_cache = DashedPathCache::new();
+    let rr_0 = render_curved(StrokeStyle::Solid, 0.0, &mut rr_cache);
+    let rr_25 = render_curved(StrokeStyle::Solid, 0.25, &mut rr_cache);
+    let rr_50 = render_curved(StrokeStyle::Solid, 0.50, &mut rr_cache);
+    let rr_100 = render_curved(StrokeStyle::Solid, 1.00, &mut rr_cache);
+    assert_eq!(count_ink(&rr_0), 0);
+    assert!(count_ink(&rr_25) > 50);
+    assert!(count_ink(&rr_50) > count_ink(&rr_25));
+    assert!(count_ink(&rr_100) > count_ink(&rr_50));
+    let bl_25: usize = (60..105)
+        .flat_map(|y| (5..60).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixmap_px(&rr_25, x, y) != [255, 255, 255, 255])
+        .count();
+    assert_eq!(
+        bl_25, 0,
+        "p=0.25 rounded rect must not yet reach bottom-left corner"
+    );
+
+    // Dashed rounded rect: 0 px dash drift on top edge prefix between p=0.50, p=0.75, and p=1.00.
+    let rr_dash_50 = render_curved(StrokeStyle::Dashed, 0.50, &mut rr_cache);
+    let rr_dash_75 = render_curved(StrokeStyle::Dashed, 0.75, &mut rr_cache);
+    let rr_dash_100 = render_curved(StrokeStyle::Dashed, 1.00, &mut rr_cache);
+    assert!(rr_cache.len() >= 1 && rr_cache.hit_count() >= 1);
+    for y in 0..22 {
+        for x in 32..105 {
+            assert_eq!(
+                pixmap_px(&rr_dash_50, x, y),
+                pixmap_px(&rr_dash_100, x, y),
+                "dashed rounded rect drifted at p=0.50 vs resting at ({x}, {y})"
+            );
+            assert_eq!(
+                pixmap_px(&rr_dash_75, x, y),
+                pixmap_px(&rr_dash_100, x, y),
+                "dashed rounded rect drifted at p=0.75 vs resting at ({x}, {y})"
+            );
+        }
+    }
 
     // 2. Closed triangle truncated early at `p = 0.5` must stay OPEN (zero `PathSegment::Close`).
     let mut cache = DashedPathCache::new();
@@ -1124,7 +1215,7 @@ fn stroke_reveal_rejects_curves_preserves_open_truncation_zero_dash_drift_and_mi
     tri_pb.line_to(50.0, 70.0);
     tri_pb.close();
     let tri_path = tri_pb.finish().unwrap();
-    let parsed_tri = parse_path(&tri_path).unwrap();
+    let parsed_tri = parse_path(&tri_path);
     assert_eq!(parsed_tri.subpaths.len(), 1);
     assert!(parsed_tri.subpaths[0].closed);
 
@@ -1136,8 +1227,7 @@ fn stroke_reveal_rejects_curves_preserves_open_truncation_zero_dash_drift_and_mi
         &Transform::identity(),
         &mut cache,
         &mut half_tri_pb,
-    )
-    .unwrap();
+    );
     let half_tri_path = half_tri_pb.finish().unwrap();
     assert!(
         !half_tri_path
@@ -1273,6 +1363,61 @@ fn stroke_reveal_rejects_curves_preserves_open_truncation_zero_dash_drift_and_mi
             }
         }
     }
+}
+
+#[test]
+fn resolve_emphasis_fill_blend_uses_wcag_luminance_for_auto() {
+    use tiny_skia::BlendMode;
+
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::Auto, None),
+        BlendMode::Multiply
+    );
+    let light_paper = BoundFill::Solid(rgba(0xfb, 0xf9, 0xf5, 255));
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::Auto, Some(&light_paper)),
+        BlendMode::Multiply
+    );
+    let dark_page = BoundFill::Solid(rgba(0x0f, 0x17, 0x2a, 255));
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::Auto, Some(&dark_page)),
+        BlendMode::Screen
+    );
+    let faint_tint = BoundFill::Solid(rgba(0x0f, 0x17, 0x2a, 32));
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::Auto, Some(&faint_tint)),
+        BlendMode::Multiply
+    );
+    let dark_grad = BoundFill::LinearGradient {
+        start: ValidatedGradientPoint { x: 0.0, y: 0.0 },
+        end: ValidatedGradientPoint { x: 1.0, y: 1.0 },
+        stops: vec![
+            BoundGradientStop {
+                offset: 0.0,
+                color: rgba(0x0f, 0x17, 0x2a, 255),
+            },
+            BoundGradientStop {
+                offset: 1.0,
+                color: rgba(0x1e, 0x29, 0x3b, 255),
+            },
+        ],
+    };
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::Auto, Some(&dark_grad)),
+        BlendMode::Screen
+    );
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::Multiply, Some(&dark_page)),
+        BlendMode::Multiply
+    );
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::Screen, Some(&light_paper)),
+        BlendMode::Screen
+    );
+    assert_eq!(
+        resolve_emphasis_fill_blend(EmphasisFillBlend::SourceOver, Some(&light_paper)),
+        BlendMode::SourceOver
+    );
 }
 
 #[test]

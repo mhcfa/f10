@@ -598,7 +598,7 @@ fn append_chain_primitives(
                     pb.move_to(x1, y1);
                     pb.line_to(x2, y2);
                     if let Some(path) = pb.finish() {
-                        chain.subpaths.extend(parse_path(&path)?.subpaths);
+                        chain.subpaths.extend(parse_path(&path).subpaths);
                     }
                 }
                 chain
@@ -612,7 +612,7 @@ fn append_chain_primitives(
             } => {
                 let start_idx = chain.subpaths.len();
                 if let Some(path) = build_chart_path(origin, commands)? {
-                    chain.subpaths.extend(parse_path(&path)?.subpaths);
+                    chain.subpaths.extend(parse_path(&path).subpaths);
                 }
                 chain
                     .prim_subpath_ranges
@@ -1014,7 +1014,7 @@ fn paint_chart_chain_entry_revealed(
         let start_s = chain.subpath_starts[sp_idx];
         let local_d = (total_budget - start_s).clamp(0.0, sp.total_len);
         if local_d > STUB_EPS_PT {
-            append_revealed_subpath(sp, local_d, pattern, &page_ts, state.dashed_paths, &mut pb)?;
+            append_revealed_subpath(sp, local_d, pattern, &page_ts, state.dashed_paths, &mut pb);
         }
     }
 

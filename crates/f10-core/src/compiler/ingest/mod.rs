@@ -480,10 +480,11 @@ pub(crate) enum ValidatedConnector {
     Bus(ValidatedBusConnector),
 }
 
-/// Validated `diagram` pass-through container with pre-resolved connectors.
+/// Validated `diagram` pass-through container with pre-resolved lexical anchors and connectors.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedDiagram {
     pub child: NodeId,
+    pub anchors: IndexMap<AnchorId, NodeId>,
     pub connectors: Vec<ValidatedConnector>,
 }
 

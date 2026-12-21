@@ -1,17 +1,24 @@
 /**
  * Node conditional entrypoint for `"f10-engine/video"`.
  *
- * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (33 types)
+ * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (36 types)
  * from `../../video/index.js` with exact `Object.is` parity, plus Node `checkVideo()`,
  * `renderVideo()`, and `VideoError` contracts (6 values + 17 types) — without eagerly
  * initializing WASM on import.
  */
 
 // ---------------------------------------------------------------------------
-// Explicit re-exports of browser-safe video SDK (10 values + 33 types)
+// Explicit re-exports of browser-safe video SDK (10 values + 36 types)
 // ---------------------------------------------------------------------------
 
-export type { ChartPart, ChartRole, SlideDirection } from "../../video/index.js";
+export type {
+  ChartPart,
+  ChartRole,
+  EmphasisFillBlend,
+  EmphasisStyle,
+  SlideDirection,
+  TableSection,
+} from "../../video/index.js";
 
 export {
   VIDEO_AUDIT_DIAGNOSTIC_CODES,

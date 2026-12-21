@@ -17,7 +17,7 @@ Working roadmap on `feat/structured-video` capturing verified frictions and prio
 | Track | Status | Scope | Workflow | Layer |
 | :--- | :--- | :--- | :--- | :--- |
 | **Track 1 — Zero-flash dimming & storyboard polish** | **Done** | Cross-pool effective-visibility compensation; remove `tearsheet-storyboard.ts` sub-target stagger & page-turn un-dim bounce | Direct execution | Pure TS (`ts/src/video/timeline.ts`, `examples/meridian-grid/`) |
-| **Track 2 — Precision focus & within-beat guidance** | Planned | Within-beat sequential handoffs with fractional timing; `target.tableCell`; ink-drawn `emphasisBox` & highlighter-pen wash; `target.diagramAnchor` & sub-target/multi-target `zoom`; relax `UNREFERENCED_TARGET` | `spec-driven-development` | Rust (`frame.rs`, `raster/`) + TS (`video/`) |
+| **Track 2 — Precision focus & within-beat guidance** | **Done** | Within-beat fractional `at`/`untilAt` & `targets[]`; `target.tableCell`; Bézier ink-drawn `emphasisBox` (`box`/`underline`/`wash` + `Auto` luminance blend); `target.diagramAnchor` & sub-target/multi-target `zoom`; opt-in `UNREFERENCED_TARGET` | `spec-driven-development` | Rust (`ingest/`, `bind/`, `targets.rs`, `frame.rs`, `raster/`) + TS (`video/`, `cli/`) |
 | **Track 3 — Widescreen memo framing & inline prose highlighting** | Planned | Canvas-aspect camera framing (`CameraSpec`); inline `span({ id })` line-rect targeting and prose highlighter/underline | `spec-driven-development` | Rust (`spec/`, `text/`, `targets.rs`, `frame.rs`, `raster/`) + TS (`builders`, `video/`) |
 
 ---
@@ -33,22 +33,20 @@ Working roadmap on `feat/structured-video` capturing verified frictions and prio
 
 ---
 
-## Track 2 — Precision focus & within-beat guidance
+## Track 2 — Precision focus & within-beat guidance (Done)
 
-- **Within-beat sequential focus (`A -> B -> C` handoffs + fractional beat timing):**
-  - Extend `highlight` and `emphasisBox` in `ts/src/video/spec.ts` and `ts/src/video/timeline.ts` with intra-beat sequencing and fractional timing anchored strictly to resolved `speechDurationSec` (mutually exclusive with `delaySec`, staying synced across `--estimate`, Gemini, ElevenLabs, and OpenAI).
-  - Generalize `coupleConsecutiveSpotlights` (`ts/src/video/timeline.ts`) to allow intra-beat handoffs (`prev.beatIndex <= cur.beatIndex`) so `A -> B -> C` steps (`Adj. EBITDA -> Free Cash Flow`, `Revenue -> Gross Profit -> EBITDA -> FCF`) reuse zero-flash cross-fade math and eliminate `LONG_STATIC_HOLD` warnings on 8–10s beats.
-- **Single-cell table targeting (`target.tableCell(id, { row, column })`):**
-  - Add `FrameTarget::TableCell` (with clean `colSpan` semantics) in `crates/f10-core/src/compiler/emit/frame.rs`, per-cell opacity/bbox support in `paint_table_animated` (`crates/f10-core/src/compiler/emit/raster/mod.rs`), and TS `target.tableCell` for `highlight`, `spotlight`, and `emphasisBox`.
-  - Keep row-label (column `0`) preservation strictly in the TS storyboard DSL (explicit option or multi-target `highlight`) rather than special-casing column `0` inside `f10-core`.
-- **Active visual cues (highlighter-pen wash & ink-drawn `emphasisBox`):**
-  - Extend `crates/f10-core/src/compiler/emit/raster/stroke.rs` with arc/cubic Bézier arc-length support (`parse_path` currently rejects `QuadTo`/`CubicTo`, while `rounded_rect_path` emits `cubic_to` corners for `radius > 0`) to draw `emphasisBox` borders/underlines on cue.
-  - Add a translucent highlighter-pen fill sweep for targeted rows, cells, or callouts; settle ink-preserving compositing in SDD (`BlendMode::Multiply` over light paper with explicit dark-theme policy vs. behind-content pass, since post-page `SourceOver` washes out dark text).
-- **Diagram card/anchor dimming (`target.diagramAnchor(id, anchor)`) & sub-target/multi-target `zoom`:**
-  - Export Pass 3b lexical `anchors` (name, rect, optional `elementId`) on `DiagramTargets` (`crates/f10-core/src/compiler/compiled/targets.rs`), lower `FrameTarget::DiagramAnchor` directly to `ResolvedTarget::Node(box_node_id)` in `frame.rs` (zero `paint_diagram` changes; leaves non-anchored lane headers crisp like `ChartRole::Chrome`; define nested-anchor precedence in SDD).
-  - Allow `zoom` to frame sub-targets (e.g., `diagramAnchor`) or a multi-target union rect so storyboards never hardcode magic rects (such as Beat `p5-flywheel`'s `rect: { x: 30, y: 342, width: 398, height: 214 }` in `examples/meridian-grid/tearsheet-storyboard.ts`).
-- **Relax `UNREFERENCED_TARGET` audit policy (`ts/src/video/resolver.ts`, `ts/src/video/audit.ts`):**
-  - Keep `report.unreferencedTargets` populated for programmatic inspection, but make `UNREFERENCED_TARGET` warnings opt-in so one memo (`tearsheet-letter.ts`) maintains a complete reusable semantic ID catalog across multiple storyboards (e.g., 45s executive cut vs. 2-min deep dive).
+- **Within-beat fractional focus & multi-target `targets[]` (`ts/src/video/{spec,builders,resolver,timeline}.ts`):**
+  - Done: Added `at` (`[0, 1)`) and `untilAt` (`(0, 1]`) anchored strictly to `speechDurationSec` (mutually exclusive with `delaySec`; `untilAt` mutually exclusive with `until`) on `highlight` and `emphasisBox`, window-overlap-aware same-beat `CONFLICTING_ACTION`, cohort-keyed (`${beatIndex}:${tStart}`) zero-flash intra-beat coupling across `coupleConsecutiveSpotlights`, `ACTION_EXCEEDS_BEAT` clamped to `Math.min(endSec, transitionStartSec)`, and multi-target `targets[]` on `highlight` and `zoom`.
+- **Single-cell table targeting (`crates/f10-core/src/compiler/{compiled/targets.rs,emit/frame.rs,emit/raster/mod.rs}`, `ts/src/video/`):**
+  - Done: Added `TableSection::{Body, Header}`, `FrameTarget::TableCell` with `colSpan`-owning canonicalization and duplicate rejection, `TableCellTargetInfo` + page-space `rect`s on `TableTargets`, multiplicative per-cell overrides and cell-scaled interior vertical rules in `paint_table_animated`, TS `target.tableCell(id, { row, column, section? })`, and a unified top-down relative-opacity row+cell spotlight pool keeping table headers crisp at `1.0` with zero dark dips on cross-row switches (`col 0` preservation authored cleanly via `targets[]`).
+- **Bézier `stroke.rs` & ink-drawn `EmphasisBox` (`crates/f10-core/src/compiler/emit/{frame.rs,raster/{stroke,paint,mod}.rs}`, `ts/src/video/`):**
+  - Done: Restored adaptive 5-point Gauss-Legendre + De Casteljau `QuadTo`/`CubicTo` arc-length measurement, truncation, and cached closed-contour wrap-dashing (`0 px` dash drift) in `stroke.rs`.
+  - Done: Extended `EmphasisBox` with `EmphasisStyle::{Box, Underline, Wash}`, `EmphasisFillBlend::{Auto, Multiply, Screen, SourceOver}` (resolving `Auto` from `Page.fill` WCAG sRGB relative luminance: `< 0.5 -> Screen`, `>= 0.5 -> Multiply`), direct alpha-scaled blend fills preserving `alpha == 255` through release fades, and progressive `progress` entry (`durationSec` default `0.35s`, `easeOutCubic`) + opacity dissolve on release (`defaults.emphasisWashColor` default `"#F5C54259"`).
+- **Diagram lexical anchors & sub-target/multi-target `zoom` (`ingest/`, `bind/`, `layout/diagram.rs`, `targets.rs`, `frame.rs`, `ts/src/video/`):**
+  - Done: Persisted Pass 1 AST-pre-order `anchors: IndexMap<AnchorId, NodeId>` on `ValidatedDiagram` -> `BoundDiagram`, exported `DiagramTargets.anchors` (`name`, `rect`, `elementId?`, `parentAnchor?`), lowered `FrameTarget::DiagramAnchor` directly to `ResolvedTarget::Node`, added TS `target.diagramAnchor` with independent anchor-pool top-down nested-anchor visibility and `elementId` canonicalization, and enabled single/multi-target union `zoom` across `node`, `diagramAnchor`, `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `tableCell`, `listItem`, and `diagramConnectorLabel`.
+- **Opt-in `UNREFERENCED_TARGET` & tearsheet showcase (`ts/src/video/{resolver,audit}.ts`, `ts/src/node/{video/config,cli/video}.ts`, `examples/meridian-grid/tearsheet-storyboard.ts`):**
+  - Done: Kept `report.unreferencedTargets` populated unconditionally while gating `UNREFERENCED_TARGET` warnings behind `thresholds.warnUnreferencedTargets` (default `false`) and CLI `--warn-unreferenced-targets` on `f10 video check` and `f10 video render`.
+  - Done: Upgraded `examples/meridian-grid/tearsheet-storyboard.ts` to remove Beat `p5-flywheel`'s hardcoded `rect` (using multi-target `diagramAnchor` `zoom` + anchor dimming) and showcase fractional `at`/`untilAt` handoffs, `target.tableCell` with col-`0` preservation, and ink-drawn `"box"` / `"underline"` / `"wash"` cues (`0` errors, `0` warnings).
 
 ---
 
@@ -62,3 +60,11 @@ Working roadmap on `feat/structured-video` capturing verified frictions and prio
   - Allow optional `id` on `InlineSpec::Span` (`crates/f10-core/src/spec/node.rs`, `compiler/bind/`, `targets.rs`)—covering `text`, `list` items, and `table` cells uniformly.
   - Extract wrapped per-line bounding rects post-shaping from `ShapedGlyph.text_range` (`crates/f10-core/src/text/mod.rs`) without splitting `parley` shaping runs so kerning, ligatures, and PDF/PPTX bytes remain bit-for-bit identical (and nested span IDs work cleanly).
   - Generalize `resolve_emphasis_region_bbox` (`crates/f10-core/src/compiler/emit/raster/mod.rs`) from a single rect to multi-rect geometry so wrapped multi-line spans paint per-line highlighter bars, underlines, or spotlight cutouts (`"$4.1B (14.8 GWh)"`, `"3.3x EV/EBITDA discount"`).
+
+---
+
+## Follow-up polish (direct execution)
+
+- **Diagram dimmed-connector bleed-through & bus crossbar spans (`crates/f10-core/src/compiler/emit/raster/{mod.rs,stroke.rs}`):**
+  - Cause: `paint_diagram` draws connector strokes before connector label pills; dimming both independently via `opacity < 1` makes opaque pill backgrounds semi-transparent so the underlying stroke bleeds through (amplified when `paint_bus_connector_animated` leaves the full horizontal bus crossbar at `1.0` while only one `busBranch` is highlighted).
+  - Fix: Knock out / clip connector strokes under opaque connector label pill rects (or composite each connector with its attached label pills inside one shared opacity layer), and dim horizontal/vertical bus crossbar sub-spans according to the max opacity of the branches they feed.

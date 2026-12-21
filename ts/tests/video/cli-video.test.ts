@@ -192,6 +192,7 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
     expect(formatHelp("main")).toContain("video <subcommand>");
     expect(formatHelp("video")).toContain("check <slides> <storyboard>");
     expect(formatHelp("video-check")).toContain("--estimate");
+    expect(formatHelp("video-check")).toContain("--warn-unreferenced-targets");
 
     for (const args of [
       ["video"],
@@ -321,18 +322,48 @@ describe("Scenario 8: f10 video check CLI (--estimate, cached/mocked TTS, prerec
     expect(stdinRun.exitCode).toBe(0);
     expect(parseJsonOutput(stdinRun.stdout).hasErrors).toBe(false);
 
-    // 4. Warnings-only (UNREFERENCED_TARGET) still exits 0
+    // 4. Scenario 6: Unused named nodes populate report.unreferencedTargets with 0 warnings by default,
+    //    and emit UNREFERENCED_TARGET warnings only when --warn-unreferenced-targets is passed (exit 0).
     const warnSlidesPath = join(dir, "slides-warn.json");
     writeFileSync(warnSlidesPath, JSON.stringify(makeCleanSlides({ extraUnusedId: true })), "utf8");
-    const warnRun = await captureCli(
+    const defaultUnusedRun = await captureCli(
       ["video", "check", "slides-warn.json", "storyboard.json", "--estimate", "-f", "json"],
       { cwd: dir },
     );
-    expect(warnRun.exitCode).toBe(0);
-    const warnJson = parseJsonOutput(warnRun.stdout);
-    expect(warnJson.hasErrors).toBe(false);
-    expect(warnJson.video.warningCount).toBeGreaterThan(0);
-    expect(warnJson.video.diagnostics.some((d) => d.code === "UNREFERENCED_TARGET")).toBe(true);
+    expect(defaultUnusedRun.exitCode).toBe(0);
+    const defaultUnusedJson = parseJsonOutput(defaultUnusedRun.stdout);
+    expect(defaultUnusedJson.hasErrors).toBe(false);
+    expect(defaultUnusedJson.video.warningCount).toBe(0);
+    expect(defaultUnusedJson.video.unreferencedTargets).toEqual([
+      { pageId: "slide1", nodeId: "unusedBox" },
+    ]);
+    expect(defaultUnusedJson.video.diagnostics.some((d) => d.code === "UNREFERENCED_TARGET")).toBe(
+      false,
+    );
+
+    const optInWarnRun = await captureCli(
+      [
+        "video",
+        "check",
+        "slides-warn.json",
+        "storyboard.json",
+        "--estimate",
+        "--warn-unreferenced-targets",
+        "-f",
+        "json",
+      ],
+      { cwd: dir },
+    );
+    expect(optInWarnRun.exitCode).toBe(0);
+    const optInWarnJson = parseJsonOutput(optInWarnRun.stdout);
+    expect(optInWarnJson.hasErrors).toBe(false);
+    expect(optInWarnJson.video.warningCount).toBeGreaterThan(0);
+    expect(optInWarnJson.video.unreferencedTargets).toEqual([
+      { pageId: "slide1", nodeId: "unusedBox" },
+    ]);
+    expect(optInWarnJson.video.diagnostics.some((d) => d.code === "UNREFERENCED_TARGET")).toBe(
+      true,
+    );
   });
 
   it("handles mocked cold TTS progress on stderr, warm --offline cache hits, --offline cache miss (exit 2), and separate slides/storyboard baseDirs", async () => {
@@ -660,6 +691,7 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
 
     expect(formatHelp("video")).toContain("render <slides> <storyboard> -o <path>");
     expect(formatHelp("video-render")).toContain("--draft");
+    expect(formatHelp("video-render")).toContain("--warn-unreferenced-targets");
     expect(formatHelp("video-render")).toContain("--workers");
     expect(formatHelp("video-render")).toContain("--max-in-flight");
 
@@ -687,8 +719,23 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
     expect(draftAuto).toMatchObject({
       kind: "video-render",
       quality: "draft",
+      warnUnreferencedTargets: false,
     });
     expect("video" in draftAuto && draftAuto.video !== undefined).toBe(false);
+
+    const renderWarnFlag = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "out.mp4",
+      "--warn-unreferenced-targets",
+    ]);
+    expect(renderWarnFlag).toMatchObject({
+      kind: "video-render",
+      warnUnreferencedTargets: true,
+    });
 
     const draftVertical = parseCliArgs([
       "video",
@@ -1235,7 +1282,65 @@ describe("Scenario 8 (Increment 6): f10 video render CLI grammar, --draft scalin
     expect(probe.audio.codecName).toBe("aac");
     expect(probe.audio.sampleRate).toBe(48_000);
     expect(probe.audio.channels).toBe(2);
-  }, 20_000);
+
+    // Scenario 6 parity on `f10 video render`: default has 0 warnings on unused named nodes;
+    // `--warn-unreferenced-targets` increments warningCount cleanly.
+    writeFileSync(
+      join(dir, "slides-unused.json"),
+      JSON.stringify(makeCleanSlides({ extraUnusedId: true })),
+      "utf8",
+    );
+    const defaultRenderRes = await captureCli(
+      [
+        "video",
+        "render",
+        "slides-unused.json",
+        "story.json",
+        "-o",
+        "unused-default.mp4",
+        "--draft",
+        "--width",
+        "240",
+        "--height",
+        "136",
+        "--estimate",
+        "--workers",
+        "1",
+        "-f",
+        "json",
+        "-q",
+      ],
+      { cwd: dir },
+    );
+    expect(defaultRenderRes.exitCode, defaultRenderRes.stderr).toBe(0);
+    expect(parseRenderJsonOutput(defaultRenderRes.stdout).warningCount).toBe(parsed.warningCount);
+
+    const optInRenderRes = await captureCli(
+      [
+        "video",
+        "render",
+        "slides-unused.json",
+        "story.json",
+        "-o",
+        "unused-warn.mp4",
+        "--draft",
+        "--width",
+        "240",
+        "--height",
+        "136",
+        "--estimate",
+        "--warn-unreferenced-targets",
+        "--workers",
+        "1",
+        "-f",
+        "json",
+        "-q",
+      ],
+      { cwd: dir },
+    );
+    expect(optInRenderRes.exitCode, optInRenderRes.stderr).toBe(0);
+    expect(parseRenderJsonOutput(optInRenderRes.stdout).warningCount).toBe(parsed.warningCount + 1);
+  }, 30_000);
 
   it("Scenario 11: executes multi-scene .ts fixture via dist/node/bin.js (video check + video render --estimate --draft --srt --vtt) with target.*, all surviving actions, slot captions, pronunciations + say, transitions, +faststart, and BT.709/CFR/AAC parity", async () => {
     const dir = makeTempDir("f10-cli-multi-scene-e2e-");

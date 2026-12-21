@@ -1317,3 +1317,269 @@ fn scenario_3_treemap_targets_expose_squarified_layout_order_preserving_declarat
     assert_eq!(tm_desc_json["detail"]["targets"][1]["layoutOrder"], 0);
     assert_eq!(tm_desc_json["detail"]["targets"][2]["layoutOrder"], 1);
 }
+
+#[test]
+fn track2_targets_export_page_space_rects_table_cells_and_nested_diagram_anchors() {
+    let images = ImageAssets::new();
+    let table = json!({
+        "type": "table",
+        "id": "fin-tbl",
+        "tableStyle": "financial",
+        "columns": [
+            { "width": { "type": "pt", "value": 120.0 } },
+            { "width": { "type": "pt", "value": 80.0 } },
+            { "width": { "type": "pt", "value": 80.0 } }
+        ],
+        "headers": [
+            {
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Metric" }] },
+                    { "colSpan": 2, "runs": [{ "type": "text", "text": "Period" }] }
+                ]
+            }
+        ],
+        "rows": [
+            {
+                "kind": "section",
+                "cells": [
+                    { "colSpan": 3, "runs": [{ "type": "text", "text": "Revenue" }] }
+                ]
+            },
+            {
+                "kind": "data",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "Core" }] },
+                    { "runs": [{ "type": "text", "text": "100" }] },
+                    { "runs": [{ "type": "text", "text": "120" }] }
+                ]
+            }
+        ]
+    });
+    let list = json!({
+        "type": "list",
+        "id": "bullet-list",
+        "textStyle": "body",
+        "marker": { "type": "disc", "size": 3.0 },
+        "indent": 12.0,
+        "subIndent": 14.0,
+        "itemGap": 4.0,
+        "items": [
+            {
+                "runs": [{ "type": "text", "text": "Top item" }],
+                "children": [
+                    { "runs": [{ "type": "text", "text": "Nested item" }] }
+                ]
+            }
+        ]
+    });
+    let nested_diag = json!({
+        "type": "diagram",
+        "id": "outer-diag",
+        "child": {
+            "type": "row",
+            "gap": 16.0,
+            "children": [
+                item(json!({
+                    "type": "box",
+                    "id": "parent-card",
+                    "anchor": "parent",
+                    "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                    "child": {
+                        "type": "box",
+                        "child": {
+                            "type": "stack",
+                            "gap": 6.0,
+                            "children": [
+                                item(json!({
+                                    "type": "box",
+                                    "anchor": "child-a",
+                                    "width": 70.0,
+                                    "height": 24.0,
+                                    "child": text_node("A")
+                                })),
+                                item(json!({
+                                    "type": "box",
+                                    "id": "child-b-id",
+                                    "anchor": "child-b",
+                                    "width": 70.0,
+                                    "height": 24.0,
+                                    "child": text_node("B")
+                                }))
+                            ]
+                        }
+                    }
+                })),
+                item(json!({
+                    "type": "box",
+                    "anchor": "peer",
+                    "width": 80.0,
+                    "height": 60.0,
+                    "child": {
+                        "type": "diagram",
+                        "id": "inner-diag",
+                        "child": {
+                            "type": "box",
+                            "anchor": "inner-only",
+                            "width": 50.0,
+                            "height": 20.0,
+                            "child": text_node("Inner")
+                        },
+                        "connectors": []
+                    }
+                }))
+            ]
+        },
+        "connectors": [
+            {
+                "type": "edge",
+                "from": { "anchor": "parent", "side": "right" },
+                "to": { "anchor": "peer", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [
+                    { "node": named_text_node("link-lbl", "edge") }
+                ]
+            }
+        ]
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 792.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 30.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 16.0,
+                    "children": [item(table), item(list), item(nested_diag)]
+                }
+            }
+        }]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(!doc.has_errors(), "{:?}", doc.diagnostics());
+    let targets = doc.targets();
+    let nodes = &targets.pages[0].nodes;
+
+    // 1. Table cell rects & spans in page space (offset by 30pt x / 24pt y padding).
+    let tbl_node = nodes.iter().find(|n| n.id == "fin-tbl").unwrap();
+    let Some(TargetNodeDetail::Table(tbl)) = &tbl_node.detail else {
+        panic!("expected TableTargets");
+    };
+    assert_eq!(tbl_node.rect.x().get(), 30.0);
+    assert_eq!(tbl_node.rect.y().get(), 24.0);
+    assert_eq!(tbl.header_rows.len(), 1);
+    assert_eq!(tbl.header_rows[0].cells.len(), 2);
+    assert_eq!(tbl.header_rows[0].cells[0].col_start, 0);
+    assert_eq!(tbl.header_rows[0].cells[0].col_span.get(), 1);
+    assert_eq!(tbl.header_rows[0].cells[1].col_start, 1);
+    assert_eq!(tbl.header_rows[0].cells[1].col_span.get(), 2);
+    assert!(tbl.header_rows[0].rect.width().get() > 250.0);
+    assert!(tbl.header_rows[0].rect.height().get() > 0.0);
+    assert_eq!(tbl.header_rows[0].cells[0].rect.x().get(), 30.0);
+    assert_eq!(tbl.header_rows[0].cells[0].rect.width().get(), 120.0);
+    assert!(tbl.header_rows[0].cells[1].rect.x().get() >= 150.0);
+    assert!(tbl.header_rows[0].cells[1].rect.width().get() >= 160.0);
+
+    // Body section row spans all 3 columns; data row has 3 single-span cells.
+    assert_eq!(tbl.body_rows.len(), 2);
+    assert_eq!(tbl.body_rows[0].cells.len(), 1);
+    assert_eq!(tbl.body_rows[0].cells[0].col_start, 0);
+    assert_eq!(tbl.body_rows[0].cells[0].col_span.get(), 3);
+    assert_eq!(
+        tbl.body_rows[0].cells[0].rect.width(),
+        tbl.body_rows[0].rect.width()
+    );
+    assert_eq!(tbl.body_rows[1].cells.len(), 3);
+    assert!(tbl.body_rows[1].rect.y() > tbl.body_rows[0].rect.y());
+    for c in 0..3 {
+        assert_eq!(tbl.columns[c].rect.y(), tbl_node.rect.y());
+        assert_eq!(tbl.columns[c].rect.height(), tbl_node.rect.height());
+        assert_eq!(tbl.columns[c].rect.x(), tbl.body_rows[1].cells[c].rect.x());
+        assert_eq!(
+            tbl.columns[c].rect.width(),
+            tbl.body_rows[1].cells[c].rect.width()
+        );
+    }
+
+    // 2. List item rects in page space (strictly ordered vertically, nested item indented).
+    let list_node = nodes.iter().find(|n| n.id == "bullet-list").unwrap();
+    let Some(TargetNodeDetail::List(lst)) = &list_node.detail else {
+        panic!("expected ListTargets");
+    };
+    assert_eq!(lst.items.len(), 2);
+    assert!(lst.items[0].rect.width().get() > 0.0);
+    assert!(lst.items[0].rect.height().get() > 0.0);
+    assert!(lst.items[1].rect.y() > lst.items[0].rect.y());
+    assert!(lst.items[1].rect.x() > lst.items[0].rect.x());
+
+    // 3. Outer diagram anchors: AST pre-order, lexical scoping (excludes inner-only),
+    //    parentAnchor resolution across intermediate wrappers, dual-tagged elementId, and label rect.
+    let outer_node = nodes.iter().find(|n| n.id == "outer-diag").unwrap();
+    let Some(TargetNodeDetail::Diagram(outer_diag)) = &outer_node.detail else {
+        panic!("expected DiagramTargets");
+    };
+    assert_eq!(
+        outer_diag
+            .anchors
+            .iter()
+            .map(|a| (
+                a.name.as_str(),
+                a.element_id.as_deref(),
+                a.parent_anchor.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("parent", Some("parent-card"), None),
+            ("child-a", None, Some("parent")),
+            ("child-b", Some("child-b-id"), Some("parent")),
+            ("peer", None, None),
+        ]
+    );
+    let parent_node = nodes.iter().find(|n| n.id == "parent-card").unwrap();
+    assert_eq!(outer_diag.anchors[0].rect, parent_node.rect);
+    assert_eq!(outer_diag.anchors[1].rect.width().get(), 70.0);
+    assert_eq!(outer_diag.anchors[1].rect.height().get(), 24.0);
+    assert!(outer_diag.anchors[1].rect.x() >= parent_node.rect.x());
+    assert!(outer_diag.anchors[1].rect.y() >= parent_node.rect.y());
+
+    let lbl_node = nodes.iter().find(|n| n.id == "link-lbl").unwrap();
+    match &outer_diag.connectors[0] {
+        DiagramConnectorTargetInfo::Edge { labels, .. } => {
+            assert_eq!(labels[0].rect, lbl_node.rect);
+            assert!(labels[0].rect.width().get() > 0.0);
+        }
+        other => panic!("expected Edge, got {other:?}"),
+    }
+
+    // Inner diagram owns only `inner-only` with `parent_anchor == None` (lexical barrier).
+    let inner_node = nodes.iter().find(|n| n.id == "inner-diag").unwrap();
+    let Some(TargetNodeDetail::Diagram(inner_diag)) = &inner_node.detail else {
+        panic!("expected inner DiagramTargets");
+    };
+    assert_eq!(inner_diag.anchors.len(), 1);
+    assert_eq!(inner_diag.anchors[0].name, "inner-only");
+    assert_eq!(inner_diag.anchors[0].parent_anchor, None);
+    assert_eq!(inner_diag.anchors[0].element_id, None);
+    assert_eq!(inner_diag.anchors[0].rect.width().get(), 50.0);
+
+    // JSON wire shape spot-check: optional anchor fields omitted when None.
+    let json_val = serde_json::to_value(&targets).unwrap();
+    let outer_json = json_val["pages"][0]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "outer-diag")
+        .unwrap();
+    let anchors_json = outer_json["detail"]["anchors"].as_array().unwrap();
+    assert_eq!(anchors_json[0]["name"], "parent");
+    assert_eq!(anchors_json[0]["elementId"], "parent-card");
+    assert!(anchors_json[0].get("parentAnchor").is_none());
+    assert_eq!(anchors_json[1]["name"], "child-a");
+    assert!(anchors_json[1].get("elementId").is_none());
+    assert_eq!(anchors_json[1]["parentAnchor"], "parent");
+}

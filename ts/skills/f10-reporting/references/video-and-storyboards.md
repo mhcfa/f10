@@ -13,13 +13,13 @@ Keep layout and motion separate: author fixed-page slides as a canonical `Docume
 
 ### Package Entrypoints (`"f10-engine/video"`)
 
-- In browsers or pure-JS pipelines, import from `"f10-engine/video"` (`"browser"` export -> `dist/video/index.js`). It exposes 10 browser-safe ES2023 runtime values (`storyboard`, `scene`, `beat`, `target`, `VIDEO_PRESETS`, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, `isVideoAuditDiagnosticCode`, `formatVideoAuditText`, `formatSrt`, `formatVtt`) and 33 types, with zero `node:*`, DOM, or FFmpeg dependencies and zero WASM loading on import.
-- In Node.js (`>=22.18.0`), import from `"f10-engine/video"` (`"node"`/`"default"` export -> `dist/node/video/index.js`). It re-exports all 10 browser values with exact `Object.is` parity and all 33 browser types, plus 6 Node runtime values (`checkVideo`, `renderVideo`, `VIDEO_ERROR_CODES`, `VideoError`, `isVideoError`, `isVideoErrorCode`) and 17 Node types (16 values / 50 types total), without eagerly initializing WASM on import.
+- In browsers or pure-JS pipelines, import from `"f10-engine/video"` (`"browser"` export -> `dist/video/index.js`). It exposes 10 browser-safe ES2023 runtime values (`storyboard`, `scene`, `beat`, `target`, `VIDEO_PRESETS`, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, `isVideoAuditDiagnosticCode`, `formatVideoAuditText`, `formatSrt`, `formatVtt`) and 36 types, with zero `node:*`, DOM, or FFmpeg dependencies and zero WASM loading on import.
+- In Node.js (`>=22.18.0`), import from `"f10-engine/video"` (`"node"`/`"default"` export -> `dist/node/video/index.js`). It re-exports all 10 browser values with exact `Object.is` parity and all 36 browser types, plus 6 Node runtime values (`checkVideo`, `renderVideo`, `VIDEO_ERROR_CODES`, `VideoError`, `isVideoError`, `isVideoErrorCode`) and 17 Node types (16 values / 53 types total), without eagerly initializing WASM on import.
 
 ### Slide-to-Storyboard Join Contract
 
 - Assign a unique `PageSpec.id` to every animated slide and match each `scene.pageId` to that ID (`UNKNOWN_PAGE_ID` if absent).
-- Attach a page-unique `NodeSpec.id` only to nodes targeted by storyboard actions (`references/primitives-and-layout.md`). Unused named nodes on referenced pages emit advisory `UNREFERENCED_TARGET` warnings.
+- Attach page-unique `NodeSpec.id` values to structural regions you may target across one or more storyboards (`references/primitives-and-layout.md`). Unused named nodes on referenced pages are always reported in `videoReport.unreferencedTargets`; advisory `UNREFERENCED_TARGET` warnings stay silent by default and are opt-in via `thresholds: { warnUnreferencedTargets: true }` or `--warn-unreferenced-targets`.
 - When targeting a `chart()` or `image()` leaf by `id`, pass `{ id }` alone and wrap it in an outer `box({ height, ... }, chart(spec, { id }))`. Never combine `BoxWrapperOptions` with `id` on `chart()` or `image()`, because that places `id` on the outer `box` and hides chart/image sub-targets.
 
 ## 2. Storyboard DSL, Defaults & Presets
@@ -27,7 +27,7 @@ Keep layout and motion separate: author fixed-page slides as a canonical `Docume
 Build storyboards with `storyboard(input)`, `scene(input)`, and `beat(input)`. Every builder validates plain objects, allowed own keys, and finite numbers upfront, throwing `F10Error("INVALID_VALUE", ..., { astPath? })` on malformed input and returning deep-frozen specs.
 
 - `SceneTransitionInput`: Pass `"cut"`, `"fade"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, or `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`.
-- `StoryboardDefaultsSpec`: Configure `beatPauseSec` (`0.35`), `sceneEndPauseSec` (`0.6`), `transitionDurationSec` (`0.35`), `dimOpacity` (`0.25`), `releaseDurationSec` (`0.25`), and `emphasisColor` (`"#0F766E"`).
+- `StoryboardDefaultsSpec`: Configure `beatPauseSec` (`0.35`), `sceneEndPauseSec` (`0.6`), `transitionDurationSec` (`0.35`), `dimOpacity` (`0.25`), `releaseDurationSec` (`0.25`), `emphasisColor` (`"#0F766E"`), and `emphasisWashColor` (`"#F5C54259"`).
 - `targetDurationSec`: Set an optional whole-video duration budget in seconds (`DURATION_BUDGET_EXCEEDED` warning when exceeded).
 
 ### Default Page-Aspect Canvas & `VIDEO_PRESETS` (5 Presets)
@@ -87,7 +87,7 @@ export default storyboard({
 });
 ```
 
-## 3. Typed Target Selectors (`target` Namespace, 25 Methods)
+## 3. Typed Target Selectors (`target` Namespace, 27 Methods)
 
 Use the frozen `target` namespace (`Object.isFrozen(target) === true`) instead of string heuristics. Call `compiled.targets()` (`references/diagnostics-and-cli.md`) to inspect exact page IDs, node IDs, labels, and indices before writing selectors.
 
@@ -105,10 +105,10 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 - Polar & treemaps: `target.slice(id, slice, part?)`, `target.donutCenter(id, part?)`, `target.tile(id, item | { group?, item }, part?)`, `target.treemapGroup(id, group, part?)`.
 - Sankey & marks: `target.sankeyStage(id, stage, part?)`, `target.sankeyNode(id, nodeId | { nodeId } | { label }, part?)` (bare string lowers to `{ nodeId }`; raw JSON requires `{ nodeId } | { label }`), `target.sankeyLink(id, { sourceId, targetId }, part?)`, `target.mark(id, markIndex | { kind, index? } | { label, kind? }, part?)`.
 
-### Table, List & Diagram Selectors (7)
+### Table, List & Diagram Selectors (9)
 
-- Tables & lists (4): `target.tableHeaderRow(id, row)`, `target.tableBodyRow(id, row)`, `target.tableColumn(id, column)`, `target.listItem(id, item)`.
-- Diagrams (3): `target.diagramConnector(id, connector)`, `target.diagramBusBranch(id, connector, branch)`, `target.diagramConnectorLabel(id, { connector, branch?, label })`.
+- Tables & lists (5): `target.tableHeaderRow(id, row)`, `target.tableBodyRow(id, row)`, `target.tableColumn(id, column)`, `target.tableCell(id, { row, column, section? })` (`section?: "body" | "header"`, default `"body"`; spanned `colSpan > 1` columns canonicalize to the owning cell's `colStart`), `target.listItem(id, item)`.
+- Diagrams (4): `target.diagramAnchor(id, anchor)`, `target.diagramConnector(id, connector)`, `target.diagramBusBranch(id, connector, branch)`, `target.diagramConnectorLabel(id, { connector, branch?, label })`.
 - Canonical sub-selectors: `DiagramConnectorSelector` accepts a 0-based `number` index, `{ fromAnchor, toAnchor }` (edge), or `{ fromAnchor }` (bus); `DiagramLabelSelector` accepts a 0-based `number` index or `{ elementId }`. Legacy `{ by }` wrappers and conflicting key combinations throw `F10Error("INVALID_VALUE")`.
 
 ### `IndexOrName` Resolution Rules
@@ -146,23 +146,26 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 
 ### Attention (2)
 
-- `highlight`: Supports both **sub-target peer dimming** and **page-level spotlight dimming** (`dimOpacity?` default `0.25`, `until?`, `delaySec?`; fixed `0.2s` ramp-in and storyboard `defaults.releaseDurationSec`):
-  - **Sub-target peer dimming:** Pass `target` pointing to a `chart` sub-target (preserving crisp `chrome`), `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `listItem`, `diagramConnector`, or `diagramBusBranch` to dim peer siblings to `dimOpacity`.
-  - **Page-level spotlight dimming:** Pass `target: target.node(id)` (requiring positive layout area) or explicit `rect: { x, y, width, height }` (finite positive dimensions), with optional `padding?` (default `4`, finite `>= 0`) and `radius?` (default `4`, finite `>= 0`). Paints a unified pooled-mask `Page.fill` wash (pre-blended over `#FFFFFF`, camera-mapped for `LinearGradient`) in Pass 1 camera space below `emphasisBox` borders so the spotlighted region stays at `100%` brightness while surrounding page content dims to `dimOpacity` on both light and dark themes.
-  - **Validation & composition:** Pass exactly one of `target` or `rect` (throws `F10Error("INVALID_VALUE")` in builders; `INCOMPATIBLE_ACTION_TARGET` in raw specs); `padding`/`radius` are valid strictly on `target.node(id)` or `rect`; `chartRole`, `diagramConnectorLabel`, and zero-area nodes emit `INCOMPATIBLE_ACTION_TARGET`. Multiple distinct page-level highlights in the same beat form a single multi-cutout spotlight (duplicates emit `CONFLICTING_ACTION`), and page-level spotlights compose cleanly with `zoom`, sub-target `highlight`, and `emphasisBox` in the same beat.
-- `emphasisBox`: Draws a static post-page highlight frame (`strokeColor?`, `strokeWidth?`, `padding?`, `radius?`, `until?`, `delaySec?`; fixed `0.2s` ramp-in and storyboard `defaults.releaseDurationSec`) above any page-level spotlight wash. Pass exactly one of `target` or explicit `rect` (throws `F10Error("INVALID_VALUE")` otherwise).
+- `highlight`: Supports **sub-target peer dimming**, **page-level spotlight dimming**, multi-target `targets[]`, and fractional intra-beat sequencing (`dimOpacity?` default `0.25`, `until?`, `untilAt?`, `at?`, `delaySec?`; fixed `0.2s` ramp-in and storyboard `defaults.releaseDurationSec`):
+  - **Sub-target peer dimming:** Pass `target` or non-empty `targets[]` pointing to `chart` sub-targets (preserving crisp `chrome`), `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `tableCell` (unified with row dimming; body-cell highlights keep table headers crisp at `1.0`; preserve column-`0` row labels via `targets: [col0Cell, valueCell]`), `listItem`, `diagramAnchor` (independent anchor pool keeping non-anchored lane headers crisp at `1.0`, with top-down nested-anchor visibility so highlighting a child keeps its enclosing parent anchors at `1.0`), `diagramConnector`, or `diagramBusBranch` to dim peer siblings to `dimOpacity`.
+  - **Page-level spotlight dimming:** Pass `target: target.node(id)`, `targets` of all `node` selectors (each requiring positive layout area), or explicit `rect: { x, y, width, height }` (finite positive dimensions), with optional `padding?` (default `4`, finite `>= 0`) and `radius?` (default `4`, finite `>= 0`). Paints a unified pooled-mask `Page.fill` wash (pre-blended over `#FFFFFF`, camera-mapped for `LinearGradient`) in Pass 1 camera space below `emphasisBox` overlays so spotlighted regions stay at `100%` brightness while surrounding page content dims to `dimOpacity` on both light and dark themes.
+  - **Fractional intra-beat timing:** Use `at` (`[0, 1)`) and optional `untilAt` (`(0, 1]`, `at < untilAt`) anchored strictly to resolved `speechDurationSec` so sequential `A -> B -> C` handoffs stay synced across `--estimate` and TTS providers (rejects `speechDurationSec === 0` with `INVALID_BEAT_TIMING`). Never combine `at` or `untilAt` with `delaySec`, or `untilAt` with `until` (`INVALID_VALUE`).
+  - **Validation & composition:** Pass exactly one of `target`, non-empty `targets`, or `rect` (throws `F10Error("INVALID_VALUE")` in builders; `INCOMPATIBLE_ACTION_TARGET` in raw specs); `padding`/`radius` require `rect` or all `node` selectors; `chartRole`, `diagramConnectorLabel`, and zero-area nodes emit `INCOMPATIBLE_ACTION_TARGET`. Same-beat `CONFLICTING_ACTION` is window-overlap-aware, allowing disjoint fractional windows (`A -> B -> A`) while rejecting overlapping duplicates. Page-level spotlights compose cleanly with `zoom`, sub-target `highlight`, and `emphasisBox` in the same beat.
+- `emphasisBox`: Draws an active post-page visual cue above any page-level spotlight wash (`style?: "box" | "underline" | "wash"` default `"box"`, `strokeColor?`, `strokeWidth?` default `2.0`, `fillColor?`, `fillBlend?: "auto" | "multiply" | "screen" | "sourceOver"` default `"auto"`, `padding?` default `4`, `radius?` default `4`, `durationSec?` default `0.35`, `until?`, `untilAt?`, `at?`, `delaySec?`).
+  - **Styles & ink-preserving blend:** `"box"` draws a rounded-rect border progressively clockwise (defaulting `strokeColor` to `defaults.emphasisColor` and allowing optional `fillColor`); `"underline"` draws left-to-right along the bottom edge (rejecting `fillColor`); `"wash"` sweeps a translucent highlighter fill left-to-right (defaulting `fillColor` to `defaults.emphasisWashColor` `"#F5C54259"` and rejecting `strokeColor`). `fillBlend: "auto"` resolves `Multiply` on light pages (`L >= 0.5`) and `Screen` on dark pages (`L < 0.5`) from `Page.fill` WCAG luminance to preserve text contrast and opaque alpha across release fades.
+  - **Kinematics & targeting:** Progressively draws in over `durationSec` (`easeOutCubic`) and dissolves via opacity over `defaults.releaseDurationSec` on release. Pass exactly one of `target` (any target resolving to a positive-area bbox, including `node`, `tableCell`, and `diagramAnchor`) or explicit `rect`; supports fractional `at`/`untilAt` under the same rules as `highlight`.
 
 ### Camera (1)
 
-- `zoom`: Smoothly frames a single slide region in vector camera space (`target?: target.node(id)` or explicit in-page `rect?`, mutually exclusive; `paddingPt?` default `24` [set `0` for exact framing], `maxZoom?` default `3.5` in `(1, 64]`, `until?: "nextBeat" | "sceneEnd"` default `"nextBeat"`, `delaySec?` default `0`, `durationSec?` default `0.6`; releases over storyboard `defaults.releaseDurationSec` `0.25s`).
-  - Target rules: Accept strictly named node targets (`target.node(id)` with positive area) or explicit in-page `rect` (`x >= 0`, `y >= 0`, within page bounds). Non-node selectors (bars, rows, chart roles, connector labels), zero-area nodes, and out-of-page rects emit `INCOMPATIBLE_ACTION_TARGET`. Allow at most one `zoom` per beat (`CONFLICTING_ACTION`).
-  - Framing & composition: Keeps camera aspect locked to the page's aspect ratio (pan across wide tables or multi-column regions with explicit `rect` targets), composes cleanly with page-level `highlight` spotlights and `emphasisBox`es in Pass 1 camera space, and preserves static-hold deduplication.
+- `zoom`: Smoothly frames one target, a multi-target union rect, or an explicit slide region in vector camera space (`target?`, non-empty `targets?`, or explicit in-page `rect?`, mutually exclusive; `paddingPt?` default `24` [set `0` for exact framing], `maxZoom?` default `3.5` in `(1, 64]`, `until?: "nextBeat" | "sceneEnd"` default `"nextBeat"`, `delaySec?` default `0`, `durationSec?` default `0.6`; releases over storyboard `defaults.releaseDurationSec` `0.25s`).
+  - Target rules: Accept `node`, `diagramAnchor`, `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `tableCell`, `listItem`, or `diagramConnectorLabel` targets with positive page-space area (with `targets[]` framing their tight axis-aligned union rect) or explicit in-page `rect` (`x >= 0`, `y >= 0`, within page bounds). Chart sub-targets, `chartRole`, `diagramConnector`, `diagramBusBranch`, empty `targets[]`, zero-area targets, and out-of-page rects emit `INCOMPATIBLE_ACTION_TARGET`. Allow at most one `zoom` per beat (`CONFLICTING_ACTION`).
+  - Framing & composition: Keeps camera aspect locked to the page's aspect ratio (pan across wide tables or multi-column regions with explicit `rect` or multi-target `targets[]`), composes cleanly with page-level `highlight` spotlights and `emphasisBox` overlays in Pass 1 camera space, and preserves static-hold deduplication.
   - Piecewise continuous choreography: Consecutive `zoom` beats (`until: "nextBeat"` with `delaySec: 0`, or `until: "sceneEnd"` followed by another `zoom`) pan and zoom directly `A -> B` with zero zoom-out bounce. A delayed beat (`delaySec > 0`) during a release transitions smoothly from the mid-release pose, and zooming to a full-page rect (`zoom === 1`) eases back to the resting view.
 
 ### Spotlight `until` & Zero-Flash Cross-Fades
 
-- Set `until: "nextBeat"` (default) to release smoothly over `defaults.releaseDurationSec` (`0.25s`) at the start of the next beat, or `until: "sceneEnd"` to hold until the scene ends.
-- For consecutive `highlight` spotlights on the page pool or the same chart, table, list, or diagram, pair `until: "nextBeat"` on beat `N` with `delaySec: 0` on beat `N + 1`. The solver couples the incoming ramp-in to the outgoing release so ambient surroundings and shared cutouts never flash to full brightness between beats.
+- Set `until: "nextBeat"` (default) to release smoothly over `defaults.releaseDurationSec` (`0.25s`) at the start of the next beat, `untilAt` to release at a fraction of `speechDurationSec` inside the beat, or `until: "sceneEnd"` to hold until the scene ends.
+- For consecutive `highlight` spotlights on the page pool or the same chart, table, list, or diagram, pair `until: "nextBeat"` on beat `N` with `delaySec: 0` on beat `N + 1`, or pair `untilAt: f` with `at: f` inside the same beat. Cohort-keyed solver coupling aligns incoming ramp-in to outgoing release so ambient surroundings, shared cutouts, and cross-row cell switches never flash or dip between steps.
 
 ### Cross-Page Transitions
 
@@ -208,7 +211,7 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
 
 1. Audit spatial layout, audio or estimates, and CFR timeline without FFmpeg:
    - Programmatic: `await checkVideo(documentOrCompiled, storyboard, options?)` accepts `DocumentInput | CompiledDocument` (reuses a caller-owned `CompiledDocument` without disposing it, rejecting `fonts`/`images` options in that case). When `options.video` is omitted, derives canvas dimensions from the first referenced scene's page aspect ratio (`1080px` short edge @ `30fps`). Populates `captionCues?: readonly CaptionCue[]` directly consumable by `formatSrt()` / `formatVtt()`, and formats reports via `formatVideoAuditText(result.videoReport)`.
-   - CLI: `f10 video check <slides> <storyboard> [-f text|json] [--preset <name>] [--width <px>] [--height <px>] [--fps <n>] [--cache-dir <dir>] [--offline | --estimate] [--concurrency <n>]` plus standard `--font`/`--font-dir`/`--no-bundled-fonts`/`--base-dir` flags. Accepts `-` stdin on at most one input; omitting `--preset` derives canvas dimensions from the document's page aspect ratio, while `--width`/`--height`/`--fps` override individual fields.
+   - CLI: `f10 video check <slides> <storyboard> [-f text|json] [--preset <name>] [--width <px>] [--height <px>] [--fps <n>] [--cache-dir <dir>] [--offline | --estimate] [--concurrency <n>] [--warn-unreferenced-targets]` plus standard `--font`/`--font-dir`/`--no-bundled-fonts`/`--base-dir` flags. Accepts `-` stdin on at most one input; omitting `--preset` derives canvas dimensions from the document's page aspect ratio, while `--width`/`--height`/`--fps` override individual fields.
    - Resolve every spatial and temporal hard error until `result.hasErrors === false` (exit `0`).
 2. Render portable BT.709 H.264/AAC CFR `.mp4` (`+faststart`) and optional atomic `.srt`/`.vtt` sidecars:
    - Programmatic: `await renderVideo(documentInput, storyboard, options)` requires a raw `DocumentSpec` or `BuiltDocument` and rejects `CompiledDocument` with `F10Error("INVALID_VALUE")` so worker threads (`workers` default `4`, `maxInFlight` default `8`) can reconstruct identical compiled documents. Runs a single-pass pre-TTS static storyboard gate before audio resolution, throwing `VideoError("VIDEO_RENDER_BLOCKED")` with zero TTS or FFmpeg calls on spatial or static storyboard errors.
@@ -224,7 +227,7 @@ Every chart selector accepts an optional trailing `part?: ChartPart` (`"shape" |
   - Targets & actions: `UNKNOWN_TARGET`, `AMBIGUOUS_TARGET`, `INCOMPATIBLE_ACTION_TARGET`, `DUPLICATE_ENTRANCE`, `CONFLICTING_ACTION`.
   - Timing: `INVALID_TRANSITION_DURATION`, `INVALID_BEAT_TIMING`, `MISSING_BEAT_DURATION`.
 - **Advisory warnings (6, non-blocking, CLI exit `0`):**
-  - Targets: `UNREFERENCED_TARGET`.
+  - Targets: `UNREFERENCED_TARGET` (opt-in via `thresholds: { warnUnreferencedTargets: true }` or `--warn-unreferenced-targets`; `report.unreferencedTargets` is always populated).
   - Pacing & timing: `HIGH_SPEECH_PACE` (default `> 190` WPM / `> 320` CJK CPM), `LONG_STATIC_HOLD` (default `> 8.0s`), `DURATION_BUDGET_EXCEEDED`, `ACTION_EXCEEDS_BEAT`, `ATTENTION_BEFORE_ENTRANCE`.
 
 ### 12 `VIDEO_ERROR_CODES` (`VideoError`, `isVideoError`, `isVideoErrorCode`)

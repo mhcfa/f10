@@ -36,6 +36,7 @@ const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
   maxCjkCharsPerMin: true,
   maxStaticHoldSec: true,
   targetDurationSec: true,
+  warnUnreferencedTargets: true,
 });
 
 const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));
@@ -303,10 +304,18 @@ export function validateThresholdsOption(raw: unknown): VideoAuditThresholds | u
   const maxCjkCharsPerMin = parsePositive("maxCjkCharsPerMin");
   const maxStaticHoldSec = parsePositive("maxStaticHoldSec");
   const targetDurationSec = parsePositive("targetDurationSec");
+  const rawWarnUnref = getOwnProperty(raw, "warnUnreferencedTargets");
+  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
+    );
+  }
   return {
     ...(maxWpm !== undefined ? { maxWpm } : {}),
     ...(maxCjkCharsPerMin !== undefined ? { maxCjkCharsPerMin } : {}),
     ...(maxStaticHoldSec !== undefined ? { maxStaticHoldSec } : {}),
     ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
+    ...(rawWarnUnref !== undefined ? { warnUnreferencedTargets: rawWarnUnref } : {}),
   };
 }

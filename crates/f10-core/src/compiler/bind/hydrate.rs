@@ -789,6 +789,7 @@ fn bind_diagram(
     }
     Ok(BoundDiagram {
         child: diagram.child,
+        anchors: diagram.anchors,
         connectors,
     })
 }

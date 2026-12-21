@@ -41,7 +41,16 @@ pub(crate) const MAX_CAMERA_ZOOM: f64 = 64.0;
 #[cfg(any(feature = "raster", test))]
 pub(crate) const CAMERA_BOUNDS_EPS_PT: f64 = 1e-3;
 
-/// Canonical 10-variant semantic target addressing nodes and composite sub-targets matching `CompiledDocument::targets()` 1:1.
+/// Table row section targeted by `FrameTarget::TableCell`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TableSection {
+    Header,
+    #[default]
+    Body,
+}
+
+/// Canonical 12-variant semantic target addressing nodes and composite sub-targets matching `CompiledDocument::targets()` 1:1.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FrameTarget {
@@ -70,6 +79,14 @@ pub enum FrameTarget {
         id: String,
         index: usize,
     },
+    #[serde(rename_all = "camelCase")]
+    TableCell {
+        id: String,
+        #[serde(default)]
+        section: TableSection,
+        row_index: usize,
+        col_index: usize,
+    },
     ListItem {
         id: String,
         index: usize,
@@ -91,6 +108,11 @@ pub enum FrameTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch_index: Option<usize>,
         label_index: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    DiagramAnchor {
+        id: String,
+        anchor: String,
     },
 }
 
@@ -229,18 +251,48 @@ pub enum EmphasisBoxRegion {
     },
 }
 
-/// Post-page highlight box overlay painted above page content (inside MediaBox clip).
+/// Visual cue style for a post-page `EmphasisBox` overlay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EmphasisStyle {
+    #[default]
+    Box,
+    Underline,
+    Wash,
+}
+
+/// Blend mode applied to `EmphasisBox.fill_color` against opaque page pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EmphasisFillBlend {
+    #[default]
+    Auto,
+    Multiply,
+    Screen,
+    SourceOver,
+}
+
+/// Post-page highlight box, underline, or highlighter wash overlay painted above page content (inside MediaBox clip).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmphasisBox {
     pub region: EmphasisBoxRegion,
-    pub stroke_color: String,
+    #[serde(default)]
+    pub style: EmphasisStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_color: Option<String>,
     #[serde(default = "default_emphasis_stroke_width")]
     pub stroke_width: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<String>,
+    #[serde(default)]
+    pub fill_blend: EmphasisFillBlend,
     #[serde(default = "default_emphasis_padding")]
     pub padding: f32,
     #[serde(default = "default_emphasis_radius")]
     pub radius: f32,
+    #[serde(default = "default_one")]
+    pub progress: f32,
     #[serde(default = "default_one")]
     pub opacity: f32,
 }
@@ -346,9 +398,9 @@ mod validated {
     use super::{
         BoundConnector, BoundDocument, BoundListItem, BoundNode, BoundTableRowKind,
         CAMERA_BOUNDS_EPS_PT, CameraSpec, ChartPart, ChartRenderSpec, ChartRole, ChartTarget,
-        EmphasisBox, EmphasisBoxRegion, F10Error, FrameState, FrameTarget, IndexMap,
-        MAX_CAMERA_ZOOM, NodeId, Rgba, SpotlightCutout, SpotlightSpec, StrokeReveal,
-        TargetOverride, Transform2D, WipeReveal, parse_hex_rgba,
+        EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle, F10Error, FrameState,
+        FrameTarget, IndexMap, MAX_CAMERA_ZOOM, NodeId, Rgba, SpotlightCutout, SpotlightSpec,
+        StrokeReveal, TableSection, TargetOverride, Transform2D, WipeReveal, parse_hex_rgba,
     };
 
     #[derive(Debug, Clone, Default, PartialEq)]
@@ -390,6 +442,8 @@ mod validated {
         pub row_overrides: IndexMap<usize, ValidatedTargetOverride>,
         /// Keyed by column index `0..table.columns.len()`.
         pub col_overrides: IndexMap<usize, ValidatedTargetOverride>,
+        /// Keyed by `(raw_row_index, physical_cell_index)` inside `BoundTable.rows[raw_row_index].cells`.
+        pub cell_overrides: IndexMap<(usize, usize), ValidatedTargetOverride>,
         pub has_active: bool,
     }
 
@@ -420,6 +474,11 @@ mod validated {
             node_id: NodeId,
             col_index: usize,
         },
+        TableCell {
+            node_id: NodeId,
+            raw_row_index: usize,
+            cell_index: usize,
+        },
         ListItem {
             node_id: NodeId,
             item_index: usize,
@@ -444,10 +503,14 @@ mod validated {
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct ValidatedEmphasisBox {
         pub region: ValidatedEmphasisRegion,
-        pub stroke_color: Rgba,
+        pub style: EmphasisStyle,
+        pub stroke_color: Option<Rgba>,
         pub stroke_width: f32,
+        pub fill_color: Option<Rgba>,
+        pub fill_blend: EmphasisFillBlend,
         pub padding: f32,
         pub radius: f32,
+        pub progress: f32,
         pub opacity: f32,
     }
 
@@ -631,6 +694,26 @@ mod validated {
                         });
                     }
                     entry.col_overrides.insert(col_index, validated_ov);
+                    if is_active {
+                        entry.has_active = true;
+                    }
+                }
+                ResolvedTarget::TableCell {
+                    node_id,
+                    raw_row_index,
+                    cell_index,
+                } => {
+                    let entry = out.table_overrides.entry(node_id).or_default();
+                    let key = (raw_row_index, cell_index);
+                    if entry.cell_overrides.contains_key(&key) {
+                        return Err(F10Error::InvalidFrameState {
+                            reason: format!(
+                                "duplicate target override for table cell `{}` at overrides[{ov_idx}]",
+                                describe_target(&raw_ov.target)
+                            ),
+                        });
+                    }
+                    entry.cell_overrides.insert(key, validated_ov);
                     if is_active {
                         entry.has_active = true;
                     }
@@ -964,22 +1047,95 @@ mod validated {
             eb_idx,
         )?;
 
-        let stroke_color = parse_hex_rgba(&eb.stroke_color).ok_or_else(|| {
-            F10Error::InvalidFrameState {
-                reason: format!(
-                    "emphasisBoxes[{eb_idx}].strokeColor `{}` is not a valid #RRGGBB or #RRGGBBAA hex color",
-                    eb.stroke_color
-                ),
+        let stroke_color = match eb.stroke_color.as_deref() {
+            Some(raw) => Some(parse_hex_rgba(raw).ok_or_else(|| {
+                F10Error::InvalidFrameState {
+                    reason: format!(
+                        "emphasisBoxes[{eb_idx}].strokeColor `{raw}` is not a valid #RRGGBB or #RRGGBBAA hex color"
+                    ),
+                }
+            })?),
+            None => None,
+        };
+        let fill_color = match eb.fill_color.as_deref() {
+            Some(raw) => Some(parse_hex_rgba(raw).ok_or_else(|| {
+                F10Error::InvalidFrameState {
+                    reason: format!(
+                        "emphasisBoxes[{eb_idx}].fillColor `{raw}` is not a valid #RRGGBB or #RRGGBBAA hex color"
+                    ),
+                }
+            })?),
+            None => None,
+        };
+
+        match eb.style {
+            EmphasisStyle::Box => {
+                if stroke_color.is_none() {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}] with style `box` requires `strokeColor`"
+                        ),
+                    });
+                }
+                if !eb.stroke_width.is_finite() || eb.stroke_width <= 0.0 {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}].strokeWidth ({}) must be finite and > 0.0",
+                            eb.stroke_width
+                        ),
+                    });
+                }
             }
-        })?;
-        if !eb.stroke_width.is_finite() || eb.stroke_width <= 0.0 {
-            return Err(F10Error::InvalidFrameState {
-                reason: format!(
-                    "emphasisBoxes[{eb_idx}].strokeWidth ({}) must be finite and > 0.0",
-                    eb.stroke_width
-                ),
-            });
+            EmphasisStyle::Underline => {
+                if stroke_color.is_none() {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}] with style `underline` requires `strokeColor`"
+                        ),
+                    });
+                }
+                if !eb.stroke_width.is_finite() || eb.stroke_width <= 0.0 {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}].strokeWidth ({}) must be finite and > 0.0",
+                            eb.stroke_width
+                        ),
+                    });
+                }
+                if fill_color.is_some() {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}] with style `underline` forbids `fillColor`"
+                        ),
+                    });
+                }
+            }
+            EmphasisStyle::Wash => {
+                if fill_color.is_none() {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}] with style `wash` requires `fillColor`"
+                        ),
+                    });
+                }
+                if stroke_color.is_some() {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}] with style `wash` forbids `strokeColor`"
+                        ),
+                    });
+                }
+                if !eb.stroke_width.is_finite() || eb.stroke_width < 0.0 {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "emphasisBoxes[{eb_idx}].strokeWidth ({}) must be finite and >= 0.0",
+                            eb.stroke_width
+                        ),
+                    });
+                }
+            }
         }
+
         if !eb.padding.is_finite() || eb.padding < 0.0 {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
@@ -996,6 +1152,14 @@ mod validated {
                 ),
             });
         }
+        if !eb.progress.is_finite() || !(0.0..=1.0).contains(&eb.progress) {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "emphasisBoxes[{eb_idx}].progress ({}) must be finite and within [0.0, 1.0]",
+                    eb.progress
+                ),
+            });
+        }
         if !eb.opacity.is_finite() || !(0.0..=1.0).contains(&eb.opacity) {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
@@ -1007,10 +1171,14 @@ mod validated {
 
         Ok(ValidatedEmphasisBox {
             region,
+            style: eb.style,
             stroke_color,
             stroke_width: normalize_f32_zero(eb.stroke_width),
+            fill_color,
+            fill_blend: eb.fill_blend,
             padding: normalize_f32_zero(eb.padding),
             radius: normalize_f32_zero(eb.radius),
+            progress: normalize_f32_zero(eb.progress),
             opacity: normalize_f32_zero(eb.opacity),
         })
     }
@@ -1277,6 +1445,81 @@ mod validated {
                     },
                 ))
             }
+            FrameTarget::TableCell {
+                section,
+                row_index,
+                col_index,
+                ..
+            } => {
+                let BoundNode::Table(table) = &bound_node.kind else {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "tableCell target `{elem_id}` references a `{}` node, expected `table`",
+                            bound_node.kind.kind_str()
+                        ),
+                    });
+                };
+                let raw_row_index = match section {
+                    TableSection::Header => table
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| row.kind == BoundTableRowKind::Header)
+                        .nth(*row_index)
+                        .map(|(raw_idx, _)| raw_idx)
+                        .ok_or_else(|| F10Error::InvalidFrameState {
+                            reason: format!(
+                                "tableCell header rowIndex {row_index} out of bounds for table `{elem_id}`"
+                            ),
+                        })?,
+                    TableSection::Body => table
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| row.kind != BoundTableRowKind::Header)
+                        .nth(*row_index)
+                        .map(|(raw_idx, _)| raw_idx)
+                        .ok_or_else(|| F10Error::InvalidFrameState {
+                            reason: format!(
+                                "tableCell body rowIndex {row_index} out of bounds for table `{elem_id}`"
+                            ),
+                        })?,
+                };
+                if *col_index >= table.columns.len() {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "tableCell colIndex {col_index} out of bounds for table `{elem_id}` ({} columns)",
+                            table.columns.len()
+                        ),
+                    });
+                }
+                let Some(row) = table.rows.get(raw_row_index) else {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!("missing raw row {raw_row_index} for table `{elem_id}`"),
+                    });
+                };
+                let Some(cell_index) = row.cells.iter().position(|cell| {
+                    let span = usize::try_from(cell.col_span.get()).unwrap_or(1).max(1);
+                    cell.col_start <= *col_index && *col_index < cell.col_start.saturating_add(span)
+                }) else {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "tableCell ({section:?}, rowIndex={row_index}, colIndex={col_index}) has no owning cell in table `{elem_id}`"
+                        ),
+                    });
+                };
+                Ok((
+                    ResolvedTarget::TableCell {
+                        node_id,
+                        raw_row_index,
+                        cell_index,
+                    },
+                    TargetFieldCompatibility {
+                        allow_wipe: false,
+                        allow_stroke_reveal: false,
+                    },
+                ))
+            }
             FrameTarget::ListItem { index, .. } => {
                 let BoundNode::List(list) = &bound_node.kind else {
                     return Err(F10Error::InvalidFrameState {
@@ -1467,6 +1710,35 @@ mod validated {
                 // Lowers directly to the resolved label root `NodeId` so duplicate detection with
                 // `FrameTarget::Node` on the same `NodeId` is automatic and z-order is preserved.
                 Ok((ResolvedTarget::Node(label_node_id), compat))
+            }
+            FrameTarget::DiagramAnchor { anchor, .. } => {
+                let BoundNode::Diagram(diagram) = &bound_node.kind else {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "diagramAnchor target `{elem_id}` references a `{}` node, expected `diagram`",
+                            bound_node.kind.kind_str()
+                        ),
+                    });
+                };
+                let Some(&box_node_id) = diagram.anchors.get(anchor.as_str()) else {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!("unknown anchor `{anchor}` on diagram `{elem_id}`"),
+                    });
+                };
+                if doc.node(box_node_id).is_none() {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "missing anchor node {box_node_id} for anchor `{anchor}` on diagram `{elem_id}`"
+                        ),
+                    });
+                }
+                let compat = TargetFieldCompatibility {
+                    allow_wipe: false,
+                    allow_stroke_reveal: false,
+                };
+                // Lowers directly to the anchored box `NodeId` so duplicate detection with
+                // `FrameTarget::Node` on dual-tagged (`id` + `anchor`) boxes is automatic.
+                Ok((ResolvedTarget::Node(box_node_id), compat))
             }
         }
     }
@@ -1908,10 +2180,12 @@ mod validated {
             | FrameTarget::TableHeaderRow { id, .. }
             | FrameTarget::TableBodyRow { id, .. }
             | FrameTarget::TableColumn { id, .. }
+            | FrameTarget::TableCell { id, .. }
             | FrameTarget::ListItem { id, .. }
             | FrameTarget::DiagramConnector { id, .. }
             | FrameTarget::DiagramBusBranch { id, .. }
-            | FrameTarget::DiagramConnectorLabel { id, .. } => id.as_str(),
+            | FrameTarget::DiagramConnectorLabel { id, .. }
+            | FrameTarget::DiagramAnchor { id, .. } => id.as_str(),
         }
     }
 
@@ -1923,6 +2197,12 @@ mod validated {
             FrameTarget::TableHeaderRow { id, index } => format!("tableHeaderRow({id}, {index})"),
             FrameTarget::TableBodyRow { id, index } => format!("tableBodyRow({id}, {index})"),
             FrameTarget::TableColumn { id, index } => format!("tableColumn({id}, {index})"),
+            FrameTarget::TableCell {
+                id,
+                section,
+                row_index,
+                col_index,
+            } => format!("tableCell({id}, {section:?}, {row_index}, {col_index})"),
             FrameTarget::ListItem { id, index } => format!("listItem({id}, {index})"),
             FrameTarget::DiagramConnector { id, index } => {
                 format!("diagramConnector({id}, {index})")
@@ -1940,6 +2220,7 @@ mod validated {
             } => format!(
                 "diagramConnectorLabel({id}, {connector_index}, {branch_index:?}, {label_index})"
             ),
+            FrameTarget::DiagramAnchor { id, anchor } => format!("diagramAnchor({id}, {anchor})"),
         }
     }
 
@@ -1969,10 +2250,10 @@ mod tests {
     use crate::charts::{ChartPart, ChartRole, ChartTarget};
     use crate::compile;
     use crate::compiler::emit::frame::{
-        CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-        SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride, Transform2D,
-        TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
-        validate_frame_state,
+        CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+        FrameState, FrameTarget, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal,
+        TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
+        WipeBounds, WipeReveal, validate_frame_state,
     };
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
@@ -2050,6 +2331,47 @@ mod tests {
                 }),
             ),
             (
+                FrameTarget::TableCell {
+                    id: "tbl".to_owned(),
+                    section: TableSection::Body,
+                    row_index: 1,
+                    col_index: 2,
+                },
+                json!({
+                    "type": "tableCell",
+                    "id": "tbl",
+                    "section": "body",
+                    "rowIndex": 1,
+                    "colIndex": 2
+                }),
+            ),
+            (
+                FrameTarget::TableCell {
+                    id: "tbl".to_owned(),
+                    section: TableSection::Header,
+                    row_index: 0,
+                    col_index: 1,
+                },
+                json!({
+                    "type": "tableCell",
+                    "id": "tbl",
+                    "section": "header",
+                    "rowIndex": 0,
+                    "colIndex": 1
+                }),
+            ),
+            (
+                FrameTarget::DiagramAnchor {
+                    id: "arch".to_owned(),
+                    anchor: "stage-1".to_owned(),
+                },
+                json!({
+                    "type": "diagramAnchor",
+                    "id": "arch",
+                    "anchor": "stage-1"
+                }),
+            ),
+            (
                 FrameTarget::DiagramConnectorLabel {
                     id: "arch".to_owned(),
                     connector_index: 0,
@@ -2099,10 +2421,14 @@ mod tests {
                     width: 100.0,
                     height: 50.0,
                 },
-                stroke_color: "#2563EB".to_owned(),
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#2563EB".to_owned()),
                 stroke_width: 2.0,
+                fill_color: Some("#2563EB22".to_owned()),
+                fill_blend: EmphasisFillBlend::Auto,
                 padding: 4.0,
                 radius: 6.0,
+                progress: 0.75,
                 opacity: 0.9,
             }],
             spotlight: Some(SpotlightSpec {
@@ -2330,14 +2656,6 @@ mod tests {
                     "region": { "type": "rect", "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
                     "strokeColor": "#2563EB",
                     "strokeStyle": "dashed"
-                }]
-            }),
-            // Removed `emphasisBox.fillColor`
-            json!({
-                "emphasisBoxes": [{
-                    "region": { "type": "rect", "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
-                    "strokeColor": "#2563EB",
-                    "fillColor": "#2563EB22"
                 }]
             }),
         ];
@@ -2831,10 +3149,14 @@ mod tests {
                         width: 0.0,
                         height: 10.0,
                     },
-                    stroke_color: "#2563EB".to_owned(),
+                    style: EmphasisStyle::Box,
+                    stroke_color: Some("#2563EB".to_owned()),
                     stroke_width: 2.0,
+                    fill_color: None,
+                    fill_blend: EmphasisFillBlend::Auto,
                     padding: 4.0,
                     radius: 4.0,
+                    progress: 1.0,
                     opacity: 1.0,
                 }],
                 ..FrameState::default()
@@ -3281,6 +3603,351 @@ mod tests {
                 .expect_err(&format!("expected InvalidFrameState for case {idx}"));
             assert_eq!(err.code(), ErrorCode::InvalidFrameState);
             assert_eq!(err.ast_path(), None);
+        }
+    }
+
+    #[test]
+    fn track2_frame_state_validates_table_cell_diagram_anchor_and_emphasis_styles() {
+        let fonts = bundled_fonts();
+        let spec = json!({
+            "defaultPageSize": { "width": 600.0, "height": 400.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "bg": "#ffffff", "accent": "#2563eb" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                    },
+                    "tableStyles": {
+                        "basic": {
+                            "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                            "headerPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+                            "valign": "center",
+                            "textStyle": "body",
+                            "headerTextStyle": "body",
+                            "sectionTextStyle": "body",
+                            "subtotalTextStyle": "body",
+                            "totalTextStyle": "body"
+                        }
+                    }
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "table",
+                                "id": "tbl",
+                                "tableStyle": "basic",
+                                "columns": [
+                                    { "width": { "type": "pt", "value": 80.0 } },
+                                    { "width": { "type": "pt", "value": 80.0 } },
+                                    { "width": { "type": "pt", "value": 80.0 } }
+                                ],
+                                "headers": [{
+                                    "cells": [
+                                        { "runs": [{ "type": "text", "text": "H0" }] },
+                                        { "colSpan": 2, "runs": [{ "type": "text", "text": "H12" }] }
+                                    ]
+                                }],
+                                "rows": [
+                                    {
+                                        "kind": "section",
+                                        "cells": [{ "colSpan": 3, "runs": [{ "type": "text", "text": "Sec" }] }]
+                                    },
+                                    {
+                                        "kind": "data",
+                                        "cells": [
+                                            { "runs": [{ "type": "text", "text": "A" }] },
+                                            { "runs": [{ "type": "text", "text": "B" }] },
+                                            { "runs": [{ "type": "text", "text": "C" }] }
+                                        ]
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "diagram",
+                                "id": "diag",
+                                "child": {
+                                    "type": "row",
+                                    "gap": 12.0,
+                                    "children": [
+                                        {
+                                            "node": {
+                                                "type": "box",
+                                                "id": "dual-box",
+                                                "anchor": "a1",
+                                                "width": 60.0,
+                                                "height": 30.0
+                                            }
+                                        },
+                                        {
+                                            "node": {
+                                                "type": "box",
+                                                "anchor": "a2",
+                                                "width": 60.0,
+                                                "height": 30.0
+                                            }
+                                        }
+                                    ]
+                                },
+                                "connectors": []
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+        let doc = compiled.doc();
+
+        // Valid TableCell (body & header, spanned colIndex), DiagramAnchor, and all 3 EmphasisStyle variants.
+        let valid = FrameState {
+            overrides: vec![
+                TargetOverride {
+                    target: FrameTarget::TableCell {
+                        id: "tbl".to_owned(),
+                        section: TableSection::Header,
+                        row_index: 0,
+                        col_index: 2,
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::TableCell {
+                        id: "tbl".to_owned(),
+                        section: TableSection::Body,
+                        row_index: 1,
+                        col_index: 1,
+                    },
+                    opacity: Some(0.3),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::DiagramAnchor {
+                        id: "diag".to_owned(),
+                        anchor: "a2".to_owned(),
+                    },
+                    opacity: Some(0.4),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+            ],
+            emphasis_boxes: vec![
+                EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::TableCell {
+                            id: "tbl".to_owned(),
+                            section: TableSection::Body,
+                            row_index: 1,
+                            col_index: 2,
+                        },
+                    },
+                    style: EmphasisStyle::Box,
+                    stroke_color: Some("#2563EB".to_owned()),
+                    stroke_width: 2.0,
+                    fill_color: Some("#F5C54259".to_owned()),
+                    fill_blend: EmphasisFillBlend::Auto,
+                    padding: 2.0,
+                    radius: 4.0,
+                    progress: 0.5,
+                    opacity: 1.0,
+                },
+                EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::DiagramAnchor {
+                            id: "diag".to_owned(),
+                            anchor: "a1".to_owned(),
+                        },
+                    },
+                    style: EmphasisStyle::Underline,
+                    stroke_color: Some("#DC2626".to_owned()),
+                    stroke_width: 2.0,
+                    fill_color: None,
+                    fill_blend: EmphasisFillBlend::Auto,
+                    padding: 0.0,
+                    radius: 0.0,
+                    progress: 0.8,
+                    opacity: 0.9,
+                },
+                EmphasisBox {
+                    region: EmphasisBoxRegion::Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 50.0,
+                        height: 20.0,
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 2.0,
+                    fill_color: Some("#F5C54259".to_owned()),
+                    fill_blend: EmphasisFillBlend::Multiply,
+                    padding: 0.0,
+                    radius: 2.0,
+                    progress: 0.7,
+                    opacity: 0.6,
+                },
+            ],
+            ..FrameState::default()
+        };
+        let lowered = validate_frame_state(doc, 0, &valid).unwrap();
+        assert!(lowered.has_active_overrides);
+        assert_eq!(lowered.emphasis_boxes.len(), 3);
+
+        // Reject: colSpan duplicate on merged section row, dual-tagged Node+DiagramAnchor duplicate,
+        // unknown anchor, out-of-bounds tableCell row/col, wrong node kind, and invalid EmphasisBox combinations.
+        let invalid = vec![
+            // Duplicate merged section row cell (col 0 & col 2 own same cell)
+            FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        target: FrameTarget::TableCell {
+                            id: "tbl".to_owned(),
+                            section: TableSection::Body,
+                            row_index: 0,
+                            col_index: 0,
+                        },
+                        opacity: Some(0.4),
+                        transform: None,
+                        wipe: None,
+                        stroke_reveal: None,
+                    },
+                    TargetOverride {
+                        target: FrameTarget::TableCell {
+                            id: "tbl".to_owned(),
+                            section: TableSection::Body,
+                            row_index: 0,
+                            col_index: 2,
+                        },
+                        opacity: Some(0.6),
+                        transform: None,
+                        wipe: None,
+                        stroke_reveal: None,
+                    },
+                ],
+                ..FrameState::default()
+            },
+            // Dual-tagged Node + DiagramAnchor duplicate
+            FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        target: FrameTarget::Node {
+                            id: "dual-box".to_owned(),
+                        },
+                        opacity: Some(0.5),
+                        transform: None,
+                        wipe: None,
+                        stroke_reveal: None,
+                    },
+                    TargetOverride {
+                        target: FrameTarget::DiagramAnchor {
+                            id: "diag".to_owned(),
+                            anchor: "a1".to_owned(),
+                        },
+                        opacity: Some(0.5),
+                        transform: None,
+                        wipe: None,
+                        stroke_reveal: None,
+                    },
+                ],
+                ..FrameState::default()
+            },
+            // Unknown diagram anchor
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::DiagramAnchor {
+                        id: "diag".to_owned(),
+                        anchor: "missing".to_owned(),
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                ..FrameState::default()
+            },
+            // TableCell col out of bounds
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::TableCell {
+                        id: "tbl".to_owned(),
+                        section: TableSection::Body,
+                        row_index: 1,
+                        col_index: 3,
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                ..FrameState::default()
+            },
+            // TableCell header row out of bounds
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::TableCell {
+                        id: "tbl".to_owned(),
+                        section: TableSection::Header,
+                        row_index: 1,
+                        col_index: 0,
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                ..FrameState::default()
+            },
+            // TableCell on non-table node
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::TableCell {
+                        id: "diag".to_owned(),
+                        section: TableSection::Body,
+                        row_index: 0,
+                        col_index: 0,
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                ..FrameState::default()
+            },
+            // DiagramAnchor on non-diagram node
+            FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::DiagramAnchor {
+                        id: "tbl".to_owned(),
+                        anchor: "a1".to_owned(),
+                    },
+                    opacity: Some(0.5),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                ..FrameState::default()
+            },
+        ];
+        for (idx, bad) in invalid.into_iter().enumerate() {
+            let err = validate_frame_state(doc, 0, &bad).expect_err(&format!(
+                "expected InvalidFrameState for Track 2 case {idx}"
+            ));
+            assert_eq!(err.code(), ErrorCode::InvalidFrameState);
         }
     }
 }

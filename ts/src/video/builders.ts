@@ -22,7 +22,14 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
-import type { ChartPart, ChartRole, SlideDirection } from "./runtime.js";
+import type {
+  ChartPart,
+  ChartRole,
+  EmphasisFillBlend,
+  EmphasisStyle,
+  SlideDirection,
+  TableSection,
+} from "./runtime.js";
 import { MAX_CAMERA_ZOOM, MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
 import type {
   ActionSpec,
@@ -83,6 +90,14 @@ const REVEAL_DIRECTIONS: ReadonlySet<RevealDirection> = new Set([
 ]);
 const REVEAL_CHART_ORDERS: ReadonlySet<RevealChartOrder> = new Set(["category", "series"]);
 const ATTENTION_UNTILS: ReadonlySet<AttentionUntil> = new Set(["nextBeat", "sceneEnd"]);
+const TABLE_SECTIONS: ReadonlySet<TableSection> = new Set(["header", "body"]);
+const EMPHASIS_STYLES: ReadonlySet<EmphasisStyle> = new Set(["box", "underline", "wash"]);
+const EMPHASIS_FILL_BLENDS: ReadonlySet<EmphasisFillBlend> = new Set([
+  "auto",
+  "multiply",
+  "screen",
+  "sourceOver",
+]);
 const CHART_ROLES: ReadonlySet<ChartRole> = new Set(["chrome", "data", "mark"]);
 const CHART_PARTS: ReadonlySet<ChartPart> = new Set([
   "shape",
@@ -136,6 +151,7 @@ const STORYBOARD_DEFAULTS_KEYS = keysOf<StoryboardDefaultsSpec>({
   dimOpacity: true,
   releaseDurationSec: true,
   emphasisColor: true,
+  emphasisWashColor: true,
 });
 
 const VOICE_GEMINI_KEYS = keysOf<Extract<VoiceSpec, { provider: "gemini" }>>({
@@ -214,27 +230,37 @@ const ACTION_KEYS_DRAW = keysOf<Extract<ActionSpec, { effect: "draw" }>>({
 const ACTION_KEYS_HIGHLIGHT = keysOf<Extract<ActionSpec, { effect: "highlight" }>>({
   effect: true,
   target: true,
+  targets: true,
   rect: true,
   dimOpacity: true,
   padding: true,
   radius: true,
   until: true,
+  untilAt: true,
+  at: true,
   delaySec: true,
 });
 const ACTION_KEYS_EMPHASIS_BOX = keysOf<Extract<ActionSpec, { effect: "emphasisBox" }>>({
   effect: true,
   target: true,
   rect: true,
+  style: true,
   strokeColor: true,
   strokeWidth: true,
+  fillColor: true,
+  fillBlend: true,
   padding: true,
   radius: true,
+  durationSec: true,
   until: true,
+  untilAt: true,
+  at: true,
   delaySec: true,
 });
 const ACTION_KEYS_ZOOM = keysOf<Extract<ActionSpec, { effect: "zoom" }>>({
   effect: true,
   target: true,
+  targets: true,
   rect: true,
   paddingPt: true,
   maxZoom: true,
@@ -273,10 +299,22 @@ const TARGET_TABLE_COL_KEYS = keysOf<Extract<TargetSelector, { type: "tableColum
   id: true,
   column: true,
 });
+const TARGET_TABLE_CELL_KEYS = keysOf<Extract<TargetSelector, { type: "tableCell" }>>({
+  type: true,
+  id: true,
+  section: true,
+  row: true,
+  column: true,
+});
 const TARGET_LIST_ITEM_KEYS = keysOf<Extract<TargetSelector, { type: "listItem" }>>({
   type: true,
   id: true,
   item: true,
+});
+const TARGET_DIAG_ANCHOR_KEYS = keysOf<Extract<TargetSelector, { type: "diagramAnchor" }>>({
+  type: true,
+  id: true,
+  anchor: true,
 });
 const TARGET_DIAG_CONN_KEYS = keysOf<Extract<TargetSelector, { type: "diagramConnector" }>>({
   type: true,
@@ -395,6 +433,13 @@ const SANKEY_LINK_INPUT_KEYS = keysOf<
 >({
   sourceId: true,
   targetId: true,
+});
+const TABLE_CELL_INPUT_KEYS = keysOf<
+  Omit<Extract<TargetSelector, { type: "tableCell" }>, "type" | "id">
+>({
+  section: true,
+  row: true,
+  column: true,
 });
 const DIAG_LABEL_INPUT_KEYS = keysOf<
   Omit<Extract<TargetSelector, { type: "diagramConnectorLabel" }>, "type" | "id">
@@ -992,12 +1037,41 @@ function normalizeTargetSelector(
           id: assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id")),
           column: assertIndexOrName(getOwnProperty(raw, "column"), joinAstPath(astPath, "column")),
         };
+      case "tableCell": {
+        assertAllowedKeys(raw, TARGET_TABLE_CELL_KEYS, "TargetSelector", astPath);
+        const id = assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id"));
+        const rawSection = getOwnProperty(raw, "section");
+        const row = assertIndexOrName(getOwnProperty(raw, "row"), joinAstPath(astPath, "row"));
+        const column = assertIndexOrName(
+          getOwnProperty(raw, "column"),
+          joinAstPath(astPath, "column"),
+        );
+        return rawSection !== undefined
+          ? {
+              type: "tableCell",
+              id,
+              section: assertEnumValue(rawSection, TABLE_SECTIONS, joinAstPath(astPath, "section")),
+              row,
+              column,
+            }
+          : { type: "tableCell", id, row, column };
+      }
       case "listItem":
         assertAllowedKeys(raw, TARGET_LIST_ITEM_KEYS, "TargetSelector", astPath);
         return {
           type: "listItem",
           id: assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id")),
           item: assertIndexOrName(getOwnProperty(raw, "item"), joinAstPath(astPath, "item")),
+        };
+      case "diagramAnchor":
+        assertAllowedKeys(raw, TARGET_DIAG_ANCHOR_KEYS, "TargetSelector", astPath);
+        return {
+          type: "diagramAnchor",
+          id: assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id")),
+          anchor: assertNonEmptyString(
+            getOwnProperty(raw, "anchor"),
+            joinAstPath(astPath, "anchor"),
+          ),
         };
       case "diagramConnector":
         assertAllowedKeys(raw, TARGET_DIAG_CONN_KEYS, "TargetSelector", astPath);
@@ -1241,6 +1315,7 @@ function normalizeStoryboardDefaults(
     const rawDimOpacity = getOwnProperty(raw, "dimOpacity");
     const rawReleaseDur = getOwnProperty(raw, "releaseDurationSec");
     const rawEmphasisColor = getOwnProperty(raw, "emphasisColor");
+    const rawEmphasisWashColor = getOwnProperty(raw, "emphasisWashColor");
     return {
       ...(rawBeatPause !== undefined
         ? {
@@ -1285,6 +1360,14 @@ function normalizeStoryboardDefaults(
       ...(rawEmphasisColor !== undefined
         ? {
             emphasisColor: assertHexColor(rawEmphasisColor, joinAstPath(astPath, "emphasisColor")),
+          }
+        : {}),
+      ...(rawEmphasisWashColor !== undefined
+        ? {
+            emphasisWashColor: assertHexColor(
+              rawEmphasisWashColor,
+              joinAstPath(astPath, "emphasisWashColor"),
+            ),
           }
         : {}),
     };
@@ -1483,45 +1566,93 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
       case "highlight": {
         assertAllowedKeys(raw, ACTION_KEYS_HIGHLIGHT, "ActionSpec", astPath);
         const rawTarget = getOwnProperty(raw, "target");
+        const rawTargets = getOwnProperty(raw, "targets");
         const rawRect = getOwnProperty(raw, "rect");
         const hasTarget = rawTarget !== undefined;
+        const hasTargets = rawTargets !== undefined;
         const hasRect = rawRect !== undefined;
-        if (hasTarget === hasRect) {
-          fail("highlight requires exactly one of `target` or `rect`", astPath);
+        if ((hasTarget ? 1 : 0) + (hasTargets ? 1 : 0) + (hasRect ? 1 : 0) !== 1) {
+          fail("highlight requires exactly one of `target`, `targets`, or `rect`", astPath);
         }
         const target = hasTarget
           ? normalizeTargetSelector(rawTarget, joinAstPath(astPath, "target"), seen)
           : undefined;
+        let targets: TargetSelector[] | undefined;
+        if (hasTargets) {
+          const targetsPath = joinAstPath(astPath, "targets");
+          const arr = assertDenseArray(rawTargets, targetsPath);
+          targets = [];
+          for (let i = 0; i < arr.length; i += 1) {
+            targets.push(normalizeTargetSelector(arr[i], `${targetsPath}[${i}]`, seen));
+          }
+        }
         const rect = hasRect
           ? normalizePositiveRect(rawRect, joinAstPath(astPath, "rect"), seen)
           : undefined;
         const dimOpacity = optDim();
         const padding = optNonNeg("padding");
         const radius = optNonNeg("radius");
-        if (target !== undefined && target.type !== "node") {
+        const nonNodeTarget =
+          (target !== undefined && target.type !== "node") ||
+          (targets !== undefined && targets.some((t) => t.type !== "node"));
+        if (nonNodeTarget) {
           if (padding !== undefined) {
             fail(
-              "highlight `padding` is valid only with `target.node(id)` or `rect`",
+              "highlight `padding` is valid only with `target.node(id)`, all-node `targets`, or `rect`",
               joinAstPath(astPath, "padding"),
             );
           }
           if (radius !== undefined) {
             fail(
-              "highlight `radius` is valid only with `target.node(id)` or `rect`",
+              "highlight `radius` is valid only with `target.node(id)`, all-node `targets`, or `rect`",
               joinAstPath(astPath, "radius"),
             );
           }
         }
         const until = optUntil();
+        const rawAt = getOwnProperty(raw, "at");
+        const at =
+          rawAt !== undefined
+            ? assertRangeF32(rawAt, 0, 1, { maxExclusive: true }, joinAstPath(astPath, "at"))
+            : undefined;
+        const rawUntilAt = getOwnProperty(raw, "untilAt");
+        const untilAt =
+          rawUntilAt !== undefined
+            ? assertRangeF32(
+                rawUntilAt,
+                0,
+                1,
+                { minExclusive: true },
+                joinAstPath(astPath, "untilAt"),
+              )
+            : undefined;
         const delaySec = optNonNeg("delaySec");
+        if (at !== undefined && delaySec !== undefined) {
+          fail("highlight cannot combine `at` and `delaySec`", astPath);
+        }
+        if (untilAt !== undefined && until !== undefined) {
+          fail("highlight cannot combine `untilAt` and `until`", astPath);
+        }
+        if (untilAt !== undefined && delaySec !== undefined) {
+          fail("highlight cannot combine `untilAt` and `delaySec`", astPath);
+        }
+        if (at !== undefined && untilAt !== undefined && at >= untilAt) {
+          fail(
+            `highlight \`at\` (${at}) must be strictly less than \`untilAt\` (${untilAt})`,
+            astPath,
+          );
+        }
         return {
           effect: "highlight",
           ...(target !== undefined ? { target } : {}),
+          ...(targets !== undefined ? { targets } : {}),
           ...(rect !== undefined ? { rect } : {}),
           ...(dimOpacity !== undefined ? { dimOpacity } : {}),
           ...(padding !== undefined ? { padding } : {}),
           ...(radius !== undefined ? { radius } : {}),
           ...(until !== undefined ? { until } : {}),
+          ...(untilAt !== undefined ? { untilAt } : {}),
+          ...(at !== undefined ? { at } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
         };
       }
@@ -1540,40 +1671,123 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const rect = hasRect
           ? normalizePositiveRect(rawRect, joinAstPath(astPath, "rect"), seen)
           : undefined;
+        const rawStyle = getOwnProperty(raw, "style");
+        const style =
+          rawStyle !== undefined
+            ? assertEnumValue(rawStyle, EMPHASIS_STYLES, joinAstPath(astPath, "style"))
+            : undefined;
+        const effectiveStyle: EmphasisStyle = style ?? "box";
         const rawStrokeColor = getOwnProperty(raw, "strokeColor");
         const strokeColor =
           rawStrokeColor !== undefined
             ? assertHexColor(rawStrokeColor, joinAstPath(astPath, "strokeColor"))
             : undefined;
         const strokeWidth = optPos("strokeWidth");
+        const rawFillColor = getOwnProperty(raw, "fillColor");
+        const fillColor =
+          rawFillColor !== undefined
+            ? assertHexColor(rawFillColor, joinAstPath(astPath, "fillColor"))
+            : undefined;
+        const rawFillBlend = getOwnProperty(raw, "fillBlend");
+        const fillBlend =
+          rawFillBlend !== undefined
+            ? assertEnumValue(rawFillBlend, EMPHASIS_FILL_BLENDS, joinAstPath(astPath, "fillBlend"))
+            : undefined;
+        if (effectiveStyle === "underline" && fillColor !== undefined) {
+          fail(
+            'emphasisBox style "underline" forbids `fillColor`',
+            joinAstPath(astPath, "fillColor"),
+          );
+        }
+        if (effectiveStyle === "wash" && strokeColor !== undefined) {
+          fail(
+            'emphasisBox style "wash" forbids `strokeColor`',
+            joinAstPath(astPath, "strokeColor"),
+          );
+        }
+        if (effectiveStyle === "wash" && strokeWidth !== undefined) {
+          fail(
+            'emphasisBox style "wash" forbids `strokeWidth`',
+            joinAstPath(astPath, "strokeWidth"),
+          );
+        }
         const padding = optNonNeg("padding");
         const radius = optNonNeg("radius");
+        const durationSec = optPos("durationSec");
         const until = optUntil();
+        const rawAt = getOwnProperty(raw, "at");
+        const at =
+          rawAt !== undefined
+            ? assertRangeF32(rawAt, 0, 1, { maxExclusive: true }, joinAstPath(astPath, "at"))
+            : undefined;
+        const rawUntilAt = getOwnProperty(raw, "untilAt");
+        const untilAt =
+          rawUntilAt !== undefined
+            ? assertRangeF32(
+                rawUntilAt,
+                0,
+                1,
+                { minExclusive: true },
+                joinAstPath(astPath, "untilAt"),
+              )
+            : undefined;
         const delaySec = optNonNeg("delaySec");
+        if (at !== undefined && delaySec !== undefined) {
+          fail("emphasisBox cannot combine `at` and `delaySec`", astPath);
+        }
+        if (untilAt !== undefined && until !== undefined) {
+          fail("emphasisBox cannot combine `untilAt` and `until`", astPath);
+        }
+        if (untilAt !== undefined && delaySec !== undefined) {
+          fail("emphasisBox cannot combine `untilAt` and `delaySec`", astPath);
+        }
+        if (at !== undefined && untilAt !== undefined && at >= untilAt) {
+          fail(
+            `emphasisBox \`at\` (${at}) must be strictly less than \`untilAt\` (${untilAt})`,
+            astPath,
+          );
+        }
         return {
           effect: "emphasisBox",
           ...(target !== undefined ? { target } : {}),
           ...(rect !== undefined ? { rect } : {}),
+          ...(style !== undefined ? { style } : {}),
           ...(strokeColor !== undefined ? { strokeColor } : {}),
           ...(strokeWidth !== undefined ? { strokeWidth } : {}),
+          ...(fillColor !== undefined ? { fillColor } : {}),
+          ...(fillBlend !== undefined ? { fillBlend } : {}),
           ...(padding !== undefined ? { padding } : {}),
           ...(radius !== undefined ? { radius } : {}),
+          ...(durationSec !== undefined ? { durationSec } : {}),
           ...(until !== undefined ? { until } : {}),
+          ...(untilAt !== undefined ? { untilAt } : {}),
+          ...(at !== undefined ? { at } : {}),
           ...(delaySec !== undefined ? { delaySec } : {}),
         };
       }
       case "zoom": {
         assertAllowedKeys(raw, ACTION_KEYS_ZOOM, "ActionSpec", astPath);
         const rawTarget = getOwnProperty(raw, "target");
+        const rawTargets = getOwnProperty(raw, "targets");
         const rawRect = getOwnProperty(raw, "rect");
         const hasTarget = rawTarget !== undefined;
+        const hasTargets = rawTargets !== undefined;
         const hasRect = rawRect !== undefined;
-        if (hasTarget === hasRect) {
-          fail("zoom requires exactly one of `target` or `rect`", astPath);
+        if ((hasTarget ? 1 : 0) + (hasTargets ? 1 : 0) + (hasRect ? 1 : 0) !== 1) {
+          fail("zoom requires exactly one of `target`, `targets`, or `rect`", astPath);
         }
         const target = hasTarget
           ? normalizeTargetSelector(rawTarget, joinAstPath(astPath, "target"), seen)
           : undefined;
+        let targets: TargetSelector[] | undefined;
+        if (hasTargets) {
+          const targetsPath = joinAstPath(astPath, "targets");
+          const arr = assertDenseArray(rawTargets, targetsPath);
+          targets = [];
+          for (let i = 0; i < arr.length; i += 1) {
+            targets.push(normalizeTargetSelector(arr[i], `${targetsPath}[${i}]`, seen));
+          }
+        }
         const rect = hasRect
           ? normalizeCameraRect(rawRect, joinAstPath(astPath, "rect"), seen)
           : undefined;
@@ -1595,6 +1809,7 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         return {
           effect: "zoom",
           ...(target !== undefined ? { target } : {}),
+          ...(targets !== undefined ? { targets } : {}),
           ...(rect !== undefined ? { rect } : {}),
           ...(paddingPt !== undefined ? { paddingPt } : {}),
           ...(maxZoom !== undefined ? { maxZoom } : {}),
@@ -1765,7 +1980,7 @@ export function beat(input: BeatInput): BeatSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Frozen `target` selector namespace (25 typed builders, zero string heuristics)
+// Frozen `target` selector namespace (27 typed builders, zero string heuristics)
 // ---------------------------------------------------------------------------
 
 function makeChartTarget(
@@ -2035,11 +2250,50 @@ function tableColumn(id: string, column: IndexOrName): TargetSelector {
   });
 }
 
+function tableCell(
+  id: string,
+  selector: {
+    readonly row: IndexOrName;
+    readonly column: IndexOrName;
+    readonly section?: TableSection;
+  },
+): TargetSelector {
+  const validId = assertNonEmptyString(id, "target.tableCell.id");
+  assertObjectWithKeys(selector, TABLE_CELL_INPUT_KEYS, "target.tableCell", "target.tableCell");
+  const rawSection = getOwnProperty(selector, "section");
+  const row = assertIndexOrName(getOwnProperty(selector, "row"), "target.tableCell.row");
+  const column = assertIndexOrName(getOwnProperty(selector, "column"), "target.tableCell.column");
+  return deepFreeze(
+    rawSection !== undefined
+      ? {
+          type: "tableCell",
+          id: validId,
+          section: assertEnumValue(rawSection, TABLE_SECTIONS, "target.tableCell.section"),
+          row,
+          column,
+        }
+      : {
+          type: "tableCell",
+          id: validId,
+          row,
+          column,
+        },
+  );
+}
+
 function listItem(id: string, item: IndexOrName): TargetSelector {
   return deepFreeze({
     type: "listItem",
     id: assertNonEmptyString(id, "target.listItem.id"),
     item: assertIndexOrName(item, "target.listItem.item"),
+  });
+}
+
+function diagramAnchor(id: string, anchor: string): TargetSelector {
+  return deepFreeze({
+    type: "diagramAnchor",
+    id: assertNonEmptyString(id, "target.diagramAnchor.id"),
+    anchor: assertNonEmptyString(anchor, "target.diagramAnchor.anchor"),
   });
 }
 
@@ -2117,7 +2371,7 @@ function diagramConnectorLabel(
   );
 }
 
-/** Frozen namespace of all 25 typed target-selector builders (zero string heuristics). */
+/** Frozen namespace of all 27 typed target-selector builders (zero string heuristics). */
 export const target = Object.freeze({
   node,
   chartRole,
@@ -2140,7 +2394,9 @@ export const target = Object.freeze({
   tableHeaderRow,
   tableBodyRow,
   tableColumn,
+  tableCell,
   listItem,
+  diagramAnchor,
   diagramConnector,
   diagramBusBranch,
   diagramConnectorLabel,

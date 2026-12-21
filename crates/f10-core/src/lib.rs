@@ -28,10 +28,11 @@ pub use images::{ImageAssets, ImageBytes};
 pub mod targets {
     pub use crate::compiler::{
         ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets,
-        DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
-        DiagramTargets, DocumentTargets, ListItemTargetInfo, ListTargets, NodeTargetInfo,
-        PageTargets, SankeyStageTargetInfo, TableBodyRowTargetInfo, TableColumnTargetInfo,
-        TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
+        DiagramAnchorTargetInfo, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
+        DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets, ListItemTargetInfo,
+        ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo, TableBodyRowTargetInfo,
+        TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
+        TargetNodeDetail, TargetNodeKind,
     };
     pub use crate::spec::TableRowKind;
 }
@@ -39,10 +40,10 @@ pub mod targets {
 /// Pure-Rust rasterization session, frame-state, and transition DTOs.
 pub mod raster {
     pub use crate::compiler::{
-        CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget,
-        RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection, SpotlightCutout,
-        SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
-        TransitionSpec, WipeBounds, WipeReveal,
+        CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+        FrameState, FrameTarget, RasterFrame, RasterOptions, RasterSession, RasterSize,
+        SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TableSection, TargetOverride,
+        Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
     };
 }
 

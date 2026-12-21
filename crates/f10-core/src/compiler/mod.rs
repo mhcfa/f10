@@ -11,17 +11,17 @@ pub(crate) mod layout;
 
 pub use compiled::{
     ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, CompiledDocument,
-    DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
-    DiagramTargets, DocumentSummary, DocumentTargets, ListItemTargetInfo, ListTargets,
-    MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary, PageTargets, SankeyStageTargetInfo,
-    TableBodyRowTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
-    TargetNodeDetail, TargetNodeKind,
+    DiagramAnchorTargetInfo, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
+    DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary, DocumentTargets,
+    ListItemTargetInfo, ListTargets, MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary,
+    PageTargets, SankeyStageTargetInfo, TableBodyRowTargetInfo, TableCellTargetInfo,
+    TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
 };
 pub use emit::{
-    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, PptxOptions,
-    RasterFrame, RasterOptions, RasterSession, RasterSize, SlideDirection, SpotlightCutout,
-    SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
-    TransitionSpec, WipeBounds, WipeReveal,
+    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+    FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TableSection, TargetOverride,
+    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 

@@ -21,9 +21,9 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `NodeTargetInfo`: `{ id, kind, astPath, label?, rect: { x, y, width, height }, detail? }`.
   - Composite `detail` (`TargetNodeDetail`) attaches to named `chart`, `table`, `list`, and `diagram` nodes:
     - `chart`: `{ type: "chart", preset, categories, series, marks, sankeyStages?, targets }` pairing each authored-order `ChartTarget` (16-variant union) with optional `label`, emitted `hasShape`/`hasLabel` flags (`false`/`false` on skipped or error-recovered charts), and optional `layoutOrder` (0-based squarified visual rank emitted unconditionally on `treemap` `tile` and `groupedTreemap` `treemapGroup`/`tile` entries, omitted on all other 15 presets).
-    - `table`: `{ type: "table", headerRows, bodyRows, columns }` with normalized `firstCellText`, `TableRowKind`, and bottom-up single-span `headerText`.
-    - `list`: `{ type: "list", items }` in DFS pre-order with 0-based `index`, `depth`, and normalized `text`.
-    - `diagram`: `{ type: "diagram", connectors }` listing `edge` and `bus` connectors, anchor names, branch targets, and connector-label `elementId`s.
+    - `table`: `{ type: "table", headerRows, bodyRows, columns }` with page-space `rect` on rows, columns, and physical `cells` (`{ colStart, colSpan, rect }`), normalized `firstCellText`, `TableRowKind`, and bottom-up single-span `headerText`.
+    - `list`: `{ type: "list", items }` in DFS pre-order with 0-based `index`, `depth`, normalized `text`, and page-space `rect`.
+    - `diagram`: `{ type: "diagram", anchors, connectors }` listing AST-pre-order lexical `anchors` (`{ name, rect, elementId?, parentAnchor? }`), `edge` and `bus` connectors, anchor names, branch targets, and connector-label `elementId`s and page-space `rect`s.
 - `toMarkdown(view: "layout" = "layout", options?: MarkdownOptions): string`:
   - `options`: `{ pages?: readonly PageSelector[], wrappers?: "collapsed" | "expanded" }`. Unknown keys or invalid `wrappers` throw `INVALID_JSON`; unsupported `view` throws `INVALID_VALUE`.
   - `PageSelector`: 1-based integer (`1..=4294967295`) or `Page.id` string, deduplicated in ascending page order. Out-of-range integers, `""`, or unknown IDs throw `INVALID_PAGE_SELECTOR`; malformed numbers (`0`, `-1`, `1.5`, `> 4294967295`, `NaN`/`Infinity`) throw `INVALID_JSON`.

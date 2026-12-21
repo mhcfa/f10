@@ -19,7 +19,7 @@ use crate::compiler::emit::common::{
     is_degenerate_uniform_stroke, stroke_dash_pattern, trim_arrowed_segment,
     trim_connector_polyline,
 };
-use crate::compiler::emit::frame::{Transform2D, TransformAnchor};
+use crate::compiler::emit::frame::{EmphasisFillBlend, Transform2D, TransformAnchor};
 use crate::error::{EmitTarget, F10Error};
 use crate::geometry::Point;
 use crate::images::{
@@ -100,6 +100,72 @@ fn preblend_rgba_over_white(color: Rgba) -> Rgba {
         g: premultiply_u8(color.g, color.a).saturating_add(inv),
         b: premultiply_u8(color.b, color.a).saturating_add(inv),
         a: 255,
+    }
+}
+
+fn srgb_channel_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb_relative_luminance(r_srgb: f64, g_srgb: f64, b_srgb: f64) -> f64 {
+    let r = srgb_channel_to_linear(r_srgb.clamp(0.0, 1.0));
+    let g = srgb_channel_to_linear(g_srgb.clamp(0.0, 1.0));
+    let b = srgb_channel_to_linear(b_srgb.clamp(0.0, 1.0));
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Resolves `EmphasisFillBlend` to a deterministic `tiny_skia::BlendMode`.
+///
+/// `Auto` computes WCAG sRGB relative luminance `L` in `f64` from `page_fill` pre-blended over
+/// `#FFFFFF` (`None` -> `#FFFFFF`; `LinearGradient` -> mean pre-blended stop RGB):
+/// `L < 0.5` -> `BlendMode::Screen`, `L >= 0.5` -> `BlendMode::Multiply`.
+pub(super) fn resolve_emphasis_fill_blend(
+    fill_blend: EmphasisFillBlend,
+    page_fill: Option<&BoundFill>,
+) -> BlendMode {
+    match fill_blend {
+        EmphasisFillBlend::Multiply => BlendMode::Multiply,
+        EmphasisFillBlend::Screen => BlendMode::Screen,
+        EmphasisFillBlend::SourceOver => BlendMode::SourceOver,
+        EmphasisFillBlend::Auto => {
+            let (r, g, b) = match page_fill {
+                None => (1.0_f64, 1.0_f64, 1.0_f64),
+                Some(BoundFill::Solid(rgba)) => {
+                    let c = preblend_rgba_over_white(*rgba);
+                    (
+                        f64::from(c.r) / 255.0,
+                        f64::from(c.g) / 255.0,
+                        f64::from(c.b) / 255.0,
+                    )
+                }
+                Some(BoundFill::LinearGradient { stops, .. }) => {
+                    if stops.is_empty() {
+                        (1.0_f64, 1.0_f64, 1.0_f64)
+                    } else {
+                        let n = stops.len() as f64;
+                        let mut sr = 0.0_f64;
+                        let mut sg = 0.0_f64;
+                        let mut sb = 0.0_f64;
+                        for stop in stops {
+                            let c = preblend_rgba_over_white(stop.color);
+                            sr += f64::from(c.r) / 255.0;
+                            sg += f64::from(c.g) / 255.0;
+                            sb += f64::from(c.b) / 255.0;
+                        }
+                        (sr / n, sg / n, sb / n)
+                    }
+                }
+            };
+            if srgb_relative_luminance(r, g, b) < 0.5 {
+                BlendMode::Screen
+            } else {
+                BlendMode::Multiply
+            }
+        }
     }
 }
 

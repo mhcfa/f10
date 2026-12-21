@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, Mask, Paint, Pixmap, PixmapPaint, Rect as SkiaRect,
-    Shader, Transform,
+    BlendMode, Color, FillRule, FilterQuality, Mask, Paint, PathBuilder, Pixmap, PixmapPaint,
+    Rect as SkiaRect, Shader, Transform,
 };
 
 use crate::charts::ChartRenderSpec;
@@ -31,9 +31,10 @@ use crate::compiler::emit::common::{
     clamp_radius, collect_bound_list_items, validate_document_pages, validate_table_shape,
 };
 use crate::compiler::emit::frame::{
-    FrameState, ResolvedTarget, SlideDirection, Transform2D, TransitionKind, TransitionSpec,
-    ValidatedEmphasisBox, ValidatedEmphasisRegion, ValidatedFrameState, ValidatedSpotlight,
-    ValidatedTableOverrides, ValidatedTargetOverride, validate_frame_state,
+    EmphasisStyle, FrameState, ResolvedTarget, SlideDirection, StrokeReveal, Transform2D,
+    TransitionKind, TransitionSpec, ValidatedEmphasisBox, ValidatedEmphasisRegion,
+    ValidatedFrameState, ValidatedSpotlight, ValidatedTableOverrides, ValidatedTargetOverride,
+    validate_frame_state,
 };
 use crate::compiler::emit::raster::chart::{
     ChartEmphasisFilter, ChartRasterContext, PreShapedChartText, ensure_chart_preshaped,
@@ -42,15 +43,17 @@ use crate::compiler::emit::raster::chart::{
 use crate::compiler::emit::raster::paint::{
     MaskPool, OverrideScope, RasterImageDrawRequest, RenderTarget, arrow_extent_pad,
     build_transform_2d, circle_path, draw_arrowed_segment, draw_line_segment,
-    make_effective_page_fill_paint, make_skia_stroke, paint_box_stroke, paint_connector_polyline,
-    paint_page_fill, paint_raster_image, paint_rect_fill, premultiply_u8, resolve_anchor_point,
-    rounded_rect_path, solid_paint, transform_bbox_corners, with_override_scope,
+    make_effective_page_fill_paint, paint_box_stroke, paint_connector_polyline, paint_page_fill,
+    paint_raster_image, paint_rect_fill, premultiply_u8, resolve_anchor_point,
+    resolve_emphasis_fill_blend, rounded_rect_path, solid_paint, transform_bbox_corners,
+    with_override_scope,
 };
 #[cfg(feature = "svg")]
 use crate::compiler::emit::raster::paint::{SvgImageDrawRequest, paint_svg_image};
 use crate::compiler::emit::raster::stroke::{
     ArrowedSegmentRevealArgs, BusConnectorDrawArgs, DashedPathCache, draw_revealed_arrowed_segment,
     draw_revealed_connector_polyline, paint_bus_connector_animated, scale_rgba_alpha,
+    stroke_path_with_reveal,
 };
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, paint_paragraph};
 use crate::compiler::emit::{
@@ -878,7 +881,7 @@ fn paint_page_params(
             if let Some(fs) = params.frame
                 && !fs.emphasis_boxes.is_empty()
             {
-                ctx.paint_emphasis_boxes(t, &fs.emphasis_boxes)?;
+                ctx.paint_emphasis_boxes(t, &fs.emphasis_boxes, bound_page.fill.as_ref())?;
             }
             Ok(())
         };
@@ -1941,6 +1944,7 @@ impl<'a> RasterContext<'a> {
             include_table_row_cells_bounds(
                 table_x,
                 table_y,
+                r,
                 laid_out_row,
                 Some(table_ov),
                 &mut row_bounds,
@@ -1954,6 +1958,22 @@ impl<'a> RasterContext<'a> {
             let row_rect_bbox = row_rect_bbox_of(r);
             let row_layer_bbox = row_bounds.finish().unwrap_or(row_rect_bbox);
 
+            let mut row_col_cell_ops = vec![1.0_f32; col_count];
+            for (cell_idx, bound_cell) in bound_row.cells.iter().enumerate() {
+                let cell_op = effective_op(table_ov.cell_overrides.get(&(r, cell_idx)));
+                let end_col = bound_cell
+                    .col_start
+                    .saturating_add(bound_cell.col_span.get() as usize)
+                    .min(col_count);
+                for slot in row_col_cell_ops
+                    .get_mut(bound_cell.col_start..end_col)
+                    .into_iter()
+                    .flatten()
+                {
+                    *slot = cell_op;
+                }
+            }
+
             with_override_scope(
                 target,
                 OverrideScope {
@@ -1963,9 +1983,9 @@ impl<'a> RasterContext<'a> {
                     layer_bbox: row_layer_bbox,
                 },
                 |row_t| {
-                    // 1. Cell fills (with column overrides).
-                    for (bound_cell, laid_out_cell) in
-                        bound_row.cells.iter().zip(&laid_out_row.cells)
+                    // 1. Cell fills (with column + cell overrides).
+                    for (cell_idx, (bound_cell, laid_out_cell)) in
+                        bound_row.cells.iter().zip(&laid_out_row.cells).enumerate()
                     {
                         let Some(fill) = &bound_cell.fill else {
                             continue;
@@ -1978,11 +1998,13 @@ impl<'a> RasterContext<'a> {
                             continue;
                         }
                         let cell_rect_bbox = [cx, cy, cx + cw, cy + ch];
-                        paint_with_table_col_override(
+                        paint_with_table_cell_override(
                             row_t,
                             table_ov,
                             &col_ops,
-                            TableColCellScope {
+                            TableCellScope {
+                                raw_row_index: r,
+                                cell_index: cell_idx,
                                 col_start: bound_cell.col_start,
                                 col_span: bound_cell.col_span.get() as usize,
                                 rect_bbox: cell_rect_bbox,
@@ -2007,10 +2029,19 @@ impl<'a> RasterContext<'a> {
                         let left_op = col_ops.get(vrule.col_after).copied().unwrap_or(1.0);
                         let right_op = col_ops.get(vrule.col_after + 1).copied().unwrap_or(1.0);
                         let col_scale = left_op.max(right_op);
-                        if col_scale <= 0.0 {
+                        let left_cell_op = row_col_cell_ops
+                            .get(vrule.col_after)
+                            .copied()
+                            .unwrap_or(1.0);
+                        let right_cell_op = row_col_cell_ops
+                            .get(vrule.col_after + 1)
+                            .copied()
+                            .unwrap_or(1.0);
+                        let rule_scale = col_scale * left_cell_op.max(right_cell_op);
+                        if rule_scale <= 0.0 {
                             continue;
                         }
-                        let scaled_border = scale_table_border_alpha(vrule.border, col_scale);
+                        let scaled_border = scale_table_border_alpha(vrule.border, rule_scale);
                         let vx_f64 = table_x_f64 + f64::from(vrule.x.get());
                         match scaled_border {
                             BoundTableBorder::Solid { .. } | BoundTableBorder::Double { .. } => {
@@ -2107,9 +2138,9 @@ impl<'a> RasterContext<'a> {
                         }
                     }
 
-                    // 4. Cell text (with column overrides).
-                    for (bound_cell, laid_out_cell) in
-                        bound_row.cells.iter().zip(&laid_out_row.cells)
+                    // 4. Cell text (with column + cell overrides).
+                    for (cell_idx, (bound_cell, laid_out_cell)) in
+                        bound_row.cells.iter().zip(&laid_out_row.cells).enumerate()
                     {
                         let text_x =
                             (table_x_f64 + f64::from(laid_out_cell.text_origin.x.get())) as f32;
@@ -2124,11 +2155,13 @@ impl<'a> RasterContext<'a> {
                         cell_b.include_bbox(cell_rect_bbox);
                         cell_b.include_paragraph(text_x, text_y, &laid_out_cell.paragraph);
                         let cell_layer_bbox = cell_b.finish().unwrap_or(cell_rect_bbox);
-                        paint_with_table_col_override(
+                        paint_with_table_cell_override(
                             row_t,
                             table_ov,
                             &col_ops,
-                            TableColCellScope {
+                            TableCellScope {
+                                raw_row_index: r,
+                                cell_index: cell_idx,
                                 col_start: bound_cell.col_start,
                                 col_span: bound_cell.col_span.get() as usize,
                                 rect_bbox: cell_rect_bbox,
@@ -2358,9 +2391,10 @@ impl<'a> RasterContext<'a> {
         &mut self,
         target: &mut RenderTarget<'_>,
         boxes: &[ValidatedEmphasisBox],
+        page_fill: Option<&BoundFill>,
     ) -> Result<(), F10Error> {
         for eb in boxes {
-            if eb.opacity <= 0.0 {
+            if eb.opacity <= 0.0 || eb.progress <= 0.0 {
                 continue;
             }
             let Some([x0, y0, x1, y1]) = self.resolve_emphasis_region_bbox(&eb.region) else {
@@ -2381,39 +2415,87 @@ impl<'a> RasterContext<'a> {
             }
 
             let radius = clamp_radius(eb.radius, ew, eh);
-            let Some(path) = rounded_rect_path(ex, ey, ew, eh, radius) else {
-                continue;
-            };
-            let weight_pt =
-                Pt::positive("emphasis.strokeWidth", eb.stroke_width).map_err(|err| {
-                    F10Error::RasterEmitFailed {
-                        reason: format!("invalid emphasis stroke width: {err}"),
+
+            // 1. Optional fill pass (`Wash` or `Box` with `fill_color`): painted directly onto
+            //    `target.pixmap` with `scale_rgba_alpha(fill_color, eb.opacity)` so `Multiply`
+            //    and `Screen` blend against opaque page pixels and keep `alpha == 255`.
+            if let Some(fill_color) = eb.fill_color {
+                let scaled_fill = scale_rgba_alpha(fill_color, eb.opacity);
+                if scaled_fill.a > 0
+                    && let Some(fill_path) = rounded_rect_path(ex, ey, ew, eh, radius)
+                {
+                    let mut fill_paint = solid_paint(scaled_fill);
+                    fill_paint.blend_mode = resolve_emphasis_fill_blend(eb.fill_blend, page_fill);
+                    if eb.progress >= 1.0 {
+                        target.fill_path_in_page(&fill_path, &fill_paint, FillRule::Winding);
+                    } else {
+                        let clip_w = ew * eb.progress;
+                        if clip_w > 0.0
+                            && let Some(clip_path) = rounded_rect_path(ex, ey, clip_w, eh, 0.0)
+                        {
+                            let page_ts = target.page_transform();
+                            target.with_clip_path(&clip_path, FillRule::Winding, page_ts, |t| {
+                                t.fill_path_in_page(&fill_path, &fill_paint, FillRule::Winding);
+                                Ok(())
+                            })?;
+                        }
                     }
-                })?;
-            let skia_stroke = make_skia_stroke(BoundStrokeSide {
-                weight: weight_pt,
-                color: eb.stroke_color,
-                style: StrokeStyle::Solid,
-            })?;
+                }
+            }
 
-            let draw_eb = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-                let stroke_paint = solid_paint(eb.stroke_color);
-                t.stroke_path_in_page(&path, &stroke_paint, &skia_stroke);
-                Ok(())
+            // 2. Stroke pass (`Box` rounded rect or `Underline` bottom edge) via `stroke_path_with_reveal`.
+            let stroke_geom = match (eb.style, eb.stroke_color) {
+                (EmphasisStyle::Box, Some(stroke_color)) => {
+                    let half_sw = eb.stroke_width * 0.5;
+                    let stroke_bbox = [
+                        ex - half_sw,
+                        ey - half_sw,
+                        ex + ew + half_sw,
+                        ey + eh + half_sw,
+                    ];
+                    rounded_rect_path(ex, ey, ew, eh, radius)
+                        .map(|path| (stroke_color, path, stroke_bbox))
+                }
+                (EmphasisStyle::Underline, Some(stroke_color)) => {
+                    let y_edge = ey + eh;
+                    let half_sw = eb.stroke_width * 0.5;
+                    let stroke_bbox = [
+                        ex - half_sw,
+                        y_edge - half_sw,
+                        ex + ew + half_sw,
+                        y_edge + half_sw,
+                    ];
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(ex, y_edge);
+                    pb.line_to(ex + ew, y_edge);
+                    pb.finish().map(|path| (stroke_color, path, stroke_bbox))
+                }
+                (EmphasisStyle::Wash, _)
+                | (EmphasisStyle::Box | EmphasisStyle::Underline, None) => None,
             };
 
-            let half_sw = eb.stroke_width * 0.5;
-            let stroke_bbox = [
-                ex - half_sw,
-                ey - half_sw,
-                ex + ew + half_sw,
-                ey + eh + half_sw,
-            ];
-
-            if eb.opacity < 1.0 {
-                target.with_opacity_layer(eb.opacity, stroke_bbox, draw_eb)?;
-            } else {
-                draw_eb(target)?;
+            if let Some((stroke_color, path, stroke_bbox)) = stroke_geom {
+                let weight_pt =
+                    Pt::positive("emphasis.strokeWidth", eb.stroke_width).map_err(|err| {
+                        F10Error::RasterEmitFailed {
+                            reason: format!("invalid emphasis stroke width: {err}"),
+                        }
+                    })?;
+                let side = BoundStrokeSide {
+                    weight: weight_pt,
+                    color: stroke_color,
+                    style: StrokeStyle::Solid,
+                };
+                let reveal = StrokeReveal {
+                    progress: eb.progress,
+                };
+                if eb.opacity < 1.0 {
+                    target.with_opacity_layer(eb.opacity, stroke_bbox, |t| {
+                        stroke_path_with_reveal(t, self.dashed_paths, &path, side, reveal)
+                    })?;
+                } else {
+                    stroke_path_with_reveal(target, self.dashed_paths, &path, side, reveal)?;
+                }
             }
         }
         Ok(())
@@ -2480,6 +2562,26 @@ impl<'a> RasterContext<'a> {
                     let ty = laid_out.rect.y().get();
                     let th = laid_out.rect.height().get();
                     Some([tx + col_start, ty, tx + col_end, ty + th])
+                }
+                ResolvedTarget::TableCell {
+                    node_id,
+                    raw_row_index,
+                    cell_index,
+                } => {
+                    let laid_out = self.inner.layout.node(*node_id)?;
+                    let LaidOutNodeKind::Table(tbl) = &laid_out.kind else {
+                        return None;
+                    };
+                    let row = tbl.rows.get(*raw_row_index)?;
+                    let cell = row.cells.get(*cell_index)?;
+                    let x = laid_out.rect.x().get() + cell.rect.x().get();
+                    let y = laid_out.rect.y().get() + cell.rect.y().get();
+                    Some([
+                        x,
+                        y,
+                        x + cell.rect.width().get(),
+                        y + cell.rect.height().get(),
+                    ])
                 }
                 ResolvedTarget::ListItem {
                     node_id,
@@ -2610,43 +2712,49 @@ impl<'a> RasterContext<'a> {
     }
 }
 
-struct TableColCellScope {
+struct TableCellScope {
+    raw_row_index: usize,
+    cell_index: usize,
     col_start: usize,
     col_span: usize,
     rect_bbox: [f32; 4],
     layer_bbox: [f32; 4],
 }
 
-fn paint_with_table_col_override<F>(
+fn paint_with_table_cell_override<F>(
     target: &mut RenderTarget<'_>,
     table_ov: &ValidatedTableOverrides,
     col_ops: &[f32],
-    cell: TableColCellScope,
+    cell: TableCellScope,
     draw: F,
 ) -> Result<(), F10Error>
 where
     F: FnOnce(&mut RenderTarget<'_>) -> Result<(), F10Error>,
 {
-    if cell.col_span <= 1 {
-        let Some(col_ov) = table_ov
+    let cell_ov = table_ov
+        .cell_overrides
+        .get(&(cell.raw_row_index, cell.cell_index))
+        .filter(|ov| !ov.is_resting_identity());
+    let cell_op = cell_ov.and_then(|o| o.opacity).unwrap_or(1.0);
+    let cell_tr = cell_ov.and_then(|o| o.transform);
+    if cell_op <= 0.0 || cell_tr.is_some_and(|t| t.is_singular()) {
+        return Ok(());
+    }
+
+    let (col_op, col_tr) = if cell.col_span <= 1 {
+        let col_ov = table_ov
             .col_overrides
             .get(&cell.col_start)
-            .filter(|ov| !ov.is_resting_identity())
-        else {
-            return draw(target);
-        };
-        with_override_scope(
-            target,
-            OverrideScope {
-                opacity: col_ov.opacity.unwrap_or(1.0),
-                transform: col_ov.transform,
-                anchor_bbox: cell.rect_bbox,
-                layer_bbox: cell.layer_bbox,
-            },
-            draw,
-        )
+            .filter(|ov| !ov.is_resting_identity());
+        let op = col_ov.and_then(|o| o.opacity).unwrap_or(1.0);
+        let tr = col_ov.and_then(|o| o.transform);
+        if op <= 0.0 || tr.is_some_and(|t| t.is_singular()) {
+            return Ok(());
+        }
+        (op, tr)
     } else {
-        // Spanning cell (`colSpan > 1`): apply max opacity across spanned columns, ignore transform.
+        // Spanning cell (`colSpan > 1`): max opacity across spanned columns multiplies `cell_ov.opacity`;
+        // `col_ov.transform` does not apply, while `cell_ov.transform` does apply.
         let end = cell
             .col_start
             .saturating_add(cell.col_span)
@@ -2658,12 +2766,34 @@ where
         if max_op <= 0.0 {
             return Ok(());
         }
-        if max_op < 1.0 {
-            target.with_opacity_layer(max_op, cell.layer_bbox, draw)
-        } else {
-            draw(target)
+        (max_op, None)
+    };
+
+    let combined_op = col_op * cell_op;
+    if combined_op <= 0.0 {
+        return Ok(());
+    }
+
+    let apply_cell = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+        with_override_scope(
+            t,
+            OverrideScope {
+                opacity: combined_op,
+                transform: cell_tr,
+                anchor_bbox: cell.rect_bbox,
+                layer_bbox: cell.layer_bbox,
+            },
+            draw,
+        )
+    };
+
+    if let Some(tr) = col_tr {
+        let anchor_pt = resolve_anchor_point(tr.anchor, cell.rect_bbox, None);
+        if let Some(local_ts) = build_transform_2d(tr, anchor_pt) {
+            return target.with_page_transform(local_ts, tr.unsnaps_baseline_y(), apply_cell);
         }
     }
+    apply_cell(target)
 }
 
 /// Returns `true` when adjacent table rows `a` and `b` share identical resolved page-space
@@ -3040,17 +3170,18 @@ fn bus_connector_bboxes(
     Some((resting_bbox, local_layer_bbox))
 }
 
-/// Unions resting cell rects, shaped cell paragraphs, and any single-column `TableColumn`
+/// Unions resting cell rects, shaped cell paragraphs, and any `TableColumn` / `TableCell`
 /// transform-expanded cell bounds for one table row into `row_bounds`.
 /// Shared by `paint_table_animated` and `collect_subtree_bounds_inner`.
 fn include_table_row_cells_bounds(
     table_x: f32,
     table_y: f32,
+    raw_row_index: usize,
     laid_out_row: &LaidOutTableRow,
     table_ov: Option<&ValidatedTableOverrides>,
     row_bounds: &mut SubtreeBounds,
 ) {
-    for cell in &laid_out_row.cells {
+    for (cell_idx, cell) in laid_out_row.cells.iter().enumerate() {
         let cx = table_x + cell.rect.x().get();
         let cy = table_y + cell.rect.y().get();
         let cw = cell.rect.width().get();
@@ -3065,17 +3196,38 @@ fn include_table_row_cells_bounds(
         );
         let cell_local_bbox = cell_bounds.finish().unwrap_or(cell_rect_bbox);
         row_bounds.include_bbox(cell_local_bbox);
-        if cell.col_span.get() == 1
-            && let Some(col_tr) = table_ov
+        let col_tr = if cell.col_span.get() == 1 {
+            table_ov
                 .and_then(|t| t.col_overrides.get(&cell.col_start))
                 .and_then(|ov| ov.transform)
                 .filter(|tr| !tr.is_identity() && !tr.is_singular())
-        {
-            row_bounds.include_bbox(expand_bbox_by_transform(
-                cell_local_bbox,
-                cell_rect_bbox,
-                col_tr,
-            ));
+        } else {
+            None
+        };
+        let cell_tr = table_ov
+            .and_then(|t| t.cell_overrides.get(&(raw_row_index, cell_idx)))
+            .and_then(|ov| ov.transform)
+            .filter(|tr| !tr.is_identity() && !tr.is_singular());
+        match (col_tr, cell_tr) {
+            (Some(ctr), Some(xtr)) => {
+                let after_cell = expand_bbox_by_transform(cell_local_bbox, cell_rect_bbox, xtr);
+                row_bounds.include_bbox(expand_bbox_by_transform(after_cell, cell_rect_bbox, ctr));
+            }
+            (Some(ctr), None) => {
+                row_bounds.include_bbox(expand_bbox_by_transform(
+                    cell_local_bbox,
+                    cell_rect_bbox,
+                    ctr,
+                ));
+            }
+            (None, Some(xtr)) => {
+                row_bounds.include_bbox(expand_bbox_by_transform(
+                    cell_local_bbox,
+                    cell_rect_bbox,
+                    xtr,
+                ));
+            }
+            (None, None) => {}
         }
     }
 }
@@ -3291,7 +3443,7 @@ fn collect_subtree_bounds_inner(
                     ];
                     let mut row_bounds = SubtreeBounds::new();
                     row_bounds.include_bbox(row_rect_bbox);
-                    include_table_row_cells_bounds(rx, ry, row, table_ov, &mut row_bounds);
+                    include_table_row_cells_bounds(rx, ry, row_idx, row, table_ov, &mut row_bounds);
                     for hrule in &laid_out_table.horizontal_rules {
                         if hrule.boundary_index == row_idx || hrule.boundary_index == row_idx + 1 {
                             let t = hrule.border.thickness_f64() as f32;

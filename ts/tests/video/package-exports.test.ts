@@ -175,7 +175,9 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  assert.strictEqual(Object.is(pkgVideo[key], distBrowserVideo[key]), true, \`Object.is mismatch for \${key}\`);`,
         `}`,
         `assert.strictEqual(Object.isFrozen(pkgVideo.target), true);`,
-        `assert.strictEqual(Object.keys(pkgVideo.target).length, 25);`,
+        `assert.strictEqual(Object.keys(pkgVideo.target).length, 27);`,
+        `assert.strictEqual(typeof pkgVideo.target.tableCell, "function");`,
+        `assert.strictEqual(typeof pkgVideo.target.diagramAnchor, "function");`,
         `for (const removedExport of [`,
         `  "TEXT_FILL_DIAGNOSTIC_CODES",`,
         `  "isTextFillDiagnosticCode",`,
@@ -283,16 +285,23 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
 
-    // Verify built .d.ts type export counts (33 browser / 50 Node) and removed types stay absent
+    // Verify built .d.ts type export counts (36 browser / 53 Node) and removed types stay absent
     const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
     const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
     const browserTypes = countExportedTypes(browserDts);
     const nodeTypes = countExportedTypes(nodeDts);
 
-    expect(browserTypes).toHaveLength(33);
-    expect(nodeTypes).toHaveLength(50);
-    expect(browserTypes).toContain("RevealChartOrder");
-    expect(nodeTypes).toContain("RevealChartOrder");
+    expect(browserTypes).toHaveLength(36);
+    expect(nodeTypes).toHaveLength(53);
+    for (const expectedType of [
+      "RevealChartOrder",
+      "TableSection",
+      "EmphasisStyle",
+      "EmphasisFillBlend",
+    ]) {
+      expect(browserTypes).toContain(expectedType);
+      expect(nodeTypes).toContain(expectedType);
+    }
     for (const removedType of [
       "GrowBarsOrder",
       "CameraRect",
@@ -447,11 +456,76 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       { estimate: true, trimPrerecorded: "yes" },
       { estimate: true, synthesizer: {} },
       { estimate: true, onProgress: 123 },
+      { estimate: true, thresholds: { warnUnreferencedTargets: "yes" } },
+      { estimate: true, thresholds: { warnUnreferencedTargets: 1 } },
     ]) {
       await expect(async () => {
         await Reflect.apply(checkVideo, undefined, [doc, sb, badOpts]);
       }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
     }
+
+    // Opt-in UNREFERENCED_TARGET policy on public checkVideo(..., { estimate: true })
+    const docWithUnused = document({
+      defaultTheme: "base",
+      defaultPageSize: { width: 960, height: 540 },
+      themes: {
+        base: theme({
+          colors: { bg: "#FFFFFF", ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 16, weight: 400, leading: 20, color: "ink" },
+          },
+          tableStyles: {},
+        }),
+      },
+      pages: [
+        page({
+          id: "slide1",
+          size: { width: 960, height: 540 },
+          root: box({
+            id: "hero",
+            width: 400,
+            height: 100,
+            child: box({
+              id: "unused-note",
+              width: 200,
+              height: 60,
+              child: text("body", "Hello"),
+            }),
+          }),
+        }),
+      ],
+    });
+
+    const defaultUnrefRes = await checkVideo(docWithUnused, sb, { estimate: true });
+    expect(defaultUnrefRes.hasErrors).toBe(false);
+    expect(defaultUnrefRes.videoReport.unreferencedTargets).toEqual([
+      { pageId: "slide1", nodeId: "unused-note" },
+    ]);
+    expect(defaultUnrefRes.videoReport.warningCount).toBe(0);
+    expect(
+      defaultUnrefRes.videoReport.diagnostics.some((d) => d.code === "UNREFERENCED_TARGET"),
+    ).toBe(false);
+
+    const optInUnrefRes = await checkVideo(docWithUnused, sb, {
+      estimate: true,
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(optInUnrefRes.hasErrors).toBe(false);
+    expect(optInUnrefRes.videoReport.unreferencedTargets).toEqual([
+      { pageId: "slide1", nodeId: "unused-note" },
+    ]);
+    expect(optInUnrefRes.videoReport.warningCount).toBe(1);
+    expect(
+      optInUnrefRes.videoReport.diagnostics.filter((d) => d.code === "UNREFERENCED_TARGET"),
+    ).toEqual([
+      expect.objectContaining({
+        code: "UNREFERENCED_TARGET",
+        severity: "warning",
+        pageId: "slide1",
+        target: "unused-note",
+      }),
+    ]);
 
     // Caller-owned CompiledDocument rejects fonts/images and is NOT disposed
     const compiled = compile(doc);

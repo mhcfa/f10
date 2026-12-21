@@ -64,6 +64,7 @@ export interface VideoCheckCommand {
   readonly offline: boolean;
   readonly estimate: boolean;
   readonly concurrency: number;
+  readonly warnUnreferencedTargets: boolean;
 }
 
 export interface VideoRenderCommand {
@@ -88,6 +89,7 @@ export interface VideoRenderCommand {
   readonly offline: boolean;
   readonly estimate: boolean;
   readonly concurrency: number;
+  readonly warnUnreferencedTargets: boolean;
 }
 
 export type VideoCommand = VideoCheckCommand | VideoRenderCommand;
@@ -190,6 +192,7 @@ Options:
       --cache-dir <dir>       TTS audio cache directory (resolved from cwd; default: .f10-cache/tts)
       --offline               Fail fast on any uncached TTS beat (0 network calls)
       --estimate              Estimate speech durations without synthesizing audio
+      --warn-unreferenced-targets  Emit UNREFERENCED_TARGET warnings for unused named nodes
       --concurrency <n>       Max concurrent cold TTS requests (default: ${DEFAULT_TTS_CONCURRENCY})
       --font <path>           Register extra font file (repeatable; resolved from cwd)
       --font-dir <dir>        Register .ttf/.otf/.ttc/.otc files in dir (repeatable; resolved from cwd)
@@ -221,6 +224,7 @@ Options:
       --cache-dir <dir>       TTS audio cache directory (resolved from cwd; default: .f10-cache/tts)
       --offline               Fail fast on any uncached TTS beat (0 network calls)
       --estimate              Estimate durations with exact-length silent stereo AAC track
+      --warn-unreferenced-targets  Emit UNREFERENCED_TARGET warnings for unused named nodes
       --concurrency <n>       Max concurrent cold TTS requests (default: ${DEFAULT_TTS_CONCURRENCY})
       --font <path>           Register extra font file (repeatable; resolved from cwd)
       --font-dir <dir>        Register .ttf/.otf/.ttc/.otc files in dir (repeatable; resolved from cwd)
@@ -368,6 +372,7 @@ function runVideoCheckParseArgs(args: readonly string[]) {
         "cache-dir": { type: "string" },
         offline: { type: "boolean" },
         estimate: { type: "boolean" },
+        "warn-unreferenced-targets": { type: "boolean" },
         concurrency: { type: "string" },
         font: { type: "string", multiple: true },
         "font-dir": { type: "string", multiple: true },
@@ -421,6 +426,7 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
   const fontSources = extractFontSources(parsed.tokens);
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
+  const warnUnreferencedTargets = parsed.values["warn-unreferenced-targets"] === true;
 
   return {
     kind: "video-check",
@@ -435,6 +441,7 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
     offline,
     estimate,
     concurrency,
+    warnUnreferencedTargets,
   };
 }
 
@@ -459,6 +466,7 @@ function runVideoRenderParseArgs(args: readonly string[]) {
         "cache-dir": { type: "string" },
         offline: { type: "boolean" },
         estimate: { type: "boolean" },
+        "warn-unreferenced-targets": { type: "boolean" },
         concurrency: { type: "string" },
         font: { type: "string", multiple: true },
         "font-dir": { type: "string", multiple: true },
@@ -570,6 +578,7 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
   const fontSources = extractFontSources(parsed.tokens);
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
+  const warnUnreferencedTargets = parsed.values["warn-unreferenced-targets"] === true;
 
   return {
     kind: "video-render",
@@ -592,6 +601,7 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
     offline,
     estimate,
     concurrency,
+    warnUnreferencedTargets,
   };
 }
 
@@ -794,6 +804,7 @@ async function runVideoCheck(
           offline: cmd.offline,
           estimate: cmd.estimate,
           concurrency: cmd.concurrency,
+          ...(cmd.warnUnreferencedTargets ? { thresholds: { warnUnreferencedTargets: true } } : {}),
           ...(ttsOptions !== undefined ? { ttsOptions } : {}),
           onProgress,
         },
@@ -937,6 +948,7 @@ async function runVideoRender(
           offline: cmd.offline,
           estimate: cmd.estimate,
           concurrency: cmd.concurrency,
+          ...(cmd.warnUnreferencedTargets ? { thresholds: { warnUnreferencedTargets: true } } : {}),
           ...(ttsOptions !== undefined ? { ttsOptions } : {}),
           onProgress,
           onRenderProgress,

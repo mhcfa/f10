@@ -24,9 +24,10 @@ use f10_core::PptxOptions;
 use f10_core::WrapperDisplay;
 #[cfg(feature = "raster")]
 use f10_core::raster::{
-    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, FrameState, FrameTarget, RasterOptions,
-    RasterSize, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, TargetOverride,
-    Transform2D, TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+    FrameState, FrameTarget, RasterOptions, RasterSize, SlideDirection, SpotlightCutout,
+    SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeBounds, WipeReveal,
 };
 #[cfg(feature = "raster")]
 use f10_core::{ChartPart, ChartRole, ChartTarget, CompiledDocument};
@@ -533,10 +534,14 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                         part: None,
                     },
                 },
-                stroke_color: "#dc2626".to_owned(),
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#dc2626".to_owned()),
                 stroke_width: 2.0,
+                fill_color: None,
+                fill_blend: EmphasisFillBlend::Auto,
                 padding: 4.0,
                 radius: 4.0,
+                progress: 1.0,
                 opacity: 1.0,
             }],
             spotlight: Some(SpotlightSpec {
@@ -647,10 +652,14 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
                         part: None,
                     },
                 },
-                stroke_color: "#dc2626".to_owned(),
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#dc2626".to_owned()),
                 stroke_width: 2.0,
+                fill_color: None,
+                fill_blend: EmphasisFillBlend::Auto,
                 padding: 4.0,
                 radius: 4.0,
+                progress: 1.0,
                 opacity: 1.0,
             }],
             spotlight: Some(SpotlightSpec {

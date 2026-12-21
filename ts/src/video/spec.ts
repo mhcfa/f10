@@ -10,8 +10,11 @@ import type { Severity } from "../diagnostics.js";
 import type {
   ChartPart,
   ChartRole,
+  EmphasisFillBlend,
+  EmphasisStyle,
   FrameState,
   SlideDirection,
+  TableSection,
   TransitionSpec,
 } from "./runtime.js";
 
@@ -36,6 +39,8 @@ export const DEFAULT_TRANSITION_DURATION_SEC = 0.35;
 export const DEFAULT_DIM_OPACITY = 0.25;
 export const DEFAULT_RELEASE_DURATION_SEC = 0.25;
 export const DEFAULT_EMPHASIS_COLOR = "#0F766E";
+export const DEFAULT_EMPHASIS_DRAW_DURATION_SEC = 0.35;
+export const DEFAULT_EMPHASIS_WASH_COLOR = "#F5C54259";
 
 export const DEFAULT_REVEAL_DISTANCE_PT = 12;
 export const DEFAULT_REVEAL_DURATION_SEC = 0.45;
@@ -134,6 +139,7 @@ export interface StoryboardDefaultsSpec {
   readonly dimOpacity?: number;
   readonly releaseDurationSec?: number;
   readonly emphasisColor?: string;
+  readonly emphasisWashColor?: string;
 }
 
 export type SceneTransitionSpec =
@@ -207,7 +213,15 @@ export type TargetSelector =
   | { readonly type: "tableHeaderRow"; readonly id: string; readonly row: IndexOrName }
   | { readonly type: "tableBodyRow"; readonly id: string; readonly row: IndexOrName }
   | { readonly type: "tableColumn"; readonly id: string; readonly column: IndexOrName }
+  | {
+      readonly type: "tableCell";
+      readonly id: string;
+      readonly section?: TableSection;
+      readonly row: IndexOrName;
+      readonly column: IndexOrName;
+    }
   | { readonly type: "listItem"; readonly id: string; readonly item: IndexOrName }
+  | { readonly type: "diagramAnchor"; readonly id: string; readonly anchor: string }
   | {
       readonly type: "diagramConnector";
       readonly id: string;
@@ -271,28 +285,38 @@ export type ActionSpec =
   | {
       readonly effect: "highlight";
       readonly target?: TargetSelector;
+      readonly targets?: readonly TargetSelector[];
       readonly rect?: Rect;
       readonly dimOpacity?: number;
       readonly padding?: number;
       readonly radius?: number;
       readonly until?: AttentionUntil;
+      readonly untilAt?: number;
+      readonly at?: number;
       readonly delaySec?: number;
     }
   | {
       readonly effect: "emphasisBox";
       readonly target?: TargetSelector;
       readonly rect?: Rect;
+      readonly style?: EmphasisStyle;
       readonly strokeColor?: string;
       readonly strokeWidth?: number;
+      readonly fillColor?: string;
+      readonly fillBlend?: EmphasisFillBlend;
       readonly padding?: number;
       readonly radius?: number;
+      readonly durationSec?: number;
       readonly until?: AttentionUntil;
+      readonly untilAt?: number;
+      readonly at?: number;
       readonly delaySec?: number;
     }
   // Camera (1)
   | {
       readonly effect: "zoom";
       readonly target?: TargetSelector;
+      readonly targets?: readonly TargetSelector[];
       readonly rect?: Rect;
       readonly paddingPt?: number;
       readonly maxZoom?: number;
@@ -485,6 +509,7 @@ export interface VideoAuditThresholds {
   readonly maxCjkCharsPerMin?: number;
   readonly maxStaticHoldSec?: number;
   readonly targetDurationSec?: number;
+  readonly warnUnreferencedTargets?: boolean;
 }
 
 export interface AuditVideoTimelineInput extends SolveVideoTimelineInput {

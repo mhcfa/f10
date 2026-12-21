@@ -19,6 +19,7 @@ import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } 
 import { beatKey, estimateSpeechDurationSec, resolveBeatSpeech } from "./pronunciation.js";
 import {
   STACKED_BAR_PRESETS,
+  actionResolvedTargets,
   chartTargetKey,
   frameTargetKey,
   frameTargetsOverlapForEntrance,
@@ -28,6 +29,7 @@ import type {
   ResolvedActionEntry,
   ResolvedScenePlan,
   ResolvedStoryboardResult,
+  ResolvedTargetResult,
 } from "./resolver.js";
 import type {
   CameraRect,
@@ -35,6 +37,8 @@ import type {
   ChartPart,
   ChartRole,
   EmphasisBox,
+  EmphasisFillBlend,
+  EmphasisStyle,
   FrameState,
   FrameTarget,
   SpotlightCutout,
@@ -53,9 +57,11 @@ import {
   DEFAULT_DRAW_DURATION_SEC,
   DEFAULT_DRAW_STAGGER_SEC,
   DEFAULT_EMPHASIS_COLOR,
+  DEFAULT_EMPHASIS_DRAW_DURATION_SEC,
   DEFAULT_EMPHASIS_PADDING,
   DEFAULT_EMPHASIS_RADIUS,
   DEFAULT_EMPHASIS_STROKE_WIDTH,
+  DEFAULT_EMPHASIS_WASH_COLOR,
   DEFAULT_RELEASE_DURATION_SEC,
   DEFAULT_REVEAL_CHART_TIMING,
   DEFAULT_REVEAL_DISTANCE_PT,
@@ -217,8 +223,9 @@ function resolveVoiceSpeed(storyboard: StoryboardSpec): number {
 
 interface SpotlightTimingBase {
   readonly beatIndex: number;
+  readonly actionIndex: number;
+  readonly cohortKey: string;
   readonly dimOpacity: number;
-  readonly until: AttentionUntil;
   readonly tStart: number;
   readonly rampInSec: number;
   readonly releaseDurationSec: number;
@@ -227,16 +234,15 @@ interface SpotlightTimingBase {
 }
 
 interface TimedSpotlightAction extends SpotlightTimingBase {
-  readonly actionIndex: number;
   readonly target: FrameTarget;
   readonly targetKey: string;
   readonly ownerNodeId: string;
   readonly isMarkHighlight: boolean;
+  readonly diagramAnchorName?: string;
   readonly effectiveRampInSec: number;
 }
 
 interface TimedPageSpotlightAction extends SpotlightTimingBase {
-  readonly actionIndex: number;
   readonly region: EmphasisBox["region"];
   readonly cutoutKey: string;
   readonly padding: number;
@@ -259,13 +265,15 @@ function spotlightCutoutKey(
 interface TimedEmphasisAction {
   readonly beatIndex: number;
   readonly region: EmphasisBox["region"];
-  readonly strokeColor: string;
+  readonly style: EmphasisStyle;
+  readonly strokeColor?: string;
   readonly strokeWidth: number;
+  readonly fillColor?: string;
+  readonly fillBlend: EmphasisFillBlend;
   readonly padding: number;
   readonly radius: number;
-  readonly until: AttentionUntil;
   readonly tStart: number;
-  readonly rampInSec: number;
+  readonly drawDurationSec: number;
   readonly relStart: number;
   readonly relEnd: number;
 }
@@ -304,6 +312,7 @@ interface CompiledSceneEvaluatorData {
   readonly tableColSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly listSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly diagramSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
+  readonly diagramAnchorSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly pageSpotlights: readonly TimedPageSpotlightAction[];
   readonly emphasisBoxes: readonly TimedEmphasisAction[];
   readonly fullPageRect?: CameraRect;
@@ -313,6 +322,45 @@ interface CompiledSceneEvaluatorData {
 // ---------------------------------------------------------------------------
 // Camera framing & piecewise continuous camera choreography
 // ---------------------------------------------------------------------------
+
+function computeUnionRect(resolvedList: readonly ResolvedTargetResult[]): Rect | undefined {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const rt of resolvedList) {
+    const r = rt.rect;
+    if (r === undefined) {
+      return undefined;
+    }
+    if (r.x < minX) {
+      minX = r.x;
+    }
+    if (r.y < minY) {
+      minY = r.y;
+    }
+    if (r.x + r.width > maxX) {
+      maxX = r.x + r.width;
+    }
+    if (r.y + r.height > maxY) {
+      maxY = r.y + r.height;
+    }
+  }
+  if (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(maxY)
+  ) {
+    return undefined;
+  }
+  return {
+    x: normalizeZero(minX),
+    y: normalizeZero(minY),
+    width: normalizeZero(Math.max(0, maxX - minX)),
+    height: normalizeZero(Math.max(0, maxY - minY)),
+  };
+}
 
 function fullPageCameraRect(pageSize: Size): CameraRect {
   return {
@@ -489,19 +537,26 @@ interface CoupledSpotlightEntry<T extends SpotlightTimingBase> {
 function coupleConsecutiveSpotlights<T extends SpotlightTimingBase>(
   rawList: readonly T[],
 ): readonly CoupledSpotlightEntry<T>[] {
+  const ordered = rawList.toSorted(
+    (a, b) => a.tStart - b.tStart || a.beatIndex - b.beatIndex || a.actionIndex - b.actionIndex,
+  );
   const out: CoupledSpotlightEntry<T>[] = [];
-  for (let i = 0; i < rawList.length; i += 1) {
-    const cur = rawList[i];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const cur = ordered[i];
     if (cur === undefined) {
       continue;
     }
     let effectiveRampInSec = cur.rampInSec;
     let coupledToOutgoing = false;
-    // Find the latest outgoing action in the same pool from an earlier beat whose release window
-    // contains or coincides with `cur.tStart`.
+    // Choose the latest chronologically earlier releasing entry (either `until: "nextBeat"` or
+    // `untilAt`) whose `[prev.relStart, prev.relEnd)` window contains `cur.tStart`.
     for (let j = i - 1; j >= 0; j -= 1) {
-      const prev = rawList[j];
-      if (prev === undefined || prev.beatIndex >= cur.beatIndex || prev.until !== "nextBeat") {
+      const prev = ordered[j];
+      if (
+        prev === undefined ||
+        prev.tStart >= cur.tStart - TIMING_EPS_SEC ||
+        !Number.isFinite(prev.relStart)
+      ) {
         continue;
       }
       if (
@@ -670,7 +725,6 @@ function evaluateAttentionWeight(
   t: number,
   tStart: number,
   rampInSec: number,
-  until: AttentionUntil,
   relStart: number,
   relEnd: number,
 ): number {
@@ -680,7 +734,7 @@ function evaluateAttentionWeight(
   const rampIn =
     rampInSec <= 0 ? 1 : t >= tStart + rampInSec ? 1 : easeInOutCubic((t - tStart) / rampInSec);
 
-  if (until === "sceneEnd") {
+  if (!Number.isFinite(relStart)) {
     return rampIn;
   }
   let release: number;
@@ -697,13 +751,43 @@ function evaluateAttentionWeight(
   return normalizeZero(Math.min(rampIn, release));
 }
 
+function evaluateEmphasisKinematics(
+  t: number,
+  tStart: number,
+  drawDurationSec: number,
+  relStart: number,
+  relEnd: number,
+): { readonly progress: number; readonly opacity: number } | undefined {
+  if (t < tStart - TIMING_EPS_SEC) {
+    return undefined;
+  }
+  const progress =
+    drawDurationSec <= 0 || t >= tStart + drawDurationSec
+      ? 1
+      : normalizeZero(easeOutCubic(clamp01((t - tStart) / drawDurationSec)));
+
+  let opacity: number;
+  if (!Number.isFinite(relStart) || t <= relStart) {
+    opacity = 1;
+  } else if (relEnd <= relStart || t >= relEnd) {
+    opacity = 0;
+  } else {
+    opacity = normalizeZero(1 - easeInOutCubic((t - relStart) / (relEnd - relStart)));
+  }
+
+  if (progress <= 0 || opacity <= 0) {
+    return undefined;
+  }
+  return { progress, opacity };
+}
+
 function snapUnitWeight(sum: number): number {
   const clamped = clamp01(sum);
   return Math.abs(clamped - 1) <= WEIGHT_UNIT_EPS ? 1 : clamped;
 }
 
 interface ActiveSpotlightSample<
-  T extends { readonly beatIndex: number; readonly dimOpacity: number } = TimedSpotlightAction,
+  T extends { readonly cohortKey: string; readonly dimOpacity: number } = TimedSpotlightAction,
 > {
   readonly act: T;
   readonly w: number;
@@ -715,17 +799,17 @@ interface PoolDimSummary {
   readonly dimLevel: number;
 }
 
-function computePoolDim<T extends { readonly beatIndex: number; readonly dimOpacity: number }>(
+function computePoolDim<T extends { readonly cohortKey: string; readonly dimOpacity: number }>(
   samples: readonly ActiveSpotlightSample<T>[],
 ): PoolDimSummary {
   if (samples.length === 0) {
     return { W: 0, effDim: 1, dimLevel: 1 };
   }
-  const byBeat = new Map<number, { maxW: number; sumW: number; sumDimW: number }>();
+  const byCohort = new Map<string, { maxW: number; sumW: number; sumDimW: number }>();
   for (const { act, w } of samples) {
-    const cur = byBeat.get(act.beatIndex);
+    const cur = byCohort.get(act.cohortKey);
     if (cur === undefined) {
-      byBeat.set(act.beatIndex, { maxW: w, sumW: w, sumDimW: w * act.dimOpacity });
+      byCohort.set(act.cohortKey, { maxW: w, sumW: w, sumDimW: w * act.dimOpacity });
     } else {
       if (w > cur.maxW) {
         cur.maxW = w;
@@ -734,38 +818,38 @@ function computePoolDim<T extends { readonly beatIndex: number; readonly dimOpac
       cur.sumDimW += w * act.dimOpacity;
     }
   }
-  let totalBeatW = 0;
-  let totalBeatDimW = 0;
-  for (const b of byBeat.values()) {
-    const beatDim = b.sumW > 0 ? b.sumDimW / b.sumW : 1;
-    totalBeatW += b.maxW;
-    totalBeatDimW += b.maxW * beatDim;
+  let totalCohortW = 0;
+  let totalCohortDimW = 0;
+  for (const c of byCohort.values()) {
+    const cohortDim = c.sumW > 0 ? c.sumDimW / c.sumW : 1;
+    totalCohortW += c.maxW;
+    totalCohortDimW += c.maxW * cohortDim;
   }
-  const W = snapUnitWeight(totalBeatW);
-  const effDim = normalizeZero(totalBeatW > 0 ? totalBeatDimW / totalBeatW : 1);
+  const W = snapUnitWeight(totalCohortW);
+  const effDim = normalizeZero(totalCohortW > 0 ? totalCohortDimW / totalCohortW : 1);
   const dimLevel = normalizeZero(1 - W * (1 - effDim));
   return { W, effDim, dimLevel };
 }
 
 function computeMembershipShare<
-  T extends { readonly beatIndex: number; readonly dimOpacity: number },
+  T extends { readonly cohortKey: string; readonly dimOpacity: number },
 >(samples: readonly ActiveSpotlightSample<T>[], W: number, matches: (act: T) => boolean): number {
   if (W <= 0) {
     return 1;
   }
-  const maxByBeat = new Map<number, number>();
+  const maxByCohort = new Map<string, number>();
   for (const { act, w } of samples) {
     if (!matches(act)) {
       continue;
     }
-    const prev = maxByBeat.get(act.beatIndex) ?? 0;
+    const prev = maxByCohort.get(act.cohortKey) ?? 0;
     if (w > prev) {
-      maxByBeat.set(act.beatIndex, w);
+      maxByCohort.set(act.cohortKey, w);
     }
   }
   let mSum = 0;
-  for (const bw of maxByBeat.values()) {
-    mSum += bw;
+  for (const cw of maxByCohort.values()) {
+    mSum += cw;
   }
   const m = snapUnitWeight(mSum);
   return snapUnitWeight(m / W);
@@ -1112,7 +1196,6 @@ function evaluateChartSpotlightState(
       t,
       act.tStart,
       act.effectiveRampInSec,
-      act.until,
       act.relStart,
       act.relEnd,
     );
@@ -1945,7 +2028,6 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
         t,
         act.tStart,
         act.effectiveRampInSec,
-        act.until,
         act.relStart,
         act.relEnd,
       );
@@ -2007,7 +2089,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     emitChartOpacitiesForNode(chartId, chart, entrance, chartSpotlight, composer);
   }
 
-  // 4. Apply table row spotlights (multiplicative, body rows vs header rows)
+  // 4. Apply unified table row + cell spotlights (top-down relative opacity; body cells keep headers crisp)
   for (const [tableId, acts] of sceneData.tableRowSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(tableId);
     if (node?.detail?.type !== "table") {
@@ -2022,7 +2104,6 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
         t,
         act.tStart,
         act.effectiveRampInSec,
-        act.until,
         act.relStart,
         act.relEnd,
       );
@@ -2030,7 +2111,10 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
         continue;
       }
       active.push({ act, w });
-      if (act.target.type === "tableHeaderRow") {
+      if (
+        act.target.type === "tableHeaderRow" ||
+        (act.target.type === "tableCell" && (act.target.section ?? "body") === "header")
+      ) {
         activeHeader.push({ act, w });
       }
     }
@@ -2046,14 +2130,52 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     const bodyPool = computePoolDim(active);
     const bodyDimLevel = compensatePoolDim(bodyPool, pageCoverage);
     for (const br of tbl.bodyRows) {
-      const share = computeMembershipShare(
+      const hasActiveCellOnRow = active.some(
+        ({ act }) =>
+          act.target.type === "tableCell" &&
+          (act.target.section ?? "body") === "body" &&
+          act.target.rowIndex === br.index,
+      );
+      const shareRow = computeMembershipShare(
         active,
         bodyPool.W,
-        (act) => act.target.type === "tableBodyRow" && act.target.index === br.index,
+        (act) =>
+          (act.target.type === "tableBodyRow" && act.target.index === br.index) ||
+          (act.target.type === "tableCell" &&
+            (act.target.section ?? "body") === "body" &&
+            act.target.rowIndex === br.index),
       );
-      const op = lerp(bodyDimLevel, 1, share);
-      if (op < 1) {
-        composer.multiplyOpacity({ type: "tableBodyRow", id: tableId, index: br.index }, op);
+      const opRow = lerp(bodyDimLevel, 1, shareRow);
+      if (opRow < 1) {
+        composer.multiplyOpacity({ type: "tableBodyRow", id: tableId, index: br.index }, opRow);
+      }
+      if (hasActiveCellOnRow) {
+        for (const cell of br.cells) {
+          const shareCell = computeMembershipShare(
+            active,
+            bodyPool.W,
+            (act) =>
+              (act.target.type === "tableBodyRow" && act.target.index === br.index) ||
+              (act.target.type === "tableCell" &&
+                (act.target.section ?? "body") === "body" &&
+                act.target.rowIndex === br.index &&
+                act.target.colIndex === cell.colStart),
+          );
+          const desiredCellOp = lerp(bodyDimLevel, 1, shareCell);
+          const relCellOp = opRow > 0 ? clamp01(desiredCellOp / opRow) : 1;
+          if (relCellOp < 1) {
+            composer.multiplyOpacity(
+              {
+                type: "tableCell",
+                id: tableId,
+                section: "body",
+                rowIndex: br.index,
+                colIndex: cell.colStart,
+              },
+              relCellOp,
+            );
+          }
+        }
       }
     }
 
@@ -2061,14 +2183,52 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       const headerPool = computePoolDim(activeHeader);
       const headerDimLevel = compensatePoolDim(headerPool, pageCoverage);
       for (const hr of tbl.headerRows) {
-        const share = computeMembershipShare(
+        const hasActiveCellOnRow = activeHeader.some(
+          ({ act }) =>
+            act.target.type === "tableCell" &&
+            (act.target.section ?? "body") === "header" &&
+            act.target.rowIndex === hr.index,
+        );
+        const shareRow = computeMembershipShare(
           activeHeader,
           headerPool.W,
-          (act) => act.target.type === "tableHeaderRow" && act.target.index === hr.index,
+          (act) =>
+            (act.target.type === "tableHeaderRow" && act.target.index === hr.index) ||
+            (act.target.type === "tableCell" &&
+              (act.target.section ?? "body") === "header" &&
+              act.target.rowIndex === hr.index),
         );
-        const op = lerp(headerDimLevel, 1, share);
-        if (op < 1) {
-          composer.multiplyOpacity({ type: "tableHeaderRow", id: tableId, index: hr.index }, op);
+        const opRow = lerp(headerDimLevel, 1, shareRow);
+        if (opRow < 1) {
+          composer.multiplyOpacity({ type: "tableHeaderRow", id: tableId, index: hr.index }, opRow);
+        }
+        if (hasActiveCellOnRow) {
+          for (const cell of hr.cells) {
+            const shareCell = computeMembershipShare(
+              activeHeader,
+              headerPool.W,
+              (act) =>
+                (act.target.type === "tableHeaderRow" && act.target.index === hr.index) ||
+                (act.target.type === "tableCell" &&
+                  (act.target.section ?? "body") === "header" &&
+                  act.target.rowIndex === hr.index &&
+                  act.target.colIndex === cell.colStart),
+            );
+            const desiredCellOp = lerp(headerDimLevel, 1, shareCell);
+            const relCellOp = opRow > 0 ? clamp01(desiredCellOp / opRow) : 1;
+            if (relCellOp < 1) {
+              composer.multiplyOpacity(
+                {
+                  type: "tableCell",
+                  id: tableId,
+                  section: "header",
+                  rowIndex: hr.index,
+                  colIndex: cell.colStart,
+                },
+                relCellOp,
+              );
+            }
+          }
         }
       }
     }
@@ -2086,7 +2246,6 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
         t,
         act.tStart,
         act.effectiveRampInSec,
-        act.until,
         act.relStart,
         act.relEnd,
       );
@@ -2129,7 +2288,6 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
         t,
         act.tStart,
         act.effectiveRampInSec,
-        act.until,
         act.relStart,
         act.relEnd,
       );
@@ -2173,7 +2331,6 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
         t,
         act.tStart,
         act.effectiveRampInSec,
-        act.until,
         act.relStart,
         act.relEnd,
       );
@@ -2283,20 +2440,108 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     }
   }
 
-  // 8. Evaluate EmphasisBox overlays (omitted completely when w === 0)
+  // 7b. Apply independent diagram lexical anchor spotlights (nested-anchor top-down relative opacity)
+  for (const [diagId, acts] of sceneData.diagramAnchorSpotlightsByNode.entries()) {
+    const node = resolvedPlan.nodeById.get(diagId);
+    if (node?.detail?.type !== "diagram") {
+      continue;
+    }
+    const diag: DiagramTargets = node.detail;
+    const active: ActiveSpotlightSample[] = [];
+    for (const act of acts) {
+      const w = evaluateAttentionWeight(
+        t,
+        act.tStart,
+        act.effectiveRampInSec,
+        act.relStart,
+        act.relEnd,
+      );
+      if (w > 0) {
+        active.push({ act, w });
+      }
+    }
+    if (active.length === 0) {
+      continue;
+    }
+    const pageCoverage = evaluateNodePageSpotlightCoverage(
+      diagId,
+      spotlight,
+      resolvedPlan.nodeById,
+    );
+    const pool = computePoolDim(active);
+    const dimLevel = compensatePoolDim(pool, pageCoverage);
+
+    const parentOf = new Map<string, string | undefined>();
+    for (const anchor of diag.anchors) {
+      parentOf.set(anchor.name, anchor.parentAnchor);
+    }
+    const isAncestorOrSelf = (ancestor: string, candidate: string): boolean => {
+      let cur: string | undefined = candidate;
+      let steps = 0;
+      const limit = parentOf.size + 1;
+      while (cur !== undefined && steps < limit) {
+        if (cur === ancestor) {
+          return true;
+        }
+        cur = parentOf.get(cur);
+        steps += 1;
+      }
+      return false;
+    };
+    const anchorActionCovers = (targetAnchor: string, candidate: string): boolean =>
+      candidate === targetAnchor ||
+      isAncestorOrSelf(targetAnchor, candidate) ||
+      isAncestorOrSelf(candidate, targetAnchor);
+
+    const intendedByAnchor = new Map<string, number>();
+    for (const anchor of diag.anchors) {
+      const share = computeMembershipShare(
+        active,
+        pool.W,
+        (act) =>
+          act.diagramAnchorName !== undefined &&
+          anchorActionCovers(act.diagramAnchorName, anchor.name),
+      );
+      const intendedOp = lerp(dimLevel, 1, share);
+      intendedByAnchor.set(anchor.name, intendedOp);
+      const parentOp =
+        anchor.parentAnchor !== undefined ? (intendedByAnchor.get(anchor.parentAnchor) ?? 1) : 1;
+      const relOp = parentOp > 0 ? clamp01(intendedOp / parentOp) : 1;
+      if (relOp < 1) {
+        const anchorTarget: FrameTarget =
+          anchor.elementId !== undefined
+            ? { type: "node", id: anchor.elementId }
+            : { type: "diagramAnchor", id: diagId, anchor: anchor.name };
+        if (!unenteredKeys.has(frameTargetKey(anchorTarget))) {
+          composer.multiplyOpacity(anchorTarget, relOp);
+        }
+      }
+    }
+  }
+
+  // 8. Evaluate active EmphasisBox overlays (ink-drawn entry, steady hold, opacity release fade)
   const emphasisBoxes: EmphasisBox[] = [];
   for (const eb of sceneData.emphasisBoxes) {
-    const w = evaluateAttentionWeight(t, eb.tStart, eb.rampInSec, eb.until, eb.relStart, eb.relEnd);
-    if (w <= 0) {
+    const kin = evaluateEmphasisKinematics(
+      t,
+      eb.tStart,
+      eb.drawDurationSec,
+      eb.relStart,
+      eb.relEnd,
+    );
+    if (kin === undefined) {
       continue;
     }
     emphasisBoxes.push({
       region: eb.region,
-      strokeColor: eb.strokeColor,
-      strokeWidth: eb.strokeWidth,
+      style: eb.style,
+      ...(eb.strokeColor !== undefined ? { strokeColor: eb.strokeColor } : {}),
+      ...(eb.style !== "wash" ? { strokeWidth: eb.strokeWidth } : {}),
+      ...(eb.fillColor !== undefined ? { fillColor: eb.fillColor, fillBlend: eb.fillBlend } : {}),
       padding: eb.padding,
       radius: eb.radius,
-      opacity: w,
+      progress: kin.progress,
+      opacity: kin.opacity,
     });
   }
 
@@ -2378,6 +2623,8 @@ export function analyzeResolvedVideoTimeline(
   const defaultDimOpacity = storyboard.defaults?.dimOpacity ?? DEFAULT_DIM_OPACITY;
   const defaultReleaseDur = storyboard.defaults?.releaseDurationSec ?? DEFAULT_RELEASE_DURATION_SEC;
   const defaultEmphasisColor = storyboard.defaults?.emphasisColor ?? DEFAULT_EMPHASIS_COLOR;
+  const defaultEmphasisWashColor =
+    storyboard.defaults?.emphasisWashColor ?? DEFAULT_EMPHASIS_WASH_COLOR;
 
   // Timing & CFR tick snapping across all scenes/beats (collects all timing errors even if other errors exist)
   const canSnapFrames = resolved.videoValid;
@@ -2584,6 +2831,10 @@ export function analyzeResolvedVideoTimeline(
       string,
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
+    const diagramAnchorSpotlightsRaw = new Map<
+      string,
+      Omit<TimedSpotlightAction, "effectiveRampInSec">[]
+    >();
     const pageSpotlightsRaw: Omit<TimedPageSpotlightAction, "effectiveRampInSec">[] = [];
     const emphasisBoxes: TimedEmphasisAction[] = [];
     const rawZooms: RawZoomAction[] = [];
@@ -2734,24 +2985,27 @@ export function analyzeResolvedVideoTimeline(
     }
 
     const checkAttentionBeforeEntrance = (entry: ResolvedActionEntry, tStart: number): void => {
-      const rt = entry.resolvedTarget;
-      if (rt === undefined) {
+      const resolvedList = actionResolvedTargets(entry);
+      if (resolvedList.length === 0) {
         return;
       }
-      const targetFt = rt.frameTarget;
-      const targetKey = frameTargetKey(targetFt);
-      const ownerId = rt.ownerNode.id;
 
       let latestEntranceStart: number | undefined;
-      for (const span of entranceSpans) {
-        const matchesDirectly =
-          span.targetKey === targetKey ||
-          frameTargetsOverlapForEntrance(targetFt, span.frameTarget, resolvedPlan.nodeById);
-        const matchesOwnerContainer =
-          span.frameTarget.type === "node" && span.frameTarget.id === ownerId;
-        if (matchesDirectly || matchesOwnerContainer) {
-          if (latestEntranceStart === undefined || span.tStart > latestEntranceStart) {
-            latestEntranceStart = span.tStart;
+      for (const rt of resolvedList) {
+        const targetFt = rt.frameTarget;
+        const targetKey = frameTargetKey(targetFt);
+        const ownerId = rt.ownerNode.id;
+
+        for (const span of entranceSpans) {
+          const matchesDirectly =
+            span.targetKey === targetKey ||
+            frameTargetsOverlapForEntrance(targetFt, span.frameTarget, resolvedPlan.nodeById);
+          const matchesOwnerContainer =
+            span.frameTarget.type === "node" && span.frameTarget.id === ownerId;
+          if (matchesDirectly || matchesOwnerContainer) {
+            if (latestEntranceStart === undefined || span.tStart > latestEntranceStart) {
+              latestEntranceStart = span.tStart;
+            }
           }
         }
       }
@@ -2769,6 +3023,55 @@ export function analyzeResolvedVideoTimeline(
       }
     };
 
+    const resolveAttentionWindow = (
+      entry: ResolvedActionEntry,
+      solvedBeat: SolvedBeat,
+      at: number | undefined,
+      untilAt: number | undefined,
+      delaySec: number | undefined,
+      until: AttentionUntil | undefined,
+      releaseDurationSec: number,
+    ):
+      | { readonly tStart: number; readonly relStart: number; readonly relEnd: number }
+      | undefined => {
+      if ((at !== undefined || untilAt !== undefined) && solvedBeat.speechDurationSec <= 0) {
+        diagnostics.push({
+          code: "INVALID_BEAT_TIMING",
+          severity: "error",
+          sceneIndex: solvedScene.sceneIndex,
+          beatIndex: entry.beatIndex,
+          pageId: solvedScene.pageId,
+          target: entry.targetDescription,
+          message: `${entry.action.effect} fractional timing (at/untilAt) requires speechDurationSec > 0 on beat "${solvedBeat.beatKey}"`,
+        });
+        hasTimingError = true;
+        return undefined;
+      }
+      const tStart =
+        at !== undefined
+          ? normalizeZero(solvedBeat.startSec + at * solvedBeat.speechDurationSec)
+          : normalizeZero(solvedBeat.startSec + (delaySec ?? 0));
+      if (untilAt !== undefined) {
+        const relStart = normalizeZero(
+          solvedBeat.startSec + untilAt * solvedBeat.speechDurationSec,
+        );
+        const relEnd = normalizeZero(
+          Math.min(relStart + releaseDurationSec, solvedScene.transitionStartSec),
+        );
+        return { tStart, relStart, relEnd };
+      }
+      const { relStart, relEnd } = computeReleaseWindow(
+        until ?? "nextBeat",
+        entry.beatIndex,
+        tStart,
+        releaseDurationSec,
+        beatByIndex,
+        totalRawBeats,
+        solvedScene.transitionStartSec,
+      );
+      return { tStart, relStart, relEnd };
+    };
+
     // Second pass: attention actions
     for (const entry of resolvedPlan.actions) {
       const solvedBeat = beatByIndex.get(entry.beatIndex);
@@ -2776,32 +3079,34 @@ export function analyzeResolvedVideoTimeline(
         continue;
       }
       const action = entry.action;
-      const delay = action.delaySec ?? 0;
-      const tStart = normalizeZero(solvedBeat.startSec + delay);
 
       switch (action.effect) {
         case "highlight": {
-          const rt = entry.resolvedTarget;
-          const isPageNodeSpotlight = rt !== undefined && rt.selectorType === "node";
-          const isPageRectSpotlight = rt === undefined && action.rect !== undefined;
-          if (!isPageRectSpotlight && rt === undefined) {
+          const resolvedList = actionResolvedTargets(entry);
+          const isPageRectSpotlight = resolvedList.length === 0 && action.rect !== undefined;
+          if (!isPageRectSpotlight && resolvedList.length === 0) {
             break;
           }
           const dimOpacity = action.dimOpacity ?? defaultDimOpacity;
-          const until = action.until ?? "nextBeat";
           const rampInSec = DEFAULT_ATTENTION_RAMP_IN_SEC;
           const releaseDurationSec = defaultReleaseDur;
-          const { relStart, relEnd } = computeReleaseWindow(
-            until,
-            entry.beatIndex,
-            tStart,
+          const win = resolveAttentionWindow(
+            entry,
+            solvedBeat,
+            action.at,
+            action.untilAt,
+            action.delaySec,
+            action.until,
             releaseDurationSec,
-            beatByIndex,
-            totalRawBeats,
-            solvedScene.transitionStartSec,
           );
+          if (win === undefined) {
+            break;
+          }
+          const { tStart, relStart, relEnd } = win;
+          const cohortKey = `${entry.beatIndex}:${tStart}`;
 
-          if (tStart + rampInSec > solvedBeat.endSec + TIMING_EPS_SEC) {
+          const beatLimit = Math.min(solvedBeat.endSec, solvedScene.transitionStartSec);
+          if (tStart + rampInSec > beatLimit + TIMING_EPS_SEC) {
             diagnostics.push({
               code: "ACTION_EXCEEDS_BEAT",
               severity: "warning",
@@ -2809,112 +3114,136 @@ export function analyzeResolvedVideoTimeline(
               beatIndex: entry.beatIndex,
               pageId: solvedScene.pageId,
               target: entry.targetDescription,
-              message: `${action.effect} ramp-in on "${entry.targetDescription}" ends at ${(tStart + rampInSec).toFixed(2)}s, exceeding beat end ${solvedBeat.endSec.toFixed(2)}s`,
+              message: `${action.effect} ramp-in on "${entry.targetDescription}" ends at ${(tStart + rampInSec).toFixed(2)}s, exceeding beat limit ${beatLimit.toFixed(2)}s`,
             });
           }
-          if (rt !== undefined) {
+          if (resolvedList.length > 0) {
             checkAttentionBeforeEntrance(entry, tStart);
           }
 
-          if (isPageNodeSpotlight || isPageRectSpotlight) {
-            const region: EmphasisBox["region"] | undefined =
-              isPageNodeSpotlight && rt !== undefined
-                ? { type: "target", target: rt.frameTarget }
-                : action.rect !== undefined
-                  ? {
-                      type: "rect",
-                      x: action.rect.x,
-                      y: action.rect.y,
-                      width: action.rect.width,
-                      height: action.rect.height,
-                    }
-                  : undefined;
-            if (region !== undefined) {
-              const padding = action.padding ?? DEFAULT_EMPHASIS_PADDING;
-              const radius = action.radius ?? DEFAULT_EMPHASIS_RADIUS;
-              pageSpotlightsRaw.push({
-                actionIndex: entry.actionIndex,
-                beatIndex: entry.beatIndex,
-                region,
-                cutoutKey: spotlightCutoutKey(region, padding, radius),
-                padding,
-                radius,
-                dimOpacity,
-                until,
-                tStart,
-                rampInSec,
-                releaseDurationSec,
-                relStart,
-                relEnd,
-              });
-            }
+          if (isPageRectSpotlight && action.rect !== undefined) {
+            const region: EmphasisBox["region"] = {
+              type: "rect",
+              x: action.rect.x,
+              y: action.rect.y,
+              width: action.rect.width,
+              height: action.rect.height,
+            };
+            const padding = action.padding ?? DEFAULT_EMPHASIS_PADDING;
+            const radius = action.radius ?? DEFAULT_EMPHASIS_RADIUS;
+            pageSpotlightsRaw.push({
+              actionIndex: entry.actionIndex,
+              beatIndex: entry.beatIndex,
+              cohortKey,
+              region,
+              cutoutKey: spotlightCutoutKey(region, padding, radius),
+              padding,
+              radius,
+              dimOpacity,
+              tStart,
+              rampInSec,
+              releaseDurationSec,
+              relStart,
+              relEnd,
+            });
             break;
           }
-
-          if (rt === undefined) {
-            break;
-          }
-
-          const rawSpot: Omit<TimedSpotlightAction, "effectiveRampInSec"> = {
-            actionIndex: entry.actionIndex,
-            beatIndex: entry.beatIndex,
-            target: rt.frameTarget,
-            targetKey: frameTargetKey(rt.frameTarget),
-            ownerNodeId: rt.ownerNode.id,
-            isMarkHighlight:
-              rt.frameTarget.type === "chart" && rt.frameTarget.target.kind === "mark",
-            dimOpacity,
-            until,
-            tStart,
-            rampInSec,
-            releaseDurationSec,
-            relStart,
-            relEnd,
-          };
 
           const pushToPool = (
             map: Map<string, Omit<TimedSpotlightAction, "effectiveRampInSec">[]>,
             id: string,
+            rawSpot: Omit<TimedSpotlightAction, "effectiveRampInSec">,
           ): void => {
             const list = map.get(id) ?? [];
             list.push(rawSpot);
             map.set(id, list);
           };
 
-          if (rt.frameTarget.type === "chart") {
-            pushToPool(chartSpotlightsRaw, rt.ownerNode.id);
-          } else if (
-            rt.frameTarget.type === "tableBodyRow" ||
-            rt.frameTarget.type === "tableHeaderRow"
-          ) {
-            pushToPool(tableRowSpotlightsRaw, rt.ownerNode.id);
-          } else if (rt.frameTarget.type === "tableColumn") {
-            pushToPool(tableColSpotlightsRaw, rt.ownerNode.id);
-          } else if (rt.frameTarget.type === "listItem") {
-            pushToPool(listSpotlightsRaw, rt.ownerNode.id);
-          } else if (
-            rt.frameTarget.type === "diagramConnector" ||
-            rt.frameTarget.type === "diagramBusBranch"
-          ) {
-            pushToPool(diagramSpotlightsRaw, rt.ownerNode.id);
+          for (const rt of resolvedList) {
+            if (rt.selectorType === "node") {
+              const region: EmphasisBox["region"] = { type: "target", target: rt.frameTarget };
+              const padding = action.padding ?? DEFAULT_EMPHASIS_PADDING;
+              const radius = action.radius ?? DEFAULT_EMPHASIS_RADIUS;
+              pageSpotlightsRaw.push({
+                actionIndex: entry.actionIndex,
+                beatIndex: entry.beatIndex,
+                cohortKey,
+                region,
+                cutoutKey: spotlightCutoutKey(region, padding, radius),
+                padding,
+                radius,
+                dimOpacity,
+                tStart,
+                rampInSec,
+                releaseDurationSec,
+                relStart,
+                relEnd,
+              });
+              continue;
+            }
+
+            const rawSpot: Omit<TimedSpotlightAction, "effectiveRampInSec"> = {
+              actionIndex: entry.actionIndex,
+              beatIndex: entry.beatIndex,
+              cohortKey,
+              target: rt.frameTarget,
+              targetKey: frameTargetKey(rt.frameTarget),
+              ownerNodeId: rt.ownerNode.id,
+              isMarkHighlight:
+                rt.frameTarget.type === "chart" && rt.frameTarget.target.kind === "mark",
+              ...(rt.diagramAnchorName !== undefined
+                ? { diagramAnchorName: rt.diagramAnchorName }
+                : {}),
+              dimOpacity,
+              tStart,
+              rampInSec,
+              releaseDurationSec,
+              relStart,
+              relEnd,
+            };
+
+            if (rt.selectorType === "diagramAnchor") {
+              pushToPool(diagramAnchorSpotlightsRaw, rt.ownerNode.id, rawSpot);
+            } else if (rt.frameTarget.type === "chart") {
+              pushToPool(chartSpotlightsRaw, rt.ownerNode.id, rawSpot);
+            } else if (
+              rt.frameTarget.type === "tableBodyRow" ||
+              rt.frameTarget.type === "tableHeaderRow" ||
+              rt.frameTarget.type === "tableCell"
+            ) {
+              pushToPool(tableRowSpotlightsRaw, rt.ownerNode.id, rawSpot);
+            } else if (rt.frameTarget.type === "tableColumn") {
+              pushToPool(tableColSpotlightsRaw, rt.ownerNode.id, rawSpot);
+            } else if (rt.frameTarget.type === "listItem") {
+              pushToPool(listSpotlightsRaw, rt.ownerNode.id, rawSpot);
+            } else if (
+              rt.frameTarget.type === "diagramConnector" ||
+              rt.frameTarget.type === "diagramBusBranch"
+            ) {
+              pushToPool(diagramSpotlightsRaw, rt.ownerNode.id, rawSpot);
+            }
           }
           break;
         }
         case "emphasisBox": {
-          const until = action.until ?? "nextBeat";
-          const rampInSec = DEFAULT_ATTENTION_RAMP_IN_SEC;
+          const drawDurationSec = action.durationSec ?? DEFAULT_EMPHASIS_DRAW_DURATION_SEC;
           const releaseDurationSec = defaultReleaseDur;
-          const { relStart, relEnd } = computeReleaseWindow(
-            until,
-            entry.beatIndex,
-            tStart,
+          const win = resolveAttentionWindow(
+            entry,
+            solvedBeat,
+            action.at,
+            action.untilAt,
+            action.delaySec,
+            action.until,
             releaseDurationSec,
-            beatByIndex,
-            totalRawBeats,
-            solvedScene.transitionStartSec,
           );
+          if (win === undefined) {
+            break;
+          }
+          const { tStart, relStart, relEnd } = win;
 
-          if (tStart + rampInSec > solvedBeat.endSec + TIMING_EPS_SEC) {
+          const beatLimit = Math.min(solvedBeat.endSec, solvedScene.transitionStartSec);
+          if (tStart + drawDurationSec > beatLimit + TIMING_EPS_SEC) {
             diagnostics.push({
               code: "ACTION_EXCEEDS_BEAT",
               severity: "warning",
@@ -2922,7 +3251,7 @@ export function analyzeResolvedVideoTimeline(
               beatIndex: entry.beatIndex,
               pageId: solvedScene.pageId,
               target: entry.targetDescription,
-              message: `emphasisBox ramp-in on "${entry.targetDescription}" ends at ${(tStart + rampInSec).toFixed(2)}s, exceeding beat end ${solvedBeat.endSec.toFixed(2)}s`,
+              message: `emphasisBox draw on "${entry.targetDescription}" ends at ${(tStart + drawDurationSec).toFixed(2)}s, exceeding beat limit ${beatLimit.toFixed(2)}s`,
             });
           }
           if (entry.resolvedTarget !== undefined) {
@@ -2943,16 +3272,27 @@ export function analyzeResolvedVideoTimeline(
                 : undefined;
 
           if (region !== undefined) {
+            const style: EmphasisStyle = action.style ?? "box";
+            const strokeColor =
+              style === "wash" ? undefined : (action.strokeColor ?? defaultEmphasisColor);
+            const fillColor =
+              style === "wash"
+                ? (action.fillColor ?? defaultEmphasisWashColor)
+                : style === "box"
+                  ? action.fillColor
+                  : undefined;
             emphasisBoxes.push({
               beatIndex: entry.beatIndex,
               region,
-              strokeColor: action.strokeColor ?? defaultEmphasisColor,
+              style,
+              ...(strokeColor !== undefined ? { strokeColor } : {}),
               strokeWidth: action.strokeWidth ?? DEFAULT_EMPHASIS_STROKE_WIDTH,
+              ...(fillColor !== undefined ? { fillColor } : {}),
+              fillBlend: action.fillBlend ?? "auto",
               padding: action.padding ?? DEFAULT_EMPHASIS_PADDING,
               radius: action.radius ?? DEFAULT_EMPHASIS_RADIUS,
-              until,
               tStart,
-              rampInSec,
+              drawDurationSec,
               relStart,
               relEnd,
             });
@@ -2960,6 +3300,8 @@ export function analyzeResolvedVideoTimeline(
           break;
         }
         case "zoom": {
+          const delay = action.delaySec ?? 0;
+          const tStart = normalizeZero(solvedBeat.startSec + delay);
           const until = action.until ?? "nextBeat";
           const durationSec = action.durationSec ?? DEFAULT_ZOOM_DURATION_SEC;
           const paddingPt = action.paddingPt ?? DEFAULT_ZOOM_PADDING_PT;
@@ -2987,15 +3329,14 @@ export function analyzeResolvedVideoTimeline(
               message: `zoom on "${entry.targetDescription}" ends at ${(tStart + durationSec).toFixed(2)}s, exceeding beat limit ${beatLimit.toFixed(2)}s`,
             });
           }
-          if (entry.resolvedTarget !== undefined) {
+          const resolvedList = actionResolvedTargets(entry);
+          if (resolvedList.length > 0) {
             checkAttentionBeforeEntrance(entry, tStart);
           }
 
           if (pageSize !== undefined) {
             const subjectRect =
-              entry.resolvedTarget !== undefined
-                ? entry.resolvedTarget.ownerNode.rect
-                : action.rect;
+              resolvedList.length > 0 ? computeUnionRect(resolvedList) : action.rect;
             if (subjectRect !== undefined) {
               const targetRect = computeZoomTargetRect(pageSize, subjectRect, paddingPt, maxZoom);
               rawZooms.push({
@@ -3056,6 +3397,7 @@ export function analyzeResolvedVideoTimeline(
       tableColSpotlightsByNode: coupleMap(tableColSpotlightsRaw),
       listSpotlightsByNode: coupleMap(listSpotlightsRaw),
       diagramSpotlightsByNode: coupleMap(diagramSpotlightsRaw),
+      diagramAnchorSpotlightsByNode: coupleMap(diagramAnchorSpotlightsRaw),
       pageSpotlights: coupledPageSpotlights.map((entry) => entry.action),
       emphasisBoxes,
       ...(fullPageRect !== undefined ? { fullPageRect } : {}),

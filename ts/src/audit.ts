@@ -162,20 +162,31 @@ export interface ChartTargets {
   readonly targets: readonly ChartTargetEntry[];
 }
 
+export interface TableCellTargetInfo {
+  readonly colStart: number;
+  readonly colSpan: number;
+  readonly rect: Rect;
+}
+
 export interface TableRowTargetInfo {
   readonly index: number;
   readonly firstCellText?: string;
+  readonly rect: Rect;
+  readonly cells: readonly TableCellTargetInfo[];
 }
 
 export interface TableBodyRowTargetInfo {
   readonly index: number;
   readonly kind: TableRowKind;
   readonly firstCellText?: string;
+  readonly rect: Rect;
+  readonly cells: readonly TableCellTargetInfo[];
 }
 
 export interface TableColumnTargetInfo {
   readonly index: number;
   readonly headerText?: string;
+  readonly rect: Rect;
 }
 
 export interface TableTargets {
@@ -188,6 +199,7 @@ export interface ListItemTargetInfo {
   readonly index: number;
   readonly depth: number;
   readonly text: string;
+  readonly rect: Rect;
 }
 
 export interface ListTargets {
@@ -197,6 +209,14 @@ export interface ListTargets {
 export interface DiagramConnectorLabelTargetInfo {
   readonly index: number;
   readonly elementId?: string;
+  readonly rect: Rect;
+}
+
+export interface DiagramAnchorTargetInfo {
+  readonly name: string;
+  readonly rect: Rect;
+  readonly elementId?: string;
+  readonly parentAnchor?: string;
 }
 
 export interface DiagramBusBranchTargetInfo {
@@ -222,6 +242,7 @@ export type DiagramConnectorTargetInfo =
     };
 
 export interface DiagramTargets {
+  readonly anchors: readonly DiagramAnchorTargetInfo[];
   readonly connectors: readonly DiagramConnectorTargetInfo[];
 }
 

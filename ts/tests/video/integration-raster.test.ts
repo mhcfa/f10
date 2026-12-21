@@ -43,6 +43,7 @@ import {
   page,
   pie,
   port,
+  pt,
   referenceLine,
   row,
   sankey,
@@ -50,6 +51,7 @@ import {
   sankeyNode,
   sankeyStage,
   scatter,
+  solidBorder,
   stack,
   stackedArea,
   stackedHorizontalBars,
@@ -2547,6 +2549,261 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       expect(fTr.width).toBe(480);
       expect(fTr.height).toBe(270);
       expect(diffRgbPixels(fTr.data, fZoom.data)).toBeGreaterThan(10_000);
+    }
+  });
+
+  it("Track 2 E2E WASM raster: TableCell + colSpan, nested & dual-tagged DiagramAnchor, multi-target zoom, and ink-drawn EmphasisBox (box/underline/wash on light & dark pages)", () => {
+    const doc = document({
+      defaultTheme: "t2",
+      defaultPageSize: { width: 480, height: 270 },
+      themes: {
+        t2: theme({
+          colors: {
+            paper: "#FBF9F5",
+            darkBg: "#0F172A",
+            ink: "#111827",
+            lightInk: "#F8FAFC",
+            accent: "#2563EB",
+            crimson: "#DC2626",
+            emerald: "#16A34A",
+            border: "#334155",
+            cardFill: "#E2E8F0",
+          },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 11, weight: 600, leading: 14, color: "ink" },
+            darkBody: { fontRole: "sans", size: 11, weight: 600, leading: 14, color: "lightInk" },
+          },
+          tableStyles: {
+            grid: {
+              cellPadding: [4, 6],
+              headerPadding: [4, 6],
+              textStyle: "body",
+              headerTextStyle: "body",
+              colRule: solidBorder(1.5, "border"),
+              headerBottom: solidBorder(1.5, "border"),
+            },
+          },
+        }),
+      },
+      pages: [
+        page(
+          { id: "light", fill: "paper" },
+          box(
+            { padding: 12, width: 480, height: 270 },
+            stack({ gap: 10 }, [
+              table({
+                id: "tbl",
+                tableStyle: "grid",
+                columns: [
+                  tableColumn(pt(140), { align: "start" }),
+                  tableColumn(pt(140), { align: "end" }),
+                  tableColumn(pt(140), { align: "end" }),
+                ],
+                headers: [tableHeaderRow(["Metric", "FY25", "FY26E"])],
+                rows: [
+                  tableRow([tableCell("SECTION", { colSpan: 3 })], { kind: "section" }),
+                  tableRow(["EBITDA", "$142M", tableCell("$220M", { color: "crimson" })]),
+                  tableRow(["FCF", "$68M", tableCell("$126M", { color: "accent" })]),
+                ],
+              }),
+              diagram(
+                {
+                  id: "arch",
+                  connectors: [
+                    edge({
+                      from: port("childB", "right"),
+                      to: port("dual", "left"),
+                      stroke: { weight: 1.5, color: "border" },
+                    }),
+                  ],
+                },
+                row({ gap: 12 }, [
+                  box(
+                    { anchor: "parent", fill: "cardFill", padding: 6, width: 220, height: 80 },
+                    row({ gap: 8 }, [
+                      box({ anchor: "childA", fill: "crimson", width: 96, height: 64 }),
+                      box({ anchor: "childB", fill: "accent", width: 96, height: 64 }),
+                    ]),
+                  ),
+                  box({
+                    id: "dual-box",
+                    anchor: "dual",
+                    fill: "emerald",
+                    width: 140,
+                    height: 80,
+                  }),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+        page(
+          { id: "dark", fill: "darkBg" },
+          box(
+            { padding: 40, width: 480, height: 270 },
+            box(
+              { id: "dark-card", width: 300, height: 80, padding: 12 },
+              text("darkBody", "DARK PAGE INK CONTRAST"),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    const targets = compiled.targets();
+    const lightPage = targets.pages[0];
+    const tblNode = lightPage?.nodes.find((n) => n.id === "tbl");
+    const archNode = lightPage?.nodes.find((n) => n.id === "arch");
+    expect(tblNode?.detail?.type).toBe("table");
+    if (tblNode?.detail?.type === "table") {
+      expect(tblNode.detail.bodyRows[0]?.cells).toHaveLength(1);
+      expect(tblNode.detail.bodyRows[0]?.cells[0]?.colSpan).toBe(3);
+    }
+    expect(archNode?.detail?.type).toBe("diagram");
+    if (archNode?.detail?.type === "diagram") {
+      expect(archNode.detail.anchors.map((a) => [a.name, a.parentAnchor, a.elementId])).toEqual([
+        ["parent", undefined, undefined],
+        ["childA", "parent", undefined],
+        ["childB", "parent", undefined],
+        ["dual", undefined, "dual-box"],
+      ]);
+    }
+
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.3, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "light",
+          beats: [
+            {
+              id: "b-light",
+              durationSec: 2.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.tableCell("tbl", { row: "EBITDA", column: 0 }),
+                    target.tableCell("tbl", { row: "EBITDA", column: "FY26E" }),
+                  ],
+                  dimOpacity: 0.25,
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.tableCell("tbl", { row: "FCF", column: 0 }),
+                    target.tableCell("tbl", { row: "FCF", column: "FY26E" }),
+                  ],
+                  dimOpacity: 0.25,
+                  at: 0.5,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "highlight",
+                  target: target.diagramAnchor("arch", "childA"),
+                  dimOpacity: 0.25,
+                  at: 0,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.tableCell("tbl", { row: "EBITDA", column: "FY26E" }),
+                  style: "wash",
+                  fillColor: "#F5C54266",
+                  durationSec: 0.4,
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.tableCell("tbl", { row: "FCF", column: "FY26E" }),
+                  style: "underline",
+                  strokeColor: "#DC2626",
+                  strokeWidth: 2,
+                  durationSec: 0.4,
+                  at: 0.5,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "zoom",
+                  targets: [
+                    target.diagramAnchor("arch", "childA"),
+                    target.diagramAnchor("arch", "dual"),
+                  ],
+                  paddingPt: 10,
+                  durationSec: 0.3,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+        scene({
+          pageId: "dark",
+          beats: [
+            {
+              id: "b-dark",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "emphasisBox",
+                  target: target.node("dark-card"),
+                  style: "wash",
+                  fillColor: "#F5C54259",
+                  durationSec: 0.3,
+                  at: 0,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const video = { widthPx: 480, heightPx: 270, fps: 10 } as const;
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    // Rasterize every frame across both light and dark scenes cleanly with zero WASM errors
+    const fRest = tl.stateAt(0);
+    const fLightMid1 = tl.stateAt(6); // wash hold + childA + EBITDA cell + zoom
+    const fLightMid2 = tl.stateAt(16); // underline hold + FCF cell + zoom
+    const fDarkHold = tl.stateAt(26); // dark page auto Screen wash hold
+    expect(fRest.type).toBe("frame");
+    expect(fLightMid1.type).toBe("frame");
+    expect(fLightMid2.type).toBe("frame");
+    expect(fDarkHold.type).toBe("frame");
+
+    if (
+      fRest.type === "frame" &&
+      fLightMid1.type === "frame" &&
+      fLightMid2.type === "frame" &&
+      fDarkHold.type === "frame"
+    ) {
+      const pxRest = session.renderFrame(fRest.page, fRest.state);
+      const pxMid1 = session.renderFrame(fLightMid1.page, fLightMid1.state);
+      const pxMid2 = session.renderFrame(fLightMid2.page, fLightMid2.state);
+      const pxDarkRest = session.renderFrame(2, {});
+      const pxDarkWash = session.renderFrame(fDarkHold.page, fDarkHold.state);
+
+      expect(diffRgbPixels(pxRest.data, pxMid1.data)).toBeGreaterThan(2000);
+      expect(diffRgbPixels(pxMid1.data, pxMid2.data)).toBeGreaterThan(500);
+      // Dark-page Auto wash (Screen blend) brightens pixels while keeping alpha strictly 255
+      expect(diffRgbPixels(pxDarkRest.data, pxDarkWash.data)).toBeGreaterThan(2000);
+      for (let i = 3; i < pxDarkWash.data.length; i += 4) {
+        expect(pxDarkWash.data[i]).toBe(255);
+      }
+      const restLum = readRgbPixel(pxDarkRest.data, 480, 120, 80).reduce((a, b) => a + b, 0);
+      const washLum = readRgbPixel(pxDarkWash.data, 480, 120, 80).reduce((a, b) => a + b, 0);
+      expect(washLum).toBeGreaterThan(restLum);
     }
   });
 });
