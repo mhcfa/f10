@@ -18,7 +18,7 @@ Working roadmap on `feat/structured-video` capturing verified frictions and prio
 | :--- | :--- | :--- | :--- | :--- |
 | **Track 1 — Zero-flash dimming & storyboard polish** | **Done** | Cross-pool effective-visibility compensation; remove `tearsheet-storyboard.ts` sub-target stagger & page-turn un-dim bounce | Direct execution | Pure TS (`ts/src/video/timeline.ts`, `examples/meridian-grid/`) |
 | **Track 2 — Precision focus & within-beat guidance** | **Done** | Within-beat fractional `at`/`untilAt` & `targets[]`; `target.tableCell`; Bézier ink-drawn `emphasisBox` (`box`/`underline`/`wash` + `Auto` luminance blend); `target.diagramAnchor` & sub-target/multi-target `zoom`; opt-in `UNREFERENCED_TARGET` | `spec-driven-development` | Rust (`ingest/`, `bind/`, `targets.rs`, `frame.rs`, `raster/`) + TS (`video/`, `cli/`) |
-| **Track 3 — Widescreen memo framing & inline prose highlighting** | Planned | Canvas-aspect camera framing (`CameraSpec`); inline `span({ id })` line-rect targeting and prose highlighter/underline | `spec-driven-development` | Rust (`spec/`, `text/`, `targets.rs`, `frame.rs`, `raster/`) + TS (`builders`, `video/`) |
+| **Track 3 — Widescreen memo framing & inline prose highlighting** | **Done** | Canvas-aspect camera framing (`CameraSpec`) with unified MediaBox clipping; inline `span({ id })` line-rect targeting, seam-free multi-rect prose highlighter/underline/spotlight | `spec-driven-development` | Rust (`spec/`, `text/`, `targets.rs`, `frame.rs`, `raster/`) + TS (`builders`, `video/`) |
 
 ---
 
@@ -50,21 +50,26 @@ Working roadmap on `feat/structured-video` capturing verified frictions and prio
 
 ---
 
-## Track 3 — Widescreen memo framing & inline prose highlighting
+## Track 3 — Widescreen memo framing & inline prose highlighting (Done)
 
-- **Canvas-aspect camera framing (`crates/f10-core/src/compiler/emit/frame.rs`, `raster/mod.rs`, `ts/src/video/timeline.ts`):**
-  - Today `validate_camera` locks camera viewport aspect ratio to the page (`612:792`) and `paint_page_params` clips to the resting matted page box—capping zoom on `548pt` full-width exhibits at ~`1.08x` in portrait and trapping `16:9` zoom inside the central pillarbox strip.
-  - Decouple `CameraSpec` viewport aspect from page aspect (framing against output canvas dimensions) and clip rendered page ink to the camera-transformed page MediaBox so `16:9` (`1920x1080`) zooms ~`2.5x` edge-to-edge on full-width Peer Comps tables, 5-stage Sankeys, and diagrams while pulling back cleanly to the portrait Letter page.
-  - Interpolate camera motion in canvas-aspect viewport `(cx, cy, logScale)` space (not raw mismatched-aspect rects) to avoid velocity kinks when switching between height-limited full-page and width-limited exhibit views.
+- **Canvas-aspect camera framing (`crates/f10-core/src/compiler/emit/{frame.rs,raster/mod.rs}`, `ts/src/video/timeline.ts`):**
+  - Done: Threaded target viewport `(vp_w, vp_h)` into `validate_frame_state` / `validate_camera` and updated `paint_page_params` / `render_transition` with canvas-aspect `(eff_scale, view_x, view_y)` framing, unified zoomed MediaBox clipping (steady outer `Canvas` mattes, camera-mapped `LinearGradient` `Page.fill`, fractional `Scale` edge preservation), and `CAMERA_ZOOM_EPS` (`1e-4`) ULP headroom at `maxZoom = 64` while keeping `CameraSpec` JSON unchanged and resting `zoom == 1.0` bit-identical.
+  - Done: Switched TS `solveVideoTimeline` camera keyframes to canvas-aspect `CameraPose { cx, cy, zoom }` with geometric `zoom` interpolation and lossless in-page `CameraRect` serialization.
 - **Inline prose phrase & number highlighting (`span({ id })`):**
-  - Allow optional `id` on `InlineSpec::Span` (`crates/f10-core/src/spec/node.rs`, `compiler/bind/`, `targets.rs`)—covering `text`, `list` items, and `table` cells uniformly.
-  - Extract wrapped per-line bounding rects post-shaping from `ShapedGlyph.text_range` (`crates/f10-core/src/text/mod.rs`) without splitting `parley` shaping runs so kerning, ligatures, and PDF/PPTX bytes remain bit-for-bit identical (and nested span IDs work cleanly).
-  - Generalize `resolve_emphasis_region_bbox` (`crates/f10-core/src/compiler/emit/raster/mod.rs`) from a single rect to multi-rect geometry so wrapped multi-line spans paint per-line highlighter bars, underlines, or spotlight cutouts (`"$4.1B (14.8 GWh)"`, `"3.3x EV/EBITDA discount"`).
+  - Done: Added `SpanId`, `ErrorCode::DuplicateSpanId` (`43` core / `47` TS error codes synced across `f10-core`, `f10-wasm`, and `ts/src/errors.ts`), optional `id` and `#[serde(default)] style` on `InlineSpec::Span` across `text` (including diagram connector labels), `list` items, and `table` cells, and zero-split Pass 2 `InlineRunSink` UTF-8 byte-range capture into `BoundPage.spans` preserving bit-for-bit identical PDF and PPTX bytes.
+  - Done: Added per-run `ascent`/`descent` on `ShapedGlyphRun`, shared post-shaping `extract_span_rects` (visible-width whitespace clamping, styled-run coalescing, BiDi disjoint fragments, cross-boundary ligatures), `SpanTargetInfo` on `PageTargets.spans` (strictly decoded in TS `runtime.ts`), and `FrameTarget::Span` in `EmphasisBox` / `SpotlightCutout` (rejected in `overrides`) with single pooled-mask multi-rect `Wash`/`Box` fills, multi-subpath sequential `Underline`/`Box` strokes, and single-path `SpotlightCutout` compositing.
+  - Done: Added `SpanOptions` on `span()`, 28th `target.span(id)` selector across `emphasisBox`, `highlight` (single, `targets[]`, mixed `node`+`span`), and `zoom` (union bbox), tighter inline span padding/radius defaults (`1.5`/`2.0`, `1.0` for `underline`), and updated `examples/meridian-grid/{tearsheet-letter,tearsheet-storyboard}.ts` (5 wrapped prose spans, relaxed single-column `maxZoom` caps so `16/17` beats go full-bleed on `1920x1080` with horizontal column pans; verified on re-rendered `tearsheet-tour-16x9.mp4` and `tearsheet-tour.mp4`).
 
 ---
 
-## Follow-up polish (direct execution)
+## Follow-up items
 
-- **Diagram dimmed-connector bleed-through & bus crossbar spans (`crates/f10-core/src/compiler/emit/raster/{mod.rs,stroke.rs}`):**
+- **Diagram dimmed-connector bleed-through & bus crossbar spans (`direct execution`; `crates/f10-core/src/compiler/emit/raster/{mod.rs,stroke.rs}`):**
   - Cause: `paint_diagram` draws connector strokes before connector label pills; dimming both independently via `opacity < 1` makes opaque pill backgrounds semi-transparent so the underlying stroke bleeds through (amplified when `paint_bus_connector_animated` leaves the full horizontal bus crossbar at `1.0` while only one `busBranch` is highlighted).
   - Fix: Knock out / clip connector strokes under opaque connector label pill rects (or composite each connector with its attached label pills inside one shared opacity layer), and dim horizontal/vertical bus crossbar sub-spans according to the max opacity of the branches they feed.
+- **Optical camera dolly interpolation & matte-aware mid-flight framing (`spec-driven-development`; `crates/f10-core/src/compiler/emit/{frame.rs,raster/mod.rs}`, `ts/src/video/timeline.ts`):**
+  - Cause: Visual review of `16:9` corner zooms from resting/slide views (`p2-scenarios`, `p5-stack`, `p1-call`) exposed two compounding artifacts: (1) linear `(cx, cy)` paired with geometric `zoom` overshoots vertically and reverses direction (`pageTop` bounces `0 -> -144px -> -72px` on `p5-stack`, `0 -> -155px -> -137px` on `p2-scenarios`, and `0 -> -59px -> 0` on `p1-call`); (2) forcing `view_x` dead-center while `vw >= pageW` pushes off-center corner subjects outward (`160px` left on `p5-stack`) until hitting the left canvas edge at `2.30x` and snapping right (`303px`), creating a rigid two-stage L-shaped motion.
+  - Fix: Interpolate camera viewport origin `(view_x, view_y)` with reciprocal-zoom weight `alpha = (1/z0 - 1/z) / (1/z0 - 1/z1)` (linear in `e` for equal-zoom pans) and permit mid-flight `CameraRect` viewports to overlap the `Page.fill` matte edge while intersecting the page (keeping settled keyframes strictly centered/in-page) so every corner zoom tracks an exact straight diagonal line on screen.
+- **Intra-beat `at`-sequenced `zoom` pans (`spec-driven-development`; `ts/src/video/{spec,builders,resolver,timeline}.ts`):**
+  - Cause: `zoom` currently enforces at most one action per beat (`CONFLICTING_ACTION`) and omits fractional `at` handoffs (unlike `highlight` and `emphasisBox`), preventing smooth left-to-right pans across full-width exhibits (e.g., 5-stage Sankey, peer tables, wide treemaps) within a single spoken beat without splitting TTS narration.
+  - Fix: Allow fractional `at` (mutually exclusive with `delaySec`) and multiple non-colliding `zoom` actions per beat feeding directly into `compileCameraSegments` piecewise-continuous `A -> B` transitions (keeping individual chart sub-targets like `bar`/`slice` out of `zoom` scope; use explicit `rect` slices for wide chart pans).

@@ -3,7 +3,7 @@
 use f10_fonts::DEFAULT_LATIN_FONTS;
 
 use crate::fonts::{FontSet, FontVariationCoord};
-use crate::geometry::Pt;
+use crate::geometry::{Point, Pt};
 use crate::id::FontBlobId;
 use crate::spec::TextAlign;
 use crate::test_support::font_fixtures::{
@@ -14,7 +14,8 @@ use crate::text::{
     CAP_HEIGHT_FALLBACK_RATIO, ContentWidths, FontMeasurer, MAX_INLINE_MISSING_GLYPHS,
     MissingGlyph, ParagraphSpec, SUPERSCRIPT_BASELINE_SHIFT_RATIO, SUPERSCRIPT_SIZE_SCALE,
     ShapedParagraph, ShapingRun, ShapingRunStyle, TextMeasureStyle, TextShaper,
-    TextWidthConstraint, WrappedLine, WrappedText, cap_height_pt, format_missing_glyphs_message,
+    TextWidthConstraint, WrappedLine, WrappedText, cap_height_pt, extract_span_rects,
+    format_missing_glyphs_message,
 };
 
 fn pt(value: f32) -> Pt {
@@ -3653,5 +3654,165 @@ fn shaped_glyph_run_is_rtl_tracks_ltr_rtl_and_mixed_bidi_runs() {
     assert!(
         runs.iter().any(|run| run.is_rtl),
         "mixed BiDi paragraph must contain at least one RTL run"
+    );
+}
+
+#[test]
+fn extract_span_rects_handles_wrapping_styling_whitespace_ligatures_bidi_and_empty() {
+    let mut fonts = default_latin_font_set();
+    fonts.register(build_synthetic_arabic_font()).unwrap();
+    let shaper = TextShaper::new(&fonts);
+    let sans = ["Instrument Sans"];
+    let regular = sans_run_style(&sans, 12.0);
+    let mut bold = regular;
+    bold.weight = 700;
+    let mut italic = regular;
+    italic.italic = true;
+    let origin = Point {
+        x: pt(20.0),
+        y: pt(30.0),
+    };
+
+    // 1. Styled nested runs (`strong` + `emph`) merge into one tight typographic rect per line,
+    //    and wrapping across 2 lines emits 2 line rects with zero overhanging trailing whitespace.
+    let runs = [
+        ShapingRun {
+            text: "Lead ",
+            style: regular,
+            run_index: 0,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "alpha ",
+            style: bold,
+            run_index: 1,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "beta ",
+            style: italic,
+            run_index: 2,
+            link_index: None,
+        },
+        ShapingRun {
+            text: "gamma",
+            style: regular,
+            run_index: 3,
+            link_index: None,
+        },
+    ];
+    let spec = ParagraphSpec {
+        base_style: regular,
+        leading: pt(18.0),
+        align: TextAlign::Start,
+        runs: &runs,
+    };
+    let single = shaper.shape_paragraph(&spec, TextWidthConstraint::Unbounded);
+    let span_start = "Lead ".len();
+    let span_end = single.text.len();
+    let single_rects = extract_span_rects(&single, origin, span_start, span_end);
+    assert_eq!(single_rects.len(), 1);
+    let r0 = single_rects[0];
+    let run0 = &single.lines[0].glyph_runs[1];
+    assert!(
+        (r0.y().get() - (origin.y.get() + run0.baseline_y.get() - run0.ascent.get())).abs() < 0.05,
+        "span rect top must match typographic baseline_y - ascent"
+    );
+    assert!(
+        (r0.height().get() - (run0.ascent.get() + run0.descent.get())).abs() < 0.05,
+        "span rect height must match typographic ascent + descent (tighter than leading=18)"
+    );
+    assert!(r0.height().get() < 18.0);
+
+    // Force wrap right after "Lead alpha " so line 0 ends with hanging space inside the span.
+    let wrap_w = pt(single.width.get() * 0.52);
+    let wrapped = shaper.shape_paragraph(&spec, TextWidthConstraint::Tight(wrap_w));
+    assert!(
+        wrapped.lines.len() >= 2,
+        "expected wrapped paragraph >= 2 lines, got {}",
+        wrapped.lines.len()
+    );
+    let wrapped_rects = extract_span_rects(&wrapped, origin, span_start, span_end);
+    assert_eq!(wrapped_rects.len(), wrapped.lines.len());
+    for (idx, (rect, line)) in wrapped_rects.iter().zip(&wrapped.lines).enumerate() {
+        let vis_end = origin.x.get() + line.offset_x.get() + line.visible_advance.get();
+        assert!(
+            rect.x().get() + rect.width().get() <= vis_end + 1e-3,
+            "line {idx} span rect must clamp to visible_advance (no overhanging trailing space)"
+        );
+    }
+
+    // Trailing-space-only span at end of wrapped line 0 yields empty rects.
+    let trailing_space_start = "Lead alpha".len();
+    let trailing_space_end = "Lead alpha ".len();
+    assert!(
+        extract_span_rects(&wrapped, origin, trailing_space_start, trailing_space_end).is_empty(),
+        "whitespace-only span must return empty rects"
+    );
+    assert!(extract_span_rects(&wrapped, origin, span_start, span_start).is_empty());
+
+    // 2. Cross-boundary ligature: "of" + "fice" where "ffi" glyph covers bytes 1..4;
+    //    span covering "fice" (2..6) overlaps 1..4 so the ligature glyph is included.
+    let (office_runs, base, leading, align) =
+        single_run_spec("office", regular, 16.0, TextAlign::Start);
+    let office = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: base,
+            leading,
+            align,
+            runs: &office_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    let full_office_rects = extract_span_rects(&office, origin, 0, 6);
+    let fice_rects = extract_span_rects(&office, origin, 2, 6);
+    let ce_rects = extract_span_rects(&office, origin, 4, 6);
+    assert_eq!(full_office_rects.len(), 1);
+    assert_eq!(fice_rects.len(), 1);
+    assert_eq!(ce_rects.len(), 1);
+    assert!(
+        fice_rects[0].x() < ce_rects[0].x() && fice_rects[0].width() > ce_rects[0].width(),
+        "cross-boundary ligature range 2..6 must include the 'ffi' ligature glyph (1..4)"
+    );
+    let o_adv = office.lines[0].glyph_runs[0].glyphs[0].x_advance.get();
+    assert!(
+        (fice_rects[0].x().get() - (origin.x.get() + o_adv)).abs() < 0.05,
+        "fice span must start at the 'ffi' ligature left edge"
+    );
+
+    // 3. BiDi-split visual fragments: logical span covering Arabic + Latin + Arabic produces
+    //    disjoint visual fragments when an un-spanned run intervenes visually.
+    let bidi_families = ["Instrument Sans", "Test Arabic"];
+    let bidi_style = sans_run_style(&bidi_families, 12.0);
+    // In RTL base paragraph: logical "\u{0627}\u{0628} ABC \u{062A}\u{062B}" lays out visually as
+    // [second Arabic] [ABC (LTR)] [first Arabic].
+    // A logical span starting inside the first Arabic word and ending at "A" (bytes spanning
+    // first Arabic + " A") splits across the visually-intervening "BC " when we highlight
+    // logical "\u{0627}\u{0628} A" vs "BC":
+    // Visually from left to right: [\u{062B}\u{062A}] ["A"]["B"]["C"] [\u{0628}\u{0627}].
+    // So logical "\u{0627}\u{0628} A" has visual fragments ["A"] and [\u{0628}\u{0627}] separated by "BC"!
+    let bidi_text = "\u{0627}\u{0628} ABC \u{062A}\u{062B}";
+    let (bidi_runs, base, leading, align) =
+        single_run_spec(bidi_text, bidi_style, 16.0, TextAlign::Start);
+    let bidi = shaper.shape_paragraph(
+        &ParagraphSpec {
+            base_style: base,
+            leading,
+            align,
+            runs: &bidi_runs,
+        },
+        TextWidthConstraint::Unbounded,
+    );
+    assert!(bidi.is_rtl);
+    let split_end = "\u{0627}\u{0628} A".len();
+    let bidi_rects = extract_span_rects(&bidi, origin, 0, split_end);
+    assert_eq!(
+        bidi_rects.len(),
+        2,
+        "BiDi-split logical span must emit 2 disjoint visual fragments, got {bidi_rects:?}"
+    );
+    assert!(
+        bidi_rects[0].x().get() + bidi_rects[0].width().get() < bidi_rects[1].x().get(),
+        "BiDi visual fragments must be strictly disjoint horizontally: {bidi_rects:?}"
     );
 }

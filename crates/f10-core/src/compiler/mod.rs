@@ -14,8 +14,9 @@ pub use compiled::{
     DiagramAnchorTargetInfo, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
     DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary, DocumentTargets,
     ListItemTargetInfo, ListTargets, MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary,
-    PageTargets, SankeyStageTargetInfo, TableBodyRowTargetInfo, TableCellTargetInfo,
-    TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
+    PageTargets, SankeyStageTargetInfo, SpanTargetInfo, TableBodyRowTargetInfo,
+    TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail,
+    TargetNodeKind,
 };
 pub use emit::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,

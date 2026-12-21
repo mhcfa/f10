@@ -13,11 +13,13 @@ use crate::charts::{
 use crate::compiler::bind::table::{BoundTable, BoundTableCell, BoundTableRow, BoundTableRowKind};
 use crate::compiler::bind::{
     BoundChart, BoundConnector, BoundDiagram, BoundDocument, BoundList, BoundListItem, BoundNode,
-    BoundTextRun,
+    BoundSpanOwner, BoundTextRun,
 };
 use crate::compiler::compiled::CompiledDocument;
 use crate::compiler::ingest::ValidatedConnectorLabel;
-use crate::compiler::inspect::{laid_out_chart_scene, normalize_inline};
+use crate::compiler::inspect::{
+    laid_out_chart_scene, normalize_inline, resolve_bound_span_paragraph,
+};
 use crate::compiler::layout::table::LaidOutTableRow;
 use crate::compiler::layout::{
     LaidOutDocument, LaidOutList, LaidOutListItem, LaidOutListMarker, LaidOutNode, LaidOutNodeKind,
@@ -25,12 +27,25 @@ use crate::compiler::layout::{
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::spec::TableRowKind;
+use crate::text::extract_span_rects;
 
 /// Whole-document semantic target inventory returned unconditionally by `CompiledDocument::targets()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentTargets {
     pub pages: Vec<PageTargets>,
+}
+
+/// Page-unique named inline span descriptor (`InlineSpec::Span.id`) with post-shaping per-line rects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanTargetInfo {
+    pub id: String,
+    pub ast_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_node_id: Option<String>,
+    pub text: String,
+    pub rects: Vec<Rect>,
 }
 
 /// Per-page semantic target inventory ordered in deterministic AST pre-order.
@@ -42,6 +57,7 @@ pub struct PageTargets {
     pub page_id: Option<String>,
     pub size: Size,
     pub nodes: Vec<NodeTargetInfo>,
+    pub spans: Vec<SpanTargetInfo>,
 }
 
 /// Canonical lowercase node kind for an addressable `NodeTargetInfo`.
@@ -341,11 +357,43 @@ pub(super) fn extract_document_targets(compiled: &CompiledDocument) -> DocumentT
                     detail,
                 });
             }
+            let mut spans = Vec::with_capacity(page.spans.len());
+            for span in &page.spans {
+                let owner_node = match span.owner {
+                    BoundSpanOwner::Text { node_id }
+                    | BoundSpanOwner::ListItem { node_id, .. }
+                    | BoundSpanOwner::TableCell { node_id, .. } => node_id,
+                };
+                let owner_node_id = doc
+                    .nearest_named_node_id(owner_node)
+                    .map(|id| id.as_str().to_owned());
+                let (text, rects) = match resolve_bound_span_paragraph(layout, span.owner) {
+                    Some((paragraph, origin)) => {
+                        let raw_text = paragraph
+                            .text
+                            .get(span.byte_start..span.byte_end)
+                            .unwrap_or("");
+                        let text = normalize_inline(raw_text).trim().to_owned();
+                        let rects =
+                            extract_span_rects(paragraph, origin, span.byte_start, span.byte_end);
+                        (text, rects)
+                    }
+                    None => (String::new(), Vec::new()),
+                };
+                spans.push(SpanTargetInfo {
+                    id: span.id.as_str().to_owned(),
+                    ast_path: span.ast_path.clone(),
+                    owner_node_id,
+                    text,
+                    rects,
+                });
+            }
             PageTargets {
                 page: page_num,
                 page_id: page.id.as_ref().map(|id| id.as_str().to_owned()),
                 size: page.size,
                 nodes,
+                spans,
             }
         })
         .collect();

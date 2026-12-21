@@ -11,14 +11,15 @@ use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 
 use crate::charts::ChartScene;
-use crate::compiler::bind::{BoundBox, BoundDocument, BoundIndexedNode, BoundNode};
+use crate::compiler::bind::{BoundBox, BoundDocument, BoundIndexedNode, BoundNode, BoundSpanOwner};
 use crate::compiler::layout::{
     LaidOutDiagram, LaidOutDocument, LaidOutGrid, LaidOutNode, LaidOutNodeKind,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
-use crate::geometry::{Rect, Size, format_pt_f64};
+use crate::geometry::{Point, Pt, Rect, Size, format_pt_f64};
 use crate::id::NodeId;
+use crate::text::ShapedParagraph;
 
 pub(crate) const SLACK_THRESHOLD_PT: f64 = 0.1;
 pub(crate) const OVERFLOW_THRESHOLD_PT: f64 = 0.05;
@@ -321,6 +322,76 @@ pub(crate) fn normalize_inline(raw: &str) -> String {
         }
     }
     out
+}
+
+/// Resolves a `BoundSpanOwner` to its laid-out `ShapedParagraph` and page-space paragraph origin.
+pub(crate) fn resolve_bound_span_paragraph(
+    layout: &LaidOutDocument,
+    owner: BoundSpanOwner,
+) -> Option<(&ShapedParagraph, Point)> {
+    match owner {
+        BoundSpanOwner::Text { node_id } => {
+            let node = layout.node(node_id)?;
+            match &node.kind {
+                LaidOutNodeKind::Text(paragraph) => Some((paragraph, node.rect.origin())),
+                LaidOutNodeKind::Box { .. }
+                | LaidOutNodeKind::Stack
+                | LaidOutNodeKind::Row
+                | LaidOutNodeKind::Grid(_)
+                | LaidOutNodeKind::Layer
+                | LaidOutNodeKind::Diagram(_)
+                | LaidOutNodeKind::List(_)
+                | LaidOutNodeKind::Table(_)
+                | LaidOutNodeKind::Image { .. }
+                | LaidOutNodeKind::Chart(_)
+                | LaidOutNodeKind::Rule => None,
+            }
+        }
+        BoundSpanOwner::ListItem {
+            node_id,
+            item_index,
+        } => {
+            let node = layout.node(node_id)?;
+            let LaidOutNodeKind::List(list) = &node.kind else {
+                return None;
+            };
+            let item = list.items.get(item_index)?;
+            let x = Pt::new(
+                "span_origin_x",
+                (f64::from(node.rect.x().get()) + f64::from(item.text_origin.x.get())) as f32,
+            )
+            .ok()?;
+            let y = Pt::new(
+                "span_origin_y",
+                (f64::from(node.rect.y().get()) + f64::from(item.text_origin.y.get())) as f32,
+            )
+            .ok()?;
+            Some((&item.paragraph, Point { x, y }))
+        }
+        BoundSpanOwner::TableCell {
+            node_id,
+            raw_row_index,
+            cell_index,
+        } => {
+            let node = layout.node(node_id)?;
+            let LaidOutNodeKind::Table(table) = &node.kind else {
+                return None;
+            };
+            let row = table.rows.get(raw_row_index)?;
+            let cell = row.cells.get(cell_index)?;
+            let x = Pt::new(
+                "span_origin_x",
+                (f64::from(node.rect.x().get()) + f64::from(cell.text_origin.x.get())) as f32,
+            )
+            .ok()?;
+            let y = Pt::new(
+                "span_origin_y",
+                (f64::from(node.rect.y().get()) + f64::from(cell.text_origin.y.get())) as f32,
+            )
+            .ok()?;
+            Some((&cell.paragraph, Point { x, y }))
+        }
+    }
 }
 
 pub(crate) const fn laid_out_box_inner_rect(kind: &LaidOutNodeKind) -> Option<Rect> {

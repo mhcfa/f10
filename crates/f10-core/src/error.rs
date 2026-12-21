@@ -1,7 +1,7 @@
 //! Fail-fast error contract for boundary validation, asset registration, and Pass 4 audit/emission.
 
 use std::fmt;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +106,7 @@ pub enum ErrorCode {
     RasterEmitFailed,
     InvalidRasterOptions,
     InvalidFrameState,
+    DuplicateSpanId,
 }
 
 impl ErrorCode {
@@ -154,6 +155,7 @@ impl ErrorCode {
             Self::RasterEmitFailed => "RASTER_EMIT_FAILED",
             Self::InvalidRasterOptions => "INVALID_RASTER_OPTIONS",
             Self::InvalidFrameState => "INVALID_FRAME_STATE",
+            Self::DuplicateSpanId => "DUPLICATE_SPAN_ID",
         }
     }
 }
@@ -289,6 +291,12 @@ pub enum F10Error {
     InvalidRasterOptions { reason: String },
     #[error("invalid frame state: {reason}")]
     InvalidFrameState { reason: String },
+    #[error("duplicate span id `{id}` on page {page} at `{ast_path}`")]
+    DuplicateSpanId {
+        ast_path: String,
+        page: NonZeroU32,
+        id: String,
+    },
 }
 
 impl F10Error {
@@ -337,6 +345,7 @@ impl F10Error {
             Self::RasterEmitFailed { .. } => ErrorCode::RasterEmitFailed,
             Self::InvalidRasterOptions { .. } => ErrorCode::InvalidRasterOptions,
             Self::InvalidFrameState { .. } => ErrorCode::InvalidFrameState,
+            Self::DuplicateSpanId { .. } => ErrorCode::DuplicateSpanId,
         }
     }
 
@@ -384,7 +393,8 @@ impl F10Error {
             | Self::DuplicateAnchor { ast_path, .. }
             | Self::UnknownAnchor { ast_path, .. }
             | Self::InvalidDiagram { ast_path, .. }
-            | Self::DuplicateNodeId { ast_path, .. } => Some(ast_path.as_str()),
+            | Self::DuplicateNodeId { ast_path, .. }
+            | Self::DuplicateSpanId { ast_path, .. } => Some(ast_path.as_str()),
         }
     }
 }
@@ -392,7 +402,7 @@ impl F10Error {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
-    use std::num::NonZeroUsize;
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     use crate::error::{EmitTarget, ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
     use crate::geometry::{GeometryError, GeometryErrorKind};
@@ -862,6 +872,17 @@ mod tests {
                 None,
                 "invalid frame state: unknown target id",
             ),
+            (
+                F10Error::DuplicateSpanId {
+                    ast_path: "pages[0].root.runs[1].id".to_owned(),
+                    page: NonZeroU32::new(1).unwrap(),
+                    id: "kpi-rev".to_owned(),
+                },
+                ErrorCode::DuplicateSpanId,
+                "\"DUPLICATE_SPAN_ID\"",
+                Some("pages[0].root.runs[1].id"),
+                "duplicate span id `kpi-rev` on page 1 at `pages[0].root.runs[1].id`",
+            ),
         ];
 
         for (error, expected_code, expected_json, expected_path, expected_substr) in cases {
@@ -955,9 +976,10 @@ mod tests {
             ErrorCode::RasterEmitFailed,
             ErrorCode::InvalidRasterOptions,
             ErrorCode::InvalidFrameState,
+            ErrorCode::DuplicateSpanId,
         ];
 
-        assert_eq!(all_codes.len(), 42);
+        assert_eq!(all_codes.len(), 43);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {

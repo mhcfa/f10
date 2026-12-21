@@ -52,6 +52,7 @@ const MINIMAL_TARGETS: DocumentTargets = {
       pageId: "p1",
       size: { width: 960, height: 540 },
       nodes: [],
+      spans: [],
     },
   ],
 };

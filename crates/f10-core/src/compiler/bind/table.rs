@@ -8,8 +8,10 @@ use crate::compiler::bind::hydrate::{
     ActiveLink, InlineBindContext, InlineRunSink, bind_fill, bind_inlines, lookup_text_style,
     resolve_color, run_style_from_text_style,
 };
-pub(crate) use crate::compiler::bind::hydrate::{PageNumberContext, PathNode};
-use crate::compiler::bind::{BoundFill, BoundRunStyle, BoundTextRun, BoundTextStyle, BoundTheme};
+pub(crate) use crate::compiler::bind::hydrate::{PageNumberContext, PathNode, SpanCollector};
+use crate::compiler::bind::{
+    BoundFill, BoundRunStyle, BoundSpan, BoundSpanOwner, BoundTextRun, BoundTextStyle, BoundTheme,
+};
 use crate::compiler::ingest::table::{
     ValidatedCellFill, ValidatedTable, ValidatedTableBorder, ValidatedTableCell,
     ValidatedTableColumnWidth, ValidatedTableStyle,
@@ -309,6 +311,7 @@ pub(crate) fn bind_table(
     theme: &BoundTheme,
     table_path: PathNode<'_>,
     page_ctx: &PageNumberContext<'_>,
+    span_collector: &mut SpanCollector<'_>,
 ) -> Result<BoundTable, F10Error> {
     let ValidatedTable {
         table_style,
@@ -390,6 +393,7 @@ pub(crate) fn bind_table(
             .or(style.header_fill.as_ref())
             .or(style.base_fill.as_ref());
 
+        let raw_row_index = rows.len();
         let cells_path = row_path.field("cells");
         let mut bound_cells = Vec::with_capacity(header.cells.len());
         for (c_idx, cell) in header.cells.into_iter().enumerate() {
@@ -418,7 +422,10 @@ pub(crate) fn bind_table(
                     theme,
                     page_ctx,
                     cell_path,
+                    raw_row_index,
+                    cell_index: c_idx,
                 },
+                span_collector,
             )?);
         }
 
@@ -486,6 +493,7 @@ pub(crate) fn bind_table(
                 ),
             };
 
+        let raw_row_index = rows.len();
         let cells_path = row_path.field("cells");
         let mut bound_cells = Vec::with_capacity(row.cells.len());
         for (c_idx, cell) in row.cells.into_iter().enumerate() {
@@ -543,7 +551,10 @@ pub(crate) fn bind_table(
                     theme,
                     page_ctx,
                     cell_path,
+                    raw_row_index,
+                    cell_index: c_idx,
                 },
+                span_collector,
             )?);
         }
 
@@ -573,11 +584,14 @@ struct CellBindInput<'a> {
     theme: &'a BoundTheme,
     page_ctx: &'a PageNumberContext<'a>,
     cell_path: PathNode<'a>,
+    raw_row_index: usize,
+    cell_index: usize,
 }
 
 fn bind_table_cell(
     cell: ValidatedTableCell,
     input: CellBindInput<'_>,
+    span_collector: &mut SpanCollector<'_>,
 ) -> Result<BoundTableCell, F10Error> {
     let align = cell.align.unwrap_or_else(|| {
         if cell.col_span.get() == 1 {
@@ -638,6 +652,20 @@ fn bind_table_cell(
         &mut active_link,
         &mut sink,
     )?;
+
+    for cap in sink.spans {
+        span_collector.out.push(BoundSpan {
+            id: cap.id,
+            ast_path: cap.ast_path,
+            owner: BoundSpanOwner::TableCell {
+                node_id: span_collector.node_id,
+                raw_row_index: input.raw_row_index,
+                cell_index: input.cell_index,
+            },
+            byte_start: cap.byte_start,
+            byte_end: cap.byte_end,
+        });
+    }
 
     Ok(BoundTableCell {
         col_start: cell.col_start,
@@ -722,24 +750,68 @@ fn bind_table_border(
 
 #[cfg(test)]
 mod tests {
-    use indexmap::IndexMap;
+    use std::num::NonZeroU32;
+
+    use indexmap::{IndexMap, IndexSet};
     use serde_json::json;
 
-    use crate::compiler::bind::hydrate::{PageNumberContext, PathNode};
-    use crate::compiler::bind::table::{
-        BoundTableBorder, BoundTableRowKind, bind_table, bind_table_style,
-    };
+    use crate::compiler::bind::hydrate::{PageNumberContext, PathNode, SpanCollector};
+    use crate::compiler::bind::table::{BoundTableBorder, BoundTableRowKind, bind_table_style};
     use crate::compiler::bind::{BoundFill, BoundPage, BoundTextStyle, BoundTheme, FontStackId};
-    use crate::compiler::ingest::table::{validate_table, validate_table_style};
+    use crate::compiler::ingest::table::validate_table_style;
     use crate::compiler::ingest::{
-        ValidatedEdges, ValidatedLinkTarget, ValidatedTextStyle, ValidatedTheme,
+        PageSpanRegistry, ValidatedEdges, ValidatedLinkTarget, ValidatedTextStyle, ValidatedTheme,
     };
     use crate::error::{ErrorCode, F10Error};
     use crate::geometry::{Pt, Size};
+    use crate::id::NodeId;
     use crate::spec::{
         ColorId, ColorSpec, FontRoleId, PageId, Rgba, TableSpec, TableStyleId, TableStyleSpec,
         TextAlign, TextStyleId, ThemeId,
     };
+
+    fn validate_table(
+        spec: &TableSpec,
+        ast_path: &str,
+        theme_id: &ThemeId,
+        theme: &ValidatedTheme,
+        page_index_by_id: &IndexMap<PageId, usize>,
+    ) -> Result<
+        (
+            Option<String>,
+            crate::compiler::ingest::table::ValidatedTable,
+        ),
+        F10Error,
+    > {
+        let mut seen = IndexSet::new();
+        let mut reg = PageSpanRegistry {
+            page: NonZeroU32::MIN,
+            seen: &mut seen,
+        };
+        crate::compiler::ingest::table::validate_table(
+            spec,
+            ast_path,
+            theme_id,
+            theme,
+            page_index_by_id,
+            &mut reg,
+        )
+    }
+
+    fn bind_table(
+        table: crate::compiler::ingest::table::ValidatedTable,
+        theme_id: &ThemeId,
+        theme: &BoundTheme,
+        table_path: PathNode<'_>,
+        page_ctx: &PageNumberContext<'_>,
+    ) -> Result<crate::compiler::bind::table::BoundTable, F10Error> {
+        let mut spans = Vec::new();
+        let mut collector = SpanCollector {
+            node_id: NodeId::new(0),
+            out: &mut spans,
+        };
+        super::bind_table(table, theme_id, theme, table_path, page_ctx, &mut collector)
+    }
 
     fn rgba(r: u8, g: u8, b: u8) -> Rgba {
         Rgba { r, g, b, a: 0xff }
@@ -940,6 +1012,8 @@ mod tests {
                 active_theme: theme_id.clone(),
                 root: None,
                 node_by_element_id: IndexMap::new(),
+                spans: Vec::new(),
+                span_by_id: IndexMap::new(),
             },
             BoundPage {
                 id: Some(PageId::new_unchecked("appendix".to_owned())),
@@ -954,6 +1028,8 @@ mod tests {
                 active_theme: theme_id.clone(),
                 root: None,
                 node_by_element_id: IndexMap::new(),
+                spans: Vec::new(),
+                span_by_id: IndexMap::new(),
             },
         ];
         let mut page_index_by_id = IndexMap::new();

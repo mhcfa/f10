@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use indexmap::{Equivalent, IndexMap};
@@ -13,8 +14,9 @@ use crate::compiler::bind::{
     BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundBusConnector, BoundConnector, BoundDiagram,
     BoundDocument, BoundEdgeConnector, BoundFill, BoundFontFamily, BoundFontStack,
     BoundGradientStop, BoundImage, BoundImageAsset, BoundIndexedNode, BoundList, BoundListItem,
-    BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundStrokeSide, BoundText,
-    BoundTextRun, BoundTextStyle, BoundTheme, FontStackId, ImageAssetId,
+    BoundListMarker, BoundNode, BoundPage, BoundRule, BoundRunStyle, BoundSpan, BoundSpanOwner,
+    BoundStrokeSide, BoundText, BoundTextRun, BoundTextStyle, BoundTheme, FontStackId,
+    ImageAssetId,
 };
 use crate::compiler::format_map_key;
 use crate::compiler::ingest::{
@@ -28,7 +30,7 @@ use crate::fonts::FontSet;
 use crate::id::{FontFaceId, NodeId};
 use crate::images::{ImageAssets, decode_image};
 use crate::spec::{
-    AssetKey, ColorId, ColorSpec, FontRoleId, Rgba, TableStyleId, TextStyleId, ThemeId,
+    AssetKey, ColorId, ColorSpec, FontRoleId, Rgba, SpanId, TableStyleId, TextStyleId, ThemeId,
 };
 
 /// Stack-linked AST path node avoiding heap allocations on the Pass 2 success path.
@@ -234,10 +236,19 @@ pub(super) struct InlineBindContext<'a> {
     pub(super) page_ctx: &'a PageNumberContext<'a>,
 }
 
+pub(super) struct CapturedSpan {
+    pub(super) id: SpanId,
+    pub(super) ast_path: String,
+    pub(super) byte_start: usize,
+    pub(super) byte_end: usize,
+}
+
 #[derive(Default)]
 pub(super) struct InlineRunSink {
     pub(super) runs: Vec<BoundTextRun>,
     pub(super) links: Vec<ValidatedLinkTarget>,
+    pub(super) total_byte_len: usize,
+    pub(super) spans: Vec<CapturedSpan>,
 }
 
 impl InlineRunSink {
@@ -266,6 +277,7 @@ impl InlineRunSink {
         if text.is_empty() {
             return;
         }
+        self.total_byte_len += text.len();
         let link_index = self.resolve_link_index(active_link);
         if let Some(last) = self.runs.last_mut()
             && last.style == style
@@ -280,6 +292,11 @@ impl InlineRunSink {
             });
         }
     }
+}
+
+pub(crate) struct SpanCollector<'a> {
+    pub(crate) node_id: NodeId,
+    pub(crate) out: &'a mut Vec<BoundSpan>,
 }
 
 pub(super) fn bind_document(
@@ -342,6 +359,8 @@ pub(super) fn bind_document(
             active_theme: page.active_theme,
             root: page.root,
             node_by_element_id: page.node_by_element_id,
+            spans: Vec::new(),
+            span_by_id: IndexMap::new(),
         });
     }
 
@@ -350,6 +369,7 @@ pub(super) fn bind_document(
     let parents = compute_parent_links(&validated_nodes);
     let total_pages = pages.len().to_string();
     let mut image_interner = ImageAssetInterner::new();
+    let mut page_spans: Vec<Vec<BoundSpan>> = vec![Vec::new(); pages.len()];
     let mut nodes = Vec::with_capacity(validated_nodes.len());
     for node in validated_nodes {
         let IndexedNode {
@@ -365,6 +385,15 @@ pub(super) fn bind_document(
         let active_theme = lookup_theme(&themes, &active_theme_id, node_path.field("theme"))?;
         let page = pages
             .get(page_index)
+            .ok_or_else(|| F10Error::InvalidValue {
+                ast_path: ast_path.clone(),
+                reason: format!(
+                    "node page index {page_index} out of bounds for {} pages",
+                    pages.len()
+                ),
+            })?;
+        let out_spans = page_spans
+            .get_mut(page_index)
             .ok_or_else(|| F10Error::InvalidValue {
                 ast_path: ast_path.clone(),
                 reason: format!(
@@ -402,6 +431,10 @@ pub(super) fn bind_document(
                     active_theme,
                     node_path,
                     &page_ctx,
+                    &mut SpanCollector {
+                        node_id: id,
+                        out: out_spans,
+                    },
                 )?)
             }
             ValidatedNode::List(validated_list) => {
@@ -416,6 +449,10 @@ pub(super) fn bind_document(
                     active_theme,
                     node_path,
                     &page_ctx,
+                    &mut SpanCollector {
+                        node_id: id,
+                        out: out_spans,
+                    },
                 )?)
             }
             ValidatedNode::Table(validated_table) => {
@@ -430,6 +467,10 @@ pub(super) fn bind_document(
                     active_theme,
                     node_path,
                     &page_ctx,
+                    &mut SpanCollector {
+                        node_id: id,
+                        out: out_spans,
+                    },
                 )?)
             }
             ValidatedNode::Image(validated_image) => {
@@ -468,6 +509,25 @@ pub(super) fn bind_document(
             active_theme: active_theme_id,
             kind,
         });
+    }
+
+    for (page_index, (page, spans)) in pages.iter_mut().zip(page_spans).enumerate() {
+        let page_num = u32::try_from(page_index + 1)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .unwrap_or(NonZeroU32::MIN);
+        let mut span_by_id = IndexMap::with_capacity(spans.len());
+        for (span_idx, span) in spans.iter().enumerate() {
+            if span_by_id.insert(span.id.clone(), span_idx).is_some() {
+                return Err(F10Error::DuplicateSpanId {
+                    ast_path: format!("{}.id", span.ast_path),
+                    page: page_num,
+                    id: span.id.as_str().to_owned(),
+                });
+            }
+        }
+        page.spans = spans;
+        page.span_by_id = span_by_id;
     }
 
     Ok(BoundDocument {
@@ -924,6 +984,7 @@ fn bind_text(
     theme: &BoundTheme,
     ast_path: PathNode<'_>,
     page_ctx: &PageNumberContext<'_>,
+    span_collector: &mut SpanCollector<'_>,
 ) -> Result<BoundText, F10Error> {
     let text_style = lookup_text_style(
         theme,
@@ -956,6 +1017,18 @@ fn bind_text(
         &mut sink,
     )?;
 
+    for cap in sink.spans {
+        span_collector.out.push(BoundSpan {
+            id: cap.id,
+            ast_path: cap.ast_path,
+            owner: BoundSpanOwner::Text {
+                node_id: span_collector.node_id,
+            },
+            byte_start: cap.byte_start,
+            byte_end: cap.byte_end,
+        });
+    }
+
     Ok(BoundText {
         text_style: text.text_style,
         base_style,
@@ -972,6 +1045,7 @@ fn bind_list(
     theme: &BoundTheme,
     ast_path: PathNode<'_>,
     page_ctx: &PageNumberContext<'_>,
+    span_collector: &mut SpanCollector<'_>,
 ) -> Result<BoundList, F10Error> {
     let text_style = lookup_text_style(
         theme,
@@ -1038,7 +1112,15 @@ fn bind_list(
         text_style,
         page_ctx,
     };
-    let items = bind_list_items(list.items, ast_path.field("items"), &ctx, base_style)?;
+    let mut next_item_index = 0_usize;
+    let items = bind_list_items(
+        list.items,
+        ast_path.field("items"),
+        &ctx,
+        base_style,
+        &mut next_item_index,
+        span_collector,
+    )?;
 
     Ok(BoundList {
         text_style: list.text_style,
@@ -1057,9 +1139,13 @@ fn bind_list_items(
     items_path: PathNode<'_>,
     ctx: &InlineBindContext<'_>,
     base_style: BoundRunStyle,
+    next_item_index: &mut usize,
+    span_collector: &mut SpanCollector<'_>,
 ) -> Result<Vec<BoundListItem>, F10Error> {
     let mut bound = Vec::with_capacity(items.len());
     for (idx, item) in items.into_iter().enumerate() {
+        let item_index = *next_item_index;
+        *next_item_index += 1;
         let item_path = items_path.index(idx);
         let mut active_link = ActiveLink::None;
         let mut sink = InlineRunSink::default();
@@ -1071,8 +1157,26 @@ fn bind_list_items(
             &mut active_link,
             &mut sink,
         )?;
-        let children =
-            bind_list_items(item.children, item_path.field("children"), ctx, base_style)?;
+        for cap in sink.spans {
+            span_collector.out.push(BoundSpan {
+                id: cap.id,
+                ast_path: cap.ast_path,
+                owner: BoundSpanOwner::ListItem {
+                    node_id: span_collector.node_id,
+                    item_index,
+                },
+                byte_start: cap.byte_start,
+                byte_end: cap.byte_end,
+            });
+        }
+        let children = bind_list_items(
+            item.children,
+            item_path.field("children"),
+            ctx,
+            base_style,
+            next_item_index,
+            span_collector,
+        )?;
         bound.push(BoundListItem {
             runs: sink.runs,
             links: sink.links,
@@ -1226,10 +1330,21 @@ pub(super) fn bind_inlines(
                 )?;
             }
             ValidatedInline::Span {
+                id,
                 style,
                 runs: child_runs,
             } => {
                 let run_path = runs_path.index(idx);
+                let span_slot = id.map(|span_id| {
+                    let slot = sink.spans.len();
+                    sink.spans.push(CapturedSpan {
+                        id: span_id,
+                        ast_path: run_path.to_path_string(),
+                        byte_start: sink.total_byte_len,
+                        byte_end: sink.total_byte_len,
+                    });
+                    slot
+                });
                 let (next_text_style, next_style) = apply_span_style(
                     current_style,
                     &style,
@@ -1252,6 +1367,11 @@ pub(super) fn bind_inlines(
                     active_link,
                     sink,
                 )?;
+                if let Some(slot) = span_slot
+                    && let Some(entry) = sink.spans.get_mut(slot)
+                {
+                    entry.byte_end = sink.total_byte_len;
+                }
             }
             ValidatedInline::PageNumber => {
                 sink.push_text(

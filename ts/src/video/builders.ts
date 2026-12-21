@@ -273,6 +273,10 @@ const TARGET_NODE_KEYS = keysOf<Extract<TargetSelector, { type: "node" }>>({
   type: true,
   id: true,
 });
+const TARGET_SPAN_KEYS = keysOf<Extract<TargetSelector, { type: "span" }>>({
+  type: true,
+  id: true,
+});
 const TARGET_CHART_ROLE_KEYS = keysOf<Extract<TargetSelector, { type: "chartRole" }>>({
   type: true,
   id: true,
@@ -987,6 +991,12 @@ function normalizeTargetSelector(
           type: "node",
           id: assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id")),
         };
+      case "span":
+        assertAllowedKeys(raw, TARGET_SPAN_KEYS, "TargetSelector", astPath);
+        return {
+          type: "span",
+          id: assertNonEmptyString(getOwnProperty(raw, "id"), joinAstPath(astPath, "id")),
+        };
       case "chartRole":
         assertAllowedKeys(raw, TARGET_CHART_ROLE_KEYS, "TargetSelector", astPath);
         return {
@@ -1592,19 +1602,19 @@ function normalizeActionSpec(raw: unknown, astPath: string, seen: Set<object>): 
         const dimOpacity = optDim();
         const padding = optNonNeg("padding");
         const radius = optNonNeg("radius");
-        const nonNodeTarget =
-          (target !== undefined && target.type !== "node") ||
-          (targets !== undefined && targets.some((t) => t.type !== "node"));
-        if (nonNodeTarget) {
+        const nonPageSpotlightTarget =
+          (target !== undefined && target.type !== "node" && target.type !== "span") ||
+          (targets !== undefined && targets.some((t) => t.type !== "node" && t.type !== "span"));
+        if (nonPageSpotlightTarget) {
           if (padding !== undefined) {
             fail(
-              "highlight `padding` is valid only with `target.node(id)`, all-node `targets`, or `rect`",
+              "highlight `padding` is valid only with `target.node(id)`, `target.span(id)`, node/span `targets`, or `rect`",
               joinAstPath(astPath, "padding"),
             );
           }
           if (radius !== undefined) {
             fail(
-              "highlight `radius` is valid only with `target.node(id)`, all-node `targets`, or `rect`",
+              "highlight `radius` is valid only with `target.node(id)`, `target.span(id)`, node/span `targets`, or `rect`",
               joinAstPath(astPath, "radius"),
             );
           }
@@ -1980,7 +1990,7 @@ export function beat(input: BeatInput): BeatSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Frozen `target` selector namespace (27 typed builders, zero string heuristics)
+// Frozen `target` selector namespace (28 typed builders, zero string heuristics)
 // ---------------------------------------------------------------------------
 
 function makeChartTarget(
@@ -2001,6 +2011,10 @@ function makeChartTarget(
 
 function node(id: string): TargetSelector {
   return deepFreeze({ type: "node", id: assertNonEmptyString(id, "target.node.id") });
+}
+
+function span(id: string): TargetSelector {
+  return deepFreeze({ type: "span", id: assertNonEmptyString(id, "target.span.id") });
 }
 
 function chartRole(id: string, role: ChartRole): TargetSelector {
@@ -2371,9 +2385,10 @@ function diagramConnectorLabel(
   );
 }
 
-/** Frozen namespace of all 27 typed target-selector builders (zero string heuristics). */
+/** Frozen namespace of all 28 typed target-selector builders (zero string heuristics). */
 export const target = Object.freeze({
   node,
+  span,
   chartRole,
   bar,
   groupedBar,

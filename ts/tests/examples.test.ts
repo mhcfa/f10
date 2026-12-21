@@ -21,6 +21,7 @@ import { loadDocumentInput, loadStoryboardInput } from "../src/node/cli/input.js
 import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts, savePptx } from "../src/node/index.js";
 import { checkVideo, formatSrt, formatVtt } from "../src/node/video/index.js";
+import { openRasterSession } from "../src/video/runtime.js";
 import { solveVideoTimeline } from "../src/video/timeline.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "./helpers/mp4.js";
 import { extractPdfPageText } from "./helpers/pdf.js";
@@ -917,6 +918,7 @@ describe("examples/meridian-grid E2E showcase", () => {
     });
     expect(allSelectors.some((s) => s.type === "tableCell")).toBe(true);
     expect(allSelectors.some((s) => s.type === "diagramAnchor")).toBe(true);
+    expect(allSelectors.some((s) => s.type === "span")).toBe(true);
     expect(
       allActions.some(
         (a) =>
@@ -1182,6 +1184,137 @@ describe("examples/meridian-grid E2E showcase", () => {
     expect(readFileSync(srtPath, "utf8")).toContain("GridOS & O&M");
     expect(readFileSync(vttPath, "utf8")).toContain("GridOS &amp; O&amp;M");
   }, 60_000);
+
+  it("audits, solves, and renders the Meridian Grid tearsheet at both 1920x1080 (16:9) and 1080x1398 (portrait) with inline prose spans and >2.0x widescreen exhibit zoom (Scenario 9)", async () => {
+    const tearsheetPath = resolve(EXAMPLE_DIR, "tearsheet-letter.ts");
+    const storyboardPath = resolve(EXAMPLE_DIR, "tearsheet-storyboard.ts");
+    const io = {
+      cwd: REPO_ROOT,
+      readStdin: () => Promise.resolve(""),
+    };
+
+    const { doc, baseDir } = await loadExampleBuiltDocument(tearsheetPath);
+    const { storyboard } = await loadStoryboardInput(storyboardPath, undefined, io);
+
+    using compiled = compile(doc, { baseDir });
+    expect(compiled.hasErrors()).toBe(false);
+
+    // Every named inline prose span resolves with positive tight rects.
+    const targets = compiled.targets();
+    const allSpans = targets.pages.flatMap((p) => p.spans);
+    expect(allSpans.map((s) => s.id)).toEqual([
+      "p1-deck-target",
+      "p1-backlog-metric",
+      "p1-discount-phrase",
+      "p3-fcf-conversion",
+      "p5-gm-lift",
+    ]);
+    for (const sp of allSpans) {
+      expect(sp.rects.length).toBeGreaterThan(0);
+      for (const rect of sp.rects) {
+        expect(rect.width).toBeGreaterThan(0);
+        expect(rect.height).toBeGreaterThan(0);
+      }
+    }
+
+    // Both portrait (1080x1398) and widescreen 16:9 (1920x1080) pass audit with zero errors/warnings.
+    const portraitVideo = { widthPx: 1080, heightPx: 1398, fps: 30 } as const;
+    const widescreenVideo = { widthPx: 1920, heightPx: 1080, fps: 30 } as const;
+
+    const portraitCheck = await checkVideo(compiled, storyboard, {
+      estimate: true,
+      video: portraitVideo,
+    });
+    expect(portraitCheck.hasErrors).toBe(false);
+    expect(portraitCheck.videoReport.errorCount).toBe(0);
+    expect(portraitCheck.videoReport.warningCount).toBe(0);
+    expect(portraitCheck.videoReport.unreferencedTargets).toEqual([]);
+
+    const widescreenCheck = await checkVideo(compiled, storyboard, {
+      estimate: true,
+      video: widescreenVideo,
+    });
+    expect(widescreenCheck.hasErrors).toBe(false);
+    expect(widescreenCheck.videoReport.errorCount).toBe(0);
+    expect(widescreenCheck.videoReport.warningCount).toBe(0);
+    expect(widescreenCheck.videoReport.unreferencedTargets).toEqual([]);
+
+    const portraitTl = solveVideoTimeline({
+      storyboard,
+      targets,
+      video: portraitVideo,
+      estimateMissingDurations: true,
+    });
+    const widescreenTl = solveVideoTimeline({
+      storyboard,
+      targets,
+      video: widescreenVideo,
+      estimateMissingDurations: true,
+    });
+    expect(portraitTl.scenes).toHaveLength(5);
+    expect(widescreenTl.scenes).toHaveLength(5);
+
+    // Full-width exhibits zoom > 2.0x on 1920x1080 while staying inside US Letter [0..612, 0..792].
+    const pageW = 612;
+    const pageH = 792;
+    const restScale16x9 = Math.min(
+      widescreenVideo.widthPx / pageW,
+      widescreenVideo.heightPx / pageH,
+    );
+    const fullWidthBeats: readonly (readonly [number, number, string])[] = [
+      [0, 0, "p1-call"],
+      [1, 2, "p2-peers"],
+      [2, 0, "p3-sankey-flow"],
+      [3, 0, "p4-cost-pool"],
+    ];
+    for (const [sceneIdx, beatIdx, beatId] of fullWidthBeats) {
+      const b = widescreenTl.scenes[sceneIdx]?.beats[beatIdx];
+      expect(b?.beatId).toBe(beatId);
+      if (b === undefined) continue;
+      const settledFrame = Math.min(b.startFrame + 30, b.endFrame - 1);
+      const unit = widescreenTl.stateAt(settledFrame);
+      expect(unit.type).toBe("frame");
+      if (unit.type === "frame") {
+        const cam = unit.state.camera?.rect;
+        expect(cam).toBeDefined();
+        if (cam !== undefined) {
+          expect(cam.x).toBeGreaterThanOrEqual(-1e-6);
+          expect(cam.y).toBeGreaterThanOrEqual(-1e-6);
+          expect(cam.x + cam.width).toBeLessThanOrEqual(pageW + 1e-6);
+          expect(cam.y + cam.height).toBeLessThanOrEqual(pageH + 1e-6);
+          const effScale = Math.min(
+            widescreenVideo.widthPx / cam.width,
+            widescreenVideo.heightPx / cam.height,
+          );
+          expect(effScale / restScale16x9).toBeGreaterThan(2.0);
+        }
+      }
+    }
+
+    // Inline span emphasisBoxes resolve with tight defaults and render cleanly on 1920x1080 via WASM.
+    const thesisBeat = widescreenTl.scenes[0]?.beats[1];
+    expect(thesisBeat?.beatId).toBe("p1-thesis");
+    if (thesisBeat !== undefined) {
+      const midSpanFrame = Math.floor((thesisBeat.startFrame + thesisBeat.endFrame) * 0.65);
+      const unit = widescreenTl.stateAt(midSpanFrame);
+      expect(unit.type).toBe("frame");
+      if (unit.type === "frame") {
+        const spanBox = (unit.state.emphasisBoxes ?? []).find(
+          (eb) => eb.region.type === "target" && eb.region.target.type === "span",
+        );
+        expect(spanBox).toBeDefined();
+        expect(spanBox?.padding).toBe(1.5);
+        expect(spanBox?.radius).toBe(2.0);
+
+        using sess = openRasterSession(compiled, {
+          size: { type: "canvas", width: 640, height: 360 },
+        });
+        const frame = sess.renderFrame(unit.page, unit.state);
+        expect(frame.width).toBe(640);
+        expect(frame.height).toBe(360);
+      }
+    }
+  }, 30_000);
 });
 
 describe("examples/meridian-grid-zh E2E showcase", () => {

@@ -40,9 +40,9 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 
 ### Node Identity (`NodeSpec.id`)
 
-- Attach optional `id?: string` on any of the 12 canonical node specs, `spacer()`, or `exhibit()` to expose addressable targets in `CompiledDocument.targets()`.
-- Follow `Page.id` identifier syntax: require a non-empty string with no `#`, whitespace, or control characters (`INVALID_IDENTIFIER` / `CONTROL_CHARACTER`). `NodeSpec.id`, `Page.id`, and `box.anchor` occupy separate namespaces.
-- Keep `id` unique within each page: reusing an `id` on another page is valid, while duplicating an `id` on the same page (including inside `diagram` connector-label subtrees) fails Pass 1 with `DUPLICATE_NODE_ID` at `<astPath>.id`.
+- Attach optional `id?: string` on any of the 12 canonical node specs, `spacer()`, or `exhibit()` to expose addressable node targets in `CompiledDocument.targets()`. Attach optional `id?: string` on inline `span()` inside `text` (including `diagram` connector labels), `list` items, and `table` cells to expose addressable prose targets (`PageTargets.spans`) without splitting shaping runs or changing emitted PDF/PPTX bytes.
+- Follow `Page.id` identifier syntax: require a non-empty string with no `#`, whitespace, or control characters (`INVALID_IDENTIFIER` / `CONTROL_CHARACTER`). `NodeSpec.id`, inline `span.id`, `Page.id`, and `box.anchor` occupy separate namespaces.
+- Keep `id` unique within each page: reusing an `id` on another page is valid, while duplicating a node `id` on the same page (including inside `diagram` connector-label subtrees) fails Pass 1 with `DUPLICATE_NODE_ID` at `<astPath>.id`, and duplicating a `span.id` on the same page fails Pass 1 with `DUPLICATE_SPAN_ID` at `<astPath>.id`.
 - Distinguish `id` from `label` and `box.anchor`: `label` is non-unique diagnostic text and `box.anchor` scopes to its enclosing `diagram`. Setting `id` on an unpainted single-child `box` keeps it visible under `wrappers: "collapsed"` in `toMarkdown("layout")` and `emitDebugPdf()`.
 - When calling `chart()`, `image()`, or `exhibit()`:
   - Pass `{ id }` without `BoxWrapperOptions` to attach `id` directly to the returned leaf or stack.
@@ -246,8 +246,9 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
   - Rejects nesting `link` inside `link` (`NESTED_INLINE`) and applies lexical `linkColor` and `linkUnderline`.
   - Accepts `http://` or `https://` (no `@` userinfo), `mailto:` (single `local@domain`, no `#` before `?`) with ASCII case-insensitive schemes and no whitespace/control chars, or internal `#<Page.id>` (`INVALID_LINK_URL` / `UNKNOWN_PAGE_REF`).
   - Omits PDF `/Link` annotations for empty runs, newline-only runs, zero-width wrap-trailing whitespace, fully clipped rects, or `emitDebugPdf`-excluded internal targets (non-empty unwrapped whitespace such as `"   "` or `"\u00A0"` emits `/Link`).
-- `span(style, runs)` -> `{ type: "span", style, runs }`:
-  - `SpanStyleSpec` accepts `{ textStyle?, fontRole?, size?, weight?, italic?, letterSpacing?, color?, tnum? }` (no `leading`, `align`, `strongWeight`, `strongColor`, `linkColor`, or `linkUnderline`).
+- `span(options, runs)` -> `{ type: "span", id?, style?, runs }`:
+  - `SpanOptions` accepts `{ id?, ...SpanStyleSpec }` where `SpanStyleSpec` accepts `{ textStyle?, fontRole?, size?, weight?, italic?, letterSpacing?, color?, tnum? }` (no `leading`, `align`, `strongWeight`, `strongColor`, `linkColor`, or `linkUnderline`). `style` is optional in canonical JSON and omitted by `span({ id }, runs)` when no style overrides are set.
+  - `id`: Optional page-unique span identifier (`DUPLICATE_SPAN_ID` on same-page duplicates; separate namespace from `NodeSpec.id`; supports nesting and static `pageNumber`/`totalPages`/`pageRef` tokens) extracted into `PageTargets.spans` with zero shaping-run split.
   - `style.textStyle` rebases the 7 inline axes and lexical `strong`/`link` context while keeping enclosing `leading`, outer `sup`, and outer `link` underline/target; explicit fields override on top.
 - `pageNumber()` -> `{ type: "pageNumber" }`: Resolves statically to the page's printed `pageNumber`.
 - `totalPages()` -> `{ type: "totalPages" }`: Resolves statically to the document's physical page count.
@@ -315,6 +316,6 @@ All numbers must be finite (`-0` normalizes to `+0`):
   - `INVALID_CHART`: `valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`.
   - `INVALID_COLOR`: `theme.colors[*]` hex values.
   - `INVALID_LINK_URL`: `link.href`.
-  - `INVALID_IDENTIFIER`: `page.id`, `page.pageNumber`, `node.id`, `node.label`, `box.anchor`, `port.anchor`, `image.key`, font family names (`theme.fonts[*][*]`), theme/token/style IDs and refs, and `pageRef.targetId` (`page.id`, `node.id`, `box.anchor`, `port.anchor`, and `pageRef.targetId` also forbid `#` and whitespace).
+  - `INVALID_IDENTIFIER`: `page.id`, `page.pageNumber`, `node.id`, `span.id`, `node.label`, `box.anchor`, `port.anchor`, `image.key`, font family names (`theme.fonts[*][*]`), theme/token/style IDs and refs, and `pageRef.targetId` (`page.id`, `node.id`, `span.id`, `box.anchor`, `port.anchor`, and `pageRef.targetId` also forbid `#` and whitespace).
   - Allowed: `metadata.*` (normalized to absent or dropped after control-char checks), `list` `marker.suffix`, and inline text runs.
 - Node arena limit: Maximum `2^32` nodes per document (`NODE_CAPACITY_EXCEEDED`).

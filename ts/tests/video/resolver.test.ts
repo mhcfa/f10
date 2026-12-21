@@ -648,6 +648,7 @@ function makeRichDocumentTargets(): DocumentTargets {
     pageId: "p1",
     size: { width: 960, height: 540 },
     nodes,
+    spans: [],
   };
   return { pages: [page] };
 }
@@ -1266,6 +1267,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
               rect: { x: 10, y: 10, width: 40, height: 0 },
             },
           ],
+          spans: [],
         },
       ],
     };
@@ -1430,7 +1432,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     expect(scenePlan).toBeDefined();
     const actionFor = (id: string) =>
       scenePlan?.actions.find(
-        (a) => a.action.effect === "revealChart" && a.resolvedTarget?.ownerNode.id === id,
+        (a) => a.action.effect === "revealChart" && a.resolvedTarget?.ownerNode?.id === id,
       );
 
     // Flat treemap expands in visual layoutOrder: item 1 (rank 0) -> item 0 (rank 1)
@@ -1515,7 +1517,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     );
     expect(subRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     const gtmSub = subRes.scenes[0]?.actions.find(
-      (a) => a.resolvedTarget?.ownerNode.id === "c-gtreemap",
+      (a) => a.resolvedTarget?.ownerNode?.id === "c-gtreemap",
     );
     expect(gtmSub?.entranceItems.map((i) => [i.frameTarget, i.staggerSlot])).toEqual([
       [{ type: "chart", id: "c-gtreemap", target: { kind: "treemapGroup", groupIndex: 0 } }, 0],
@@ -1701,6 +1703,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
               rect: { x: 40, y: 40, width: 100, height: 0 },
             },
           ],
+          spans: [],
         },
       ],
     };
@@ -1908,5 +1911,136 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       VIDEO_PRESETS["1080p"],
     );
     expect(overlapRes.diagnostics.filter((d) => d.code === "CONFLICTING_ACTION")).toHaveLength(3);
+  });
+
+  it("Scenario 8: resolves target.span across emphasisBox/highlight/zoom, supports mixed node+span & unnamed owners, and rejects unknown, empty-rect, or entrance span targets", () => {
+    const spanTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 612, height: 792 },
+          nodes: [
+            {
+              id: "thesis-block",
+              kind: "stack",
+              astPath: "pages[0].root",
+              rect: { x: 32, y: 80, width: 260, height: 140 },
+            },
+            {
+              id: "rating-card",
+              kind: "box",
+              astPath: "pages[0].root.children[1]",
+              rect: { x: 320, y: 80, width: 180, height: 120 },
+            },
+          ],
+          spans: [
+            {
+              id: "backlog-phrase",
+              astPath: "pages[0].root.children[0].runs[1]",
+              ownerNodeId: "thesis-block",
+              text: "$4.1B contracted backlog",
+              rects: [
+                { x: 180, y: 100, width: 100, height: 10 },
+                { x: 32, y: 114, width: 90, height: 10 },
+              ],
+            },
+            {
+              id: "orphan-span",
+              astPath: "pages[0].root.children[2].runs[0]",
+              text: "unnamed parent phrase",
+              rects: [{ x: 32, y: 260, width: 140, height: 10 }],
+            },
+            {
+              id: "empty-span",
+              astPath: "pages[0].root.children[0].runs[2]",
+              ownerNodeId: "thesis-block",
+              text: "",
+              rects: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    // 1. Valid emphasisBox, highlight (single, targets[], mixed node+span with padding/radius),
+    //    and zoom (single & targets[]) on both owned and unnamed-owner spans.
+    const validSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              actions: [
+                { effect: "emphasisBox", target: target.span("backlog-phrase"), style: "wash" },
+                {
+                  effect: "highlight",
+                  targets: [target.node("rating-card"), target.span("backlog-phrase")],
+                  padding: 3,
+                  radius: 2,
+                },
+                { effect: "zoom", target: target.span("backlog-phrase") },
+              ],
+            },
+            {
+              actions: [
+                { effect: "highlight", target: target.span("orphan-span") },
+                { effect: "emphasisBox", target: target.span("orphan-span"), style: "underline" },
+                {
+                  effect: "zoom",
+                  targets: [target.span("backlog-phrase"), target.span("orphan-span")],
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const validRes = resolveStoryboard(validSb, spanTargets, VIDEO_PRESETS["1080p"]);
+    expect(validRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    // Both rating-card and backlog-phrase's ownerNodeId ("thesis-block") are marked referenced.
+    expect(validRes.unreferencedTargets).toEqual([]);
+
+    // Verify union bbox of 2-line span is computed correctly: x:[32..280], y:[100..124]
+    const zoomAct = validRes.scenes[0]?.actions.find(
+      (a) => a.beatIndex === 0 && a.action.effect === "zoom",
+    );
+    expect(zoomAct?.resolvedTarget?.rect).toEqual({ x: 32, y: 100, width: 248, height: 24 });
+    // Unnamed-owner span leaves ownerNode undefined.
+    const orphanAct = validRes.scenes[0]?.actions.find(
+      (a) => a.beatIndex === 1 && a.action.effect === "emphasisBox",
+    );
+    expect(orphanAct?.resolvedTarget?.ownerNode).toBeUndefined();
+
+    // 2. Unknown span ID emits UNKNOWN_TARGET; all 4 entrances and empty-rect spans emit INCOMPATIBLE_ACTION_TARGET.
+    const invalidRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  { effect: "emphasisBox", target: target.span("does-not-exist"), style: "wash" },
+                  { effect: "reveal", target: target.span("backlog-phrase") },
+                  { effect: "revealRows", target: target.span("backlog-phrase") },
+                  { effect: "revealChart", target: target.span("backlog-phrase") },
+                  { effect: "draw", target: target.span("backlog-phrase") },
+                  { effect: "emphasisBox", target: target.span("empty-span"), style: "wash" },
+                  { effect: "highlight", target: target.span("empty-span") },
+                  { effect: "zoom", target: target.span("empty-span") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      spanTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(invalidRes.diagnostics.filter((d) => d.code === "UNKNOWN_TARGET")).toHaveLength(1);
+    expect(
+      invalidRes.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET"),
+    ).toHaveLength(7);
   });
 });

@@ -39,6 +39,9 @@ const fn default_emphasis_radius() -> f32 {
 pub(crate) const MAX_CAMERA_ZOOM: f64 = 64.0;
 
 #[cfg(any(feature = "raster", test))]
+pub(crate) const CAMERA_ZOOM_EPS: f64 = 1e-4;
+
+#[cfg(any(feature = "raster", test))]
 pub(crate) const CAMERA_BOUNDS_EPS_PT: f64 = 1e-3;
 
 /// Table row section targeted by `FrameTarget::TableCell`.
@@ -50,11 +53,14 @@ pub enum TableSection {
     Body,
 }
 
-/// Canonical 12-variant semantic target addressing nodes and composite sub-targets matching `CompiledDocument::targets()` 1:1.
+/// Canonical 13-variant semantic target addressing nodes, inline spans, and composite sub-targets matching `CompiledDocument::targets()` 1:1.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FrameTarget {
     Node {
+        id: String,
+    },
+    Span {
         id: String,
     },
     ChartRole {
@@ -397,10 +403,11 @@ pub(crate) use validated::{
 mod validated {
     use super::{
         BoundConnector, BoundDocument, BoundListItem, BoundNode, BoundTableRowKind,
-        CAMERA_BOUNDS_EPS_PT, CameraSpec, ChartPart, ChartRenderSpec, ChartRole, ChartTarget,
-        EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle, F10Error, FrameState,
-        FrameTarget, IndexMap, MAX_CAMERA_ZOOM, NodeId, Rgba, SpotlightCutout, SpotlightSpec,
-        StrokeReveal, TableSection, TargetOverride, Transform2D, WipeReveal, parse_hex_rgba,
+        CAMERA_BOUNDS_EPS_PT, CAMERA_ZOOM_EPS, CameraSpec, ChartPart, ChartRenderSpec, ChartRole,
+        ChartTarget, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle, F10Error,
+        FrameState, FrameTarget, IndexMap, MAX_CAMERA_ZOOM, NodeId, Rgba, SpotlightCutout,
+        SpotlightSpec, StrokeReveal, TableSection, TargetOverride, Transform2D, WipeReveal,
+        parse_hex_rgba,
     };
 
     #[derive(Debug, Clone, Default, PartialEq)]
@@ -457,6 +464,9 @@ mod validated {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum ResolvedTarget {
         Node(NodeId),
+        Span {
+            span_index: usize,
+        },
         ChartRole {
             node_id: NodeId,
             role: ChartRole,
@@ -540,6 +550,7 @@ mod validated {
         pub view_x: f64,
         pub view_y: f64,
         pub zoom: f64,
+        pub eff_scale: f64,
         pub is_identity_view: bool,
     }
 
@@ -588,10 +599,12 @@ mod validated {
         }
     }
 
-    /// Validates and lowers `FrameState` against `doc.pages[page_idx]` before any raster mutation occurs.
+    /// Validates and lowers `FrameState` against `doc.pages[page_idx]` and target `viewport_px`
+    /// before any raster mutation occurs.
     pub(crate) fn validate_frame_state(
         doc: &BoundDocument,
         page_idx: usize,
+        viewport_px: (f64, f64),
         state: &FrameState,
     ) -> Result<ValidatedFrameState, F10Error> {
         let mut out = ValidatedFrameState::default();
@@ -617,6 +630,14 @@ mod validated {
                         });
                     }
                     out.node_overrides.insert(node_id, validated_ov);
+                }
+                ResolvedTarget::Span { .. } => {
+                    return Err(F10Error::InvalidFrameState {
+                        reason: format!(
+                            "span target `{}` at overrides[{ov_idx}] is not supported in overrides",
+                            describe_target(&raw_ov.target)
+                        ),
+                    });
                 }
                 ResolvedTarget::ChartRole { node_id, role } => {
                     let entry = out.chart_overrides.entry(node_id).or_default();
@@ -786,7 +807,7 @@ mod validated {
         }
 
         if let Some(camera) = &state.camera {
-            out.camera = Some(validate_camera(doc, page_idx, *camera)?);
+            out.camera = Some(validate_camera(doc, page_idx, viewport_px, *camera)?);
         }
 
         Ok(out)
@@ -795,6 +816,7 @@ mod validated {
     fn validate_camera(
         doc: &BoundDocument,
         page_idx: usize,
+        viewport_px: (f64, f64),
         camera: CameraSpec,
     ) -> Result<ValidatedCamera, F10Error> {
         let Some(bound_page) = doc.pages.get(page_idx) else {
@@ -808,6 +830,13 @@ mod validated {
         if !page_w.is_finite() || !page_h.is_finite() || page_w <= 0.0 || page_h <= 0.0 {
             return Err(F10Error::InvalidFrameState {
                 reason: format!("invalid page dimensions ({page_w}pt x {page_h}pt) for camera"),
+            });
+        }
+
+        let (vp_w, vp_h) = viewport_px;
+        if !vp_w.is_finite() || !vp_h.is_finite() || vp_w <= 0.0 || vp_h <= 0.0 {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("invalid camera viewport dimensions ({vp_w}px x {vp_h}px)"),
             });
         }
 
@@ -848,26 +877,55 @@ mod validated {
 
         let rw = raw_w.min(page_w);
         let rh = raw_h.min(page_h);
-        let zoom_raw = (page_w / rw).min(page_h / rh);
-        if !zoom_raw.is_finite() || zoom_raw > MAX_CAMERA_ZOOM {
+        let scale_x = vp_w / page_w;
+        let scale_y = vp_h / page_h;
+        let rest_scale = scale_x.min(scale_y);
+        let eff_scale_raw = (vp_w / rw).min(vp_h / rh);
+        let zoom_raw = eff_scale_raw / rest_scale;
+        if !zoom_raw.is_finite() || zoom_raw > MAX_CAMERA_ZOOM + CAMERA_ZOOM_EPS {
             return Err(F10Error::InvalidFrameState {
                 reason: format!("camera zoom ({zoom_raw}) must be finite and <= {MAX_CAMERA_ZOOM}"),
             });
         }
 
-        let zoom = zoom_raw.max(1.0);
-        let vw = page_w / zoom;
-        let vh = page_h / zoom;
+        let zoom = zoom_raw.clamp(1.0, MAX_CAMERA_ZOOM);
+        let eff_scale = rest_scale * zoom;
+        let is_identity_view = zoom == 1.0;
+        let vw = vp_w / eff_scale;
+        let vh = vp_h / eff_scale;
         let cx = rx + raw_w * 0.5;
         let cy = ry + raw_h * 0.5;
-        let view_x = normalize_f64_zero((cx - vw * 0.5).clamp(0.0, (page_w - vw).max(0.0)));
-        let view_y = normalize_f64_zero((cy - vh * 0.5).clamp(0.0, (page_h - vh).max(0.0)));
-        let is_identity_view = zoom == 1.0 && view_x == 0.0 && view_y == 0.0;
+        let (view_x, view_y) = if is_identity_view {
+            let vx = if scale_x <= scale_y {
+                0.0
+            } else {
+                normalize_f64_zero((page_w - vw).min(0.0) * 0.5)
+            };
+            let vy = if scale_y <= scale_x {
+                0.0
+            } else {
+                normalize_f64_zero((page_h - vh).min(0.0) * 0.5)
+            };
+            (vx, vy)
+        } else {
+            let vx = normalize_f64_zero(if vw >= page_w {
+                (page_w - vw) * 0.5
+            } else {
+                (cx - vw * 0.5).clamp(0.0, page_w - vw)
+            });
+            let vy = normalize_f64_zero(if vh >= page_h {
+                (page_h - vh) * 0.5
+            } else {
+                (cy - vh * 0.5).clamp(0.0, page_h - vh)
+            });
+            (vx, vy)
+        };
 
         Ok(ValidatedCamera {
             view_x,
             view_y,
             zoom,
+            eff_scale,
             is_identity_view,
         })
     }
@@ -1280,7 +1338,32 @@ mod validated {
             });
         };
 
-        let elem_id = target_element_id(target);
+        if let FrameTarget::Span { id } = target {
+            let Some(&span_index) = bound_page.span_by_id.get(id.as_str()) else {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "unknown span id `{id}` on page {} (entry {ctx_idx})",
+                        page_idx + 1
+                    ),
+                });
+            };
+            return Ok((
+                ResolvedTarget::Span { span_index },
+                TargetFieldCompatibility {
+                    allow_wipe: false,
+                    allow_stroke_reveal: false,
+                },
+            ));
+        }
+
+        let Some(elem_id) = target_element_id(target) else {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "missing element id for target `{}`",
+                    describe_target(target)
+                ),
+            });
+        };
         let Some(&node_id) = bound_page.node_by_element_id.get(elem_id) else {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
@@ -1296,6 +1379,12 @@ mod validated {
         };
 
         match target {
+            FrameTarget::Span { .. } => Err(F10Error::InvalidFrameState {
+                reason: format!(
+                    "unexpected span target `{}` in element resolution",
+                    describe_target(target)
+                ),
+            }),
             FrameTarget::Node { .. } => {
                 let compat = TargetFieldCompatibility {
                     allow_wipe: false,
@@ -2172,8 +2261,9 @@ mod validated {
         }
     }
 
-    fn target_element_id(target: &FrameTarget) -> &str {
+    fn target_element_id(target: &FrameTarget) -> Option<&str> {
         match target {
+            FrameTarget::Span { .. } => None,
             FrameTarget::Node { id }
             | FrameTarget::ChartRole { id, .. }
             | FrameTarget::Chart { id, .. }
@@ -2185,13 +2275,14 @@ mod validated {
             | FrameTarget::DiagramConnector { id, .. }
             | FrameTarget::DiagramBusBranch { id, .. }
             | FrameTarget::DiagramConnectorLabel { id, .. }
-            | FrameTarget::DiagramAnchor { id, .. } => id.as_str(),
+            | FrameTarget::DiagramAnchor { id, .. } => Some(id.as_str()),
         }
     }
 
     fn describe_target(target: &FrameTarget) -> String {
         match target {
             FrameTarget::Node { id } => format!("node({id})"),
+            FrameTarget::Span { id } => format!("span({id})"),
             FrameTarget::ChartRole { id, role } => format!("chartRole({id}, {role:?})"),
             FrameTarget::Chart { id, target, part } => format!("chart({id}, {target:?}, {part:?})"),
             FrameTarget::TableHeaderRow { id, index } => format!("tableHeaderRow({id}, {index})"),
@@ -2281,6 +2372,12 @@ mod tests {
                     id: "hero".to_owned(),
                 },
                 json!({ "type": "node", "id": "hero" }),
+            ),
+            (
+                FrameTarget::Span {
+                    id: "kpi-rev".to_owned(),
+                },
+                json!({ "type": "span", "id": "kpi-rev" }),
             ),
             (
                 FrameTarget::ChartRole {
@@ -2922,7 +3019,11 @@ mod tests {
             spotlight: None,
             camera: None,
         };
-        let validated = validate_frame_state(doc, 0, &valid).unwrap();
+        let vp = (
+            f64::from(doc.pages[0].size.width().get()),
+            f64::from(doc.pages[0].size.height().get()),
+        );
+        let validated = validate_frame_state(doc, 0, vp, &valid).unwrap();
         // Verify -0.0 normalization on WipeReveal and StrokeReveal
         let chart_ov = validated
             .chart_overrides
@@ -3164,7 +3265,7 @@ mod tests {
         ];
 
         for (idx, bad) in invalid_states.into_iter().enumerate() {
-            let err = validate_frame_state(doc, 0, &bad)
+            let err = validate_frame_state(doc, 0, vp, &bad)
                 .expect_err(&format!("expected InvalidFrameState for case {idx}"));
             assert_eq!(err.code(), ErrorCode::InvalidFrameState);
             assert_eq!(err.ast_path(), None);
@@ -3230,6 +3331,7 @@ mod tests {
         let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
         let doc = compiled.doc();
 
+        let vp = (960.0, 540.0);
         // 3. Valid resting full-page identity camera (with -0.0 normalization).
         let full_identity = FrameState {
             camera: Some(CameraSpec {
@@ -3242,11 +3344,12 @@ mod tests {
             }),
             ..FrameState::default()
         };
-        let v_id = validate_frame_state(doc, 0, &full_identity).unwrap();
+        let v_id = validate_frame_state(doc, 0, vp, &full_identity).unwrap();
         let cam_id = v_id.camera.as_ref().expect("validated camera");
         assert!(cam_id.is_identity_view);
         assert!(cam_id.is_resting_identity());
         assert_eq!(cam_id.zoom, 1.0);
+        assert_eq!(cam_id.eff_scale, 1.0);
         assert_eq!(cam_id.view_x.to_bits(), 0.0_f64.to_bits());
         assert_eq!(cam_id.view_y.to_bits(), 0.0_f64.to_bits());
 
@@ -3262,7 +3365,7 @@ mod tests {
             }),
             ..FrameState::default()
         };
-        let v_edge = validate_frame_state(doc, 0, &max_zoom_edge).unwrap();
+        let v_edge = validate_frame_state(doc, 0, vp, &max_zoom_edge).unwrap();
         let cam_edge = v_edge.camera.as_ref().expect("validated edge camera");
         assert!(!cam_edge.is_identity_view);
         assert_eq!(cam_edge.zoom, 64.0);
@@ -3281,7 +3384,7 @@ mod tests {
             }),
             ..FrameState::default()
         };
-        let v_na = validate_frame_state(doc, 0, &non_aspect).unwrap();
+        let v_na = validate_frame_state(doc, 0, vp, &non_aspect).unwrap();
         let cam_na = v_na.camera.as_ref().expect("validated non-aspect camera");
         assert_eq!(cam_na.zoom, 2.0);
         assert_eq!(cam_na.view_x, 0.0);
@@ -3305,7 +3408,7 @@ mod tests {
             }),
             ..FrameState::default()
         };
-        let v_spot0 = validate_frame_state(doc, 0, &resting_spot_zero_op).unwrap();
+        let v_spot0 = validate_frame_state(doc, 0, vp, &resting_spot_zero_op).unwrap();
         let sp0 = v_spot0.spotlight.as_ref().expect("spotlight");
         assert!(sp0.is_resting_identity());
         assert_eq!(sp0.opacity.to_bits(), 0.0_f32.to_bits());
@@ -3331,7 +3434,7 @@ mod tests {
             }),
             ..FrameState::default()
         };
-        let v_spot1 = validate_frame_state(doc, 0, &resting_spot_dim1).unwrap();
+        let v_spot1 = validate_frame_state(doc, 0, vp, &resting_spot_dim1).unwrap();
         assert!(v_spot1.spotlight.as_ref().unwrap().is_resting_identity());
 
         // 7. Invalid camera bounds, zoom > 64, and invalid spotlight states.
@@ -3599,11 +3702,196 @@ mod tests {
         ];
 
         for (idx, bad) in invalid_cases.into_iter().enumerate() {
-            let err = validate_frame_state(doc, 0, &bad)
+            let err = validate_frame_state(doc, 0, vp, &bad)
                 .expect_err(&format!("expected InvalidFrameState for case {idx}"));
             assert_eq!(err.code(), ErrorCode::InvalidFrameState);
             assert_eq!(err.ast_path(), None);
         }
+    }
+
+    #[test]
+    fn canvas_aspect_camera_validation_centering_clamping_and_max_zoom_ulp() {
+        let fonts = bundled_fonts();
+        let spec = json!({
+            "defaultPageSize": { "width": 612.0, "height": 792.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 12.0, "weight": 400, "leading": 16.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [{ "type": "page", "id": "p1" }]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+        let doc = compiled.doc();
+
+        // 1. Resting identity on mismatched 16:9 canvas (612x792 on 1920x1080).
+        let vp_16_9 = (1920.0, 1080.0);
+        let rest_state = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 612.0,
+                    height: 792.0,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_rest = validate_frame_state(doc, 0, vp_16_9, &rest_state).unwrap();
+        let c_rest = v_rest.camera.as_ref().expect("rest camera");
+        assert!(c_rest.is_identity_view);
+        assert!(c_rest.is_resting_identity());
+        assert_eq!(c_rest.zoom, 1.0);
+        assert!((c_rest.eff_scale - 1080.0 / 792.0).abs() < 1e-12);
+
+        // 2. Full-width padded exhibit (~596x300pt) zooms > 2.3x full-bleed on 1920x1080.
+        let exhibit_state = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 8.0,
+                    y: 200.0,
+                    width: 596.0,
+                    height: 300.0,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_ex = validate_frame_state(doc, 0, vp_16_9, &exhibit_state).unwrap();
+        let c_ex = v_ex.camera.as_ref().expect("exhibit camera");
+        assert!(!c_ex.is_identity_view);
+        let expected_eff = 1920.0 / 596.0;
+        let expected_zoom = expected_eff / (1080.0 / 792.0);
+        assert!((c_ex.eff_scale - expected_eff).abs() < 1e-9);
+        assert!((c_ex.zoom - expected_zoom).abs() < 1e-9);
+        assert!(c_ex.zoom > 2.3);
+        assert!((c_ex.view_x - 8.0).abs() < 1e-9);
+
+        // 3. Mid-zoom (1.5x) on 1920x1080 centers X with negative view_x (`vw > 612`).
+        let mid_state = FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 0.0,
+                    y: 132.0,
+                    width: 612.0,
+                    height: 528.0,
+                },
+            }),
+            ..FrameState::default()
+        };
+        let v_mid = validate_frame_state(doc, 0, vp_16_9, &mid_state).unwrap();
+        let c_mid = v_mid.camera.as_ref().expect("mid camera");
+        assert!((c_mid.zoom - 1.5).abs() < 1e-9);
+        assert!(c_mid.view_x < 0.0);
+        let vw_mid = 1920.0 / c_mid.eff_scale;
+        assert!((c_mid.view_x - (612.0 - vw_mid) * 0.5).abs() < 1e-9);
+        assert!((c_mid.view_y - 132.0).abs() < 1e-9);
+
+        // 4. Lossless recovery of (eff_scale, view_x, view_y) from in-page CameraRect across all 4 quadrants.
+        let rest_scale = (1920.0_f64 / 612.0).min(1080.0 / 792.0);
+        for (cx, cy, zoom) in [
+            (100.0_f64, 100.0_f64, 3.0_f64),
+            (550.0, 100.0, 3.0),
+            (100.0, 720.0, 3.0),
+            (550.0, 720.0, 3.0),
+            (306.0, 396.0, 1.5),
+        ] {
+            let eff = rest_scale * zoom;
+            let vw = 1920.0 / eff;
+            let vh = 1080.0 / eff;
+            let exp_vx = if vw >= 612.0 {
+                (612.0 - vw) * 0.5
+            } else {
+                (cx - vw * 0.5).clamp(0.0, 612.0 - vw)
+            };
+            let exp_vy = if vh >= 792.0 {
+                (792.0 - vh) * 0.5
+            } else {
+                (cy - vh * 0.5).clamp(0.0, 792.0 - vh)
+            };
+            let wire_rect = CameraRect {
+                x: (if vw >= 612.0 { 0.0 } else { exp_vx }) as f32,
+                y: (if vh >= 792.0 { 0.0 } else { exp_vy }) as f32,
+                width: 612.0_f64.min(vw) as f32,
+                height: 792.0_f64.min(vh) as f32,
+            };
+            let v_q = validate_frame_state(
+                doc,
+                0,
+                vp_16_9,
+                &FrameState {
+                    camera: Some(CameraSpec { rect: wire_rect }),
+                    ..FrameState::default()
+                },
+            )
+            .unwrap();
+            let c_q = v_q.camera.as_ref().expect("quadrant camera");
+            assert!(
+                (c_q.zoom - zoom).abs() < 1e-4,
+                "zoom mismatch for ({cx},{cy},{zoom})"
+            );
+            assert!(
+                (c_q.view_x - exp_vx).abs() < 1e-3,
+                "view_x mismatch for ({cx},{cy},{zoom}): {} vs {exp_vx}",
+                c_q.view_x
+            );
+            assert!(
+                (c_q.view_y - exp_vy).abs() < 1e-3,
+                "view_y mismatch for ({cx},{cy},{zoom}): {} vs {exp_vy}",
+                c_q.view_y
+            );
+        }
+
+        // 5. Scenario 3: 612x792pt page on 1000x777 canvas at maxZoom = 64 across f32 serialization.
+        let vp_odd = (1000.0, 777.0);
+        let rest_odd = (1000.0_f64 / 612.0).min(777.0 / 792.0);
+        let eff_64 = rest_odd * 64.0;
+        let vw_64 = (1000.0 / eff_64) as f32;
+        let vh_64 = (777.0 / eff_64) as f32;
+        let v_64 = validate_frame_state(
+            doc,
+            0,
+            vp_odd,
+            &FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 100.0,
+                        y: 100.0,
+                        width: vw_64,
+                        height: vh_64,
+                    },
+                }),
+                ..FrameState::default()
+            },
+        )
+        .expect("maxZoom = 64 f32 round-trip must succeed within CAMERA_ZOOM_EPS");
+        assert_eq!(v_64.camera.as_ref().unwrap().zoom, 64.0);
+
+        // Exceeding MAX_CAMERA_ZOOM + CAMERA_ZOOM_EPS fails with InvalidFrameState.
+        let eff_too_high = rest_odd * 64.001;
+        let err_too_high = validate_frame_state(
+            doc,
+            0,
+            vp_odd,
+            &FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 100.0,
+                        y: 100.0,
+                        width: (1000.0 / eff_too_high) as f32,
+                        height: (777.0 / eff_too_high) as f32,
+                    },
+                }),
+                ..FrameState::default()
+            },
+        )
+        .expect_err("zoom > 64 + 1e-4 must fail");
+        assert_eq!(err_too_high.code(), ErrorCode::InvalidFrameState);
     }
 
     #[test]
@@ -3804,7 +4092,8 @@ mod tests {
             ],
             ..FrameState::default()
         };
-        let lowered = validate_frame_state(doc, 0, &valid).unwrap();
+        let vp = (600.0, 400.0);
+        let lowered = validate_frame_state(doc, 0, vp, &valid).unwrap();
         assert!(lowered.has_active_overrides);
         assert_eq!(lowered.emphasis_boxes.len(), 3);
 
@@ -3944,10 +4233,155 @@ mod tests {
             },
         ];
         for (idx, bad) in invalid.into_iter().enumerate() {
-            let err = validate_frame_state(doc, 0, &bad).expect_err(&format!(
+            let err = validate_frame_state(doc, 0, vp, &bad).expect_err(&format!(
                 "expected InvalidFrameState for Track 2 case {idx}"
             ));
             assert_eq!(err.code(), ErrorCode::InvalidFrameState);
         }
+    }
+
+    #[test]
+    fn frame_target_span_allowed_in_emphasis_and_spotlight_rejected_in_overrides() {
+        let fonts = bundled_fonts();
+        let images = ImageAssets::new();
+        let spec = json!({
+            "defaultPageSize": { "width": 400.0, "height": 300.0 },
+            "defaultTheme": "light",
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "bg": "#ffffff" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 12.0, "weight": 400, "leading": 16.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "text",
+                    "id": "para",
+                    "textStyle": "body",
+                    "runs": [
+                        { "type": "text", "text": "Revenue " },
+                        {
+                            "type": "span",
+                            "id": "rev-span",
+                            "runs": [{ "type": "text", "text": "crossed $1B" }]
+                        }
+                    ]
+                }
+            }]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+        let doc = compiled.doc();
+        let vp = (400.0, 300.0);
+
+        // Accepted in both EmphasisBox and SpotlightCutout.
+        let valid = FrameState {
+            emphasis_boxes: vec![EmphasisBox {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Span {
+                        id: "rev-span".to_owned(),
+                    },
+                },
+                style: EmphasisStyle::Wash,
+                stroke_color: None,
+                stroke_width: 2.0,
+                fill_color: Some("#F5C54259".to_owned()),
+                fill_blend: EmphasisFillBlend::Multiply,
+                padding: 1.5,
+                radius: 2.0,
+                progress: 0.75,
+                opacity: 1.0,
+            }],
+            spotlight: Some(SpotlightSpec {
+                cutouts: vec![SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Span {
+                            id: "rev-span".to_owned(),
+                        },
+                    },
+                    padding: 1.5,
+                    radius: 2.0,
+                    weight: 0.5,
+                }],
+                dim_opacity: 0.25,
+                opacity: 1.0,
+            }),
+            ..FrameState::default()
+        };
+        let validated = validate_frame_state(doc, 0, vp, &valid).unwrap();
+        assert_eq!(validated.emphasis_boxes.len(), 1);
+        assert!(validated.spotlight.is_some());
+
+        // Rejected in FrameState.overrides with InvalidFrameState.
+        let bad_override = FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::Span {
+                    id: "rev-span".to_owned(),
+                },
+                opacity: Some(0.5),
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+            }],
+            ..FrameState::default()
+        };
+        let err = validate_frame_state(doc, 0, vp, &bad_override).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+
+        // Unknown span ID rejected in both EmphasisBox and SpotlightCutout.
+        let bad_emphasis = FrameState {
+            emphasis_boxes: vec![EmphasisBox {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Span {
+                        id: "missing-span".to_owned(),
+                    },
+                },
+                style: EmphasisStyle::Wash,
+                stroke_color: None,
+                stroke_width: 2.0,
+                fill_color: Some("#F5C54259".to_owned()),
+                fill_blend: EmphasisFillBlend::Auto,
+                padding: 1.5,
+                radius: 2.0,
+                progress: 1.0,
+                opacity: 1.0,
+            }],
+            ..FrameState::default()
+        };
+        assert_eq!(
+            validate_frame_state(doc, 0, vp, &bad_emphasis)
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidFrameState
+        );
+
+        let bad_spotlight = FrameState {
+            spotlight: Some(SpotlightSpec {
+                cutouts: vec![SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Span {
+                            id: "missing-span".to_owned(),
+                        },
+                    },
+                    padding: 1.5,
+                    radius: 2.0,
+                    weight: 1.0,
+                }],
+                dim_opacity: 0.25,
+                opacity: 1.0,
+            }),
+            ..FrameState::default()
+        };
+        assert_eq!(
+            validate_frame_state(doc, 0, vp, &bad_spotlight)
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidFrameState
+        );
     }
 }

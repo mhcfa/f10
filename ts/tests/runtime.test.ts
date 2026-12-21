@@ -55,6 +55,7 @@ import {
   sankeyNode,
   sankeyStage,
   spacer,
+  span,
   stack,
   strong,
   table,
@@ -3112,12 +3113,70 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
       page: 1,
       size: { width: 100, height: 100 },
       nodes: [],
+      spans: [],
     };
     const baseRect = { x: 0, y: 0, width: 10, height: 10 };
     const malformedPayloads: readonly string[] = [
       "{bad",
       "[]",
       "{}",
+      JSON.stringify({ pages: [{ page: 1, size: { width: 100, height: 100 }, nodes: [] }] }),
+      JSON.stringify({ pages: [{ ...basePage, spans: "not-array" }] }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [{ id: "", astPath: "pages[0].root.runs[0]", text: "x", rects: [baseRect] }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [
+              {
+                id: "s1",
+                astPath: "pages[0].root.runs[0]",
+                ownerNodeId: "",
+                text: "x",
+                rects: [baseRect],
+              },
+            ],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [{ id: "s1", astPath: "pages[0].root.runs[0]", text: 42, rects: [baseRect] }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [
+              {
+                id: "s1",
+                astPath: "pages[0].root.runs[0]",
+                text: "x",
+                rects: [{ x: 0, y: 0, width: -1, height: 5 }],
+              },
+            ],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [{ id: "s1", astPath: "pages[0].root.runs[0]", text: "x", rects: "bad" }],
+          },
+        ],
+      }),
       JSON.stringify({ pages: [{ ...basePage, page: 0 }] }),
       JSON.stringify({ pages: [{ ...basePage, pageId: 123 }] }),
       JSON.stringify({ pages: [{ ...basePage, size: { width: -1, height: 10 } }] }),
@@ -4180,5 +4239,111 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
     } finally {
       compiled.dispose();
     }
+  });
+
+  it("compiles inline span({ id }), decodes PageTargets.spans, surfaces DUPLICATE_SPAN_ID, and renders FrameTarget.span through WASM", () => {
+    initSync(readWasmBytes());
+
+    const makeSpanDoc = (withIds: boolean) =>
+      document({
+        defaultPageSize: { width: 612, height: 792 },
+        themes: { light: baseTheme() },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1", fill: "#FFFFFF" },
+            box(
+              { id: "col", padding: 32, width: 220 },
+              text(
+                "body",
+                [
+                  "Lead text before ",
+                  withIds
+                    ? span(
+                        { id: "wrapped-metric" },
+                        "a long inline span that wraps cleanly across two lines of prose",
+                      )
+                    : "a long inline span that wraps cleanly across two lines of prose",
+                  " and trailing text.",
+                ],
+                { id: "lead-para" },
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using tagged = compile(makeSpanDoc(true));
+    using untagged = compile(makeSpanDoc(false));
+    expect(tagged.hasErrors()).toBe(false);
+    expect(Buffer.compare(tagged.emitPdf(), untagged.emitPdf())).toBe(0);
+
+    const p1 = tagged.targets().pages[0];
+    expect(p1?.spans).toHaveLength(1);
+    const spanInfo = p1?.spans[0];
+    expect(spanInfo?.id).toBe("wrapped-metric");
+    expect(spanInfo?.ownerNodeId).toBe("lead-para");
+    expect(spanInfo?.text).toContain("two lines of prose");
+    expect(spanInfo?.rects.length).toBeGreaterThanOrEqual(2);
+
+    // Duplicate span ID on same page throws F10Error with code DUPLICATE_SPAN_ID
+    const dupDoc = document({
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p1" },
+          box(
+            { padding: 16 },
+            text("body", [span({ id: "dup-span" }, "first "), span({ id: "dup-span" }, "second")]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(dupDoc), "DUPLICATE_SPAN_ID", "pages[0].root.child.runs[1].id");
+
+    // RasterSession supports FrameTarget::Span in emphasisBoxes & spotlight, rejects it in overrides,
+    // and supports full-bleed widescreen zoom on portrait Letter pages.
+    using sess = openRasterSession(tagged, { size: { type: "canvas", width: 640, height: 360 } });
+    const rest = sess.renderFrame("p1");
+    const wash = sess.renderFrame("p1", {
+      emphasisBoxes: [
+        {
+          region: { type: "target", target: { type: "span", id: "wrapped-metric" } },
+          style: "wash",
+          fillColor: "#F5C54259",
+          fillBlend: "auto",
+          padding: 1.5,
+          radius: 2,
+          progress: 1,
+        },
+      ],
+    });
+    expect(Buffer.compare(wash.data, rest.data)).not.toBe(0);
+
+    const spot = sess.renderFrame("p1", {
+      spotlight: {
+        cutouts: [
+          {
+            region: { type: "target", target: { type: "span", id: "wrapped-metric" } },
+            padding: 1.5,
+            radius: 2,
+            weight: 1,
+          },
+        ],
+        dimOpacity: 0.25,
+        opacity: 1,
+      },
+    });
+    expect(Buffer.compare(spot.data, rest.data)).not.toBe(0);
+
+    expectF10Error(
+      () =>
+        sess.renderFrame("p1", {
+          overrides: [{ target: { type: "span", id: "wrapped-metric" }, opacity: 0.5 }],
+        }),
+      "INVALID_FRAME_STATE",
+    );
   });
 });

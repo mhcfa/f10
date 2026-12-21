@@ -20,13 +20,14 @@ function expectInvalidValue(fn: () => unknown): F10Error {
 }
 
 describe("storyboard DSL, frozen target namespace, and canonical selectors (Scenarios 6 & 8)", () => {
-  it("exposes a frozen 27-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
+  it("exposes a frozen 28-method target namespace with zero flat *Target exports and canonical selector shapes", () => {
     expect(Object.isFrozen(target)).toBe(true);
-    expect(Object.keys(target)).toHaveLength(27);
+    expect(Object.keys(target)).toHaveLength(28);
     expect(Object.keys(builders).filter((k) => k.endsWith("Target"))).toEqual([]);
 
     const selectors = [
       target.node("hero"),
+      target.span("kpi-rev"),
       target.chartRole("rev", "data"),
       target.bar("rev", "Q4", "shape"),
       target.groupedBar("grp", { category: 0, series: "North" }),
@@ -71,7 +72,7 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       }),
     ];
 
-    expect(selectors).toHaveLength(36);
+    expect(selectors).toHaveLength(37);
     for (const sel of selectors) {
       expect(Object.isFrozen(sel)).toBe(true);
     }
@@ -705,6 +706,35 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
                   until: "nextBeat",
                 },
                 {
+                  effect: "highlight",
+                  target: target.span("kpi-rev"),
+                  padding: 1.5,
+                  radius: 2,
+                  at: 0,
+                  untilAt: 0.4,
+                },
+                {
+                  effect: "highlight",
+                  targets: [target.node("card-a"), target.span("kpi-rev")],
+                  padding: 3,
+                  radius: 4,
+                  at: 0.4,
+                  until: "nextBeat",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.span("kpi-rev"),
+                  style: "wash",
+                  fillColor: "#F5C54259",
+                  at: 0.1,
+                  untilAt: 0.9,
+                },
+                {
+                  effect: "zoom",
+                  target: target.span("kpi-rev"),
+                  paddingPt: 8,
+                },
+                {
                   effect: "emphasisBox",
                   target: target.tableCell("tbl", { row: 0, column: 1 }),
                   style: "box",
@@ -757,6 +787,8 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       Reflect.apply(target.tableCell, undefined, ["tbl", { row: -1, column: 0 }]),
     );
     expectInvalidValue(() => target.diagramAnchor("diag", ""));
+    expectInvalidValue(() => target.span(""));
+    expectInvalidValue(() => Reflect.apply(target.span, undefined, [123]));
 
     // Invalid fractional timing, targets[] exclusivity, padding/radius on mixed targets, and emphasisBox styles (Scenarios 2 & 4)
     const invalidTrack2Actions: readonly unknown[] = [
@@ -798,10 +830,15 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
         targets: [target.node("a")],
         rect: { x: 0, y: 0, width: 10, height: 10 },
       },
-      // padding/radius rejected when targets[] contains any non-node selector
+      // padding/radius rejected when targets[] contains any non-node/non-span selector
       {
         effect: "highlight",
         targets: [target.node("a"), target.diagramAnchor("diag", "core")],
+        padding: 4,
+      },
+      {
+        effect: "highlight",
+        targets: [target.span("s1"), target.diagramAnchor("diag", "core")],
         padding: 4,
       },
       {

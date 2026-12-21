@@ -910,6 +910,8 @@ fn paint_paragraph_underlined_link_clips_strictly_to_matching_link_spans() {
                 is_rtl: false,
                 x: pt(10.0),
                 baseline_y: pt(20.0),
+                ascent: pt(11.0),
+                descent: pt(3.0),
                 advance: pt(100.0),
                 underline_offset: pt(6.0),
                 underline_thickness: pt(2.0),

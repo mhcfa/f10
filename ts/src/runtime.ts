@@ -37,6 +37,7 @@ import type {
   Rect,
   SankeyStageTargetInfo,
   Size,
+  SpanTargetInfo,
   TableBodyRowTargetInfo,
   TableCellTargetInfo,
   TableColumnTargetInfo,
@@ -1327,6 +1328,46 @@ function decodeNodeTargetInfo(raw: unknown, context: string): NodeTargetInfo {
   return Object.freeze(out);
 }
 
+function decodeSpanTargetInfo(raw: unknown, context: string): SpanTargetInfo {
+  if (!isPlainRecord(raw)) {
+    throw new F10Error("INVALID_JSON", `expected SpanTargetInfo object at ${context}`);
+  }
+  const id = getOwnProperty(raw, "id");
+  const astPath = getOwnProperty(raw, "astPath");
+  const ownerNodeId = getOwnProperty(raw, "ownerNodeId");
+  const text = getOwnProperty(raw, "text");
+  const rawRects = getOwnProperty(raw, "rects");
+  if (
+    typeof id !== "string" ||
+    id.length === 0 ||
+    typeof astPath !== "string" ||
+    (ownerNodeId !== undefined && (typeof ownerNodeId !== "string" || ownerNodeId.length === 0)) ||
+    typeof text !== "string" ||
+    !Array.isArray(rawRects)
+  ) {
+    throw new F10Error("INVALID_JSON", `malformed SpanTargetInfo at ${context}`);
+  }
+  const rects: Rect[] = rawRects.map((entry: unknown, rectIdx: number) =>
+    decodeRect(entry, `${context}.rects[${rectIdx}]`),
+  );
+  const out: {
+    id: string;
+    astPath: string;
+    ownerNodeId?: string;
+    text: string;
+    rects: readonly Rect[];
+  } = {
+    id,
+    astPath,
+    text,
+    rects: Object.freeze(rects),
+  };
+  if (ownerNodeId !== undefined) {
+    out.ownerNodeId = ownerNodeId;
+  }
+  return Object.freeze(out);
+}
+
 function decodePageTargets(raw: unknown, idx: number): PageTargets {
   const ctx = `targets.pages[${idx}]`;
   if (!isPlainRecord(raw)) {
@@ -1335,10 +1376,12 @@ function decodePageTargets(raw: unknown, idx: number): PageTargets {
   const page = getOwnProperty(raw, "page");
   const pageId = getOwnProperty(raw, "pageId");
   const rawNodes = getOwnProperty(raw, "nodes");
+  const rawSpans = getOwnProperty(raw, "spans");
   if (
     !isPositiveU32(page) ||
     (pageId !== undefined && typeof pageId !== "string") ||
-    !Array.isArray(rawNodes)
+    !Array.isArray(rawNodes) ||
+    !Array.isArray(rawSpans)
   ) {
     throw new F10Error("INVALID_JSON", `malformed PageTargets at ${ctx}`);
   }
@@ -1346,16 +1389,21 @@ function decodePageTargets(raw: unknown, idx: number): PageTargets {
   const nodes: NodeTargetInfo[] = rawNodes.map((entry: unknown, nodeIdx: number) =>
     decodeNodeTargetInfo(entry, `${ctx}.nodes[${nodeIdx}]`),
   );
+  const spans: SpanTargetInfo[] = rawSpans.map((entry: unknown, spanIdx: number) =>
+    decodeSpanTargetInfo(entry, `${ctx}.spans[${spanIdx}]`),
+  );
 
   const out: {
     page: number;
     pageId?: string;
     size: Size;
     nodes: readonly NodeTargetInfo[];
+    spans: readonly SpanTargetInfo[];
   } = {
     page,
     size,
     nodes: Object.freeze(nodes),
+    spans: Object.freeze(spans),
   };
   if (pageId !== undefined) {
     out.pageId = pageId;

@@ -17,8 +17,8 @@ pub use targets::{
     ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, DiagramAnchorTargetInfo,
     DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
     DiagramTargets, DocumentTargets, ListItemTargetInfo, ListTargets, NodeTargetInfo, PageTargets,
-    SankeyStageTargetInfo, TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo,
-    TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
+    SankeyStageTargetInfo, SpanTargetInfo, TableBodyRowTargetInfo, TableCellTargetInfo,
+    TableColumnTargetInfo, TableRowTargetInfo, TableTargets, TargetNodeDetail, TargetNodeKind,
 };
 
 use crate::charts::{ChartPart, ChartRole, ChartTarget};
@@ -78,6 +78,7 @@ const _: fn() = || {
     assert_send_sync::<TransitionSpec>();
     assert_send_sync::<DocumentTargets>();
     assert_send_sync::<PageTargets>();
+    assert_send_sync::<SpanTargetInfo>();
     assert_send_sync::<TargetNodeKind>();
     assert_send_sync::<NodeTargetInfo>();
     assert_send_sync::<TargetNodeDetail>();

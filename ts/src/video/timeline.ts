@@ -13,6 +13,7 @@ import type {
   NodeTargetInfo,
   Rect,
   Size,
+  SpanTargetInfo,
 } from "../audit.js";
 import { F10Error } from "../errors.js";
 import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } from "./easing.js";
@@ -21,6 +22,7 @@ import {
   STACKED_BAR_PRESETS,
   actionResolvedTargets,
   chartTargetKey,
+  computeRectsUnion,
   frameTargetKey,
   frameTargetsOverlapForEntrance,
   resolveStoryboard,
@@ -70,6 +72,9 @@ import {
   DEFAULT_REVEAL_ROWS_DURATION_SEC,
   DEFAULT_REVEAL_ROWS_STAGGER_SEC,
   DEFAULT_SCENE_END_PAUSE_SEC,
+  DEFAULT_SPAN_EMPHASIS_PADDING,
+  DEFAULT_SPAN_EMPHASIS_RADIUS,
+  DEFAULT_SPAN_UNDERLINE_PADDING,
   DEFAULT_TRANSITION_DURATION_SEC,
   DEFAULT_VOICE_SPEED,
   DEFAULT_ZOOM_DURATION_SEC,
@@ -120,7 +125,7 @@ function isWholeSankeyRevealChart(entry: ResolvedActionEntry): ChartTargets | un
     return undefined;
   }
   const owner = entry.resolvedTarget.ownerNode;
-  if (owner.detail?.type === "chart" && owner.detail.preset === "sankey") {
+  if (owner?.detail?.type === "chart" && owner.detail.preset === "sankey") {
     return owner.detail;
   }
   return undefined;
@@ -286,11 +291,25 @@ interface TimedEntranceRecord {
   readonly maxEndSec: number;
 }
 
+interface CameraViewport {
+  readonly pageW: number;
+  readonly pageH: number;
+  readonly vpW: number;
+  readonly vpH: number;
+  readonly restScale: number;
+}
+
+interface CameraPose {
+  readonly cx: number;
+  readonly cy: number;
+  readonly zoom: number;
+}
+
 interface CameraSegment {
   readonly startSec: number;
   readonly endSec: number;
-  readonly fromRect: CameraRect;
-  readonly toRect: CameraRect;
+  readonly fromPose: CameraPose;
+  readonly toPose: CameraPose;
 }
 
 interface RawZoomAction {
@@ -300,7 +319,7 @@ interface RawZoomAction {
   readonly until: AttentionUntil;
   readonly relStart: number;
   readonly relEnd: number;
-  readonly targetRect: CameraRect;
+  readonly targetPose: CameraPose;
 }
 
 interface CompiledSceneEvaluatorData {
@@ -315,7 +334,7 @@ interface CompiledSceneEvaluatorData {
   readonly diagramAnchorSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly pageSpotlights: readonly TimedPageSpotlightAction[];
   readonly emphasisBoxes: readonly TimedEmphasisAction[];
-  readonly fullPageRect?: CameraRect;
+  readonly cameraViewport?: CameraViewport;
   readonly cameraSegments: readonly CameraSegment[];
 }
 
@@ -362,80 +381,131 @@ function computeUnionRect(resolvedList: readonly ResolvedTargetResult[]): Rect |
   };
 }
 
-function fullPageCameraRect(pageSize: Size): CameraRect {
+function createCameraViewport(
+  pageSize: Size,
+  vpW: number,
+  vpH: number,
+): CameraViewport | undefined {
+  const pageW = pageSize.width;
+  const pageH = pageSize.height;
+  if (
+    !Number.isFinite(pageW) ||
+    !Number.isFinite(pageH) ||
+    pageW <= 0 ||
+    pageH <= 0 ||
+    !Number.isFinite(vpW) ||
+    !Number.isFinite(vpH) ||
+    vpW <= 0 ||
+    vpH <= 0
+  ) {
+    return undefined;
+  }
+  const restScale = Math.min(vpW / pageW, vpH / pageH);
+  if (!Number.isFinite(restScale) || restScale <= 0) {
+    return undefined;
+  }
+  return { pageW, pageH, vpW, vpH, restScale };
+}
+
+function restingCameraPose(vp: CameraViewport): CameraPose {
   return {
-    x: 0,
-    y: 0,
-    width: normalizeZero(pageSize.width),
-    height: normalizeZero(pageSize.height),
+    cx: normalizeZero(vp.pageW * 0.5),
+    cy: normalizeZero(vp.pageH * 0.5),
+    zoom: 1,
   };
 }
 
-function cameraRectsEqual(a: CameraRect, b: CameraRect): boolean {
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+function cameraPosesEqual(a: CameraPose, b: CameraPose): boolean {
+  return a.cx === b.cx && a.cy === b.cy && a.zoom === b.zoom;
 }
 
-function computeZoomTargetRect(
-  pageSize: Size,
+function clampCameraPose(pose: CameraPose, vp: CameraViewport): CameraPose {
+  const zoom = pose.zoom <= 1 + 1e-9 ? 1 : pose.zoom;
+  if (zoom === 1) {
+    return restingCameraPose(vp);
+  }
+  const effScale = vp.restScale * zoom;
+  const vw = vp.vpW / effScale;
+  const vh = vp.vpH / effScale;
+  const cx =
+    vw >= vp.pageW ? vp.pageW * 0.5 : Math.min(Math.max(vw * 0.5, pose.cx), vp.pageW - vw * 0.5);
+  const cy =
+    vh >= vp.pageH ? vp.pageH * 0.5 : Math.min(Math.max(vh * 0.5, pose.cy), vp.pageH - vh * 0.5);
+  return {
+    cx: normalizeZero(cx),
+    cy: normalizeZero(cy),
+    zoom: normalizeZero(zoom),
+  };
+}
+
+function cameraPoseToRect(pose: CameraPose, vp: CameraViewport): CameraRect {
+  if (pose.zoom <= 1 + 1e-9) {
+    return {
+      x: 0,
+      y: 0,
+      width: normalizeZero(vp.pageW),
+      height: normalizeZero(vp.pageH),
+    };
+  }
+  const effScale = vp.restScale * pose.zoom;
+  const vw = vp.vpW / effScale;
+  const vh = vp.vpH / effScale;
+  const width = normalizeZero(Math.min(vp.pageW, vw));
+  const height = normalizeZero(Math.min(vp.pageH, vh));
+  const x = normalizeZero(
+    vw >= vp.pageW ? 0 : Math.min(Math.max(0, vp.pageW - vw), Math.max(0, pose.cx - vw * 0.5)),
+  );
+  const y = normalizeZero(
+    vh >= vp.pageH ? 0 : Math.min(Math.max(0, vp.pageH - vh), Math.max(0, pose.cy - vh * 0.5)),
+  );
+  return { x, y, width, height };
+}
+
+function computeZoomTargetPose(
+  vp: CameraViewport,
   targetRect: Rect,
   paddingPt: number,
   maxZoom: number,
-): CameraRect {
-  const pageW = pageSize.width;
-  const pageH = pageSize.height;
-  const full = fullPageCameraRect(pageSize);
-
+): CameraPose {
   const px0 = Math.max(0, targetRect.x - paddingPt);
   const py0 = Math.max(0, targetRect.y - paddingPt);
-  const px1 = Math.min(pageW, targetRect.x + targetRect.width + paddingPt);
-  const py1 = Math.min(pageH, targetRect.y + targetRect.height + paddingPt);
+  const px1 = Math.min(vp.pageW, targetRect.x + targetRect.width + paddingPt);
+  const py1 = Math.min(vp.pageH, targetRect.y + targetRect.height + paddingPt);
   const pw = px1 - px0;
   const ph = py1 - py0;
   if (!Number.isFinite(pw) || !Number.isFinite(ph) || pw <= 0 || ph <= 0) {
-    return full;
+    return restingCameraPose(vp);
   }
 
   const pcx = (px0 + px1) * 0.5;
   const pcy = (py0 + py1) * 0.5;
-  const zoom = Math.min(maxZoom, Math.max(1, Math.min(pageW / pw, pageH / ph)));
+  const effScaleRaw = Math.min(vp.vpW / pw, vp.vpH / ph);
+  const zoomRaw = effScaleRaw / vp.restScale;
+  const zoom = Math.min(maxZoom, Math.max(1, zoomRaw));
   if (!Number.isFinite(zoom) || zoom <= 1 + 1e-9) {
-    return full;
+    return restingCameraPose(vp);
   }
 
-  const vw = normalizeZero(pageW / zoom);
-  const vh = normalizeZero(pageH / zoom);
-  const vx = normalizeZero(Math.min(Math.max(0, pageW - vw), Math.max(0, pcx - vw * 0.5)));
-  const vy = normalizeZero(Math.min(Math.max(0, pageH - vh), Math.max(0, pcy - vh * 0.5)));
-  return { x: vx, y: vy, width: vw, height: vh };
+  return clampCameraPose({ cx: pcx, cy: pcy, zoom }, vp);
 }
 
-function interpolateCameraRect(
-  a: CameraRect,
-  b: CameraRect,
+function interpolateCameraPose(
+  a: CameraPose,
+  b: CameraPose,
   e: number,
-  pageW: number,
-  pageH: number,
-): CameraRect {
-  const w = normalizeZero(a.width === b.width ? a.width : a.width * Math.pow(b.width / a.width, e));
-  const h = normalizeZero(
-    a.height === b.height ? a.height : a.height * Math.pow(b.height / a.height, e),
-  );
-  const acx = a.x + a.width * 0.5;
-  const acy = a.y + a.height * 0.5;
-  const bcx = b.x + b.width * 0.5;
-  const bcy = b.y + b.height * 0.5;
-  const cx = lerp(acx, bcx, e);
-  const cy = lerp(acy, bcy, e);
-  const x = normalizeZero(Math.min(Math.max(0, pageW - w), Math.max(0, cx - w * 0.5)));
-  const y = normalizeZero(Math.min(Math.max(0, pageH - h), Math.max(0, cy - h * 0.5)));
-  return { x, y, width: w, height: h };
+  vp: CameraViewport,
+): CameraPose {
+  const zoom = normalizeZero(a.zoom === b.zoom ? a.zoom : a.zoom * Math.pow(b.zoom / a.zoom, e));
+  const cx = lerp(a.cx, b.cx, e);
+  const cy = lerp(a.cy, b.cy, e);
+  return clampCameraPose({ cx, cy, zoom }, vp);
 }
 
 function evaluateCameraSegments(
   segments: readonly CameraSegment[],
-  fullRect: CameraRect,
+  vp: CameraViewport,
   t: number,
-): CameraRect {
+): CameraPose {
   let active: CameraSegment | undefined;
   for (let i = segments.length - 1; i >= 0; i -= 1) {
     const seg = segments[i];
@@ -445,33 +515,34 @@ function evaluateCameraSegments(
     }
   }
   if (active === undefined) {
-    return fullRect;
+    return restingCameraPose(vp);
   }
   if (t >= active.endSec - TIMING_EPS_SEC) {
-    return active.toRect;
+    return active.toPose;
   }
   if (t <= active.startSec + TIMING_EPS_SEC) {
-    return active.fromRect;
+    return active.fromPose;
   }
   const span = active.endSec - active.startSec;
   if (span <= TIMING_EPS_SEC) {
-    return active.toRect;
+    return active.toPose;
   }
   const u = clamp01((t - active.startSec) / span);
   const e = easeInOutCubic(u);
-  return interpolateCameraRect(active.fromRect, active.toRect, e, fullRect.width, fullRect.height);
+  return interpolateCameraPose(active.fromPose, active.toPose, e, vp);
 }
 
 function compileCameraSegments(
   rawZooms: readonly RawZoomAction[],
-  fullRect: CameraRect,
+  vp: CameraViewport,
 ): readonly CameraSegment[] {
   const activeZooms = rawZooms
     .filter((z) => !(z.until === "nextBeat" && z.tStart >= z.relEnd - TIMING_EPS_SEC))
     .toSorted((a, b) => a.tStart - b.tStart || a.beatIndex - b.beatIndex);
 
+  const restPose = restingCameraPose(vp);
   const segments: CameraSegment[] = [];
-  const pushSegment = (segStart: number, segEnd: number, toRect: CameraRect): void => {
+  const pushSegment = (segStart: number, segEnd: number, toPose: CameraPose): void => {
     while (segments.length > 0) {
       const last = segments[segments.length - 1];
       if (last !== undefined && last.startSec >= segStart - TIMING_EPS_SEC) {
@@ -480,22 +551,22 @@ function compileCameraSegments(
         break;
       }
     }
-    const fromRect = evaluateCameraSegments(segments, fullRect, segStart);
-    if (!cameraRectsEqual(fromRect, toRect)) {
+    const fromPose = evaluateCameraSegments(segments, vp, segStart);
+    if (!cameraPosesEqual(fromPose, toPose)) {
       segments.push({
         startSec: normalizeZero(segStart),
         endSec: normalizeZero(Math.max(segStart, segEnd)),
-        fromRect,
-        toRect,
+        fromPose,
+        toPose,
       });
     }
   };
 
   for (const z of activeZooms) {
-    pushSegment(z.tStart, z.tStart + z.durationSec, z.targetRect);
+    pushSegment(z.tStart, z.tStart + z.durationSec, z.targetPose);
     if (z.until === "nextBeat") {
       const effRelStart = Math.max(z.tStart, z.relStart);
-      pushSegment(effRelStart, z.relEnd, fullRect);
+      pushSegment(effRelStart, z.relEnd, restPose);
     }
   }
 
@@ -576,12 +647,17 @@ function coupleConsecutiveSpotlights<T extends SpotlightTimingBase>(
 function resolveSpotlightRegionRect(
   region: EmphasisBox["region"],
   nodeById: ReadonlyMap<string, NodeTargetInfo>,
+  spanById: ReadonlyMap<string, SpanTargetInfo>,
 ): Rect | undefined {
   if (region.type === "rect") {
     return { x: region.x, y: region.y, width: region.width, height: region.height };
   }
   if (region.target.type === "node") {
     return nodeById.get(region.target.id)?.rect;
+  }
+  if (region.target.type === "span") {
+    const sp = spanById.get(region.target.id);
+    return sp !== undefined ? computeRectsUnion(sp.rects) : undefined;
   }
   return undefined;
 }
@@ -591,6 +667,7 @@ function spotlightCutoutCoversNode(
   padding: number,
   ownerNodeId: string,
   nodeById: ReadonlyMap<string, NodeTargetInfo>,
+  spanById: ReadonlyMap<string, SpanTargetInfo>,
 ): boolean {
   if (
     region.type === "target" &&
@@ -600,7 +677,7 @@ function spotlightCutoutCoversNode(
     return true;
   }
   const ownerRect = nodeById.get(ownerNodeId)?.rect;
-  const cutRect = resolveSpotlightRegionRect(region, nodeById);
+  const cutRect = resolveSpotlightRegionRect(region, nodeById, spanById);
   if (ownerRect === undefined || cutRect === undefined) {
     return false;
   }
@@ -631,6 +708,7 @@ function coupleSubTargetSpotlightsWithPage(
     Omit<TimedPageSpotlightAction, "effectiveRampInSec">
   >[],
   nodeById: ReadonlyMap<string, NodeTargetInfo>,
+  spanById: ReadonlyMap<string, SpanTargetInfo>,
 ): readonly TimedSpotlightAction[] {
   return subEntries.map((entry) => {
     const act = entry.action;
@@ -645,7 +723,13 @@ function coupleSubTargetSpotlightsWithPage(
       if (
         pageAct.beatIndex === act.beatIndex &&
         Math.abs(pageAct.tStart - act.tStart) <= TIMING_EPS_SEC &&
-        spotlightCutoutCoversNode(pageAct.region, pageAct.padding, act.ownerNodeId, nodeById)
+        spotlightCutoutCoversNode(
+          pageAct.region,
+          pageAct.padding,
+          act.ownerNodeId,
+          nodeById,
+          spanById,
+        )
       ) {
         return { ...act, effectiveRampInSec: pageAct.effectiveRampInSec };
       }
@@ -665,6 +749,7 @@ function evaluateNodePageSpotlightCoverage(
   ownerNodeId: string,
   spotlight: SpotlightSpec | undefined,
   nodeById: ReadonlyMap<string, NodeTargetInfo>,
+  spanById: ReadonlyMap<string, SpanTargetInfo>,
 ): PageSpotlightCoverage | undefined {
   if (spotlight === undefined) {
     return undefined;
@@ -680,7 +765,9 @@ function evaluateNodePageSpotlightCoverage(
     if (w <= 0) {
       continue;
     }
-    if (spotlightCutoutCoversNode(cutout.region, cutout.padding ?? 0, ownerNodeId, nodeById)) {
+    if (
+      spotlightCutoutCoversNode(cutout.region, cutout.padding ?? 0, ownerNodeId, nodeById, spanById)
+    ) {
       rawWeight += w;
     }
   }
@@ -2082,7 +2169,12 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
     const spotActs = sceneData.chartSpotlightsByNode.get(chartId);
     const pageCoverage =
       spotActs !== undefined
-        ? evaluateNodePageSpotlightCoverage(chartId, spotlight, resolvedPlan.nodeById)
+        ? evaluateNodePageSpotlightCoverage(
+            chartId,
+            spotlight,
+            resolvedPlan.nodeById,
+            resolvedPlan.spanById,
+          )
         : undefined;
     const chartSpotlight =
       spotActs !== undefined ? evaluateChartSpotlightState(spotActs, t, pageCoverage) : undefined;
@@ -2126,6 +2218,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       tableId,
       spotlight,
       resolvedPlan.nodeById,
+      resolvedPlan.spanById,
     );
     const bodyPool = computePoolDim(active);
     const bodyDimLevel = compensatePoolDim(bodyPool, pageCoverage);
@@ -2260,6 +2353,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       tableId,
       spotlight,
       resolvedPlan.nodeById,
+      resolvedPlan.spanById,
     );
     const pool = computePoolDim(active);
     const dimLevel = compensatePoolDim(pool, pageCoverage);
@@ -2302,6 +2396,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       listId,
       spotlight,
       resolvedPlan.nodeById,
+      resolvedPlan.spanById,
     );
     const pool = computePoolDim(active);
     const dimLevel = compensatePoolDim(pool, pageCoverage);
@@ -2345,6 +2440,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       diagId,
       spotlight,
       resolvedPlan.nodeById,
+      resolvedPlan.spanById,
     );
     const pool = computePoolDim(active);
     const dimLevel = compensatePoolDim(pool, pageCoverage);
@@ -2467,6 +2563,7 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
       diagId,
       spotlight,
       resolvedPlan.nodeById,
+      resolvedPlan.spanById,
     );
     const pool = computePoolDim(active);
     const dimLevel = compensatePoolDim(pool, pageCoverage);
@@ -2547,10 +2644,10 @@ function evaluateSceneFrameState(sceneData: CompiledSceneEvaluatorData, t: numbe
 
   // 9. Evaluate piecewise continuous camera track (omitted when at full-page resting view)
   let camera: CameraSpec | undefined;
-  if (sceneData.cameraSegments.length > 0 && sceneData.fullPageRect !== undefined) {
-    const camRect = evaluateCameraSegments(sceneData.cameraSegments, sceneData.fullPageRect, t);
-    if (!cameraRectsEqual(camRect, sceneData.fullPageRect)) {
-      camera = { rect: camRect };
+  if (sceneData.cameraSegments.length > 0 && sceneData.cameraViewport !== undefined) {
+    const pose = evaluateCameraSegments(sceneData.cameraSegments, sceneData.cameraViewport, t);
+    if (pose.zoom > 1 + 1e-9) {
+      camera = { rect: cameraPoseToRect(pose, sceneData.cameraViewport) };
     }
   }
 
@@ -2839,6 +2936,14 @@ export function analyzeResolvedVideoTimeline(
     const emphasisBoxes: TimedEmphasisAction[] = [];
     const rawZooms: RawZoomAction[] = [];
     const pageSize = resolvedPlan.pageTargets?.size;
+    const cameraViewport =
+      pageSize !== undefined
+        ? createCameraViewport(
+            pageSize,
+            canSnapFrames ? video.widthPx : pageSize.width,
+            canSnapFrames ? video.heightPx : pageSize.height,
+          )
+        : undefined;
 
     const beatByIndex = new Map<number, SolvedBeat>();
     for (const sb of solvedScene.beats) {
@@ -2946,7 +3051,7 @@ export function analyzeResolvedVideoTimeline(
             entranceSpans.push({
               frameTarget: autoLbl.frameTarget,
               targetKey: autoLbl.targetKey,
-              ownerNodeId: entry.resolvedTarget?.ownerNode.id ?? "",
+              ownerNodeId: entry.resolvedTarget?.ownerNode?.id ?? "",
               tStart: normalizeZero(tStart + autoLbl.staggerSlot * stagger),
             });
           }
@@ -2956,7 +3061,7 @@ export function analyzeResolvedVideoTimeline(
             entranceSpans.push({
               frameTarget: autoMark.frameTarget,
               targetKey: autoMark.targetKey,
-              ownerNodeId: entry.resolvedTarget?.ownerNode.id ?? "",
+              ownerNodeId: entry.resolvedTarget?.ownerNode?.id ?? "",
               tStart,
             });
           }
@@ -2994,14 +3099,16 @@ export function analyzeResolvedVideoTimeline(
       for (const rt of resolvedList) {
         const targetFt = rt.frameTarget;
         const targetKey = frameTargetKey(targetFt);
-        const ownerId = rt.ownerNode.id;
+        const ownerId = rt.ownerNode?.id;
 
         for (const span of entranceSpans) {
           const matchesDirectly =
             span.targetKey === targetKey ||
             frameTargetsOverlapForEntrance(targetFt, span.frameTarget, resolvedPlan.nodeById);
           const matchesOwnerContainer =
-            span.frameTarget.type === "node" && span.frameTarget.id === ownerId;
+            ownerId !== undefined &&
+            span.frameTarget.type === "node" &&
+            span.frameTarget.id === ownerId;
           if (matchesDirectly || matchesOwnerContainer) {
             if (latestEntranceStart === undefined || span.tStart > latestEntranceStart) {
               latestEntranceStart = span.tStart;
@@ -3160,10 +3267,14 @@ export function analyzeResolvedVideoTimeline(
           };
 
           for (const rt of resolvedList) {
-            if (rt.selectorType === "node") {
+            if (rt.selectorType === "node" || rt.selectorType === "span") {
+              const isSpan = rt.selectorType === "span";
               const region: EmphasisBox["region"] = { type: "target", target: rt.frameTarget };
-              const padding = action.padding ?? DEFAULT_EMPHASIS_PADDING;
-              const radius = action.radius ?? DEFAULT_EMPHASIS_RADIUS;
+              const padding =
+                action.padding ??
+                (isSpan ? DEFAULT_SPAN_EMPHASIS_PADDING : DEFAULT_EMPHASIS_PADDING);
+              const radius =
+                action.radius ?? (isSpan ? DEFAULT_SPAN_EMPHASIS_RADIUS : DEFAULT_EMPHASIS_RADIUS);
               pageSpotlightsRaw.push({
                 actionIndex: entry.actionIndex,
                 beatIndex: entry.beatIndex,
@@ -3182,13 +3293,17 @@ export function analyzeResolvedVideoTimeline(
               continue;
             }
 
+            if (rt.ownerNode === undefined) {
+              continue;
+            }
+            const ownerNodeId = rt.ownerNode.id;
             const rawSpot: Omit<TimedSpotlightAction, "effectiveRampInSec"> = {
               actionIndex: entry.actionIndex,
               beatIndex: entry.beatIndex,
               cohortKey,
               target: rt.frameTarget,
               targetKey: frameTargetKey(rt.frameTarget),
-              ownerNodeId: rt.ownerNode.id,
+              ownerNodeId,
               isMarkHighlight:
                 rt.frameTarget.type === "chart" && rt.frameTarget.target.kind === "mark",
               ...(rt.diagramAnchorName !== undefined
@@ -3203,24 +3318,24 @@ export function analyzeResolvedVideoTimeline(
             };
 
             if (rt.selectorType === "diagramAnchor") {
-              pushToPool(diagramAnchorSpotlightsRaw, rt.ownerNode.id, rawSpot);
+              pushToPool(diagramAnchorSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (rt.frameTarget.type === "chart") {
-              pushToPool(chartSpotlightsRaw, rt.ownerNode.id, rawSpot);
+              pushToPool(chartSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (
               rt.frameTarget.type === "tableBodyRow" ||
               rt.frameTarget.type === "tableHeaderRow" ||
               rt.frameTarget.type === "tableCell"
             ) {
-              pushToPool(tableRowSpotlightsRaw, rt.ownerNode.id, rawSpot);
+              pushToPool(tableRowSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (rt.frameTarget.type === "tableColumn") {
-              pushToPool(tableColSpotlightsRaw, rt.ownerNode.id, rawSpot);
+              pushToPool(tableColSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (rt.frameTarget.type === "listItem") {
-              pushToPool(listSpotlightsRaw, rt.ownerNode.id, rawSpot);
+              pushToPool(listSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (
               rt.frameTarget.type === "diagramConnector" ||
               rt.frameTarget.type === "diagramBusBranch"
             ) {
-              pushToPool(diagramSpotlightsRaw, rt.ownerNode.id, rawSpot);
+              pushToPool(diagramSpotlightsRaw, ownerNodeId, rawSpot);
             }
           }
           break;
@@ -3273,6 +3388,13 @@ export function analyzeResolvedVideoTimeline(
 
           if (region !== undefined) {
             const style: EmphasisStyle = action.style ?? "box";
+            const isSpan = entry.resolvedTarget?.selectorType === "span";
+            const defaultPadding = isSpan
+              ? style === "underline"
+                ? DEFAULT_SPAN_UNDERLINE_PADDING
+                : DEFAULT_SPAN_EMPHASIS_PADDING
+              : DEFAULT_EMPHASIS_PADDING;
+            const defaultRadius = isSpan ? DEFAULT_SPAN_EMPHASIS_RADIUS : DEFAULT_EMPHASIS_RADIUS;
             const strokeColor =
               style === "wash" ? undefined : (action.strokeColor ?? defaultEmphasisColor);
             const fillColor =
@@ -3289,8 +3411,8 @@ export function analyzeResolvedVideoTimeline(
               strokeWidth: action.strokeWidth ?? DEFAULT_EMPHASIS_STROKE_WIDTH,
               ...(fillColor !== undefined ? { fillColor } : {}),
               fillBlend: action.fillBlend ?? "auto",
-              padding: action.padding ?? DEFAULT_EMPHASIS_PADDING,
-              radius: action.radius ?? DEFAULT_EMPHASIS_RADIUS,
+              padding: action.padding ?? defaultPadding,
+              radius: action.radius ?? defaultRadius,
               tStart,
               drawDurationSec,
               relStart,
@@ -3334,11 +3456,16 @@ export function analyzeResolvedVideoTimeline(
             checkAttentionBeforeEntrance(entry, tStart);
           }
 
-          if (pageSize !== undefined) {
+          if (cameraViewport !== undefined) {
             const subjectRect =
               resolvedList.length > 0 ? computeUnionRect(resolvedList) : action.rect;
             if (subjectRect !== undefined) {
-              const targetRect = computeZoomTargetRect(pageSize, subjectRect, paddingPt, maxZoom);
+              const targetPose = computeZoomTargetPose(
+                cameraViewport,
+                subjectRect,
+                paddingPt,
+                maxZoom,
+              );
               rawZooms.push({
                 beatIndex: entry.beatIndex,
                 tStart,
@@ -3346,7 +3473,7 @@ export function analyzeResolvedVideoTimeline(
                 until,
                 relStart,
                 relEnd,
-                targetRect,
+                targetPose,
               });
             }
           }
@@ -3376,16 +3503,16 @@ export function analyzeResolvedVideoTimeline(
             coupleConsecutiveSpotlights(list),
             coupledPageSpotlights,
             resolvedPlan.nodeById,
+            resolvedPlan.spanById,
           ),
         );
       }
       return res;
     };
 
-    const fullPageRect = pageSize !== undefined ? fullPageCameraRect(pageSize) : undefined;
     const cameraSegments =
-      fullPageRect !== undefined && rawZooms.length > 0
-        ? compileCameraSegments(rawZooms, fullPageRect)
+      cameraViewport !== undefined && rawZooms.length > 0
+        ? compileCameraSegments(rawZooms, cameraViewport)
         : [];
 
     compiledScenes.push({
@@ -3400,7 +3527,7 @@ export function analyzeResolvedVideoTimeline(
       diagramAnchorSpotlightsByNode: coupleMap(diagramAnchorSpotlightsRaw),
       pageSpotlights: coupledPageSpotlights.map((entry) => entry.action),
       emphasisBoxes,
-      ...(fullPageRect !== undefined ? { fullPageRect } : {}),
+      ...(cameraViewport !== undefined ? { cameraViewport } : {}),
       cameraSegments,
     });
   }

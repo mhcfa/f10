@@ -51,6 +51,7 @@ export type EmphasisFillBlend = "auto" | "multiply" | "screen" | "sourceOver";
 
 export type FrameTarget =
   | { readonly type: "node"; readonly id: string }
+  | { readonly type: "span"; readonly id: string }
   | { readonly type: "chartRole"; readonly id: string; readonly role: ChartRole }
   | {
       readonly type: "chart";

@@ -111,6 +111,10 @@ export type InlineInput = string | InlineSpec;
 
 export type InlinesInput = InlineInput | readonly Maybe<InlineInput>[];
 
+export interface SpanOptions extends SpanStyleSpec {
+  readonly id?: string;
+}
+
 export type FlexChildInput = NodeSpec | FlexItemSpec;
 
 export type GridChildInput = NodeSpec | GridItemSpec;
@@ -410,6 +414,17 @@ export interface DiagramOptions {
 }
 
 const PAGE_SIZE_KEYS = keysOf<PageSizeSpec>({ width: true, height: true });
+const SPAN_OPTIONS_KEYS = keysOf<SpanOptions>({
+  id: true,
+  textStyle: true,
+  fontRole: true,
+  size: true,
+  weight: true,
+  italic: true,
+  letterSpacing: true,
+  color: true,
+  tnum: true,
+});
 const DOCUMENT_METADATA_KEYS = keysOf<DocumentMetadata>({
   title: true,
   author: true,
@@ -853,10 +868,48 @@ export function link(href: string, runs: InlinesInput): InlineSpec {
   return { type: "link", href, runs: normalizeInlinesInput(runs, "runs") };
 }
 
-export function span(style: SpanStyleSpec, runs: InlinesInput): InlineSpec {
+export function span(options: SpanOptions, runs: InlinesInput): InlineSpec {
+  assertObjectWithKeys(options, SPAN_OPTIONS_KEYS, "span", "");
+  const id = assertOptionalId(getOwnProperty(options, "id"), "id");
+  const rawStyle: {
+    textStyle?: string;
+    fontRole?: string;
+    size?: number;
+    weight?: number;
+    italic?: boolean;
+    letterSpacing?: number;
+    color?: string;
+    tnum?: boolean;
+  } = {};
+  if (Object.hasOwn(options, "textStyle") && options.textStyle !== undefined) {
+    rawStyle.textStyle = options.textStyle;
+  }
+  if (Object.hasOwn(options, "fontRole") && options.fontRole !== undefined) {
+    rawStyle.fontRole = options.fontRole;
+  }
+  if (Object.hasOwn(options, "size") && options.size !== undefined) {
+    rawStyle.size = options.size;
+  }
+  if (Object.hasOwn(options, "weight") && options.weight !== undefined) {
+    rawStyle.weight = options.weight;
+  }
+  if (Object.hasOwn(options, "italic") && options.italic !== undefined) {
+    rawStyle.italic = options.italic;
+  }
+  if (Object.hasOwn(options, "letterSpacing") && options.letterSpacing !== undefined) {
+    rawStyle.letterSpacing = options.letterSpacing;
+  }
+  if (Object.hasOwn(options, "color") && options.color !== undefined) {
+    rawStyle.color = options.color;
+  }
+  if (Object.hasOwn(options, "tnum") && options.tnum !== undefined) {
+    rawStyle.tnum = options.tnum;
+  }
+  const hasStyle = Object.keys(rawStyle).length > 0;
   return {
     type: "span",
-    style: normalizeSpanStyle(style, "style"),
+    ...(id !== undefined ? { id } : {}),
+    ...(hasStyle ? { style: normalizeSpanStyle(rawStyle, "style") } : {}),
     runs: normalizeInlinesInput(runs, "runs"),
   };
 }

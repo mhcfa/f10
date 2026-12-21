@@ -81,6 +81,9 @@ export const DEFAULT_ATTENTION_RAMP_IN_SEC = 0.2;
 export const DEFAULT_EMPHASIS_STROKE_WIDTH = 2.0;
 export const DEFAULT_EMPHASIS_PADDING = 4.0;
 export const DEFAULT_EMPHASIS_RADIUS = 4.0;
+export const DEFAULT_SPAN_EMPHASIS_PADDING = 1.5;
+export const DEFAULT_SPAN_UNDERLINE_PADDING = 1.0;
+export const DEFAULT_SPAN_EMPHASIS_RADIUS = 2.0;
 
 export const DEFAULT_ZOOM_PADDING_PT = 24;
 export const DEFAULT_ZOOM_MAX_ZOOM = 3.5;
@@ -203,6 +206,7 @@ export type DiagramLabelSelector = number | { readonly elementId: string };
 
 export type TargetSelector =
   | { readonly type: "node"; readonly id: string }
+  | { readonly type: "span"; readonly id: string }
   | { readonly type: "chartRole"; readonly id: string; readonly role: ChartRole }
   | {
       readonly type: "chart";

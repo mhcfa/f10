@@ -175,7 +175,8 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  assert.strictEqual(Object.is(pkgVideo[key], distBrowserVideo[key]), true, \`Object.is mismatch for \${key}\`);`,
         `}`,
         `assert.strictEqual(Object.isFrozen(pkgVideo.target), true);`,
-        `assert.strictEqual(Object.keys(pkgVideo.target).length, 27);`,
+        `assert.strictEqual(Object.keys(pkgVideo.target).length, 28);`,
+        `assert.strictEqual(typeof pkgVideo.target.span, "function");`,
         `assert.strictEqual(typeof pkgVideo.target.tableCell, "function");`,
         `assert.strictEqual(typeof pkgVideo.target.diagramAnchor, "function");`,
         `for (const removedExport of [`,
@@ -394,8 +395,8 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     const rootNodeGraph = collectTransitiveGraph(resolve(DIST_DIR, "node/root.js"));
     expect(rootBrowserGraph.files.some((f) => f.includes("/video/"))).toBe(false);
     expect(rootNodeGraph.files.some((f) => f.includes("/video/"))).toBe(false);
-    expect(CORE_ERROR_CODES).toHaveLength(42);
-    expect(ERROR_CODES).toHaveLength(46);
+    expect(CORE_ERROR_CODES).toHaveLength(43);
+    expect(ERROR_CODES).toHaveLength(47);
   });
 
   it("validates checkVideo ownership, option conflicts, and runs caption check before TTS", async () => {

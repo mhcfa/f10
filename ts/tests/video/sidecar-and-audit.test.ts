@@ -58,18 +58,21 @@ function makeAuditTargets(): DocumentTargets {
             },
           },
         ],
+        spans: [],
       },
       {
         page: 2,
         pageId: "p2",
         size: { width: 960, height: 540 },
         nodes: [{ id: "p2-title", kind: "text", astPath: "p2-title", rect: RECT }],
+        spans: [],
       },
       {
         page: 3,
         pageId: "unreferenced-page",
         size: { width: 960, height: 540 },
         nodes: [{ id: "should-not-warn", kind: "box", astPath: "p3-box", rect: RECT }],
+        spans: [],
       },
     ],
   };
@@ -573,6 +576,7 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
               rect: { x: 80, y: 80, width: 320, height: 180 },
             },
           ],
+          spans: [],
         },
       ],
     };

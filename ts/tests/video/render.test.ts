@@ -1136,8 +1136,8 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     // 2. selectReferencePageSize prefers first referenced scene's page size on mixed-size docs
     const mixedTargets = {
       pages: [
-        { page: 1, pageId: "wide", size: { width: 960, height: 540 }, nodes: [] },
-        { page: 2, pageId: "letter", size: { width: 612, height: 792 }, nodes: [] },
+        { page: 1, pageId: "wide", size: { width: 960, height: 540 }, nodes: [], spans: [] },
+        { page: 2, pageId: "letter", size: { width: 612, height: 792 }, nodes: [], spans: [] },
       ],
     };
     const sbLetterFirst = storyboard({

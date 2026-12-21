@@ -8,7 +8,7 @@ import type {
 } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
-import { scene, storyboard, target } from "../../src/video/builders.js";
+import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { easeInOutCubic, easeOutCubic, lateFade, lerp } from "../../src/video/easing.js";
 import { chartTargetKey, frameTargetKey } from "../../src/video/resolver.js";
 import type { ChartPart, ChartRole, FrameState } from "../../src/video/runtime.js";
@@ -318,8 +318,8 @@ function makeTimelineTargets(): DocumentTargets {
 
   return {
     pages: [
-      { page: 1, pageId: "p1", size: { width: 960, height: 540 }, nodes: page1Nodes },
-      { page: 2, pageId: "p2", size: { width: 960, height: 540 }, nodes: page2Nodes },
+      { page: 1, pageId: "p1", size: { width: 960, height: 540 }, nodes: page1Nodes, spans: [] },
+      { page: 2, pageId: "p2", size: { width: 960, height: 540 }, nodes: page2Nodes, spans: [] },
     ],
   };
 }
@@ -2114,6 +2114,7 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
               detail: { type: "chart", ...vbarsChart },
             },
           ],
+          spans: [],
         },
       ],
     };
@@ -3822,6 +3823,7 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
               },
             },
           ],
+          spans: [],
         },
       ],
     };
@@ -5048,6 +5050,7 @@ function makeAllPresetsTargets(): DocumentTargets {
             },
           },
         ],
+        spans: [],
       },
     ],
   };
@@ -6069,6 +6072,7 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
               rect: { x: 0, y: 0, width: pageW, height: pageH },
             },
           ],
+          spans: [],
         },
         {
           page: 2,
@@ -6082,6 +6086,7 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
               rect: { x: 100, y: 100, width: 300, height: 200 },
             },
           ],
+          spans: [],
         },
       ],
     });
@@ -6597,6 +6602,7 @@ function makeTrack2Targets(): DocumentTargets {
             },
           },
         ],
+        spans: [],
       },
     ],
   };
@@ -7109,6 +7115,7 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
               rect: { x: 40, y: 40, width: 160, height: 80 },
             },
           ],
+          spans: [],
         },
       ],
     };
@@ -7156,5 +7163,416 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
     });
     expect(cutAudit.hasErrors).toBe(false);
     expect(cutAudit.diagnostics.filter((d) => d.code === "ACTION_EXCEEDS_BEAT")).toHaveLength(0);
+  });
+
+  it("Scenario 4: canvas-aspect widescreen framing (>2.0x), kink-free geometric (cx, cy, logScale) interpolation, boundary clamping, and resting omission", () => {
+    const pageW = 612;
+    const pageH = 792;
+    const vpW = 1920;
+    const vpH = 1080;
+    const restScale = Math.min(vpW / pageW, vpH / pageH);
+
+    const letterTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "tearsheet",
+          size: { width: pageW, height: pageH },
+          nodes: [
+            {
+              id: "exhibit",
+              kind: "box",
+              astPath: "exhibit",
+              rect: { x: 32, y: 240, width: 548, height: 260 },
+            },
+            {
+              id: "corner",
+              kind: "box",
+              astPath: "corner",
+              rect: { x: 480, y: 660, width: 100, height: 80 },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.6 },
+      scenes: [
+        scene({
+          pageId: "tearsheet",
+          beats: [
+            {
+              id: "hold-rest",
+              durationSec: 0.2,
+              pauseAfter: 0,
+              actions: [],
+            },
+            {
+              id: "zoom-exhibit",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("exhibit"),
+                  durationSec: 0.6,
+                  paddingPt: 24,
+                  maxZoom: 3.5,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "release-to-rest",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [],
+            },
+            {
+              id: "zoom-corner",
+              durationSec: 0.8,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.node("corner"),
+                  durationSec: 0.4,
+                  paddingPt: 16,
+                  maxZoom: 3.5,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: letterTargets,
+      video: { widthPx: vpW, heightPx: vpH, fps: 30 },
+    });
+
+    const recoverEffScale = (rect: { width: number; height: number }): number =>
+      Math.min(vpW / rect.width, vpH / rect.height);
+
+    // 1. Resting beat omits camera completely.
+    const fRestStart = tl.stateAt(0);
+    expect(fRestStart.type).toBe("frame");
+    if (fRestStart.type === "frame") {
+      expect(fRestStart.state).toEqual({});
+    }
+
+    // 2. Target hold frame on 548pt exhibit zooms > 2.0x relative to restScale (and > 3.0px/pt effScale).
+    // Beat 1 starts at 0.2s (frame 6), zoom duration 0.6s -> settled at 0.8s (frame 24).
+    const fHold = tl.stateAt(24);
+    expect(fHold.type).toBe("frame");
+    let holdZoom = 1;
+    if (fHold.type === "frame") {
+      const rect = fHold.state.camera?.rect;
+      expect(rect).toBeDefined();
+      if (rect !== undefined) {
+        const effScale = recoverEffScale(rect);
+        holdZoom = effScale / restScale;
+        expect(holdZoom).toBeGreaterThan(2.3);
+        expect(effScale).toBeCloseTo(vpW / 596, 6);
+        expect(rect.x).toBeGreaterThanOrEqual(0);
+        expect(rect.y).toBeGreaterThanOrEqual(0);
+        expect(rect.x + rect.width).toBeLessThanOrEqual(pageW + 1e-6);
+        expect(rect.y + rect.height).toBeLessThanOrEqual(pageH + 1e-6);
+      }
+    }
+
+    // 3. Zoom-in [6..24] and release [36..54]: verify wire bounds, monotonic geometric effScale,
+    //    and exact log-scale match to easeInOutCubic (zero aspect-switch velocity kink when vw crosses 612pt).
+    const zoomInScales: number[] = [];
+    for (let f = 7; f <= 24; f += 1) {
+      const unit = tl.stateAt(f);
+      expect(unit.type).toBe("frame");
+      if (unit.type === "frame") {
+        const r = unit.state.camera?.rect;
+        expect(r).toBeDefined();
+        if (r !== undefined) {
+          expect(r.x).toBeGreaterThanOrEqual(0);
+          expect(r.y).toBeGreaterThanOrEqual(0);
+          expect(r.width).toBeGreaterThan(0);
+          expect(r.height).toBeGreaterThan(0);
+          expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
+          expect(r.y + r.height).toBeLessThanOrEqual(pageH + 1e-6);
+          const effScale = recoverEffScale(r);
+          const u = (f / 30 - 0.2) / 0.6;
+          const expectedZoom = Math.pow(holdZoom, easeInOutCubic(Math.min(1, Math.max(0, u))));
+          expect(effScale / restScale).toBeCloseTo(expectedZoom, 6);
+          zoomInScales.push(effScale);
+        }
+      }
+    }
+    const zoomInFirst = zoomInScales[0];
+    const zoomInLast = zoomInScales.at(-1);
+    expect(zoomInFirst).toBeDefined();
+    expect(zoomInLast).toBeDefined();
+    if (zoomInFirst !== undefined && zoomInLast !== undefined) {
+      assertMonotonic(zoomInScales, zoomInFirst, zoomInLast, "zoomInEffScale");
+    }
+
+    // Release beat starts at 1.2s (frame 36) and completes at 1.8s (frame 54).
+    const releaseScales: number[] = [];
+    for (let f = 36; f <= 53; f += 1) {
+      const unit = tl.stateAt(f);
+      expect(unit.type).toBe("frame");
+      if (unit.type === "frame") {
+        const r = unit.state.camera?.rect;
+        expect(r).toBeDefined();
+        if (r !== undefined) {
+          expect(r.x).toBeGreaterThanOrEqual(0);
+          expect(r.y).toBeGreaterThanOrEqual(0);
+          expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
+          expect(r.y + r.height).toBeLessThanOrEqual(pageH + 1e-6);
+          const effScale = recoverEffScale(r);
+          const u = (f / 30 - 1.2) / 0.6;
+          const expectedZoom =
+            holdZoom * Math.pow(1 / holdZoom, easeInOutCubic(Math.min(1, Math.max(0, u))));
+          expect(effScale / restScale).toBeCloseTo(expectedZoom, 6);
+          releaseScales.push(effScale);
+        }
+      }
+    }
+    const releaseFirst = releaseScales[0];
+    const releaseLast = releaseScales.at(-1);
+    expect(releaseFirst).toBeDefined();
+    expect(releaseLast).toBeDefined();
+    if (releaseFirst !== undefined && releaseLast !== undefined) {
+      assertMonotonic(releaseScales, releaseFirst, releaseLast, "releaseEffScale");
+    }
+
+    // Resting frame after release (frame 54 = 1.8s) omits camera completely!
+    const fAfterRelease = tl.stateAt(54);
+    expect(fAfterRelease.type).toBe("frame");
+    if (fAfterRelease.type === "frame") {
+      expect(fAfterRelease.state).toEqual({});
+    }
+
+    // 4. Bottom-right corner zoom clamps wire rect strictly inside [0..612, 0..792].
+    const fCorner = tl.stateAt(84); // 2.8s (beat 3 started at 2.2s, 0.4s zoom -> settled by 2.6s)
+    expect(fCorner.type).toBe("frame");
+    if (fCorner.type === "frame") {
+      const r = fCorner.state.camera?.rect;
+      expect(r).toBeDefined();
+      if (r !== undefined) {
+        expect(r.x).toBeGreaterThan(0);
+        expect(r.y).toBeGreaterThan(0);
+        expect(r.x + r.width).toBeCloseTo(pageW, 6);
+        expect(r.y + r.height).toBeCloseTo(pageH, 6);
+      }
+    }
+  });
+
+  it("Scenario 8: applies tight inline span padding/radius defaults (and explicit overrides), routes mixed node+span highlights, zooms span union bbox, and triggers ATTENTION_BEFORE_ENTRANCE via ownerNodeId", () => {
+    const targets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 612, height: 792 },
+          nodes: [
+            {
+              id: "thesis",
+              kind: "stack",
+              astPath: "pages[0].root",
+              rect: { x: 32, y: 120, width: 260, height: 140 },
+            },
+            {
+              id: "rating",
+              kind: "box",
+              astPath: "pages[0].root.children[1]",
+              rect: { x: 340, y: 120, width: 180, height: 100 },
+            },
+          ],
+          spans: [
+            {
+              id: "kpi-span",
+              astPath: "pages[0].root.children[0].runs[1]",
+              ownerNodeId: "thesis",
+              text: "$4.1B backlog",
+              rects: [
+                { x: 180, y: 140, width: 100, height: 10 },
+                { x: 32, y: 154, width: 90, height: 10 },
+              ],
+            },
+            {
+              id: "note-span",
+              astPath: "pages[0].root.children[2].runs[0]",
+              text: "standalone phrase",
+              rects: [{ x: 32, y: 300, width: 120, height: 10 }],
+            },
+          ],
+        },
+      ],
+    };
+
+    // 1. Default padding/radius per style & target kind + explicit overrides + mixed node+span highlight + zoom.
+    const sb = storyboard({
+      defaults: { beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({
+              id: "b0",
+              durationSec: 1.0,
+              actions: [
+                // Span wash default: padding 1.5, radius 2.0
+                { effect: "emphasisBox", target: target.span("kpi-span"), style: "wash" },
+                // Span underline default: padding 1.0, radius 2.0
+                { effect: "emphasisBox", target: target.span("note-span"), style: "underline" },
+                // Mixed node + span highlight: node keeps 4.0/4.0, span gets 1.5/2.0
+                {
+                  effect: "highlight",
+                  targets: [target.node("rating"), target.span("kpi-span")],
+                  until: "nextBeat",
+                },
+                // Zoom frames union bbox of kpi-span's two line rects ({ x: 32, y: 140, w: 248, h: 24 })
+                { effect: "zoom", target: target.span("kpi-span"), paddingPt: 12, maxZoom: 3.0 },
+              ],
+            }),
+            beat({
+              id: "b1",
+              durationSec: 1.0,
+              actions: [
+                // Explicit padding/radius override on span emphasisBox & highlight
+                {
+                  effect: "emphasisBox",
+                  target: target.span("kpi-span"),
+                  style: "box",
+                  padding: 3.5,
+                  radius: 5.0,
+                },
+                {
+                  effect: "highlight",
+                  target: target.span("note-span"),
+                  padding: 2.5,
+                  radius: 3.0,
+                },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets,
+      video: { widthPx: 1920, heightPx: 1080, fps: 30 },
+    });
+
+    // Mid beat 0 (frame 18 = 0.6s): check span defaults, mixed node+span spotlight cutouts, and zoom center.
+    const f0 = tl.stateAt(18);
+    expect(f0.type).toBe("frame");
+    if (f0.type === "frame") {
+      expect(f0.state.emphasisBoxes).toHaveLength(2);
+      const washBox = f0.state.emphasisBoxes?.find(
+        (b) =>
+          b.region.type === "target" &&
+          b.region.target.type === "span" &&
+          b.region.target.id === "kpi-span",
+      );
+      const ulBox = f0.state.emphasisBoxes?.find(
+        (b) =>
+          b.region.type === "target" &&
+          b.region.target.type === "span" &&
+          b.region.target.id === "note-span",
+      );
+      expect(washBox?.padding).toBe(1.5);
+      expect(washBox?.radius).toBe(2.0);
+      expect(ulBox?.padding).toBe(1.0);
+      expect(ulBox?.radius).toBe(2.0);
+
+      const cutouts = f0.state.spotlight?.cutouts ?? [];
+      expect(cutouts).toHaveLength(2);
+      const nodeCutout = cutouts.find(
+        (c) =>
+          c.region.type === "target" &&
+          c.region.target.type === "node" &&
+          c.region.target.id === "rating",
+      );
+      const spanCutout = cutouts.find(
+        (c) =>
+          c.region.type === "target" &&
+          c.region.target.type === "span" &&
+          c.region.target.id === "kpi-span",
+      );
+      expect(nodeCutout?.padding).toBe(4.0);
+      expect(nodeCutout?.radius).toBe(4.0);
+      expect(spanCutout?.padding).toBe(1.5);
+      expect(spanCutout?.radius).toBe(2.0);
+
+      // Zoom centers on the union bbox center (x = 156, y = 152) clamped inside page bounds.
+      const cam = f0.state.camera?.rect;
+      expect(cam).toBeDefined();
+      if (cam !== undefined) {
+        expect(cam.x).toBeLessThanOrEqual(32);
+        expect(cam.x + cam.width).toBeGreaterThanOrEqual(280);
+        expect(cam.y).toBeLessThanOrEqual(140);
+        expect(cam.y + cam.height).toBeGreaterThanOrEqual(164);
+      }
+    }
+
+    // Mid beat 1 (frame 48 = 1.6s): explicit overrides win over defaults.
+    const f1 = tl.stateAt(48);
+    expect(f1.type).toBe("frame");
+    if (f1.type === "frame") {
+      const boxEb = f1.state.emphasisBoxes?.find(
+        (b) =>
+          b.region.type === "target" &&
+          b.region.target.type === "span" &&
+          b.region.target.id === "kpi-span",
+      );
+      expect(boxEb?.padding).toBe(3.5);
+      expect(boxEb?.radius).toBe(5.0);
+      const noteCut = f1.state.spotlight?.cutouts.find(
+        (c) =>
+          c.region.type === "target" &&
+          c.region.target.type === "span" &&
+          c.region.target.id === "note-span",
+      );
+      expect(noteCut?.padding).toBe(2.5);
+      expect(noteCut?.radius).toBe(3.0);
+    }
+
+    // 2. ATTENTION_BEFORE_ENTRANCE triggers when span's ownerNodeId enters in a later beat.
+    const audit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              beat({
+                id: "early-span",
+                durationSec: 1.0,
+                actions: [
+                  { effect: "emphasisBox", target: target.span("kpi-span"), style: "wash" },
+                  { effect: "emphasisBox", target: target.span("note-span"), style: "wash" },
+                ],
+              }),
+              beat({
+                id: "late-owner",
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("thesis") }],
+              }),
+            ],
+          }),
+        ],
+      }),
+      targets,
+      video: { widthPx: 1920, heightPx: 1080, fps: 30 },
+    });
+    expect(audit.hasErrors).toBe(false);
+    const earlyWarnings = audit.diagnostics.filter((d) => d.code === "ATTENTION_BEFORE_ENTRANCE");
+    expect(earlyWarnings).toHaveLength(1);
+    expect(earlyWarnings[0]?.target).toBe('span("kpi-span")');
   });
 });

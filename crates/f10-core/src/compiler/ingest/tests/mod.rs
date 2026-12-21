@@ -5466,4 +5466,208 @@ fn element_id_validates_syntax_per_page_uniqueness_and_preorder_indexing() {
     );
 }
 
+#[test]
+fn inline_span_id_validation_scoping_and_errors() {
+    // Valid span ids across text, diagram connector label, list item, table header/body cell,
+    // nested named spans, reusing id across pages, and matching NodeSpec.id on the same page.
+    let mut doc = base_doc();
+    doc["themes"]["light"]["tableStyles"]["basic"] = json!({
+        "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+        "textStyle": "body"
+    });
+    doc["pages"] = json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "id": "shared-name",
+                "children": [
+                    {
+                        "node": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                {
+                                    "type": "span",
+                                    "id": "shared-name",
+                                    "runs": [
+                                        { "type": "text", "text": "Outer " },
+                                        {
+                                            "type": "span",
+                                            "id": "nested-span",
+                                            "style": { "weight": 700 },
+                                            "runs": [{ "type": "text", "text": "Inner" }]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "list",
+                            "textStyle": "body",
+                            "marker": { "type": "disc", "size": 4.0 },
+                            "indent": 12.0,
+                            "subIndent": 12.0,
+                            "items": [{
+                                "runs": [{
+                                    "type": "span",
+                                    "id": "list-span",
+                                    "runs": [{ "type": "text", "text": "Bullet" }]
+                                }]
+                            }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "table",
+                            "tableStyle": "basic",
+                            "columns": [{ "width": { "type": "pt", "value": 80.0 } }],
+                            "headers": [{
+                                "cells": [{
+                                    "runs": [{
+                                        "type": "span",
+                                        "id": "hdr-span",
+                                        "runs": [{ "type": "text", "text": "H" }]
+                                    }]
+                                }]
+                            }],
+                            "rows": [{
+                                "cells": [{
+                                    "runs": [{
+                                        "type": "span",
+                                        "id": "cell-span",
+                                        "runs": [{ "type": "text", "text": "C" }]
+                                    }]
+                                }]
+                            }]
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "diagram",
+                            "child": {
+                                "type": "row",
+                                "children": [
+                                    { "node": { "type": "box", "anchor": "a", "width": 20.0, "height": 20.0 } },
+                                    { "node": { "type": "box", "anchor": "b", "width": 20.0, "height": 20.0 } }
+                                ]
+                            },
+                            "connectors": [{
+                                "type": "edge",
+                                "from": { "anchor": "a", "side": "right" },
+                                "to": { "anchor": "b", "side": "left" },
+                                "route": { "type": "straight" },
+                                "stroke": { "weight": 1.0, "color": "ink" },
+                                "labels": [{
+                                    "node": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "runs": [{
+                                            "type": "span",
+                                            "id": "conn-lbl-span",
+                                            "runs": [{ "type": "text", "text": "flow" }]
+                                        }]
+                                    }
+                                }]
+                            }]
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "page",
+            "id": "p2",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{
+                    "type": "span",
+                    "id": "shared-name",
+                    "runs": [{ "type": "text", "text": "Reused on page 2" }]
+                }]
+            }
+        }
+    ]);
+    ingest_value(&doc).unwrap();
+
+    // Invalid syntax: empty, contains '#', contains whitespace -> InvalidIdentifier.
+    for bad_id in ["", "bad#id", "bad id", "tab\tid"] {
+        let mut bad = base_doc();
+        bad["pages"] = json!([{
+            "type": "page",
+            "root": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{
+                    "type": "span",
+                    "id": bad_id,
+                    "runs": [{ "type": "text", "text": "x" }]
+                }]
+            }
+        }]);
+        let err = ingest_value(&bad).unwrap_err();
+        let expected_code = if bad_id.contains('\t') {
+            ErrorCode::ControlCharacter
+        } else {
+            ErrorCode::InvalidIdentifier
+        };
+        assert_eq!(err.code(), expected_code, "bad_id={bad_id:?}");
+        assert_eq!(err.ast_path(), Some("pages[0].root.runs[0].id"));
+    }
+
+    // Duplicate span id on the same page (across text and table cell) -> DuplicateSpanId.
+    let mut dup = base_doc();
+    dup["themes"]["light"]["tableStyles"]["basic"] = json!({
+        "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+        "textStyle": "body"
+    });
+    dup["pages"] = json!([{
+        "type": "page",
+        "root": {
+            "type": "stack",
+            "children": [
+                {
+                    "node": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "runs": [{
+                            "type": "span",
+                            "id": "dup-span",
+                            "runs": [{ "type": "text", "text": "A" }]
+                        }]
+                    }
+                },
+                {
+                    "node": {
+                        "type": "table",
+                        "tableStyle": "basic",
+                        "columns": [{ "width": { "type": "pt", "value": 80.0 } }],
+                        "rows": [{
+                            "cells": [{
+                                "runs": [{
+                                    "type": "span",
+                                    "id": "dup-span",
+                                    "runs": [{ "type": "text", "text": "B" }]
+                                }]
+                            }]
+                        }]
+                    }
+                }
+            ]
+        }
+    }]);
+    let err = ingest_value(&dup).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::DuplicateSpanId);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.children[1].node.rows[0].cells[0].runs[0].id")
+    );
+    assert!(err.to_string().contains("dup-span"));
+    assert!(err.to_string().contains("page 1"));
+}
+
 mod charts;

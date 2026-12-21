@@ -723,17 +723,25 @@ pub(super) fn make_skia_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error
     })
 }
 
-pub(super) fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+pub(super) fn push_rounded_rect(
+    pb: &mut PathBuilder,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+) -> bool {
     if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
     {
-        return None;
+        return false;
     }
     let r = clamp_radius(radius, w, h);
-    let mut pb = PathBuilder::new();
     if r == 0.0 {
-        let rect = SkiaRect::from_xywh(x, y, w, h)?;
+        let Some(rect) = SkiaRect::from_xywh(x, y, w, h) else {
+            return false;
+        };
         pb.push_rect(rect);
-        return pb.finish();
+        return true;
     }
 
     let x0 = x;
@@ -741,7 +749,7 @@ pub(super) fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> 
     let x1 = x + w;
     let y1 = y + h;
     if !x1.is_finite() || !y1.is_finite() {
-        return None;
+        return false;
     }
     let k = r * KAPPA;
 
@@ -763,7 +771,16 @@ pub(super) fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> 
     }
     pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
     pb.close();
-    pb.finish()
+    true
+}
+
+pub(super) fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    if push_rounded_rect(&mut pb, x, y, w, h, radius) {
+        pb.finish()
+    } else {
+        None
+    }
 }
 
 pub(super) fn circle_path(cx: f32, cy: f32, radius: f32) -> Option<Path> {

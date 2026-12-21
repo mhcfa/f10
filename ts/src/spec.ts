@@ -139,7 +139,12 @@ export type InlineSpec =
   | { readonly type: "emph"; readonly runs: readonly InlineSpec[] }
   | { readonly type: "sup"; readonly runs: readonly InlineSpec[] }
   | { readonly type: "link"; readonly href: string; readonly runs: readonly InlineSpec[] }
-  | { readonly type: "span"; readonly style: SpanStyleSpec; readonly runs: readonly InlineSpec[] }
+  | {
+      readonly type: "span";
+      readonly id?: string;
+      readonly style?: SpanStyleSpec;
+      readonly runs: readonly InlineSpec[];
+    }
   | { readonly type: "pageNumber" }
   | { readonly type: "totalPages" }
   | { readonly type: "pageRef"; readonly targetId: string };

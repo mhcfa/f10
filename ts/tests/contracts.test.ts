@@ -61,9 +61,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 42 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(42);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(42);
+  it("enumerates all 43 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(43);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(43);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -107,6 +107,7 @@ describe("errors contract", () => {
       "RASTER_EMIT_FAILED",
       "INVALID_RASTER_OPTIONS",
       "INVALID_FRAME_STATE",
+      "DUPLICATE_SPAN_ID",
     ]);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
@@ -116,8 +117,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(46);
-    expect(new Set(ERROR_CODES).size).toBe(46);
+    expect(ERROR_CODES).toHaveLength(47);
+    expect(new Set(ERROR_CODES).size).toBe(47);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -430,6 +431,7 @@ describe("diagnostics & audit wire contracts", () => {
               },
             },
           ],
+          spans: [],
         },
       ],
     };

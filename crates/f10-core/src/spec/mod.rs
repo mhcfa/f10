@@ -35,7 +35,8 @@ pub(crate) use color::{
     ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba, parse_hex_rgba,
 };
 pub(crate) use id::{
-    AnchorId, AssetKey, ColorId, ElementId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId,
+    AnchorId, AssetKey, ColorId, ElementId, FontRoleId, PageId, SpanId, TableStyleId, TextStyleId,
+    ThemeId,
 };
 pub(crate) use node::{
     Align, ArrowDimensions, ArrowHead, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec,
@@ -487,6 +488,24 @@ mod tests {
                 "extra": 1
             }))
             .is_err()
+        );
+
+        // Inline::Span supports optional `id` and optional `style` (defaulting to empty).
+        let id_only_span: InlineSpec = serde_json::from_value(json!({
+            "type": "span",
+            "id": "kpi-rev",
+            "runs": [{ "type": "text", "text": "$1.2B" }]
+        }))
+        .unwrap();
+        assert_eq!(
+            id_only_span,
+            InlineSpec::Span {
+                id: Some("kpi-rev".to_owned()),
+                style: SpanStyleSpec::default(),
+                runs: vec![InlineSpec::Text {
+                    text: "$1.2B".to_owned()
+                }],
+            }
         );
 
         // All 9 InlineSpec variants reject unknown fields, including zero-field variants.

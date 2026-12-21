@@ -691,10 +691,13 @@ const page1 = page(
               "displayHeadline",
               `${COMPANY.name}: Software-Attached Storage Inflects to Self-Funded Cash Flow`,
             ),
-            text(
-              "deckItalic",
-              `High-margin GridOS telemetry (${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin, ${COMPANY.gridOsNdrPct}% NDR) lifts recurring mix to ${fmtPct(recShareFy26Pct)} in FY\u00A02026E while revenue crosses $1B (${fmtDollarM(revFy26)}, ${fmtSignedPct(revYoyFy26Pct)} YoY). We reiterate ${COMPANY.rating} with a ${fmtPrice(COMPANY.targetPrice12m)} 12-month price target.`,
-            ),
+            text("deckItalic", [
+              `High-margin GridOS telemetry (${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin, ${COMPANY.gridOsNdrPct}% NDR) lifts recurring mix to ${fmtPct(recShareFy26Pct)} in FY\u00A02026E while revenue crosses $1B (${fmtDollarM(revFy26)}, ${fmtSignedPct(revYoyFy26Pct)} YoY). `,
+              span(
+                { id: "p1-deck-target" },
+                `We reiterate ${COMPANY.rating} with a ${fmtPrice(COMPANY.targetPrice12m)} 12-month price target.`,
+              ),
+            ]),
             vSpacer(1),
             row({ gap: 14, valign: "center" }, [
               text("meta", `ANALYST: ${COMPANY.analyst.toUpperCase()}`),
@@ -773,8 +776,13 @@ const page1 = page(
                 text("prose", [
                   `${COMPANY.legalName} (`,
                   strong(COMPANY.ticker),
-                  `) enters FY\u00A02026E at a decisive operating inflection. Following peak manufacturing buildout across FY\u00A02022–FY\u00A02023 (free cash flow of ${fmtDollarM(fcfFy22)} and ${fmtDollarM(fcfFy23)}), contracted utility backlog has expanded +${COMPANY.backlogYoyPct.toFixed(0)}% YoY to `,
-                  strong(`$${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`),
+                  `) enters FY\u00A02026E at a decisive operating inflection. Following peak manufacturing buildout across FY\u00A02022–FY\u00A02023 (free cash flow of ${fmtDollarM(fcfFy22)} and ${fmtDollarM(fcfFy23)}), `,
+                  span({ id: "p1-backlog-metric" }, [
+                    `contracted utility backlog has expanded +${COMPANY.backlogYoyPct.toFixed(0)}% YoY to `,
+                    strong(
+                      `$${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`,
+                    ),
+                  ]),
                   `, providing ${backlogCoverX.toFixed(1)}x coverage of projected FY\u00A02026E revenue (${fmtDollarM(revFy26)}).`,
                   sup("1"),
                 ]),
@@ -796,10 +804,14 @@ const page1 = page(
                     label: "p1-pull-quote",
                   },
                   stack({ gap: 2.5 }, [
-                    text(
-                      "pullQuote",
-                      `“Despite growing revenue +${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp faster than peers with +${(subjectPeer.recurringSharePct - PEER_MEDIAN.recurringSharePct).toFixed(1)}pp higher recurring mix, MGS trades at a ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x EV/EBITDA discount.”`,
-                    ),
+                    text("pullQuote", [
+                      `“Despite growing revenue +${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp faster than peers with +${(subjectPeer.recurringSharePct - PEER_MEDIAN.recurringSharePct).toFixed(1)}pp higher recurring mix, `,
+                      span(
+                        { id: "p1-discount-phrase" },
+                        `MGS trades at a ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x EV/EBITDA discount.`,
+                      ),
+                      `”`,
+                    ]),
                     text(
                       "caption",
                       `— ${COMPANY.author.toUpperCase()}, ${COMPANY.date.toUpperCase()}`,
@@ -1770,7 +1782,12 @@ const page3 = page(
                   text("kickerNavy", "SECTION III  ·  EARNINGS CONVERSION ANATOMY"),
                   text("proseCompact", [
                     strong("Cash-flow discipline at scale: "),
-                    `Of every $100 in FY\u00A02026E revenue, $61.80 covers direct COGS and $38.20 flows to gross profit. Operating discipline holds R&D ($112M, 9.9%) and SG&A ($100M, 8.8%) below 19% combined, preserving $220M in Adjusted EBITDA and $126M in Free Cash Flow after $69M of expansion capex and $25M of cash tax & working capital.`,
+                    `Of every $100 in FY\u00A02026E revenue, $61.80 covers direct COGS and $38.20 flows to gross profit. Operating discipline holds R&D ($112M, 9.9%) and SG&A ($100M, 8.8%) below 19% combined, `,
+                    span(
+                      { id: "p3-fcf-conversion" },
+                      `preserving $220M in Adjusted EBITDA and $126M in Free Cash Flow`,
+                    ),
+                    ` after $69M of expansion capex and $25M of cash tax & working capital.`,
                   ]),
                 ]),
               ),
@@ -2155,10 +2172,14 @@ const page5 = page(
           1.16,
           stack({ id: "p5-stack-section", gap: 4.5, align: "stretch" }, [
             text("kickerNavy", "SECTION V  ·  INTEGRATED PLATFORM ARCHITECTURE"),
-            text(
-              "proseCompact",
-              `Meridian vertically integrates LFP storage enclosures, SiC grid-forming inverters, and GridOS cloud telemetry across ${COMPANY.deployedSites} utility sites (${fmtPct(COMPANY.availabilityPct)} uptime). Hardware delivers $${fmtInt(ANNUAL.hardwareSubtotal[idxFy26])}M scale while software and O&M lift blended FY\u00A02026E gross margin to ${fmtPct(gmFy26Pct)}.`,
-            ),
+            text("proseCompact", [
+              `Meridian vertically integrates LFP storage enclosures, SiC grid-forming inverters, and GridOS cloud telemetry across ${COMPANY.deployedSites} utility sites (${fmtPct(COMPANY.availabilityPct)} uptime). Hardware delivers $${fmtInt(ANNUAL.hardwareSubtotal[idxFy26])}M scale while `,
+              span(
+                { id: "p5-gm-lift" },
+                `software and O&M lift blended FY\u00A02026E gross margin to ${fmtPct(gmFy26Pct)}`,
+              ),
+              `.`,
+            ]),
             table({
               id: "p5-stack-table",
               tableStyle: "pnlCompact",

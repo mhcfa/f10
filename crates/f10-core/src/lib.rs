@@ -30,9 +30,9 @@ pub mod targets {
         ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets,
         DiagramAnchorTargetInfo, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
         DiagramConnectorTargetInfo, DiagramTargets, DocumentTargets, ListItemTargetInfo,
-        ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo, TableBodyRowTargetInfo,
-        TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo, TableTargets,
-        TargetNodeDetail, TargetNodeKind,
+        ListTargets, NodeTargetInfo, PageTargets, SankeyStageTargetInfo, SpanTargetInfo,
+        TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo,
+        TableTargets, TargetNodeDetail, TargetNodeKind,
     };
     pub use crate::spec::TableRowKind;
 }

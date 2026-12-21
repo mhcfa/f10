@@ -4477,7 +4477,9 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
         "fractional Scale right/bottom strip must clip to MediaBox instead of solid red bleed: {edge_px:?}"
     );
 
-    // 5. Matted Canvas MediaBox clip: 200x200pt page on 400x200 canvas (100px left/right mattes).
+    // 5. Matted Canvas MediaBox clip & full-bleed expansion: 200x200pt page on 400x200 canvas
+    //    (100px resting left/right mattes; 1.5x mid-zoom expands page to [50..350] with 50px mattes;
+    //    2.0x full-bleed zoom fills [0..400] with zero mattes).
     let matte_spec = json!({
         "defaultPageSize": { "width": 200.0, "height": 200.0 },
         "themes": base_themes(),
@@ -4503,7 +4505,32 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
             },
         })
         .unwrap();
-    let matte_zoomed = matte_sess
+    let matte_mid_zoom = matte_sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 33.0,
+                        width: 200.0,
+                        height: 200.0 / 1.5,
+                    },
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&matte_mid_zoom);
+    // At 1.5x zoom, page spans x=[50..350]; outer 50px mattes stay green, expanded interior is red.
+    assert_eq!(px(&matte_mid_zoom, 20, 100), [0x10, 0xb9, 0x81, 255]);
+    assert_eq!(px(&matte_mid_zoom, 380, 100), [0x10, 0xb9, 0x81, 255]);
+    assert_eq!(px(&matte_mid_zoom, 75, 100), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&matte_mid_zoom, 325, 100), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&matte_mid_zoom, 200, 100), [0xdc, 0x26, 0x26, 255]);
+
+    // At 2.0x zoom, page spans full [0..400] with zero left/right mattes.
+    let matte_full_bleed = matte_sess
         .render_frame(
             &p1(),
             Some(&FrameState {
@@ -4519,10 +4546,10 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
             }),
         )
         .unwrap();
-    assert_all_opaque(&matte_zoomed);
-    assert_eq!(px(&matte_zoomed, 20, 100), [0x10, 0xb9, 0x81, 255]);
-    assert_eq!(px(&matte_zoomed, 380, 100), [0x10, 0xb9, 0x81, 255]);
-    assert_eq!(px(&matte_zoomed, 200, 100), [0xdc, 0x26, 0x26, 255]);
+    assert_all_opaque(&matte_full_bleed);
+    assert_eq!(px(&matte_full_bleed, 10, 100), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&matte_full_bleed, 200, 100), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&matte_full_bleed, 390, 100), [0xdc, 0x26, 0x26, 255]);
 }
 
 #[cfg(feature = "raster")]
@@ -4591,6 +4618,20 @@ fn camera_page_fill_linear_gradient_unmatted_matted_translucent_and_empty_root()
     assert!((120..=136).contains(&px(&unmatted_zoomed, 1, 100)[0]));
     assert!(px(&unmatted_zoomed, 198, 100)[0] >= 250);
 
+    // Mid-zoom camera (`1.5x` on 400x200 canvas -> page expands from [100..300] to [50..350],
+    // leaving 50px resting left/right mattes while zooming the interior gradient).
+    let mid_zoom_cam = FrameState {
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 200.0 / 1.5,
+            },
+        }),
+        ..FrameState::default()
+    };
+
     let mut matted = opaque_doc
         .raster_session(&RasterOptions {
             size: RasterSize::Canvas {
@@ -4600,44 +4641,44 @@ fn camera_page_fill_linear_gradient_unmatted_matted_translucent_and_empty_root()
         })
         .unwrap();
     let matted_rest = matted.render_frame(&p1(), None).unwrap();
-    let matted_zoomed = matted.render_frame(&p1(), Some(&right_half_cam)).unwrap();
+    let matted_zoomed = matted.render_frame(&p1(), Some(&mid_zoom_cam)).unwrap();
     assert_all_opaque(&matted_zoomed);
-    // Mattes (x < 100 and x >= 300) stay identical to resting fill; MediaBox interior zooms.
+    // Outer mattes (x < 49 and x >= 351) stay identical to resting fill; expanded MediaBox [50..350] zooms.
     assert!(rect_pixels_equal(
         &matted_rest,
         &matted_zoomed,
         0,
         0,
-        99,
+        49,
         200
     ));
     assert!(rect_pixels_equal(
         &matted_rest,
         &matted_zoomed,
-        301,
+        351,
         0,
         400,
         200
     ));
-    assert!((120..=136).contains(&px(&matted_zoomed, 101, 100)[0]));
-    assert!(px(&matted_zoomed, 298, 100)[0] >= 250);
+    // Inside expanded [50..350], gradient spans black (x=50) -> mid-gray (x=200) -> white (x=350).
+    assert!(px(&matted_zoomed, 52, 100)[0] <= 10);
+    assert!((120..=136).contains(&px(&matted_zoomed, 200, 100)[0]));
+    assert!(px(&matted_zoomed, 348, 100)[0] >= 248);
 
     // 2. Translucent LinearGradient (#ff000080 -> #0000ff80) on BOTH rooted and empty-root pages:
-    //    must keep steady resting mattes AND avoid double-blending inside MediaBox.
+    //    must keep steady resting mattes AND avoid double-blending inside expanded MediaBox.
     let translucent_stops = json!([
         { "offset": 0.0, "color": "#ff000080" },
         { "offset": 1.0, "color": "#0000ff80" }
     ]);
     for with_root in [true, false] {
         let doc = make_grad_doc(translucent_stops.clone(), with_root);
-        let mut s_unmatted = doc
+        let mut s_ref = doc
             .raster_session(&RasterOptions {
-                size: RasterSize::Scale { scale: 1.0 },
+                size: RasterSize::Scale { scale: 1.5 },
             })
             .unwrap();
-        let ref_zoomed = s_unmatted
-            .render_frame(&p1(), Some(&right_half_cam))
-            .unwrap();
+        let ref_1_5x = s_ref.render_frame(&p1(), None).unwrap();
 
         let mut s_matted = doc
             .raster_session(&RasterOptions {
@@ -4648,28 +4689,252 @@ fn camera_page_fill_linear_gradient_unmatted_matted_translucent_and_empty_root()
             })
             .unwrap();
         let rest_matted = s_matted.render_frame(&p1(), None).unwrap();
-        let zoom_matted = s_matted.render_frame(&p1(), Some(&right_half_cam)).unwrap();
+        let zoom_matted = s_matted.render_frame(&p1(), Some(&mid_zoom_cam)).unwrap();
         assert_all_opaque(&zoom_matted);
 
-        // Mattes remain steady resting gradient.
-        assert!(rect_pixels_equal(&rest_matted, &zoom_matted, 0, 0, 99, 200));
+        // Outer 50px mattes remain steady resting gradient.
+        assert!(rect_pixels_equal(&rest_matted, &zoom_matted, 0, 0, 49, 200));
         assert!(rect_pixels_equal(
             &rest_matted,
             &zoom_matted,
-            301,
+            351,
             0,
             400,
             200
         ));
-        // Interior matches single-pass unmatted zoomed gradient pixel-for-pixel (no double blend!).
-        for sample_x in [5_u32, 50, 100, 150, 195] {
+        // Expanded [50..350] interior matches 1.5x unmatted gradient pixel-for-pixel (no double blend!).
+        for sample_x in [5_u32, 75, 150, 225, 295] {
             assert_eq!(
-                px(&zoom_matted, 100 + sample_x, 100),
-                px(&ref_zoomed, sample_x, 100),
+                px(&zoom_matted, 50 + sample_x, 100),
+                px(&ref_1_5x, sample_x, 100),
                 "with_root={with_root} sample_x={sample_x}: translucent zoomed gradient must not double-blend"
             );
         }
     }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn widescreen_portrait_camera_full_bleed_mid_zoom_gradient_and_transitions() {
+    let fonts = default_latin_fonts();
+    // Scenario 1 & 2: 612x792pt portrait Letter page on 1920x1080 (16:9) canvas with
+    // a 548pt-wide exhibit box and LinearGradient Page.fill.
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 792.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": {
+                    "type": "linearGradient",
+                    "start": { "x": 0.0, "y": 0.5 },
+                    "end": { "x": 1.0, "y": 0.5 },
+                    "stops": [
+                        { "offset": 0.0, "color": "#dbeafe" },
+                        { "offset": 1.0, "color": "#1e3a8a" }
+                    ]
+                },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 240.0, "right": 32.0, "bottom": 32.0, "left": 32.0 },
+                    "child": {
+                        "type": "box",
+                        "id": "exhibit",
+                        "width": 548.0,
+                        "height": 260.0,
+                        "fill": { "type": "solid", "color": "#dc2626" }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#10b981" }
+            }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 1920,
+                height: 1080,
+            },
+        })
+        .unwrap();
+
+    // Scenario 1a: Resting zoom == 1.0 is bit-identical to None (pillarboxed on 1920x1080).
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let resting_cam = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 612.0,
+                        height: 792.0,
+                    },
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(resting, resting_cam);
+
+    // Scenario 1b: Zooming to padded 548pt-wide exhibit (~596x300pt) fills 1920px width edge-to-edge.
+    let full_bleed = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 8.0,
+                        y: 220.0,
+                        width: 596.0,
+                        height: 300.0,
+                    },
+                }),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&full_bleed);
+    // Exhibit occupies x=[32..580] -> at eff_scale = 1920/596 ≈ 3.221, view_x = 8:
+    // screen X = (32 - 8) * 3.221 ≈ 77px .. (580 - 8) * 3.221 ≈ 1843px (far outside resting [543..1377]).
+    assert_eq!(px(&full_bleed, 120, 540), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&full_bleed, 960, 540), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&full_bleed, 1800, 540), [0xdc, 0x26, 0x26, 255]);
+
+    // Scenario 2: Mid-zoom 1.5x (`~1252x1080px` centered at x=[334..1586]) clips page ink,
+    // zoomed gradient, spotlight wash, and emphasis boxes cleanly while outer mattes stay steady.
+    let mid_cam = CameraSpec {
+        rect: CameraRect {
+            x: 0.0,
+            y: 132.0,
+            width: 612.0,
+            height: 528.0,
+        },
+    };
+    let mid_zoom = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Rect {
+                        x: -20.0,
+                        y: 200.0,
+                        width: 652.0,
+                        height: 100.0,
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 2.0,
+                    fill_color: Some("#f59e0b80".to_owned()),
+                    fill_blend: EmphasisFillBlend::SourceOver,
+                    padding: 0.0,
+                    radius: 0.0,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "exhibit".to_owned(),
+                            },
+                        },
+                        padding: 0.0,
+                        radius: 0.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.3,
+                    opacity: 1.0,
+                }),
+                camera: Some(mid_cam),
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&mid_zoom);
+    // Outer mattes (x < 330 and x > 1590) match resting gradient pixel-for-pixel.
+    assert!(rect_pixels_equal(&resting, &mid_zoom, 0, 0, 330, 1080));
+    assert!(rect_pixels_equal(&resting, &mid_zoom, 1590, 0, 1920, 1080));
+    // Expanded page interior beyond resting pillarbox [543..1377] shows exhibit red at x=450 & x=1470.
+    // At 1.5x (eff_scale=2.04545, view_x=-163.33, view_y=132): exhibit x=[32..580] -> [399..1520],
+    // y=[240..500] -> [221..753].
+    assert_eq!(px(&mid_zoom, 450, 500), [0xdc, 0x26, 0x26, 255]);
+    assert_eq!(px(&mid_zoom, 1470, 500), [0xdc, 0x26, 0x26, 255]);
+
+    // Scenario 3: Transition with active widescreen camera endpoint validates against resolved
+    // canvas viewport dims and preserves boundary exactness.
+    let from_state = FrameState {
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 8.0,
+                y: 220.0,
+                width: 596.0,
+                height: 300.0,
+            },
+        }),
+        ..FrameState::default()
+    };
+    let t0 = session
+        .render_transition(
+            &p1(),
+            &p2(),
+            &TransitionSpec {
+                kind: TransitionKind::Fade {},
+                progress: 0.0,
+                from_state: Some(from_state.clone()),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(t0, full_bleed);
+
+    // Invalid endpoint FrameState in transition still reports InvalidFrameState BEFORE mismatched-size RasterEmitFailed.
+    let mixed_spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "a" },
+            { "type": "page", "id": "b", "size": { "width": 400.0, "height": 200.0 } }
+        ]
+    });
+    let mixed_doc = compile(&mixed_spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+    let mut mixed_sess = mixed_doc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let bad_t = TransitionSpec {
+        kind: TransitionKind::Fade {},
+        progress: 0.5,
+        from_state: Some(FrameState {
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: -5.0,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 100.0,
+                },
+            }),
+            ..FrameState::default()
+        }),
+        to_state: None,
+    };
+    assert_eq!(
+        mixed_sess
+            .render_transition(&p1(), &p2(), &bad_t)
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidFrameState
+    );
 }
 
 #[test]
@@ -5102,8 +5367,8 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
     assert_eq!(px(&trans_spot, 50, 50), px(&trans_rest, 50, 50));
     assert_eq!(px(&trans_spot, 300, 160), bare_bg);
 
-    // 4. LinearGradient Page.fill under CameraSpec zoom + matted Canvas MediaBox clip:
-    //    - Mattes outside MediaBox stay untouched
+    // 4. LinearGradient Page.fill under CameraSpec mid-zoom + matted Canvas MediaBox clip:
+    //    - Mattes outside expanded MediaBox stay untouched
     //    - Cutout maps through Pass-1 camera transform
     //    - Outside wash matches zoomed gradient (dim_opacity = 0 matches bare zoomed gradient)
     let doc_grad = make_doc(Some(json!({
@@ -5123,8 +5388,17 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
             },
         })
         .unwrap();
-    // 400x225pt placed at x=[100..500], y=[0..225] with 100px left/right mattes.
+    // 400x225pt placed at resting x=[100..500], y=[0..225]; at 1.25x zoom expands to x=[50..550]
+    // with 50px left/right mattes.
     let grad_rest = sess_grad.render_frame(&p1(), None).unwrap();
+    let cam_mid = CameraSpec {
+        rect: CameraRect {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 180.0,
+        },
+    };
     let cam_2x = CameraSpec {
         rect: CameraRect {
             x: 0.0,
@@ -5137,7 +5411,7 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
         .render_frame(
             &p1(),
             Some(&FrameState {
-                camera: Some(cam_2x),
+                camera: Some(cam_mid),
                 ..FrameState::default()
             }),
         )
@@ -5160,38 +5434,38 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
                     dim_opacity: 0.0,
                     opacity: 1.0,
                 }),
-                camera: Some(cam_2x),
+                camera: Some(cam_mid),
                 ..FrameState::default()
             }),
         )
         .unwrap();
     assert_all_opaque(&grad_zoomed_spot);
-    // Mattes unchanged from resting gradient.
+    // Outer 50px mattes unchanged from resting gradient.
     assert!(rect_pixels_equal(
         &grad_rest,
         &grad_zoomed_spot,
         0,
         0,
-        99,
+        49,
         225
     ));
     assert!(rect_pixels_equal(
         &grad_rest,
         &grad_zoomed_spot,
-        501,
+        551,
         0,
         600,
         225
     ));
-    // Zoomed card-a [20..120, 20..100] maps to page_px [40..240, 40..200] -> canvas [140..340, 40..200].
+    // Zoomed card-a [20..120, 20..100] at 1.25x maps to canvas x=[75..200], y=[25..125].
     assert_eq!(
-        px(&grad_zoomed_spot, 200, 100),
-        px(&grad_zoomed_no_spot, 200, 100)
+        px(&grad_zoomed_spot, 130, 75),
+        px(&grad_zoomed_no_spot, 130, 75)
     );
-    // Outside card-a inside MediaBox: card-b exclusive area [120..180, 40..100] -> canvas [340..460, 80..200]
+    // Outside card-a inside MediaBox: card-b exclusive area [120..180, 40..100] -> canvas [200..275, 50..125]
     // washes completely to the zoomed gradient color at that exact X (matching bare zoomed gradient at y=5).
-    let expected_grad_at_400 = px(&grad_zoomed_no_spot, 400, 5);
-    assert_eq!(px(&grad_zoomed_spot, 400, 140), expected_grad_at_400);
+    let expected_grad_at_240 = px(&grad_zoomed_no_spot, 240, 5);
+    assert_eq!(px(&grad_zoomed_spot, 240, 80), expected_grad_at_240);
 
     // 5. Cross-page transition with camera + spotlight from_state (`Fade` and `Slide`).
     let from_state = FrameState {
@@ -5924,4 +6198,504 @@ fn track2_active_emphasis_box_underline_and_wash_on_light_and_dark_pages() {
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidFrameState);
     }
+}
+
+// ============================================================================
+// Scenario 7: Seam-free multi-rect inline span EmphasisBox & SpotlightCutout
+// ============================================================================
+
+#[cfg(feature = "raster")]
+#[test]
+fn scenario_7_inline_span_multi_rect_emphasis_and_spotlight_seam_free() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Tight leading (14pt on 11pt body) with width=130pt forces a clean 2-line wrapped span
+    // whose typographic line rects are separated by < 4pt, so `padding = 4.0` creates a genuine
+    // overlapping vertical strip between line 0 and line 1.
+    let make_spec = |page_bg: &str, text_color: &str| {
+        json!({
+            "defaultPageSize": { "width": 220.0, "height": 140.0 },
+            "defaultTheme": "t",
+            "themes": {
+                "t": {
+                    "colors": { "ink": text_color, "bg": page_bg },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": { "fontRole": "sans", "size": 11.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": page_bg },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 130.0,
+                        "child": {
+                            "type": "text",
+                            "id": "prose",
+                            "textStyle": "body",
+                            "runs": [
+                                {
+                                    "type": "span",
+                                    "id": "wrap-span",
+                                    "runs": [{ "type": "text", "text": "Revenue expanded strongly across both lines" }]
+                                },
+                                {
+                                    "type": "span",
+                                    "id": "empty-span",
+                                    "runs": [{ "type": "text", "text": "   " }]
+                                }
+                            ]
+                        }
+                    }
+                }
+            }]
+        })
+    };
+
+    // Use matching page fill and ink color (`#f4f0e8`) for pure overlap-uniformity pixel inspection
+    // (zero glyph anti-aliasing noise in the overlap band), plus a dark-ink variant for Multiply/Screen.
+    let uniform_doc = compile(
+        &make_spec("#f4f0e8", "#f4f0e8").to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let targets = uniform_doc.targets();
+    let wrap_span = targets.pages[0]
+        .spans
+        .iter()
+        .find(|s| s.id == "wrap-span")
+        .unwrap();
+    assert_eq!(
+        wrap_span.rects.len(),
+        2,
+        "expected exactly 2 wrapped lines for wrap-span, got {:?}",
+        wrap_span.rects
+    );
+    let r0 = wrap_span.rects[0];
+    let r1 = wrap_span.rects[1];
+    let gap = r1.y().get() - (r0.y().get() + r0.height().get());
+    let overlap_pad = (gap * 0.5 + 3.0).max(4.0);
+    assert!(
+        overlap_pad * 2.0 > gap + 2.0,
+        "padding ({overlap_pad}) must exceed half the inter-line gap ({gap})"
+    );
+
+    // Sample X inside both lines' interior, and Y in: line-0-only band, overlap strip, line-1-only band.
+    let shared_x0 = r0.x().get().max(r1.x().get()) + 10.0;
+    let shared_x1 = (r0.x().get() + r0.width().get()).min(r1.x().get() + r1.width().get()) - 10.0;
+    assert!(shared_x1 > shared_x0 + 20.0);
+    let sample_x = ((shared_x0 + shared_x1) * 0.5).round() as u32;
+    let y_line0 = (r0.y().get() + 2.0).round() as u32;
+    let y_overlap = ((r0.y().get() + r0.height().get() + r1.y().get()) * 0.5).round() as u32;
+    let y_line1 = (r1.y().get() + r1.height().get() - 2.0).round() as u32;
+    assert!(y_line0 < y_overlap && y_overlap < y_line1);
+
+    let mut sess = uniform_doc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let resting = sess.render_frame(&p1(), None).unwrap();
+
+    // 1. Wash (`Multiply`, `Screen`, `SourceOver`) renders identical uniform pixels across the
+    //    line-0 interior, overlap strip, and line-1 interior (zero double-blended stripe) and alpha == 255.
+    for blend in [
+        EmphasisFillBlend::Multiply,
+        EmphasisFillBlend::Screen,
+        EmphasisFillBlend::SourceOver,
+    ] {
+        let wash_frame = sess
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    emphasis_boxes: vec![EmphasisBox {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Span {
+                                id: "wrap-span".to_owned(),
+                            },
+                        },
+                        style: EmphasisStyle::Wash,
+                        stroke_color: None,
+                        stroke_width: 2.0,
+                        fill_color: Some("#F5C54280".to_owned()),
+                        fill_blend: blend,
+                        padding: overlap_pad,
+                        radius: 2.0,
+                        progress: 1.0,
+                        opacity: 1.0,
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let p_l0 = px(&wash_frame, sample_x, y_line0);
+        let p_ov = px(&wash_frame, sample_x, y_overlap);
+        let p_l1 = px(&wash_frame, sample_x, y_line1);
+        let p_rest = px(&resting, sample_x, y_line0);
+        assert_ne!(p_l0, p_rest, "{blend:?} wash must visibly tint line 0");
+        assert_eq!(
+            p_ov, p_l0,
+            "{blend:?} overlap strip must match line-0 interior pixel identically (zero double-blend stripe)"
+        );
+        assert_eq!(
+            p_l1, p_l0,
+            "{blend:?} line-1 interior must match line-0 interior identically"
+        );
+        assert!(
+            wash_frame
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|c| c[3] == 255),
+            "{blend:?} wash must keep alpha == 255 everywhere"
+        );
+    }
+
+    // 2. Partial Wash progress sweeps line 0 left-to-right before reaching line 1, and at p=0.75
+    //    covers line 0 + left half of line 1 with zero double-blend stripe on the overlap band.
+    let wash_25 = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Span {
+                            id: "wrap-span".to_owned(),
+                        },
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 2.0,
+                    fill_color: Some("#F5C54280".to_owned()),
+                    fill_blend: EmphasisFillBlend::Multiply,
+                    padding: overlap_pad,
+                    radius: 2.0,
+                    progress: 0.25,
+                    opacity: 1.0,
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let wash_75 = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Span {
+                            id: "wrap-span".to_owned(),
+                        },
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 2.0,
+                    fill_color: Some("#F5C54280".to_owned()),
+                    fill_blend: EmphasisFillBlend::Multiply,
+                    padding: overlap_pad,
+                    radius: 2.0,
+                    progress: 0.75,
+                    opacity: 1.0,
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let left_x = (r0.x().get() + 4.0).round() as u32;
+    let right_x = (r1.x().get() + r1.width().get() - 4.0).round() as u32;
+    assert_ne!(
+        px(&wash_25, left_x, y_line0),
+        px(&resting, left_x, y_line0),
+        "p=0.25 must highlight left side of line 0"
+    );
+    assert_eq!(
+        px(&wash_25, left_x, y_line1),
+        px(&resting, left_x, y_line1),
+        "p=0.25 must not reach line 1 yet"
+    );
+    assert_ne!(
+        px(&wash_75, left_x, y_line1),
+        px(&resting, left_x, y_line1),
+        "p=0.75 must sweep into left side of line 1"
+    );
+    assert_eq!(
+        px(&wash_75, right_x, y_line1),
+        px(&resting, right_x, y_line1),
+        "p=0.75 must not reach right end of line 1 yet"
+    );
+    assert_eq!(
+        px(&wash_75, left_x, y_overlap),
+        px(&wash_75, left_x, y_line0),
+        "partial multi-line overlap at p=0.75 must remain seam-free"
+    );
+
+    // 3. Underline & Box strokes reveal sequentially across lines (line 0 before line 1).
+    let is_red = |p: [u8; 4]| p[0] > 180 && p[1] < 80 && p[2] < 80;
+    let l1_ul_y = (r1.y().get() + r1.height().get() + 1.0).round() as u32;
+    for style in [EmphasisStyle::Underline, EmphasisStyle::Box] {
+        let p25 = sess
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    emphasis_boxes: vec![EmphasisBox {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Span {
+                                id: "wrap-span".to_owned(),
+                            },
+                        },
+                        style,
+                        stroke_color: Some("#DC2626".to_owned()),
+                        stroke_width: 2.0,
+                        fill_color: None,
+                        fill_blend: EmphasisFillBlend::Auto,
+                        padding: 1.0,
+                        radius: 2.0,
+                        progress: 0.25,
+                        opacity: 1.0,
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let p100 = sess
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    emphasis_boxes: vec![EmphasisBox {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Span {
+                                id: "wrap-span".to_owned(),
+                            },
+                        },
+                        style,
+                        stroke_color: Some("#DC2626".to_owned()),
+                        stroke_width: 2.0,
+                        fill_color: None,
+                        fill_blend: EmphasisFillBlend::Auto,
+                        padding: 1.0,
+                        radius: 2.0,
+                        progress: 1.0,
+                        opacity: 1.0,
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let line1_band_p25 = count_color_in_rect(
+            &p25,
+            10,
+            l1_ul_y.saturating_sub(2),
+            200,
+            l1_ul_y + 4,
+            is_red,
+        );
+        let line1_band_p100 = count_color_in_rect(
+            &p100,
+            10,
+            l1_ul_y.saturating_sub(2),
+            200,
+            l1_ul_y + 4,
+            is_red,
+        );
+        assert_eq!(
+            line1_band_p25, 0,
+            "{style:?} at p=0.25 must not draw line 1 bottom stroke yet"
+        );
+        assert!(
+            line1_band_p100 > 20,
+            "{style:?} at p=1.0 must draw line 1 bottom stroke"
+        );
+    }
+
+    // 4. SpotlightCutout at partial weight=0.5 applies uniform 0.5 weight across the overlap strip
+    //    (never doubled to 1.0!), while weight=1.0 clears both lines cleanly.
+    // Paint a dark background box behind the text so the light page wash visibly lightens dimmed pixels.
+    let spot_spec = json!({
+        "defaultPageSize": { "width": 220.0, "height": 140.0 },
+        "defaultTheme": "t",
+        "themes": {
+            "t": {
+                "colors": { "ink": "#0f172a", "bg": "#ffffff" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 11.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "fill": { "type": "solid", "color": "#ffffff" },
+            "root": {
+                "type": "box",
+                "width": 220.0,
+                "height": 140.0,
+                "fill": { "type": "solid", "color": "#0f172a" },
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "child": {
+                    "type": "box",
+                    "width": 130.0,
+                    "child": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "runs": [
+                            {
+                                "type": "span",
+                                "id": "wrap-span",
+                                "runs": [{ "type": "text", "text": "Revenue expanded strongly across both lines" }]
+                            },
+                            {
+                                "type": "span",
+                                "id": "empty-span",
+                                "runs": [{ "type": "text", "text": "   " }]
+                            }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+    let spot_doc = compile(&spot_spec.to_string(), &fonts, &images).unwrap();
+    let mut spot_sess = spot_doc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let spot_resting = spot_sess.render_frame(&p1(), None).unwrap();
+    let spot_half = spot_sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Span {
+                                id: "wrap-span".to_owned(),
+                            },
+                        },
+                        padding: overlap_pad,
+                        radius: 2.0,
+                        weight: 0.5,
+                    }],
+                    dim_opacity: 0.2,
+                    opacity: 1.0,
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let spot_full = spot_sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Span {
+                                id: "wrap-span".to_owned(),
+                            },
+                        },
+                        padding: overlap_pad,
+                        radius: 2.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.2,
+                    opacity: 1.0,
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let sh_l0 = px(&spot_half, sample_x, y_line0);
+    let sh_ov = px(&spot_half, sample_x, y_overlap);
+    let sh_l1 = px(&spot_half, sample_x, y_line1);
+    let sh_out = px(&spot_half, 195, 120);
+    let sf_ov = px(&spot_full, sample_x, y_overlap);
+    assert_eq!(
+        sh_ov, sh_l0,
+        "SpotlightCutout at weight=0.5 must apply uniform 0.5 weight across overlap strip (never doubled to 1.0)"
+    );
+    assert_eq!(sh_l1, sh_l0);
+    assert_ne!(
+        sh_ov, sf_ov,
+        "weight=0.5 overlap strip must stay visibly dimmer than weight=1.0"
+    );
+    assert_ne!(
+        sh_ov, sh_out,
+        "weight=0.5 cutout must stay visibly brighter than dimmed page outside"
+    );
+    assert_eq!(
+        sf_ov,
+        px(&spot_resting, sample_x, y_overlap),
+        "weight=1.0 cutout must restore exact resting pixel"
+    );
+
+    // 5. Empty-rect named span no-ops safely in both EmphasisBox and SpotlightCutout.
+    let empty_eb = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Span {
+                            id: "empty-span".to_owned(),
+                        },
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 2.0,
+                    fill_color: Some("#F5C54280".to_owned()),
+                    fill_blend: EmphasisFillBlend::Multiply,
+                    padding: 2.0,
+                    radius: 2.0,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        empty_eb, resting,
+        "empty-rect span EmphasisBox must no-op cleanly"
+    );
+
+    let empty_spot = spot_sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Span {
+                                id: "empty-span".to_owned(),
+                            },
+                        },
+                        padding: 2.0,
+                        radius: 2.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.2,
+                    opacity: 1.0,
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        px(&empty_spot, sample_x, y_line0),
+        px(&empty_spot, 195, 120),
+        "empty-rect span SpotlightCutout must no-op cleanly (uniform dimmed wash everywhere)"
+    );
 }

@@ -6,6 +6,9 @@ mod url;
 mod validate;
 
 #[cfg(test)]
+pub(crate) use validate::PageSpanRegistry;
+
+#[cfg(test)]
 mod tests;
 
 use std::num::NonZeroU32;
@@ -19,8 +22,8 @@ use crate::geometry::{Pt, Size};
 use crate::id::NodeId;
 use crate::spec::{
     Align, AnchorId, ArrowHead, AssetKey, ColorId, ColorSpec, Direction, DocumentSpec, ElementId,
-    FontRoleId, ImageFit, Justify, PageId, PortSide, Rgba, StrokeStyle, TableStyleId, TextAlign,
-    TextStyleId, ThemeId,
+    FontRoleId, ImageFit, Justify, PageId, PortSide, Rgba, SpanId, StrokeStyle, TableStyleId,
+    TextAlign, TextStyleId, ThemeId,
 };
 
 /// Parses canonical `DocumentSpec` JSON and validates all Pass 1 invariants.
@@ -532,6 +535,7 @@ pub(crate) enum ValidatedInline {
         runs: Vec<ValidatedInline>,
     },
     Span {
+        id: Option<SpanId>,
         style: ValidatedSpanStyle,
         runs: Vec<ValidatedInline>,
     },

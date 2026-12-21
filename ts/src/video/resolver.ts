@@ -18,6 +18,7 @@ import type {
   PageTargets,
   Rect,
   Size,
+  SpanTargetInfo,
   TableTargets,
 } from "../audit.js";
 import { F10Error, formatUnknownValue } from "../errors.js";
@@ -86,6 +87,7 @@ const DRAW_STROKE_MARKS: ReadonlySet<ChartMarkKind> = new Set([
 ]);
 const ZOOMABLE_SELECTOR_TYPES: ReadonlySet<TargetSelector["type"]> = new Set([
   "node",
+  "span",
   "diagramAnchor",
   "tableHeaderRow",
   "tableBodyRow",
@@ -152,6 +154,8 @@ export function frameTargetKey(target: FrameTarget): string {
   switch (target.type) {
     case "node":
       return `node:${JSON.stringify(target.id)}`;
+    case "span":
+      return `span:${JSON.stringify(target.id)}`;
     case "chartRole":
       return `chartRole:${JSON.stringify(target.id)}:${target.role}`;
     case "chart":
@@ -264,6 +268,8 @@ export function describeTargetSelector(selector: TargetSelector): string {
   switch (selector.type) {
     case "node":
       return selector.id;
+    case "span":
+      return `span(${JSON.stringify(selector.id)})`;
     case "chartRole":
       return `${selector.id}.role(${selector.role})`;
     case "chart": {
@@ -325,8 +331,10 @@ export function describeAction(action: ActionSpec): string {
 export interface ResolvedTargetResult {
   readonly ok: true;
   readonly frameTarget: FrameTarget;
-  /** Owning top-level named node (e.g., the chart/table/list/diagram or the node itself). */
-  readonly ownerNode: NodeTargetInfo;
+  /** Owning top-level named node (e.g., the chart/table/list/diagram, the node itself, or nearest named ancestor for spans). */
+  readonly ownerNode?: NodeTargetInfo;
+  /** Resolved `SpanTargetInfo` when targeting an inline `span`. */
+  readonly spanInfo?: SpanTargetInfo;
   /** For `diagramConnectorLabel` or `diagramAnchor` with `elementId`, the resolved `NodeTargetInfo`. */
   readonly aliasNode?: NodeTargetInfo;
   /** Original selector type preserved even after `diagramConnectorLabel` / `diagramAnchor` -> `node` normalization. */
@@ -339,7 +347,7 @@ export interface ResolvedTargetResult {
   readonly diagramBranchIndex?: number;
   /** Resolved diagram anchor name when targeting `diagramAnchor`. */
   readonly diagramAnchorName?: string;
-  /** Page-space bounding rect for targets that expose layout geometry (`node`, `diagramAnchor`, `table*`, `listItem`, `diagramConnectorLabel`). */
+  /** Page-space bounding rect for targets that expose layout geometry (`node`, `span`, `diagramAnchor`, `table*`, `listItem`, `diagramConnectorLabel`). */
   readonly rect?: Rect;
 }
 
@@ -395,6 +403,7 @@ export interface ResolvedScenePlan {
   readonly scene: SceneSpec;
   readonly pageTargets?: PageTargets;
   readonly nodeById: ReadonlyMap<string, NodeTargetInfo>;
+  readonly spanById: ReadonlyMap<string, SpanTargetInfo>;
   readonly actions: readonly ResolvedActionEntry[];
   /** Set of canonical `frameTargetKey`s having an explicit entrance anywhere in the scene. */
   readonly explicitEntranceKeys: ReadonlySet<string>;
@@ -1039,10 +1048,80 @@ function resolveDiagramConnector(
   return unique.ok ? { ok: true, connector: unique.match } : unique;
 }
 
+export function computeRectsUnion(rects: readonly Rect[]): Rect | undefined {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const r of rects) {
+    if (
+      !Number.isFinite(r.x) ||
+      !Number.isFinite(r.y) ||
+      !Number.isFinite(r.width) ||
+      !Number.isFinite(r.height) ||
+      r.width <= 0 ||
+      r.height <= 0
+    ) {
+      continue;
+    }
+    if (r.x < minX) {
+      minX = r.x;
+    }
+    if (r.y < minY) {
+      minY = r.y;
+    }
+    if (r.x + r.width > maxX) {
+      maxX = r.x + r.width;
+    }
+    if (r.y + r.height > maxY) {
+      maxY = r.y + r.height;
+    }
+  }
+  if (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(maxY) ||
+    maxX <= minX ||
+    maxY <= minY
+  ) {
+    return undefined;
+  }
+  return {
+    x: normalizeZero(minX),
+    y: normalizeZero(minY),
+    width: normalizeZero(maxX - minX),
+    height: normalizeZero(maxY - minY),
+  };
+}
+
 export function resolveTargetSelector(
   selector: TargetSelector,
   nodeById: ReadonlyMap<string, NodeTargetInfo>,
+  spanById: ReadonlyMap<string, SpanTargetInfo> = new Map(),
 ): TargetResolution {
+  if (selector.type === "span") {
+    const spanInfo = spanById.get(selector.id);
+    if (spanInfo === undefined) {
+      return {
+        ok: false,
+        code: "UNKNOWN_TARGET",
+        message: `unknown target span id ${JSON.stringify(selector.id)}`,
+      };
+    }
+    const ownerNode =
+      spanInfo.ownerNodeId !== undefined ? nodeById.get(spanInfo.ownerNodeId) : undefined;
+    const rect = computeRectsUnion(spanInfo.rects);
+    return {
+      ok: true,
+      frameTarget: { type: "span", id: spanInfo.id },
+      ...(ownerNode !== undefined ? { ownerNode } : {}),
+      spanInfo,
+      selectorType: "span",
+      ...(rect !== undefined ? { rect } : {}),
+    };
+  }
+
   const ownerNode = nodeById.get(selector.id);
   if (ownerNode === undefined) {
     return {
@@ -1587,21 +1666,38 @@ function checkAndExpandAction(
         message: "missing target for highlight",
       };
     }
-    const allNodes = resolvedList.every((item) => item.selectorType === "node");
-    if (!allNodes && (action.padding !== undefined || action.radius !== undefined)) {
-      const nonNode = resolvedList.find((item) => item.selectorType !== "node");
+    const allPageSpotlight = resolvedList.every(
+      (item) => item.selectorType === "node" || item.selectorType === "span",
+    );
+    if (!allPageSpotlight && (action.padding !== undefined || action.radius !== undefined)) {
+      const nonPageSpot = resolvedList.find(
+        (item) => item.selectorType !== "node" && item.selectorType !== "span",
+      );
       return {
         ok: false,
-        message: `highlight padding/radius is valid only on target.node(id), all-node targets, or rect (got "${nonNode?.selectorType ?? "unknown"}")`,
+        message: `highlight padding/radius is valid only on target.node(id), target.span(id), node/span targets, or rect (got "${nonPageSpot?.selectorType ?? "unknown"}")`,
       };
     }
     for (const item of resolvedList) {
       if (item.selectorType === "node") {
-        const r = item.ownerNode.rect;
+        const r = item.ownerNode?.rect;
         if (!isPositiveFiniteRect(r)) {
           return {
             ok: false,
-            message: `highlight target node "${item.ownerNode.id}" has zero area (${r.width}x${r.height}pt)`,
+            message: `highlight target node "${item.ownerNode?.id ?? item.frameTarget.id}" has zero area (${r?.width ?? 0}x${r?.height ?? 0}pt)`,
+          };
+        }
+        continue;
+      }
+      if (item.selectorType === "span") {
+        if (
+          item.spanInfo === undefined ||
+          item.spanInfo.rects.length === 0 ||
+          !isPositiveFiniteRect(item.rect)
+        ) {
+          return {
+            ok: false,
+            message: `highlight target span "${item.frameTarget.id}" has no visible rects`,
           };
         }
         continue;
@@ -1621,7 +1717,7 @@ function checkAndExpandAction(
       }
       return {
         ok: false,
-        message: `highlight requires target.node(id), explicit rect, chart sub-target, table row/column/cell, listItem, diagramAnchor, diagramConnector, or diagramBusBranch (got "${item.selectorType}")`,
+        message: `highlight requires target.node(id), target.span(id), explicit rect, chart sub-target, table row/column/cell, listItem, diagramAnchor, diagramConnector, or diagramBusBranch (got "${item.selectorType}")`,
       };
     }
     return {
@@ -1655,6 +1751,18 @@ function checkAndExpandAction(
         return {
           ok: false,
           message: `emphasisBox rect (${r.x}, ${r.y}, ${r.width}x${r.height}) must be finite with positive f32 width and height`,
+        };
+      }
+    }
+    if (resolved !== undefined && resolved.selectorType === "span") {
+      if (
+        resolved.spanInfo === undefined ||
+        resolved.spanInfo.rects.length === 0 ||
+        !isPositiveFiniteRect(resolved.rect)
+      ) {
+        return {
+          ok: false,
+          message: `emphasisBox target span "${resolved.frameTarget.id}" has no visible rects`,
         };
       }
     }
@@ -1695,14 +1803,14 @@ function checkAndExpandAction(
         if (!ZOOMABLE_SELECTOR_TYPES.has(item.selectorType)) {
           return {
             ok: false,
-            message: `zoom does not support "${item.selectorType}" target on "${item.ownerNode.id}" (supported: node, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
+            message: `zoom does not support "${item.selectorType}" target on "${item.ownerNode?.id ?? item.frameTarget.id}" (supported: node, span, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
           };
         }
         const r = item.rect;
         if (!isPositiveFiniteRect(r)) {
           return {
             ok: false,
-            message: `zoom target "${item.ownerNode.id}" (${item.selectorType}) has zero area (${r?.width ?? 0}x${r?.height ?? 0}pt)`,
+            message: `zoom target "${item.ownerNode?.id ?? item.frameTarget.id}" (${item.selectorType}) has zero area (${r?.width ?? 0}x${r?.height ?? 0}pt)`,
           };
         }
       }
@@ -1743,6 +1851,13 @@ function checkAndExpandAction(
     return {
       ok: false,
       message: `missing target for ${action.effect}`,
+    };
+  }
+
+  if (resolved.selectorType === "span" || resolved.ownerNode === undefined) {
+    return {
+      ok: false,
+      message: `${action.effect} does not support inline span target "${describeTargetSelector(action.target)}"`,
     };
   }
 
@@ -2770,6 +2885,7 @@ export function resolveNormalizedStoryboard(
 
     const pageTargets = pageById.get(scene.pageId);
     const nodeById = new Map<string, NodeTargetInfo>();
+    const spanById = new Map<string, SpanTargetInfo>();
     if (pageTargets === undefined) {
       diagnostics.push({
         code: "UNKNOWN_PAGE_ID",
@@ -2781,6 +2897,9 @@ export function resolveNormalizedStoryboard(
     } else {
       for (const node of pageTargets.nodes) {
         nodeById.set(node.id, node);
+      }
+      for (const sp of pageTargets.spans) {
+        spanById.set(sp.id, sp);
       }
       if (!seenReferencedPageIds.has(scene.pageId)) {
         seenReferencedPageIds.add(scene.pageId);
@@ -2866,7 +2985,7 @@ export function resolveNormalizedStoryboard(
           action.effect === "zoom"
         ) {
           if (action.target !== undefined) {
-            const res = resolveTargetSelector(action.target, nodeById);
+            const res = resolveTargetSelector(action.target, nodeById, spanById);
             if (!res.ok) {
               diagnostics.push({
                 code: res.code,
@@ -2884,7 +3003,7 @@ export function resolveNormalizedStoryboard(
             const list: ResolvedTargetResult[] = [];
             let failed = false;
             for (const sel of action.targets) {
-              const res = resolveTargetSelector(sel, nodeById);
+              const res = resolveTargetSelector(sel, nodeById, spanById);
               if (!res.ok) {
                 diagnostics.push({
                   code: res.code,
@@ -2906,7 +3025,7 @@ export function resolveNormalizedStoryboard(
             resolvedTargets = list;
           }
         } else {
-          const res = resolveTargetSelector(action.target, nodeById);
+          const res = resolveTargetSelector(action.target, nodeById, spanById);
           if (!res.ok) {
             diagnostics.push({
               code: res.code,
@@ -2927,7 +3046,9 @@ export function resolveNormalizedStoryboard(
           const refsToAdd =
             resolvedTargets ?? (resolvedTarget !== undefined ? [resolvedTarget] : []);
           for (const rt of refsToAdd) {
-            refNodes.add(rt.ownerNode.id);
+            if (rt.ownerNode !== undefined) {
+              refNodes.add(rt.ownerNode.id);
+            }
             if (rt.aliasNode !== undefined) {
               refNodes.add(rt.aliasNode.id);
             }
@@ -3064,6 +3185,7 @@ export function resolveNormalizedStoryboard(
       scene,
       ...(pageTargets !== undefined ? { pageTargets } : {}),
       nodeById,
+      spanById,
       actions: sceneActions,
       explicitEntranceKeys,
       explicitEntranceTargets,

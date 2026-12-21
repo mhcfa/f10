@@ -17,7 +17,8 @@ using compiled = compile(doc); // or try { ... } finally { compiled.dispose(); }
   - `diagnosticsByCode`: Includes only non-zero entries in `DiagnosticCode` enum order.
   - PPTX readiness: Verify `summary.errorCount === 0` and uniform `summary.pages[].size` within `72..=4032pt` (`DocumentSummary` keeps `canEmitPdf` unchanged).
 - `targets(): DocumentTargets`: Returns a cached, deep-frozen, deterministic AST-order target inventory across every page, succeeding even when Pass 3 emits hard errors:
-  - `PageTargets`: `{ page (1-based), pageId?, size: { width, height }, nodes: readonly NodeTargetInfo[] }` listing every named (`id`-bearing) node in AST pre-order.
+  - `PageTargets`: `{ page (1-based), pageId?, size: { width, height }, nodes: readonly NodeTargetInfo[], spans: readonly SpanTargetInfo[] }` listing every named (`id`-bearing) node and named inline `span` in AST pre-order.
+  - `SpanTargetInfo`: `{ id, astPath, ownerNodeId?, text, rects: readonly Rect[] }` recording post-shaping per-line typographic rects (`[baseline - ascent, baseline + descent]`, clamped to visible line width and coalesced across styled sub-runs, disjoint across BiDi fragments; `rects: []` for empty or whitespace-only spans) and optional `ownerNodeId` pointing to the nearest named self or ancestor node.
   - `NodeTargetInfo`: `{ id, kind, astPath, label?, rect: { x, y, width, height }, detail? }`.
   - Composite `detail` (`TargetNodeDetail`) attaches to named `chart`, `table`, `list`, and `diagram` nodes:
     - `chart`: `{ type: "chart", preset, categories, series, marks, sankeyStages?, targets }` pairing each authored-order `ChartTarget` (16-variant union) with optional `label`, emitted `hasShape`/`hasLabel` flags (`false`/`false` on skipped or error-recovered charts), and optional `layoutOrder` (0-based squarified visual rank emitted unconditionally on `treemap` `tile` and `groupedTreemap` `treemapGroup`/`tile` entries, omitted on all other 15 presets).
@@ -132,7 +133,7 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
   - Exclusions & obstacle bounds: Excludes only proper enclosing ancestors (e.g. painted swimlanes or wrapping `group` containers); non-ancestor endpoints still warn if a segment pierces their interior (`> 1e-3pt`) or a label overlaps them, segments also check sibling connectors' labels (`entry.connector_index != conn_idx`), `text` obstacles use exact visible-line ink bounds (so stretched `Tight` headings never block empty side channels), painted-card hits stop descending to avoid child spam, and culprits cap at 3 items with `, +K more`.
   - Fix: Widen gutters or spacers (`gap`, `colGap`, `vSpacer`, or `padding` inside `diagram.child`), adjust `port.side`/`port.at`, `bend`, or `corridorRoute` clearance, or offset/shorten connector labels.
 
-## 3. Fail-Fast Errors (`F10Error` & 46 `ERROR_CODES`)
+## 3. Fail-Fast Errors (`F10Error` & 47 `ERROR_CODES`)
 
 ```ts
 class F10Error extends Error {
@@ -143,11 +144,11 @@ class F10Error extends Error {
 }
 ```
 
-`ERROR_CODES` (46) concatenates `CORE_ERROR_CODES` (42, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
+`ERROR_CODES` (47) concatenates `CORE_ERROR_CODES` (43, mirroring `f10-core`) and `RUNTIME_ERROR_CODES` (4 TS lifecycle codes). Guards: `isF10Error`, `isErrorCode`, `isCoreErrorCode`, `isRuntimeErrorCode`. Structured WASM `{ name: "F10Error", code }` payloads rehydrate into `F10Error` preserving `cause`:
 
 - Geometry & JSON: `INVALID_GEOMETRY`, `INVALID_JSON`, `INVALID_VALUE`, `CONTROL_CHARACTER`, `INVALID_IDENTIFIER`, `INVALID_COLOR`.
 - Fonts (`FontSet` / Pass 1–2): `EMPTY_FONT_DATA`, `INVALID_FONT`, `FONT_REGISTRY_CAPACITY_EXCEEDED`, `UNKNOWN_FONT_ROLE` (Pass 1–2 and TS theme helpers), `UNKNOWN_FONT_FAMILY`.
-- Document & refs: `EMPTY_DOCUMENT`, `DUPLICATE_PAGE_ID`, `DUPLICATE_NODE_ID`, `UNKNOWN_THEME`, `UNKNOWN_COLOR_TOKEN`, `UNKNOWN_TEXT_STYLE`, `UNKNOWN_TABLE_STYLE`, `UNKNOWN_PAGE_REF`, `NODE_CAPACITY_EXCEEDED`.
+- Document & refs: `EMPTY_DOCUMENT`, `DUPLICATE_PAGE_ID`, `DUPLICATE_NODE_ID`, `DUPLICATE_SPAN_ID`, `UNKNOWN_THEME`, `UNKNOWN_COLOR_TOKEN`, `UNKNOWN_TEXT_STYLE`, `UNKNOWN_TABLE_STYLE`, `UNKNOWN_PAGE_REF`, `NODE_CAPACITY_EXCEEDED`.
 - Images: `UNKNOWN_IMAGE_ASSET`, `INVALID_IMAGE_ASSET`.
 - Node invariants: `INVALID_BOX_SIZING`, `INVALID_BOX_STROKE`, `INVALID_GRID`, `INVALID_TABLE`, `TABLE_FILL_CONFLICT`, `NESTED_INLINE`, `INVALID_LINK_URL`.
 - Diagrams (Pass 1): `DUPLICATE_ANCHOR`, `UNKNOWN_ANCHOR`, `INVALID_DIAGRAM`.

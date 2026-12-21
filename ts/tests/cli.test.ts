@@ -2880,7 +2880,7 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout).toBe(skillOverview);
     expect(overview.stdout).toContain("6 containers");
     expect(overview.stdout).toContain("`diagram`");
-    expect(overview.stdout).toContain("46 `ErrorCode`s = 42 core + 4 runtime");
+    expect(overview.stdout).toContain("47 `ErrorCode`s = 43 core + 4 runtime");
     expect(overview.stdout).toContain("compiled.targets()");
     expect(overview.stdout).not.toContain("checkTextFills");
     expect(overview.stdout).not.toContain("textFillSlot");
@@ -2961,8 +2961,10 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     const diagnosticsGuide = topicOutputs.get("diagnostics") ?? "";
     expect(diagnosticsGuide).toContain("8 Codes");
     expect(diagnosticsGuide).toContain("CONNECTOR_COLLISION");
-    expect(diagnosticsGuide).toContain("46 `ERROR_CODES`");
+    expect(diagnosticsGuide).toContain("47 `ERROR_CODES`");
     expect(diagnosticsGuide).toContain("DUPLICATE_NODE_ID");
+    expect(diagnosticsGuide).toContain("DUPLICATE_SPAN_ID");
+    expect(diagnosticsGuide).toContain("SpanTargetInfo");
     expect(diagnosticsGuide).toContain("RASTER_EMIT_FAILED");
     expect(diagnosticsGuide).toContain("INVALID_RASTER_OPTIONS");
     expect(diagnosticsGuide).toContain("INVALID_FRAME_STATE");
@@ -3009,6 +3011,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).not.toContain("safeZone");
     expect(videoGuide).not.toContain("TRANSITION_CAPTION_MODE_MISMATCH");
     expect(videoGuide).toContain("target.node(");
+    expect(videoGuide).toContain("target.span(");
+    expect(videoGuide).toContain("28 Methods");
     expect(videoGuide).toContain("revealChart");
     expect(videoGuide).toContain('effect: "revealChart"');
     expect(videoGuide).toContain("RevealChartOrder");

@@ -261,11 +261,20 @@ export interface NodeTargetInfo {
   readonly detail?: TargetNodeDetail;
 }
 
+export interface SpanTargetInfo {
+  readonly id: string;
+  readonly astPath: string;
+  readonly ownerNodeId?: string;
+  readonly text: string;
+  readonly rects: readonly Rect[];
+}
+
 export interface PageTargets {
   readonly page: number;
   readonly pageId?: string;
   readonly size: Size;
   readonly nodes: readonly NodeTargetInfo[];
+  readonly spans: readonly SpanTargetInfo[];
 }
 
 export interface DocumentTargets {

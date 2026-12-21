@@ -44,7 +44,7 @@ use crate::compiler::emit::raster::paint::{
     MaskPool, OverrideScope, RasterImageDrawRequest, RenderTarget, arrow_extent_pad,
     build_transform_2d, circle_path, draw_arrowed_segment, draw_line_segment,
     make_effective_page_fill_paint, paint_box_stroke, paint_connector_polyline, paint_page_fill,
-    paint_raster_image, paint_rect_fill, premultiply_u8, resolve_anchor_point,
+    paint_raster_image, paint_rect_fill, premultiply_u8, push_rounded_rect, resolve_anchor_point,
     resolve_emphasis_fill_blend, rounded_rect_path, solid_paint, transform_bbox_corners,
     with_override_scope,
 };
@@ -61,7 +61,7 @@ use crate::compiler::emit::{
     RasterSize,
 };
 use crate::compiler::ingest::ValidatedGridItems;
-use crate::compiler::inspect::{PageSelector, resolve_page_selector};
+use crate::compiler::inspect::{PageSelector, resolve_bound_span_paragraph, resolve_page_selector};
 use crate::compiler::layout::table::{LaidOutTable, LaidOutTableRow};
 use crate::compiler::layout::{
     LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker,
@@ -72,7 +72,7 @@ use crate::geometry::{Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::images::DecodedImagePayload;
 use crate::spec::{ArrowHead, Direction, ImageFit, StrokeStyle};
-use crate::text::ShapedParagraph;
+use crate::text::{ShapedParagraph, extract_span_rects};
 
 /// Validated `RasterOptions` produced once when constructing a `RasterSession`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -286,8 +286,14 @@ impl RasterSession {
         let target_h = h.get();
 
         // Validate FrameState upfront BEFORE any pixel mutation.
+        let viewport_px = camera_viewport_px_for_page(page_size, self.options.size);
         let validated_state = match state {
-            Some(st) => Some(validate_frame_state(&self.inner.doc, page_idx, st)?),
+            Some(st) => Some(validate_frame_state(
+                &self.inner.doc,
+                page_idx,
+                viewport_px,
+                st,
+            )?),
             None => None,
         };
         let active_frame = validated_state
@@ -339,17 +345,30 @@ impl RasterSession {
             });
         }
 
+        let from_size = self.laid_out_page(from_idx)?.size;
+        let to_size = self.laid_out_page(to_idx)?.size;
+        let from_viewport_px = camera_viewport_px_for_page(from_size, self.options.size);
+        let to_viewport_px = camera_viewport_px_for_page(to_size, self.options.size);
+
         let validated_from = match transition.from_state.as_ref() {
-            Some(st) => Some(validate_frame_state(&self.inner.doc, from_idx, st)?),
+            Some(st) => Some(validate_frame_state(
+                &self.inner.doc,
+                from_idx,
+                from_viewport_px,
+                st,
+            )?),
             None => None,
         };
         let validated_to = match transition.to_state.as_ref() {
-            Some(st) => Some(validate_frame_state(&self.inner.doc, to_idx, st)?),
+            Some(st) => Some(validate_frame_state(
+                &self.inner.doc,
+                to_idx,
+                to_viewport_px,
+                st,
+            )?),
             None => None,
         };
 
-        let from_size = self.laid_out_page(from_idx)?.size;
-        let to_size = self.laid_out_page(to_idx)?.size;
         let (w_from, h_from) = resolve_canvas_dimensions(from_size, self.options.size)?;
         let (w_to, h_to) = resolve_canvas_dimensions(to_size, self.options.size)?;
         if w_from != w_to || h_from != h_to {
@@ -595,6 +614,17 @@ fn composite_transition_inner(
     }
 }
 
+/// Resolves target camera viewport pixel dimensions `(vp_w, vp_h)` for `page_size` and `size_mode`.
+fn camera_viewport_px_for_page(page_size: Size, size_mode: RasterSize) -> (f64, f64) {
+    match size_mode {
+        RasterSize::Canvas { width, height } => (f64::from(width), f64::from(height)),
+        RasterSize::Scale { scale } => (
+            f64::from(page_size.width().get()) * f64::from(scale),
+            f64::from(page_size.height().get()) * f64::from(scale),
+        ),
+    }
+}
+
 /// Resolves target canvas pixel dimensions for `page_size` under `size_mode`, enforcing resource caps.
 pub(crate) fn resolve_canvas_dimensions(
     page_size: Size,
@@ -753,25 +783,22 @@ fn paint_page_params(
 
     let canvas_w = pixmap_size.0 as f32;
     let canvas_h = pixmap_size.1 as f32;
-    let viewport_matches_canvas = vp.offset_x == 0.0
-        && vp.offset_y == 0.0
-        && vp.placed_w == canvas_w
-        && vp.placed_h == canvas_h;
-    let needs_mediabox_clip =
-        vp.needs_mediabox_clip || (has_camera_zoom && !viewport_matches_canvas);
-
     let base_ts = Transform::from_row(vp.scale, 0.0, 0.0, vp.scale, vp.offset_x, vp.offset_y);
-    let (pass1_ts, cam_placed_rect) = if let Some(cam) = active_camera
+    let resting_placed_rect = [vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h];
+
+    let (pass1_ts, cam_placed_rect, mediabox_clip_rect) = if let Some(cam) = active_camera
         && !cam.is_identity_view
     {
-        let eff_scale_f64 = f64::from(vp.scale) * cam.zoom;
-        let eff_tx_f64 = f64::from(vp.offset_x) - cam.view_x * eff_scale_f64;
-        let eff_ty_f64 = f64::from(vp.offset_y) - cam.view_y * eff_scale_f64;
+        let eff_scale_f64 = cam.eff_scale;
         let page_w_f64 = f64::from(laid_out_page.size.width().get());
         let page_h_f64 = f64::from(laid_out_page.size.height().get());
+        let cam_x0_f64 = -cam.view_x * eff_scale_f64;
+        let cam_y0_f64 = -cam.view_y * eff_scale_f64;
+        let cam_x1_f64 = (page_w_f64 - cam.view_x) * eff_scale_f64;
+        let cam_y1_f64 = (page_h_f64 - cam.view_y) * eff_scale_f64;
         let eff_scale = eff_scale_f64 as f32;
-        let eff_tx = eff_tx_f64 as f32;
-        let eff_ty = eff_ty_f64 as f32;
+        let eff_tx = cam_x0_f64 as f32;
+        let eff_ty = cam_y0_f64 as f32;
         let cam_w = (page_w_f64 * eff_scale_f64) as f32;
         let cam_h = (page_h_f64 * eff_scale_f64) as f32;
         let cam_ts = Transform::from_row(eff_scale, 0.0, 0.0, eff_scale, eff_tx, eff_ty);
@@ -783,10 +810,40 @@ fn paint_page_params(
                 ),
             });
         }
-        (cam_ts, Some([eff_tx, eff_ty, cam_w, cam_h]))
+
+        let (frame_w_f64, frame_h_f64) = match params.size_mode {
+            RasterSize::Canvas { .. } => (f64::from(canvas_w), f64::from(canvas_h)),
+            RasterSize::Scale { .. } => (f64::from(vp.placed_w), f64::from(vp.placed_h)),
+        };
+        let clip_x0 = cam_x0_f64.max(0.0);
+        let clip_y0 = cam_y0_f64.max(0.0);
+        let clip_x1 = cam_x1_f64.min(frame_w_f64);
+        let clip_y1 = cam_y1_f64.min(frame_h_f64);
+        let covers_canvas = clip_x0 <= 1e-6
+            && clip_y0 <= 1e-6
+            && clip_x1 >= f64::from(canvas_w) - 1e-6
+            && clip_y1 >= f64::from(canvas_h) - 1e-6;
+        let clip_rect = if covers_canvas {
+            None
+        } else {
+            Some([
+                clip_x0 as f32,
+                clip_y0 as f32,
+                (clip_x1 - clip_x0).max(0.0) as f32,
+                (clip_y1 - clip_y0).max(0.0) as f32,
+            ])
+        };
+
+        (cam_ts, Some([eff_tx, eff_ty, cam_w, cam_h]), clip_rect)
     } else {
-        (base_ts, None)
+        let clip_rect = if vp.needs_mediabox_clip {
+            Some(resting_placed_rect)
+        } else {
+            None
+        };
+        (base_ts, None, clip_rect)
     };
+    let needs_mediabox_clip = mediabox_clip_rect.is_some();
 
     // Initialize opaque `#FFFFFF` base across the canvas.
     pixmap.fill(Color::WHITE);
@@ -797,7 +854,6 @@ fn paint_page_params(
     // - `LinearGradient` under active zoom on matted/clipped canvas: paint resting fill first for
     //   steady mattes, then repaint zoomed gradient inside the MediaBox clip.
     let mut needs_clipped_zoomed_gradient = false;
-    let resting_placed_rect = [vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h];
     if let Some(fill) = &bound_page.fill {
         match fill {
             BoundFill::Solid(_) => {
@@ -834,6 +890,7 @@ fn paint_page_params(
     let paint_result = {
         let mut ctx = RasterContext {
             inner,
+            page_idx,
             glyph_cache: &mut caches.glyph_cache,
             raster_images: &mut caches.raster_images,
             chart_texts: &mut caches.chart_texts,
@@ -886,10 +943,8 @@ fn paint_page_params(
             Ok(())
         };
 
-        if needs_mediabox_clip {
-            if let Some(clip_path) =
-                rounded_rect_path(vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h, 0.0)
-            {
+        if let Some([cx, cy, cw, ch]) = mediabox_clip_rect {
+            if let Some(clip_path) = rounded_rect_path(cx, cy, cw, ch, 0.0) {
                 target.with_clip_path(&clip_path, FillRule::Winding, Transform::identity(), |t| {
                     paint_page_body(t)
                 })
@@ -926,11 +981,153 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, F10E
 
 struct RasterContext<'a> {
     inner: &'a CompiledInner,
+    page_idx: usize,
     glyph_cache: &'a mut GlyphOutlineCache,
     raster_images: &'a mut IndexMap<ImageAssetId, Option<Pixmap>>,
     chart_texts: &'a mut IndexMap<NodeId, Vec<Option<PreShapedChartText>>>,
     dashed_paths: &'a mut DashedPathCache,
     frame: Option<&'a ValidatedFrameState>,
+}
+
+struct ResolvedEmphasisRegion {
+    rects: Vec<[f32; 4]>,
+    is_rtl: bool,
+}
+
+#[inline]
+fn union_coverage_u8(a: u8, b: u8) -> u8 {
+    255_u8 - premultiply_u8(255_u8 - a, 255_u8 - b)
+}
+
+fn paint_multi_rect_emphasis_fill(
+    target: &mut RenderTarget<'_>,
+    padded_rects: &[[f32; 4]],
+    radius: f32,
+    progress: f32,
+    is_rtl: bool,
+    fill_paint: &Paint<'_>,
+) -> Result<(), F10Error> {
+    let width = target.pixmap.width();
+    let height = target.pixmap.height();
+    let Some(full_rect) = SkiaRect::from_xywh(0.0, 0.0, width as f32, height as f32) else {
+        return Ok(());
+    };
+    let page_ts = target.page_transform();
+
+    let total_w: f64 = padded_rects.iter().map(|r| f64::from(r[2])).sum();
+    if !total_w.is_finite() || total_w <= 0.0 {
+        return Ok(());
+    }
+    let mut remaining_w = if progress >= 1.0 {
+        f64::INFINITY
+    } else {
+        total_w * f64::from(progress)
+    };
+
+    let mut full_pb = PathBuilder::new();
+    let mut has_full = false;
+    let mut partial: Option<([f32; 4], f32)> = None;
+
+    for &[ex, ey, ew, eh] in padded_rects {
+        if remaining_w <= 0.0 {
+            break;
+        }
+        let ew_f64 = f64::from(ew);
+        if remaining_w >= ew_f64 {
+            let r = clamp_radius(radius, ew, eh);
+            if push_rounded_rect(&mut full_pb, ex, ey, ew, eh, r) {
+                has_full = true;
+            }
+            if remaining_w.is_finite() {
+                remaining_w = (remaining_w - ew_f64).max(0.0);
+            }
+        } else {
+            partial = Some(([ex, ey, ew, eh], remaining_w as f32));
+            break;
+        }
+    }
+
+    if !has_full && partial.is_none() {
+        return Ok(());
+    }
+
+    let mut union_mask = target.mask_pool.acquire(width, height)?;
+
+    if has_full && let Some(full_path) = full_pb.finish() {
+        union_mask.fill_path(&full_path, FillRule::Winding, true, page_ts);
+    }
+
+    if let Some(([ex, ey, ew, eh], clip_w)) = partial
+        && clip_w > 0.0
+    {
+        let r = clamp_radius(radius, ew, eh);
+        let clip_x = if is_rtl { ex + ew - clip_w } else { ex };
+        if let (Some(rect_path), Some(clip_path)) = (
+            rounded_rect_path(ex, ey, ew, eh, r),
+            rounded_rect_path(clip_x, ey, clip_w, eh, 0.0),
+        ) {
+            let mut clip_mask = match target.mask_pool.acquire(width, height) {
+                Ok(mask) => mask,
+                Err(err) => {
+                    target.mask_pool.release(union_mask);
+                    return Err(err);
+                }
+            };
+            clip_mask.fill_path(&clip_path, FillRule::Winding, true, page_ts);
+
+            if !has_full {
+                union_mask.fill_path(&rect_path, FillRule::Winding, true, page_ts);
+                for (dst, &clip_a) in union_mask
+                    .data_mut()
+                    .iter_mut()
+                    .zip(clip_mask.data().iter())
+                {
+                    *dst = premultiply_u8(*dst, clip_a);
+                }
+            } else {
+                let mut part_mask = match target.mask_pool.acquire(width, height) {
+                    Ok(mask) => mask,
+                    Err(err) => {
+                        target.mask_pool.release(clip_mask);
+                        target.mask_pool.release(union_mask);
+                        return Err(err);
+                    }
+                };
+                part_mask.fill_path(&rect_path, FillRule::Winding, true, page_ts);
+                for ((dst, &part_a), &clip_a) in union_mask
+                    .data_mut()
+                    .iter_mut()
+                    .zip(part_mask.data().iter())
+                    .zip(clip_mask.data().iter())
+                {
+                    let clipped = premultiply_u8(part_a, clip_a);
+                    *dst = union_coverage_u8(*dst, clipped);
+                }
+                target.mask_pool.release(part_mask);
+            }
+
+            target.mask_pool.release(clip_mask);
+        }
+    }
+
+    if let Some(active_clip) = target.clips.active() {
+        for (dst, &clip_a) in union_mask
+            .data_mut()
+            .iter_mut()
+            .zip(active_clip.data().iter())
+        {
+            *dst = premultiply_u8(*dst, clip_a);
+        }
+    }
+
+    target.pixmap.fill_rect(
+        full_rect,
+        fill_paint,
+        Transform::identity(),
+        Some(&union_mask),
+    );
+    target.mask_pool.release(union_mask);
+    Ok(())
 }
 
 fn rect_to_bbox(rect: Rect) -> [f32; 4] {
@@ -2304,24 +2501,34 @@ impl<'a> RasterContext<'a> {
             if w_u8 == 0 {
                 continue;
             }
-            let Some([x0, y0, x1, y1]) = self.resolve_emphasis_region_bbox(&cutout.region) else {
+            let Some(resolved) = self.resolve_emphasis_region_rects(&cutout.region) else {
                 continue;
             };
-            let cx = x0 - cutout.padding;
-            let cy = y0 - cutout.padding;
-            let cw = (x1 - x0) + cutout.padding * 2.0;
-            let ch = (y1 - y0) + cutout.padding * 2.0;
-            if !cx.is_finite()
-                || !cy.is_finite()
-                || !cw.is_finite()
-                || !ch.is_finite()
-                || cw <= 0.0
-                || ch <= 0.0
-            {
+            let mut pb = PathBuilder::new();
+            let mut any_rect = false;
+            for [x0, y0, x1, y1] in resolved.rects {
+                let cx = x0 - cutout.padding;
+                let cy = y0 - cutout.padding;
+                let cw = (x1 - x0) + cutout.padding * 2.0;
+                let ch = (y1 - y0) + cutout.padding * 2.0;
+                if !cx.is_finite()
+                    || !cy.is_finite()
+                    || !cw.is_finite()
+                    || !ch.is_finite()
+                    || cw <= 0.0
+                    || ch <= 0.0
+                {
+                    continue;
+                }
+                let radius = clamp_radius(cutout.radius, cw, ch);
+                if push_rounded_rect(&mut pb, cx, cy, cw, ch, radius) {
+                    any_rect = true;
+                }
+            }
+            if !any_rect {
                 continue;
             }
-            let radius = clamp_radius(cutout.radius, cw, ch);
-            let Some(path) = rounded_rect_path(cx, cy, cw, ch, radius) else {
+            let Some(path) = pb.finish() else {
                 continue;
             };
 
@@ -2397,78 +2604,139 @@ impl<'a> RasterContext<'a> {
             if eb.opacity <= 0.0 || eb.progress <= 0.0 {
                 continue;
             }
-            let Some([x0, y0, x1, y1]) = self.resolve_emphasis_region_bbox(&eb.region) else {
+            let Some(resolved) = self.resolve_emphasis_region_rects(&eb.region) else {
                 continue;
             };
-            let ex = x0 - eb.padding;
-            let ey = y0 - eb.padding;
-            let ew = (x1 - x0) + eb.padding * 2.0;
-            let eh = (y1 - y0) + eb.padding * 2.0;
-            if !ex.is_finite()
-                || !ey.is_finite()
-                || !ew.is_finite()
-                || !eh.is_finite()
-                || ew <= 0.0
-                || eh <= 0.0
-            {
+            let mut padded_rects: Vec<[f32; 4]> = Vec::with_capacity(resolved.rects.len());
+            for [x0, y0, x1, y1] in resolved.rects {
+                let ex = x0 - eb.padding;
+                let ey = y0 - eb.padding;
+                let ew = (x1 - x0) + eb.padding * 2.0;
+                let eh = (y1 - y0) + eb.padding * 2.0;
+                if !ex.is_finite()
+                    || !ey.is_finite()
+                    || !ew.is_finite()
+                    || !eh.is_finite()
+                    || ew <= 0.0
+                    || eh <= 0.0
+                {
+                    continue;
+                }
+                padded_rects.push([ex, ey, ew, eh]);
+            }
+            if padded_rects.is_empty() {
                 continue;
             }
-
-            let radius = clamp_radius(eb.radius, ew, eh);
 
             // 1. Optional fill pass (`Wash` or `Box` with `fill_color`): painted directly onto
             //    `target.pixmap` with `scale_rgba_alpha(fill_color, eb.opacity)` so `Multiply`
             //    and `Screen` blend against opaque page pixels and keep `alpha == 255`.
             if let Some(fill_color) = eb.fill_color {
                 let scaled_fill = scale_rgba_alpha(fill_color, eb.opacity);
-                if scaled_fill.a > 0
-                    && let Some(fill_path) = rounded_rect_path(ex, ey, ew, eh, radius)
-                {
+                if scaled_fill.a > 0 {
                     let mut fill_paint = solid_paint(scaled_fill);
                     fill_paint.blend_mode = resolve_emphasis_fill_blend(eb.fill_blend, page_fill);
-                    if eb.progress >= 1.0 {
-                        target.fill_path_in_page(&fill_path, &fill_paint, FillRule::Winding);
-                    } else {
-                        let clip_w = ew * eb.progress;
-                        if clip_w > 0.0
-                            && let Some(clip_path) = rounded_rect_path(ex, ey, clip_w, eh, 0.0)
-                        {
-                            let page_ts = target.page_transform();
-                            target.with_clip_path(&clip_path, FillRule::Winding, page_ts, |t| {
-                                t.fill_path_in_page(&fill_path, &fill_paint, FillRule::Winding);
-                                Ok(())
-                            })?;
+                    if padded_rects.len() == 1 {
+                        let [ex, ey, ew, eh] = padded_rects[0];
+                        let radius = clamp_radius(eb.radius, ew, eh);
+                        if let Some(fill_path) = rounded_rect_path(ex, ey, ew, eh, radius) {
+                            if eb.progress >= 1.0 {
+                                target.fill_path_in_page(
+                                    &fill_path,
+                                    &fill_paint,
+                                    FillRule::Winding,
+                                );
+                            } else {
+                                let clip_w = ew * eb.progress;
+                                let clip_x = if resolved.is_rtl {
+                                    ex + ew - clip_w
+                                } else {
+                                    ex
+                                };
+                                if clip_w > 0.0
+                                    && let Some(clip_path) =
+                                        rounded_rect_path(clip_x, ey, clip_w, eh, 0.0)
+                                {
+                                    let page_ts = target.page_transform();
+                                    target.with_clip_path(
+                                        &clip_path,
+                                        FillRule::Winding,
+                                        page_ts,
+                                        |t| {
+                                            t.fill_path_in_page(
+                                                &fill_path,
+                                                &fill_paint,
+                                                FillRule::Winding,
+                                            );
+                                            Ok(())
+                                        },
+                                    )?;
+                                }
+                            }
                         }
+                    } else {
+                        paint_multi_rect_emphasis_fill(
+                            target,
+                            &padded_rects,
+                            eb.radius,
+                            eb.progress,
+                            resolved.is_rtl,
+                            &fill_paint,
+                        )?;
                     }
                 }
             }
 
-            // 2. Stroke pass (`Box` rounded rect or `Underline` bottom edge) via `stroke_path_with_reveal`.
+            // 2. Stroke pass (`Box` rounded rects or `Underline` bottom edges) via `stroke_path_with_reveal`.
             let stroke_geom = match (eb.style, eb.stroke_color) {
                 (EmphasisStyle::Box, Some(stroke_color)) => {
                     let half_sw = eb.stroke_width * 0.5;
-                    let stroke_bbox = [
-                        ex - half_sw,
-                        ey - half_sw,
-                        ex + ew + half_sw,
-                        ey + eh + half_sw,
-                    ];
-                    rounded_rect_path(ex, ey, ew, eh, radius)
-                        .map(|path| (stroke_color, path, stroke_bbox))
+                    let mut pb = PathBuilder::new();
+                    let mut bounds = SubtreeBounds::new();
+                    let mut any = false;
+                    for &[ex, ey, ew, eh] in &padded_rects {
+                        let radius = clamp_radius(eb.radius, ew, eh);
+                        if push_rounded_rect(&mut pb, ex, ey, ew, eh, radius) {
+                            any = true;
+                            bounds.include_rect(
+                                ex - half_sw,
+                                ey - half_sw,
+                                ew + half_sw * 2.0,
+                                eh + half_sw * 2.0,
+                            );
+                        }
+                    }
+                    if any {
+                        pb.finish()
+                            .zip(bounds.finish())
+                            .map(|(path, bbox)| (stroke_color, path, bbox))
+                    } else {
+                        None
+                    }
                 }
                 (EmphasisStyle::Underline, Some(stroke_color)) => {
-                    let y_edge = ey + eh;
                     let half_sw = eb.stroke_width * 0.5;
-                    let stroke_bbox = [
-                        ex - half_sw,
-                        y_edge - half_sw,
-                        ex + ew + half_sw,
-                        y_edge + half_sw,
-                    ];
                     let mut pb = PathBuilder::new();
-                    pb.move_to(ex, y_edge);
-                    pb.line_to(ex + ew, y_edge);
-                    pb.finish().map(|path| (stroke_color, path, stroke_bbox))
+                    let mut bounds = SubtreeBounds::new();
+                    for &[ex, ey, ew, eh] in &padded_rects {
+                        let y_edge = ey + eh;
+                        if resolved.is_rtl {
+                            pb.move_to(ex + ew, y_edge);
+                            pb.line_to(ex, y_edge);
+                        } else {
+                            pb.move_to(ex, y_edge);
+                            pb.line_to(ex + ew, y_edge);
+                        }
+                        bounds.include_rect(
+                            ex - half_sw,
+                            y_edge - half_sw,
+                            ew + half_sw * 2.0,
+                            half_sw * 2.0,
+                        );
+                    }
+                    pb.finish()
+                        .zip(bounds.finish())
+                        .map(|(path, bbox)| (stroke_color, path, bbox))
                 }
                 (EmphasisStyle::Wash, _)
                 | (EmphasisStyle::Box | EmphasisStyle::Underline, None) => None,
@@ -2501,18 +2769,46 @@ impl<'a> RasterContext<'a> {
         Ok(())
     }
 
-    fn resolve_emphasis_region_bbox(
+    fn resolve_emphasis_region_rects(
         &mut self,
         region: &ValidatedEmphasisRegion,
-    ) -> Option<[f32; 4]> {
+    ) -> Option<ResolvedEmphasisRegion> {
+        let single = |bbox: [f32; 4]| ResolvedEmphasisRegion {
+            rects: vec![bbox],
+            is_rtl: false,
+        };
         match region {
-            ValidatedEmphasisRegion::Rect([x, y, w, h]) => Some([*x, *y, *x + *w, *y + *h]),
+            ValidatedEmphasisRegion::Rect([x, y, w, h]) => Some(single([*x, *y, *x + *w, *y + *h])),
             ValidatedEmphasisRegion::Target(resolved) => match resolved {
+                ResolvedTarget::Span { span_index } => {
+                    let bound_span = self
+                        .inner
+                        .doc
+                        .pages
+                        .get(self.page_idx)?
+                        .spans
+                        .get(*span_index)?;
+                    let (paragraph, origin) =
+                        resolve_bound_span_paragraph(&self.inner.layout, bound_span.owner)?;
+                    let span_rects = extract_span_rects(
+                        paragraph,
+                        origin,
+                        bound_span.byte_start,
+                        bound_span.byte_end,
+                    );
+                    if span_rects.is_empty() {
+                        return None;
+                    }
+                    Some(ResolvedEmphasisRegion {
+                        rects: span_rects.into_iter().map(rect_to_bbox).collect(),
+                        is_rtl: paragraph.is_rtl,
+                    })
+                }
                 ResolvedTarget::Node(node_id) => {
                     let node = self.inner.layout.node(*node_id)?;
                     let r = rect_to_bbox(node.rect);
                     if r[2] > r[0] && r[3] > r[1] {
-                        Some(r)
+                        Some(single(r))
                     } else {
                         compute_subtree_bounds(
                             &self.inner.doc,
@@ -2520,24 +2816,28 @@ impl<'a> RasterContext<'a> {
                             *node_id,
                             self.frame,
                         )
+                        .map(single)
                     }
                 }
                 ResolvedTarget::ChartRole { node_id, role } => self
                     .resolve_chart_emphasis_bbox_for_node(
                         *node_id,
                         &ChartEmphasisFilter::Role(*role),
-                    ),
+                    )
+                    .map(single),
                 ResolvedTarget::Chart {
                     node_id,
                     target,
                     part,
-                } => self.resolve_chart_emphasis_bbox_for_node(
-                    *node_id,
-                    &ChartEmphasisFilter::Target {
-                        target,
-                        part: *part,
-                    },
-                ),
+                } => self
+                    .resolve_chart_emphasis_bbox_for_node(
+                        *node_id,
+                        &ChartEmphasisFilter::Target {
+                            target,
+                            part: *part,
+                        },
+                    )
+                    .map(single),
                 ResolvedTarget::TableRow {
                     node_id,
                     raw_row_index,
@@ -2549,7 +2849,12 @@ impl<'a> RasterContext<'a> {
                     let row = tbl.rows.get(*raw_row_index)?;
                     let x = laid_out.rect.x().get();
                     let y = laid_out.rect.y().get() + row.y.get();
-                    Some([x, y, x + tbl.tracks_total_width.get(), y + row.height.get()])
+                    Some(single([
+                        x,
+                        y,
+                        x + tbl.tracks_total_width.get(),
+                        y + row.height.get(),
+                    ]))
                 }
                 ResolvedTarget::TableColumn { node_id, col_index } => {
                     let laid_out = self.inner.layout.node(*node_id)?;
@@ -2561,7 +2866,7 @@ impl<'a> RasterContext<'a> {
                     let tx = laid_out.rect.x().get();
                     let ty = laid_out.rect.y().get();
                     let th = laid_out.rect.height().get();
-                    Some([tx + col_start, ty, tx + col_end, ty + th])
+                    Some(single([tx + col_start, ty, tx + col_end, ty + th]))
                 }
                 ResolvedTarget::TableCell {
                     node_id,
@@ -2576,12 +2881,12 @@ impl<'a> RasterContext<'a> {
                     let cell = row.cells.get(*cell_index)?;
                     let x = laid_out.rect.x().get() + cell.rect.x().get();
                     let y = laid_out.rect.y().get() + cell.rect.y().get();
-                    Some([
+                    Some(single([
                         x,
                         y,
                         x + cell.rect.width().get(),
                         y + cell.rect.height().get(),
-                    ])
+                    ]))
                 }
                 ResolvedTarget::ListItem {
                     node_id,
@@ -2593,6 +2898,7 @@ impl<'a> RasterContext<'a> {
                     };
                     let item = list.items.get(*item_index)?;
                     list_item_bbox(laid_out.rect.x().get(), laid_out.rect.y().get(), item)
+                        .map(single)
                 }
                 ResolvedTarget::DiagramConnector {
                     node_id,
@@ -2617,7 +2923,7 @@ impl<'a> RasterContext<'a> {
                                 edge.start_arrow,
                                 edge.end_arrow,
                             );
-                            connector_points_bbox(render_points, pad)
+                            connector_points_bbox(render_points, pad).map(single)
                         }
                         (
                             BoundConnector::Bus(bus),
@@ -2633,7 +2939,7 @@ impl<'a> RasterContext<'a> {
                                 bus.start_arrow,
                                 bus.end_arrow,
                             );
-                            bus_connector_bbox(*trunk, *crossbar, drops, pad)
+                            bus_connector_bbox(*trunk, *crossbar, drops, pad).map(single)
                         }
                         (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
                         | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => None,
@@ -2662,12 +2968,12 @@ impl<'a> RasterContext<'a> {
                     let (a, b) = drops.get(*branch_index).copied().flatten()?;
                     let pad =
                         arrow_extent_pad(bus.stroke.weight.get(), ArrowHead::None, bus.end_arrow);
-                    Some([
+                    Some(single([
                         a.x.get().min(b.x.get()) - pad,
                         a.y.get().min(b.y.get()) - pad,
                         a.x.get().max(b.x.get()) + pad,
                         a.y.get().max(b.y.get()) + pad,
-                    ])
+                    ]))
                 }
             },
         }

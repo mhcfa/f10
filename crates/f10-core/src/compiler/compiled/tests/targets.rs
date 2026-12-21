@@ -1583,3 +1583,344 @@ fn track2_targets_export_page_space_rects_table_cells_and_nested_diagram_anchors
     assert!(anchors_json[1].get("elementId").is_none());
     assert_eq!(anchors_json[1]["parentAnchor"], "parent");
 }
+
+#[test]
+fn scenario_5_inline_span_ids_preserve_pdf_and_pptx_bytes_bit_for_bit() {
+    let images = ImageAssets::new();
+    let make_doc = |with_ids: bool| -> Value {
+        let maybe_id = |id: &str| -> Value { if with_ids { json!(id) } else { Value::Null } };
+        let span_run = |id: &str, style: Option<Value>, runs: Value| -> Value {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_owned(), json!("span"));
+            if with_ids {
+                obj.insert("id".to_owned(), maybe_id(id));
+            }
+            if let Some(s) = style {
+                obj.insert("style".to_owned(), s);
+            }
+            obj.insert("runs".to_owned(), runs);
+            Value::Object(obj)
+        };
+
+        let lead_text = json!({
+            "type": "text",
+            "id": "lead-copy",
+            "textStyle": "body",
+            "runs": [
+                { "type": "text", "text": "Revenue " },
+                span_run(
+                    "outer-metric",
+                    None,
+                    json!([
+                        { "type": "text", "text": "reached " },
+                        span_run(
+                            "inner-num",
+                            Some(json!({ "weight": 700 })),
+                            json!([{ "type": "text", "text": "$1.13B" }])
+                        ),
+                        { "type": "text", "text": " on p." },
+                        { "type": "pageNumber" },
+                        { "type": "text", "text": " (see p." },
+                        { "type": "pageRef", "targetId": "p2" },
+                        { "type": "text", "text": ")" }
+                    ])
+                )
+            ]
+        });
+        let bullet_list = json!({
+            "type": "list",
+            "id": "bullet-list",
+            "textStyle": "body",
+            "marker": { "type": "disc", "size": 3.0 },
+            "indent": 12.0,
+            "subIndent": 12.0,
+            "items": [
+                {
+                    "runs": [
+                        { "type": "text", "text": "Backlog " },
+                        span_run("list-span", None, json!([{ "type": "text", "text": "$4.1B" }]))
+                    ]
+                }
+            ]
+        });
+        let fin_table = json!({
+            "type": "table",
+            "id": "fin-table",
+            "tableStyle": "financial",
+            "columns": [
+                { "width": { "type": "pt", "value": 120.0 } },
+                { "width": { "type": "pt", "value": 120.0 } }
+            ],
+            "headers": [{
+                "cells": [
+                    { "runs": [span_run("hdr-span", None, json!([{ "type": "text", "text": "Metric" }]))] },
+                    { "runs": [{ "type": "text", "text": "FY26E" }] }
+                ]
+            }],
+            "rows": [{
+                "kind": "data",
+                "cells": [
+                    { "runs": [{ "type": "text", "text": "FCF" }] },
+                    { "runs": [span_run("body-span", None, json!([{ "type": "text", "text": "$126M" }]))] }
+                ]
+            }]
+        });
+        let conn_label = json!({
+            "type": "text",
+            "textStyle": "body",
+            "runs": [span_run("conn-span", None, json!([{ "type": "text", "text": "250 ms" }]))]
+        });
+        let arch_diag = json!({
+            "type": "diagram",
+            "id": "arch-diag",
+            "child": {
+                "type": "row",
+                "gap": 40.0,
+                "children": [
+                    item(json!({ "type": "box", "anchor": "a", "width": 60.0, "height": 24.0 })),
+                    item(json!({ "type": "box", "anchor": "b", "width": 60.0, "height": 24.0 }))
+                ]
+            },
+            "connectors": [{
+                "type": "edge",
+                "from": { "anchor": "a", "side": "right" },
+                "to": { "anchor": "b", "side": "left" },
+                "stroke": { "weight": 1.0, "color": "ink" },
+                "labels": [{ "node": conn_label }]
+            }]
+        });
+
+        json!({
+            "defaultPageSize": { "width": 612.0, "height": 792.0 },
+            "defaultTheme": "light",
+            "themes": standard_themes(),
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "p1",
+                    "root": {
+                        "type": "box",
+                        "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                        "child": {
+                            "type": "stack",
+                            "gap": 12.0,
+                            "children": [
+                                item(lead_text),
+                                item(bullet_list),
+                                item(fin_table),
+                                item(arch_diag)
+                            ]
+                        }
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "p2",
+                    "root": {
+                        "type": "text",
+                        "textStyle": "body",
+                        "runs": [
+                            // Same span ID on page 2 is valid (page-scoped uniqueness).
+                            span_run("outer-metric", None, json!([{ "type": "text", "text": "Appendix" }]))
+                        ]
+                    }
+                }
+            ]
+        })
+    };
+
+    let doc_with_ids = compile_doc(&make_doc(true), &images);
+    let doc_without_ids = compile_doc(&make_doc(false), &images);
+    assert!(
+        !doc_with_ids.has_errors(),
+        "{:?}",
+        doc_with_ids.diagnostics()
+    );
+    assert!(
+        !doc_without_ids.has_errors(),
+        "{:?}",
+        doc_without_ids.diagnostics()
+    );
+
+    // Zero shaping-run split: PDF and PPTX output bytes must be bit-for-bit identical.
+    assert_eq!(
+        doc_with_ids.emit_pdf().unwrap(),
+        doc_without_ids.emit_pdf().unwrap(),
+        "adding InlineSpec::Span.id must produce bit-for-bit identical PDF bytes"
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        doc_with_ids
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap(),
+        doc_without_ids
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap(),
+        "adding InlineSpec::Span.id must produce bit-for-bit identical PPTX bytes"
+    );
+
+    // Verify deterministic AST pre-order & nearest named owner_node_id resolution.
+    let targets = doc_with_ids.targets();
+    let p1_spans = &targets.pages[0].spans;
+    assert_eq!(
+        p1_spans
+            .iter()
+            .map(|s| (s.id.as_str(), s.owner_node_id.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("outer-metric", Some("lead-copy")),
+            ("inner-num", Some("lead-copy")),
+            ("list-span", Some("bullet-list")),
+            ("hdr-span", Some("fin-table")),
+            ("body-span", Some("fin-table")),
+            ("conn-span", Some("arch-diag")),
+        ]
+    );
+    assert_eq!(p1_spans[0].text, "reached $1.13B on p.1 (see p.2)");
+    assert_eq!(p1_spans[1].text, "$1.13B");
+    assert_eq!(targets.pages[1].spans.len(), 1);
+    assert_eq!(targets.pages[1].spans[0].id, "outer-metric");
+    assert_eq!(targets.pages[1].spans[0].owner_node_id, None);
+}
+
+#[test]
+fn scenario_6_targets_spans_extract_per_line_rects_and_edge_cases() {
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 500.0 },
+        "defaultTheme": "light",
+        "themes": standard_themes(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "child": {
+                    "type": "stack",
+                    "gap": 10.0,
+                    "children": [
+                        // 1. Narrow box wrapping styled span across multiple lines (with trailing space at wrap)
+                        //    under a named ancestor container (text itself is unnamed).
+                        item(json!({
+                            "type": "box",
+                            "id": "ancestor-card",
+                            "width": 120.0,
+                            "child": {
+                                "type": "text",
+                                "textStyle": "body",
+                                "runs": [
+                                    { "type": "text", "text": "Intro " },
+                                    {
+                                        "type": "span",
+                                        "id": "wrapped-styled",
+                                        "runs": [
+                                            { "type": "strong", "runs": [{ "type": "text", "text": "recurring software" }] },
+                                            { "type": "text", "text": " " },
+                                            { "type": "emph", "runs": [{ "type": "text", "text": "lifts blended margin" }] }
+                                        ]
+                                    },
+                                    { "type": "text", "text": " steadily." }
+                                ]
+                            }
+                        })),
+                        // 2. Cross-boundary ligature: "of" + span("fice") where Instrument Sans forms "ffi"
+                        item(json!({
+                            "type": "text",
+                            "id": "lig-text",
+                            "textStyle": "body",
+                            "runs": [
+                                { "type": "text", "text": "of" },
+                                {
+                                    "type": "span",
+                                    "id": "lig-tail",
+                                    "runs": [{ "type": "text", "text": "fice" }]
+                                },
+                                { "type": "text", "text": " / " },
+                                { "type": "text", "text": "offi" },
+                                {
+                                    "type": "span",
+                                    "id": "post-lig",
+                                    "runs": [{ "type": "text", "text": "ce" }]
+                                }
+                            ]
+                        })),
+                        // 3. Empty & whitespace-only spans with no named ancestor -> ownerNodeId omitted, rects: []
+                        item(json!({
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [
+                                { "type": "span", "id": "empty-span", "runs": [{ "type": "text", "text": "" }] },
+                                { "type": "span", "id": "space-span", "runs": [{ "type": "text", "text": "   " }] },
+                                { "type": "span", "id": "single-line", "runs": [{ "type": "text", "text": "exact" }] }
+                            ]
+                        }))
+                    ]
+                }
+            }
+        }]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(!doc.has_errors(), "{:?}", doc.diagnostics());
+    let targets = doc.targets();
+    let spans = &targets.pages[0].spans;
+    assert_eq!(
+        spans.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec![
+            "wrapped-styled",
+            "lig-tail",
+            "post-lig",
+            "empty-span",
+            "space-span",
+            "single-line"
+        ]
+    );
+
+    // 1. Wrapped styled span merges strong/emph per line, spans >= 2 lines, and never overhangs 120pt box.
+    let wrapped = &spans[0];
+    assert_eq!(wrapped.owner_node_id.as_deref(), Some("ancestor-card"));
+    assert_eq!(wrapped.text, "recurring software lifts blended margin");
+    assert!(
+        wrapped.rects.len() >= 2,
+        "expected wrapped span >= 2 line rects, got {:?}",
+        wrapped.rects
+    );
+    for (idx, rect) in wrapped.rects.iter().enumerate() {
+        assert!(rect.width().get() > 0.0 && rect.height().get() > 0.0);
+        // Tight typographic bounds: body size is 10pt, leading is 14pt -> rect height < 14pt.
+        assert!(
+            rect.height().get() < 14.0,
+            "line {idx} height ({}) must be tighter than full leading 14pt",
+            rect.height().get()
+        );
+        assert!(
+            rect.x().get() + rect.width().get() <= 20.0 + 120.0 + 0.5,
+            "line {idx} rect must not overhang right margin due to trailing whitespace"
+        );
+    }
+
+    // 2. Cross-boundary ligature coverage: `lig-tail` ("fice") includes "ffi" so it is wider than `post-lig` ("ce").
+    let lig_tail = &spans[1];
+    let post_lig = &spans[2];
+    assert_eq!(lig_tail.owner_node_id.as_deref(), Some("lig-text"));
+    assert_eq!(lig_tail.rects.len(), 1);
+    assert_eq!(post_lig.rects.len(), 1);
+    assert!(
+        lig_tail.rects[0].width() > post_lig.rects[0].width(),
+        "ligature-overlapping span 'fice' must cover 'ffi' glyph and exceed 'ce' width"
+    );
+
+    // 3. Empty and whitespace-only spans emit rects: [], and unnamed owner omits `ownerNodeId` in JSON.
+    assert!(spans[3].rects.is_empty());
+    assert!(spans[4].rects.is_empty());
+    assert_eq!(spans[5].rects.len(), 1);
+    assert_eq!(spans[5].owner_node_id, None);
+
+    let json_val = serde_json::to_value(&targets).unwrap();
+    let spans_json = json_val["pages"][0]["spans"].as_array().unwrap();
+    assert_eq!(spans_json.len(), 6);
+    assert_eq!(spans_json[0]["ownerNodeId"], "ancestor-card");
+    assert!(spans_json[3]["rects"].as_array().unwrap().is_empty());
+    assert!(spans_json[5].get("ownerNodeId").is_none());
+}

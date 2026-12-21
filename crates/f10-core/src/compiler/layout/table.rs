@@ -2655,8 +2655,20 @@ mod tests {
         }))
         .unwrap();
         let pages_map: IndexMap<PageId, usize> = IndexMap::new();
-        let (_, v_tbl) =
-            validate_table(&tbl_spec, "pages[0].root", &theme_id, &v_theme, &pages_map).unwrap();
+        let mut seen_spans = indexmap::IndexSet::new();
+        let mut span_registry = crate::compiler::ingest::PageSpanRegistry {
+            page: std::num::NonZeroU32::MIN,
+            seen: &mut seen_spans,
+        };
+        let (_, v_tbl) = validate_table(
+            &tbl_spec,
+            "pages[0].root",
+            &theme_id,
+            &v_theme,
+            &pages_map,
+            &mut span_registry,
+        )
+        .unwrap();
         let bound_pages = vec![BoundPage {
             id: None,
             size: Size::new(pt(612.0), pt(792.0)).unwrap(),
@@ -2666,11 +2678,18 @@ mod tests {
             active_theme: theme_id.clone(),
             root: None,
             node_by_element_id: IndexMap::new(),
+            spans: Vec::new(),
+            span_by_id: IndexMap::new(),
         }];
         let pctx = PageNumberContext {
             page_number: "1",
             total_pages: "1",
             pages: &bound_pages,
+        };
+        let mut out_spans = Vec::new();
+        let mut span_collector = crate::compiler::bind::table::SpanCollector {
+            node_id: crate::id::NodeId::new(0),
+            out: &mut out_spans,
         };
         let b_tbl = bind_table(
             v_tbl,
@@ -2678,6 +2697,7 @@ mod tests {
             &b_theme,
             PathNode::Root("pages[0].root"),
             &pctx,
+            &mut span_collector,
         )
         .unwrap();
         let solved = solve_table(

@@ -680,7 +680,7 @@ describe("Scenario 1: Canonical full-surface document authoring", () => {
     expect(JSON.parse(json)).toEqual(expectedCanonicalJson);
   });
 
-  it("emits span textStyle only when defined", () => {
+  it("emits span textStyle only when defined and supports optional semantic span id", () => {
     expect(span({ textStyle: "mono", color: "accent" }, "42")).toStrictEqual({
       type: "span",
       style: { textStyle: "mono", color: "accent" },
@@ -691,6 +691,26 @@ describe("Scenario 1: Canonical full-surface document authoring", () => {
       style: { color: "accent" },
       runs: [{ type: "text", text: "42" }],
     });
+    expect(span({ id: "kpi-rev" }, "$1.13B")).toStrictEqual({
+      type: "span",
+      id: "kpi-rev",
+      runs: [{ type: "text", text: "$1.13B" }],
+    });
+    expect(span({ id: "kpi-rev", color: "accent", weight: 700 }, "$1.13B")).toStrictEqual({
+      type: "span",
+      id: "kpi-rev",
+      style: { color: "accent", weight: 700 },
+      runs: [{ type: "text", text: "$1.13B" }],
+    });
+    expect(
+      text("body", [{ type: "span", id: "raw-span", runs: [{ type: "text", text: "ok" }] }]),
+    ).toStrictEqual({
+      type: "text",
+      textStyle: "body",
+      runs: [{ type: "span", id: "raw-span", runs: [{ type: "text", text: "ok" }] }],
+    });
+    expectF10Error(invoke(span, { id: 123 }, "bad"), "INVALID_VALUE");
+    expectF10Error(invoke(span, { unknownKey: true }, "bad"), "INVALID_VALUE");
   });
 });
 
@@ -1518,7 +1538,11 @@ describe("Scenario 5 (builders): Eager finite-number rejection and -0 normalizat
 
       // Text, span, and all 9 InlineSpec variants
       [invoke(text, "body", "hi", { textStyle: "dup" }), "textStyle"],
-      [invoke(span, { color: "ink", leading: 14 }, "hi"), "style.leading"],
+      [invoke(span, { color: "ink", leading: 14 }, "hi"), "leading"],
+      [
+        invoke(text, "body", { type: "span", style: { leading: 14 }, runs: [] }),
+        "runs[0].style.leading",
+      ],
       [invoke(text, "body", { type: "text", text: "hi", extra: 1 }), "runs[0].extra"],
       [invoke(text, "body", { type: "strong", runs: [], extra: 1 }), "runs[0].extra"],
       [invoke(text, "body", { type: "emph", runs: [], extra: 1 }), "runs[0].extra"],

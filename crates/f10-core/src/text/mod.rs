@@ -14,7 +14,7 @@ use std::ops::Range;
 use indexmap::IndexSet;
 
 use crate::fonts::FontVariationCoord;
-use crate::geometry::{Pt, Rect};
+use crate::geometry::{Point, Pt, Rect};
 use crate::id::FontBlobId;
 use crate::spec::TextAlign;
 
@@ -275,6 +275,8 @@ pub(crate) struct ShapedGlyphRun {
     pub is_rtl: bool,
     pub x: Pt,
     pub baseline_y: Pt,
+    pub ascent: Pt,
+    pub descent: Pt,
     pub advance: Pt,
     pub underline_offset: Pt,
     pub underline_thickness: Pt,
@@ -297,4 +299,151 @@ pub(crate) struct ShapedGlyph {
 pub(crate) struct ShapedLinkSpan {
     pub link_index: u32,
     pub rect: Rect,
+}
+
+#[derive(Clone, Copy)]
+struct SpanSegment {
+    start_x: f32,
+    end_x: f32,
+    top_y: f32,
+    bottom_y: f32,
+}
+
+fn push_clamped_span_rect(
+    seg: SpanSegment,
+    vis_start_x: f32,
+    vis_end_x: f32,
+    origin_x: f64,
+    origin_y: f64,
+    out: &mut Vec<Rect>,
+) {
+    let clamped_start = seg.start_x.max(vis_start_x);
+    let clamped_end = seg.end_x.min(vis_end_x);
+    let width_f64 = f64::from(clamped_end) - f64::from(clamped_start);
+    let height_f64 = f64::from(seg.bottom_y) - f64::from(seg.top_y);
+    if !width_f64.is_finite() || !height_f64.is_finite() || width_f64 <= 0.0 || height_f64 <= 0.0 {
+        return;
+    }
+    let x_f32 = (origin_x + f64::from(clamped_start)) as f32;
+    let y_f32 = (origin_y + f64::from(seg.top_y)) as f32;
+    let w_f32 = width_f64 as f32;
+    let h_f32 = height_f64 as f32;
+    if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+        Pt::new("span_x", x_f32),
+        Pt::new("span_y", y_f32),
+        Pt::non_negative("span_w", w_f32),
+        Pt::non_negative("span_h", h_f32),
+    ) && w.is_positive()
+        && h.is_positive()
+        && let Ok(rect) = Rect::new(x, y, w, h)
+    {
+        out.push(rect);
+    }
+}
+
+/// Extracts tight post-shaping per-line page-space rects for UTF-8 byte range `byte_start..byte_end`
+/// inside `paragraph` placed at `origin`.
+pub(crate) fn extract_span_rects(
+    paragraph: &ShapedParagraph,
+    origin: Point,
+    byte_start: usize,
+    byte_end: usize,
+) -> Vec<Rect> {
+    if byte_start >= byte_end {
+        return Vec::new();
+    }
+    let Some(span_slice) = paragraph.text.get(byte_start..byte_end) else {
+        return Vec::new();
+    };
+    if span_slice.trim().is_empty() {
+        return Vec::new();
+    }
+
+    let origin_x = f64::from(origin.x.get());
+    let origin_y = f64::from(origin.y.get());
+    let mut rects = Vec::new();
+
+    for line in &paragraph.lines {
+        let hanging_advance = (line.advance.get() - line.visible_advance.get()).max(0.0);
+        let (vis_start_x, vis_end_x) = if paragraph.is_rtl {
+            (
+                line.offset_x.get() + hanging_advance,
+                line.offset_x.get() + line.advance.get(),
+            )
+        } else {
+            (
+                line.offset_x.get(),
+                line.offset_x.get() + line.visible_advance.get(),
+            )
+        };
+
+        let mut active: Option<SpanSegment> = None;
+
+        for run in &line.glyph_runs {
+            let mut cur_x = run.x.get();
+            let run_top = run.baseline_y.get() - run.ascent.get();
+            let run_bottom = run.baseline_y.get() + run.descent.get();
+
+            for glyph in &run.glyphs {
+                let gx0 = cur_x;
+                let gx1 = cur_x + glyph.x_advance.get();
+                cur_x = gx1;
+
+                let matches =
+                    glyph.text_range.start < byte_end && byte_start < glyph.text_range.end;
+                if matches {
+                    let (lo, hi) = if gx0 <= gx1 { (gx0, gx1) } else { (gx1, gx0) };
+                    match active.as_mut() {
+                        Some(seg) if lo <= seg.end_x + 1e-2 && hi >= seg.start_x - 1e-2 => {
+                            seg.start_x = seg.start_x.min(lo);
+                            seg.end_x = seg.end_x.max(hi);
+                            seg.top_y = seg.top_y.min(run_top);
+                            seg.bottom_y = seg.bottom_y.max(run_bottom);
+                        }
+                        Some(_) => {
+                            if let Some(seg) = active.take() {
+                                push_clamped_span_rect(
+                                    seg,
+                                    vis_start_x,
+                                    vis_end_x,
+                                    origin_x,
+                                    origin_y,
+                                    &mut rects,
+                                );
+                            }
+                            active = Some(SpanSegment {
+                                start_x: lo,
+                                end_x: hi,
+                                top_y: run_top,
+                                bottom_y: run_bottom,
+                            });
+                        }
+                        None => {
+                            active = Some(SpanSegment {
+                                start_x: lo,
+                                end_x: hi,
+                                top_y: run_top,
+                                bottom_y: run_bottom,
+                            });
+                        }
+                    }
+                } else if let Some(seg) = active.take() {
+                    push_clamped_span_rect(
+                        seg,
+                        vis_start_x,
+                        vis_end_x,
+                        origin_x,
+                        origin_y,
+                        &mut rects,
+                    );
+                }
+            }
+        }
+
+        if let Some(seg) = active.take() {
+            push_clamped_span_rect(seg, vis_start_x, vis_end_x, origin_x, origin_y, &mut rects);
+        }
+    }
+
+    rects
 }
