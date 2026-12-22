@@ -34,6 +34,7 @@ const EXAMPLE_DIR = resolve(REPO_ROOT, "examples/meridian-grid");
 const EXAMPLE_ZH_DIR = resolve(REPO_ROOT, "examples/meridian-grid-zh");
 const EXAMPLE_ZH_FONTS_DIR = resolve(EXAMPLE_ZH_DIR, "fonts");
 const EXAMPLE_ORBITAL_DIR = resolve(REPO_ROOT, "examples/orbital-keynote");
+const EXAMPLE_MOTION_DIR = resolve(REPO_ROOT, "examples/motion-showcase");
 const EXAMPLE_RPG_DIR = resolve(REPO_ROOT, "examples/rpg-character-sheet");
 const EXAMPLE_BOARDING_DIR = resolve(REPO_ROOT, "examples/boarding-pass");
 const EXAMPLE_MENUS_DIR = resolve(REPO_ROOT, "examples/restaurant-menus");
@@ -1912,4 +1913,57 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(probe.audio.sampleRate).toBe(48_000);
     expect(probe.audio.channels).toBe(2);
   }, 60_000);
+
+  it("compiles and audits silent motion-showcase example cleanly without TTS or --estimate", async () => {
+    const slidesPath = resolve(EXAMPLE_MOTION_DIR, "slides.ts");
+    const storyboardPath = resolve(EXAMPLE_MOTION_DIR, "storyboard.ts");
+    const { document: doc, baseDir } = await loadDocumentInput(slidesPath, {
+      cwd: REPO_ROOT,
+      readStdin: () => Promise.resolve(""),
+    });
+    const { storyboard } = await loadStoryboardInput(storyboardPath, {
+      cwd: REPO_ROOT,
+      readStdin: () => Promise.resolve(""),
+    });
+
+    expect(isBuiltDocument(doc)).toBe(true);
+    if (!isBuiltDocument(doc)) {
+      return;
+    }
+
+    expect(storyboard.voice).toBeUndefined();
+    expect(storyboard.scenes).toHaveLength(7);
+
+    using compiled = compile(doc, { baseDir });
+    expect(compiled.hasErrors()).toBe(false);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    const checkResult = await checkVideo(compiled, storyboard, {
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(checkResult.hasErrors).toBe(false);
+    expect(checkResult.durationSource).toBe("audio");
+    expect(checkResult.spatialDiagnostics).toEqual([]);
+    expect(checkResult.videoReport.errorCount).toBe(0);
+    expect(checkResult.videoReport.warningCount).toBe(0);
+    expect(checkResult.videoReport.unreferencedTargets).toEqual([]);
+    expect(checkResult.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
+    expect(checkResult.captionCues).toEqual([]);
+
+    // Verify Scene 3 beat 0 pre-frames camera immediately (durationSec: 0) at scene start.
+    const tl = solveVideoTimeline({
+      storyboard,
+      targets: compiled.targets(),
+      video: checkResult.videoReport.video,
+    });
+    const scene3 = tl.scenes[3];
+    expect(scene3).toBeDefined();
+    if (scene3 !== undefined) {
+      const preFramed = tl.stateAt(scene3.startFrame);
+      expect(preFramed.type).toBe("frame");
+      if (preFramed.type === "frame") {
+        expect(preFramed.state.camera).toBeDefined();
+      }
+    }
+  });
 });

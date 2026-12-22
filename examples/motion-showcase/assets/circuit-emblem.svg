@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" fill="none">
+  <g id="outer-frame">
+    <polygon
+      points="120,16 194,46 224,120 194,194 120,224 46,194 16,120 46,46"
+      stroke="#2E476E"
+      stroke-width="2.2"
+      fill="#0D172B"
+    />
+    <line x1="120" y1="6" x2="120" y2="24" stroke="#2DD4BF" stroke-width="2" />
+    <line x1="234" y1="120" x2="216" y2="120" stroke="#2DD4BF" stroke-width="2" />
+    <line x1="120" y1="234" x2="120" y2="216" stroke="#2DD4BF" stroke-width="2" />
+    <line x1="6" y1="120" x2="24" y2="120" stroke="#2DD4BF" stroke-width="2" />
+  </g>
+
+  <g id="dash-track">
+    <circle
+      cx="120"
+      cy="120"
+      r="76"
+      stroke="#38BDF8"
+      stroke-width="2"
+      stroke-dasharray="9 6"
+    />
+    <circle
+      cx="120"
+      cy="120"
+      r="56"
+      stroke="#1F3B5C"
+      stroke-width="1.4"
+      stroke-dasharray="4 5"
+    />
+  </g>
+
+  <g id="signal-rays">
+    <line x1="72" y1="72" x2="96" y2="96" stroke="#2DD4BF" stroke-width="2.2" />
+    <line x1="168" y1="72" x2="144" y2="96" stroke="#38BDF8" stroke-width="2.2" />
+    <line x1="168" y1="168" x2="144" y2="144" stroke="#F59E0B" stroke-width="2.2" />
+    <line x1="72" y1="168" x2="96" y2="144" stroke="#A78BFA" stroke-width="2.2" />
+    <circle id="node-nw" cx="66" cy="66" r="10" fill="#0F3D3E" stroke="#2DD4BF" stroke-width="2.2" />
+    <circle id="node-ne" cx="174" cy="66" r="10" fill="#0F2F4A" stroke="#38BDF8" stroke-width="2.2" />
+    <circle id="node-se" cx="174" cy="174" r="10" fill="#3D2908" stroke="#F59E0B" stroke-width="2.2" />
+    <circle id="node-sw" cx="66" cy="174" r="10" fill="#231942" stroke="#A78BFA" stroke-width="2.2" />
+  </g>
+
+  <g id="core-hex">
+    <polygon
+      points="120,86 150,103 150,137 120,154 90,137 90,103"
+      fill="#133B46"
+      stroke="#2DD4BF"
+      stroke-width="2.4"
+    />
+    <polygon
+      points="120,99 138,110 138,130 120,141 102,130 102,110"
+      fill="#2DD4BF"
+    />
+    <circle cx="120" cy="120" r="8" fill="#070B14" />
+  </g>
+</svg>
