@@ -552,6 +552,67 @@ export function encodeWavPcm16(
 }
 
 /**
+ * Encodes interleaved `Float32Array` samples into a canonical 44-byte RIFF/WAVE IEEE float32
+ * buffer (`audioFormat = 3`, `bitsPerSample = 32`) without clamping so unclipped float32 mixes
+ * can feed directly into FFmpeg oversampled true-peak limiting.
+ *
+ * @internal
+ */
+export function encodeWavFloat32(
+  samples: Float32Array,
+  sampleRate: number,
+  channels: 1 | 2,
+): Uint8Array {
+  if (!(samples instanceof Float32Array)) {
+    throw new F10Error("INVALID_VALUE", "encodeWavFloat32 samples must be a Float32Array");
+  }
+  const validRate = assertValidSampleRate(sampleRate, "encodeWavFloat32");
+  const validChannels = assertValidChannels(channels, "encodeWavFloat32");
+  if (samples.length % validChannels !== 0) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `encodeWavFloat32 samples length (${samples.length}) must be divisible by channels (${validChannels})`,
+    );
+  }
+
+  const dataBytes = samples.length * 4;
+  if (36 + dataBytes > MAX_RIFF_SIZE) {
+    throw new F10Error("INVALID_VALUE", "encodeWavFloat32 payload exceeds 4 GiB RIFF limit");
+  }
+
+  const out = new Uint8Array(44 + dataBytes);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  const blockAlign = validChannels * 4;
+  const byteRate = validRate * blockAlign;
+  writeFourCc(out, 0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeFourCc(out, 8, "WAVE");
+  writeFourCc(out, 12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, WAVE_FORMAT_IEEE_FLOAT, true);
+  view.setUint16(22, validChannels, true);
+  view.setUint32(24, validRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 32, true);
+  writeFourCc(out, 36, "data");
+  view.setUint32(40, dataBytes, true);
+
+  for (let i = 0; i < samples.length; i += 1) {
+    const sample = samples[i] ?? 0;
+    if (!Number.isFinite(sample)) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `encodeWavFloat32 sample at index ${i} must be finite (got ${String(sample)})`,
+      );
+    }
+    view.setFloat32(44 + i * 4, sample === 0 ? 0 : sample, true);
+  }
+
+  return out;
+}
+
+/**
  * Wraps headerless little-endian signed 16-bit PCM bytes into a canonical 44-byte RIFF/WAVE buffer.
  */
 export function wrapPcm16AsWav(

@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 
 import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
 import {
+  assertAllowedKeys,
   assertOptionalBaseDir,
   assertPlainOptions,
   getOwnProperty,
@@ -17,11 +18,25 @@ import {
   keysOf,
 } from "../../validate.js";
 import { normalizeZero } from "../../video/easing.js";
-import type { SolvedVideoTimeline } from "../../video/spec.js";
+import {
+  MAX_MUSIC_DUCK_DB,
+  MAX_MUSIC_VOLUME_DB,
+  MIN_MUSIC_DUCK_DB,
+  MIN_MUSIC_VOLUME_DB,
+} from "../../video/spec.js";
+import type { SolvedBeat, SolvedVideoTimeline } from "../../video/spec.js";
 import { writeFileAtomic } from "./atomic.js";
 import type { CachedBeatAudio } from "./cache.js";
+import type { ResolvedMusicBedConfig } from "./config.js";
 import { VideoError } from "./errors.js";
-import { createSilenceWavPcm16, encodeWavPcm16, parseWav, parseWavHeader } from "./wav.js";
+import { assertMusicFileReadable } from "./music.js";
+import {
+  createSilenceWavPcm16,
+  encodeWavFloat32,
+  encodeWavPcm16,
+  parseWav,
+  parseWavHeader,
+} from "./wav.js";
 import type { WavAudio } from "./wav.js";
 
 export const DEFAULT_MASTER_SAMPLE_RATE = 48_000;
@@ -33,9 +48,12 @@ const MAX_CLIP_OVERRUN_MS = 10;
 const MIN_SAMPLE_RATE = 8_000;
 const MAX_SAMPLE_RATE = 192_000;
 const MAX_STDERR_SNIPPET_CHARS = 512;
+const MUSIC_LOOP_CROSSFADE_SEC = 0.05;
+const MAX_LIMITER_OVERSAMPLE_RATE = 384_000;
 const LOUDNORM_JSON_RE = /\{[^{}]*"input_i"\s*:[^{}]*\}/g;
 
 export type BeatClipInput = ReadonlyMap<string, CachedBeatAudio | Uint8Array>;
+export type ResolvedMusicBedInput = ResolvedMusicBedConfig;
 
 export interface MasterAudioOptions {
   readonly outputPath?: string;
@@ -45,6 +63,7 @@ export interface MasterAudioOptions {
   readonly targetTruePeakDbtp?: number;
   readonly targetLraLu?: number;
   readonly sampleRate?: number;
+  readonly music?: ResolvedMusicBedInput;
   readonly signal?: AbortSignal;
 }
 
@@ -78,7 +97,21 @@ const MASTER_OPTION_KEYS = keysOf<MasterAudioOptions>({
   targetTruePeakDbtp: true,
   targetLraLu: true,
   sampleRate: true,
+  music: true,
   signal: true,
+});
+
+const RESOLVED_MUSIC_BED_KEYS = keysOf<ResolvedMusicBedInput>({
+  filePath: true,
+  volumeDb: true,
+  duckDb: true,
+  fadeInSec: true,
+  fadeOutSec: true,
+  loop: true,
+  startOffsetSec: true,
+  duckAttackSec: true,
+  duckReleaseSec: true,
+  duckHoldSec: true,
 });
 
 function assertValidSampleRate(value: unknown, label: string): number {
@@ -477,10 +510,385 @@ function assertRangeOption(
   return normalizeZero(value);
 }
 
+function assertNonNegativeOption(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `${label} must be a finite number >= 0 (got ${formatUnknownValue(value)})`,
+    );
+  }
+  return normalizeZero(value);
+}
+
+function validateMusicBedInput(raw: unknown): ResolvedMusicBedInput | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isPlainRecord(raw)) {
+    throw new F10Error("INVALID_VALUE", "masterNarrationAudio music must be a plain object");
+  }
+  assertAllowedKeys(raw, RESOLVED_MUSIC_BED_KEYS, "masterNarrationAudio music");
+
+  const rawFilePath = getOwnProperty(raw, "filePath");
+  if (typeof rawFilePath !== "string" || rawFilePath.trim().length === 0) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "masterNarrationAudio music.filePath must be a non-empty string",
+    );
+  }
+  const volumeDb = assertRangeOption(
+    getOwnProperty(raw, "volumeDb"),
+    Number.NaN,
+    MIN_MUSIC_VOLUME_DB,
+    MAX_MUSIC_VOLUME_DB,
+    "masterNarrationAudio music.volumeDb",
+  );
+  const duckDb = assertRangeOption(
+    getOwnProperty(raw, "duckDb"),
+    Number.NaN,
+    MIN_MUSIC_DUCK_DB,
+    MAX_MUSIC_DUCK_DB,
+    "masterNarrationAudio music.duckDb",
+  );
+  const fadeInSec = assertNonNegativeOption(
+    getOwnProperty(raw, "fadeInSec"),
+    "masterNarrationAudio music.fadeInSec",
+  );
+  const fadeOutSec = assertNonNegativeOption(
+    getOwnProperty(raw, "fadeOutSec"),
+    "masterNarrationAudio music.fadeOutSec",
+  );
+  const rawLoop = getOwnProperty(raw, "loop");
+  if (typeof rawLoop !== "boolean") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `masterNarrationAudio music.loop must be a boolean (got ${formatUnknownValue(rawLoop)})`,
+    );
+  }
+  const startOffsetSec = assertNonNegativeOption(
+    getOwnProperty(raw, "startOffsetSec"),
+    "masterNarrationAudio music.startOffsetSec",
+  );
+  const duckAttackSec = assertNonNegativeOption(
+    getOwnProperty(raw, "duckAttackSec"),
+    "masterNarrationAudio music.duckAttackSec",
+  );
+  const duckReleaseSec = assertNonNegativeOption(
+    getOwnProperty(raw, "duckReleaseSec"),
+    "masterNarrationAudio music.duckReleaseSec",
+  );
+  const duckHoldSec = assertNonNegativeOption(
+    getOwnProperty(raw, "duckHoldSec"),
+    "masterNarrationAudio music.duckHoldSec",
+  );
+
+  return {
+    filePath: rawFilePath,
+    volumeDb,
+    duckDb,
+    fadeInSec,
+    fadeOutSec,
+    loop: rawLoop,
+    startOffsetSec,
+    duckAttackSec,
+    duckReleaseSec,
+    duckHoldSec,
+  };
+}
+
+interface SampleInterval {
+  readonly start: number;
+  readonly end: number;
+}
+
+function prepareMusicBedTimeline(
+  sourceSamples: Float32Array,
+  sourceFrames: number,
+  expectedFrames: number,
+  sampleRate: number,
+  loop: boolean,
+): { readonly samples: Float32Array; readonly activeFrames: number } {
+  if (!loop) {
+    const activeFrames = Math.min(sourceFrames, expectedFrames);
+    return {
+      samples: sourceSamples.subarray(0, activeFrames * 2),
+      activeFrames,
+    };
+  }
+
+  if (sourceFrames >= expectedFrames) {
+    return {
+      samples: sourceSamples.subarray(0, expectedFrames * 2),
+      activeFrames: expectedFrames,
+    };
+  }
+
+  const out = new Float32Array(expectedFrames * 2);
+  const crossfadeFrames = Math.min(
+    Math.round(MUSIC_LOOP_CROSSFADE_SEC * sampleRate),
+    Math.floor(sourceFrames / 4),
+  );
+
+  if (crossfadeFrames >= 1) {
+    const stride = sourceFrames - crossfadeFrames;
+    for (let start = 0, iter = 0; start < expectedFrames; start += stride, iter += 1) {
+      const hasNext = start + stride < expectedFrames;
+      const limit = Math.min(sourceFrames, expectedFrames - start);
+      for (let i = 0; i < limit; i += 1) {
+        let weight = 1;
+        if (iter > 0 && i < crossfadeFrames) {
+          weight = 0.5 * (1 - Math.cos((Math.PI * i) / crossfadeFrames));
+        } else if (hasNext && i >= sourceFrames - crossfadeFrames) {
+          const k = i - (sourceFrames - crossfadeFrames);
+          weight = 0.5 * (1 + Math.cos((Math.PI * k) / crossfadeFrames));
+        }
+        const dst = (start + i) * 2;
+        const src = i * 2;
+        out[dst] = (out[dst] ?? 0) + (sourceSamples[src] ?? 0) * weight;
+        out[dst + 1] = (out[dst + 1] ?? 0) + (sourceSamples[src + 1] ?? 0) * weight;
+      }
+    }
+  } else {
+    for (let i = 0; i < expectedFrames; i += 1) {
+      const src = (i % sourceFrames) * 2;
+      const dst = i * 2;
+      out[dst] = sourceSamples[src] ?? 0;
+      out[dst + 1] = sourceSamples[src + 1] ?? 0;
+    }
+  }
+
+  return { samples: out, activeFrames: expectedFrames };
+}
+
+function mergeSampleIntervals(
+  intervals: readonly SampleInterval[],
+  holdSamples: number,
+): readonly SampleInterval[] {
+  if (intervals.length <= 1) {
+    return intervals;
+  }
+  const sorted = intervals.toSorted((a, b) => a.start - b.start || a.end - b.end);
+  const merged: { start: number; end: number }[] = [];
+  for (const iv of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev !== undefined && iv.start - prev.end <= holdSamples) {
+      if (iv.end > prev.end) {
+        prev.end = iv.end;
+      }
+    } else {
+      merged.push({ start: iv.start, end: iv.end });
+    }
+  }
+  return merged;
+}
+
+function buildDuckWeights(
+  activeFrames: number,
+  mergedIntervals: readonly SampleInterval[],
+  attackSamples: number,
+  releaseSamples: number,
+): Float32Array {
+  const weights = new Float32Array(activeFrames);
+  for (const { start: s0, end: s1 } of mergedIntervals) {
+    if (attackSamples > 0) {
+      const aStart = Math.max(0, s0 - attackSamples);
+      const aEnd = Math.min(activeFrames, s0);
+      for (let i = aStart; i < aEnd; i += 1) {
+        const u = (i - (s0 - attackSamples)) / attackSamples;
+        const w = 0.5 * (1 - Math.cos(Math.PI * u));
+        if (w > (weights[i] ?? 0)) {
+          weights[i] = w;
+        }
+      }
+    }
+    const hStart = Math.max(0, s0);
+    const hEnd = Math.min(activeFrames, s1);
+    for (let i = hStart; i < hEnd; i += 1) {
+      weights[i] = 1;
+    }
+    if (releaseSamples > 0) {
+      const rStart = Math.max(0, s1);
+      const rEnd = Math.min(activeFrames, s1 + releaseSamples);
+      for (let i = rStart; i < rEnd; i += 1) {
+        const u = (i - s1) / releaseSamples;
+        const w = 0.5 * (1 + Math.cos(Math.PI * u));
+        if (w > (weights[i] ?? 0)) {
+          weights[i] = w;
+        }
+      }
+    }
+  }
+  return weights;
+}
+
+function mixVoiceAndMusic(
+  voiceSamples: Float32Array | undefined,
+  musicSamples: Float32Array,
+  activeFrames: number,
+  expectedFrames: number,
+  sampleRate: number,
+  music: ResolvedMusicBedInput,
+  voicedIntervals: readonly SampleInterval[],
+): Float32Array {
+  const mix = new Float32Array(expectedFrames * 2);
+  if (voiceSamples !== undefined) {
+    mix.set(voiceSamples.subarray(0, expectedFrames * 2));
+  }
+  if (activeFrames <= 0) {
+    return mix;
+  }
+
+  let duckWeights: Float32Array | undefined;
+  if (voicedIntervals.length > 0 && music.duckDb !== 0) {
+    const holdSamples = Math.round(music.duckHoldSec * sampleRate);
+    const attackSamples = Math.round(music.duckAttackSec * sampleRate);
+    const releaseSamples = Math.round(music.duckReleaseSec * sampleRate);
+    const merged = mergeSampleIntervals(voicedIntervals, holdSamples);
+    duckWeights = buildDuckWeights(activeFrames, merged, attackSamples, releaseSamples);
+  }
+
+  const fadeInSamples = Math.min(Math.round(music.fadeInSec * sampleRate), activeFrames);
+  const fadeOutSamples = Math.min(Math.round(music.fadeOutSec * sampleRate), activeFrames);
+  const baseGain = 10 ** (music.volumeDb / 20);
+
+  for (let i = 0; i < activeFrames; i += 1) {
+    const inGain =
+      fadeInSamples > 0 && i < fadeInSamples
+        ? 0.5 * (1 - Math.cos((Math.PI * i) / fadeInSamples))
+        : 1;
+    const outGain =
+      fadeOutSamples > 0 && i >= activeFrames - fadeOutSamples
+        ? 0.5 * (1 - Math.cos((Math.PI * (activeFrames - 1 - i)) / fadeOutSamples))
+        : 1;
+    const w = duckWeights !== undefined ? (duckWeights[i] ?? 0) : 0;
+    const levelGain = w > 0 ? 10 ** ((music.volumeDb + w * music.duckDb) / 20) : baseGain;
+    const gain = levelGain * inGain * outGain;
+    const idx = i * 2;
+    mix[idx] = (mix[idx] ?? 0) + (musicSamples[idx] ?? 0) * gain;
+    mix[idx + 1] = (mix[idx + 1] ?? 0) + (musicSamples[idx + 1] ?? 0) * gain;
+  }
+
+  return mix;
+}
+
+interface BusLoudnormResult {
+  readonly loudness: LoudnessStats;
+  readonly outputBytes: Uint8Array;
+}
+
+async function runBusTwoPassLoudnorm(params: {
+  readonly ffmpegPath: string;
+  readonly inputPath: string;
+  readonly outputPath: string;
+  readonly monoPrefix: string;
+  readonly sampleRate: number;
+  readonly targetLufs: number;
+  readonly targetTruePeakDbtp: number;
+  readonly targetLraLu: number;
+  readonly outputCodec: "pcm_s16le" | "pcm_f32le";
+  readonly passPrefix: string;
+  readonly signal: AbortSignal | undefined;
+}): Promise<BusLoudnormResult> {
+  const pass1Filter = `${params.monoPrefix}loudnorm=I=${params.targetLufs}:TP=${params.targetTruePeakDbtp}:LRA=${params.targetLraLu}:print_format=json`;
+  const pass1 = await runFfmpeg(
+    params.ffmpegPath,
+    ["-hide_banner", "-i", params.inputPath, "-af", pass1Filter, "-f", "null", "-"],
+    params.signal,
+  );
+  const measured = parseLoudnormJsonFromStderr(pass1.stderr, `${params.passPrefix}pass 1`);
+
+  const allPass1Finite =
+    Number.isFinite(measured.inputI) &&
+    Number.isFinite(measured.inputLra) &&
+    Number.isFinite(measured.inputTp) &&
+    Number.isFinite(measured.inputThresh) &&
+    Number.isFinite(measured.targetOffset);
+
+  let loudness: LoudnessStats;
+
+  if (allPass1Finite) {
+    const pass2Filter =
+      `${params.monoPrefix}loudnorm=I=${params.targetLufs}:TP=${params.targetTruePeakDbtp}:LRA=${params.targetLraLu}` +
+      `:measured_I=${measured.inputI}:measured_LRA=${measured.inputLra}` +
+      `:measured_TP=${measured.inputTp}:measured_thresh=${measured.inputThresh}` +
+      `:offset=${measured.targetOffset}:linear=true:print_format=json,aresample=${params.sampleRate}`;
+
+    const pass2 = await runFfmpeg(
+      params.ffmpegPath,
+      [
+        "-y",
+        "-hide_banner",
+        "-i",
+        params.inputPath,
+        "-af",
+        pass2Filter,
+        "-map_metadata",
+        "-1",
+        "-fflags",
+        "+bitexact",
+        "-ar",
+        String(params.sampleRate),
+        "-ac",
+        "2",
+        "-c:a",
+        params.outputCodec,
+        params.outputPath,
+      ],
+      params.signal,
+    );
+    const outStats = parseLoudnormJsonFromStderr(pass2.stderr, `${params.passPrefix}pass 2`);
+    loudness = {
+      inputLufs: finiteOrNull(measured.inputI),
+      outputLufs: finiteOrNull(outStats.outputI),
+      outputTruePeakDbtp: finiteOrNull(outStats.outputTp),
+      outputLraLu: finiteOrNull(outStats.outputLra),
+      normalizationType: outStats.normalizationType === "dynamic" ? "dynamic" : "linear",
+    };
+  } else {
+    const bypassFilter = `${params.monoPrefix}aresample=${params.sampleRate}`;
+    await runFfmpeg(
+      params.ffmpegPath,
+      [
+        "-y",
+        "-hide_banner",
+        "-i",
+        params.inputPath,
+        "-af",
+        bypassFilter,
+        "-map_metadata",
+        "-1",
+        "-fflags",
+        "+bitexact",
+        "-ar",
+        String(params.sampleRate),
+        "-ac",
+        "2",
+        "-c:a",
+        params.outputCodec,
+        params.outputPath,
+      ],
+      params.signal,
+    );
+    loudness = {
+      inputLufs: finiteOrNull(measured.inputI),
+      outputLufs: null,
+      outputTruePeakDbtp: null,
+      outputLraLu: null,
+      normalizationType: "bypass",
+    };
+  }
+
+  const outBuf = await readFile(params.outputPath);
+  return {
+    loudness,
+    outputBytes: new Uint8Array(outBuf.buffer, outBuf.byteOffset, outBuf.byteLength),
+  };
+}
+
 /**
- * Assembles beat clips onto the solved CFR frame grid and masters narration audio to
- * deterministic 48 kHz 16-bit stereo PCM WAV (`-16 LUFS` / `-1.5 dBTP` / `LRA 11`) with
- * `0.000 ms` duration drift using FFmpeg pan-before-2-pass EBU R128 loudnorm.
+ * Assembles beat clips onto the solved CFR frame grid and masters narration audio (plus optional
+ * bus-normalized ducked background music bed) to deterministic 48 kHz 16-bit stereo PCM WAV
+ * (`-16 LUFS` / `-1.5 dBTP` / `LRA 11`) with `0.000 ms` duration drift.
  */
 export async function masterNarrationAudio(
   timeline: SolvedVideoTimeline,
@@ -556,10 +964,18 @@ export async function masterNarrationAudio(
       ? assertValidSampleRate(rawSampleRate, "masterNarrationAudio sampleRate")
       : DEFAULT_MASTER_SAMPLE_RATE;
 
+  const music = validateMusicBedInput(
+    validatedOpts !== undefined ? getOwnProperty(validatedOpts, "music") : undefined,
+  );
+
   const rawSignal =
     validatedOpts !== undefined ? getOwnProperty(validatedOpts, "signal") : undefined;
   if (rawSignal !== undefined && !(rawSignal instanceof AbortSignal)) {
     throw new F10Error("INVALID_VALUE", "masterNarrationAudio signal must be an AbortSignal");
+  }
+
+  if (music !== undefined) {
+    await assertMusicFileReadable(music.filePath);
   }
 
   const targetDurationSec = normalizeZero(timeline.totalFrames / timeline.video.fps);
@@ -567,6 +983,7 @@ export async function masterNarrationAudio(
 
   // Inspect referenced beat clips to detect all-silent timelines and heterogeneous sample rates.
   const referencedEntries: {
+    readonly beat: SolvedBeat;
     readonly beatKey: string;
     readonly wavBytes: Uint8Array;
     readonly parsed: WavAudio;
@@ -586,7 +1003,7 @@ export async function masterNarrationAudio(
       if (!anyNonZeroSample && measurePeak(parsed.samples) > 0) {
         anyNonZeroSample = true;
       }
-      referencedEntries.push({ beatKey: currentBeat.beatKey, wavBytes, parsed });
+      referencedEntries.push({ beat: currentBeat, beatKey: currentBeat.beatKey, wavBytes, parsed });
     }
   }
 
@@ -616,160 +1033,319 @@ export async function masterNarrationAudio(
     };
   };
 
-  if (referencedEntries.length === 0 || !anyNonZeroSample || expectedFrames === 0) {
+  if (expectedFrames === 0) {
+    return emitSilentResult();
+  }
+
+  const hasVoiceCandidates = referencedEntries.length > 0 && anyNonZeroSample;
+  if (music === undefined && !hasVoiceCandidates) {
     return emitSilentResult();
   }
 
   const tmpDir = await mkdtemp(join(tmpdir(), "f10-audio-"));
   try {
-    let uniformClips: Map<string, Uint8Array>;
-    const singleRate = sampleRates.size === 1 ? sampleRates.values().next().value : undefined;
-    const needsPreResample =
-      sampleRates.size > 1 ||
-      (singleRate !== undefined &&
-        singleRate !== sampleRate &&
-        (timeline.totalFrames * singleRate) % timeline.video.fps !== 0);
-    if (needsPreResample) {
-      // Mixed sample rates or uniform rate not evenly divisible by fps across totalFrames:
-      // resample non-target-rate clips to target sampleRate stereo via FFmpeg before exact
-      // sample-grid assembly to prevent 1-sample rounding drift.
-      uniformClips = new Map<string, Uint8Array>();
-      for (let i = 0; i < referencedEntries.length; i += 1) {
-        const item = referencedEntries[i];
-        if (item === undefined) {
-          continue;
+    // Prepare voice bus assembly whenever voiced clips exist.
+    let assembledVoice: WavAudio | undefined;
+    if (hasVoiceCandidates) {
+      let uniformClips: Map<string, Uint8Array>;
+      const singleRate = sampleRates.size === 1 ? sampleRates.values().next().value : undefined;
+      const needsPreResample =
+        sampleRates.size > 1 ||
+        (singleRate !== undefined &&
+          singleRate !== sampleRate &&
+          (timeline.totalFrames * singleRate) % timeline.video.fps !== 0);
+      if (needsPreResample) {
+        uniformClips = new Map<string, Uint8Array>();
+        for (let i = 0; i < referencedEntries.length; i += 1) {
+          const item = referencedEntries[i];
+          if (item === undefined) {
+            continue;
+          }
+          if (item.parsed.sampleRate === sampleRate) {
+            uniformClips.set(item.beatKey, item.wavBytes);
+            continue;
+          }
+          const inPath = join(tmpDir, `clip-${i}-in.wav`);
+          const outPath = join(tmpDir, `clip-${i}-resamp.wav`);
+          await writeFile(inPath, item.wavBytes);
+          const prefix = item.parsed.channels === 1 ? "pan=stereo|c0=c0|c1=c0," : "";
+          await runFfmpeg(
+            ffmpegPath,
+            [
+              "-y",
+              "-hide_banner",
+              "-i",
+              inPath,
+              "-af",
+              `${prefix}aresample=${sampleRate}`,
+              "-map_metadata",
+              "-1",
+              "-fflags",
+              "+bitexact",
+              "-ar",
+              String(sampleRate),
+              "-ac",
+              "2",
+              "-c:a",
+              "pcm_s16le",
+              outPath,
+            ],
+            rawSignal,
+          );
+          const resampledBuf = await readFile(outPath);
+          uniformClips.set(
+            item.beatKey,
+            new Uint8Array(resampledBuf.buffer, resampledBuf.byteOffset, resampledBuf.byteLength),
+          );
         }
-        if (item.parsed.sampleRate === sampleRate) {
+      } else {
+        uniformClips = new Map<string, Uint8Array>();
+        for (const item of referencedEntries) {
           uniformClips.set(item.beatKey, item.wavBytes);
-          continue;
         }
-        const inPath = join(tmpDir, `clip-${i}-in.wav`);
-        const outPath = join(tmpDir, `clip-${i}-resamp.wav`);
-        await writeFile(inPath, item.wavBytes);
-        const prefix = item.parsed.channels === 1 ? "pan=stereo|c0=c0|c1=c0," : "";
-        await runFfmpeg(
-          ffmpegPath,
-          [
-            "-y",
-            "-hide_banner",
-            "-i",
-            inPath,
-            "-af",
-            `${prefix}aresample=${sampleRate}`,
-            "-map_metadata",
-            "-1",
-            "-fflags",
-            "+bitexact",
-            "-ar",
-            String(sampleRate),
-            "-ac",
-            "2",
-            "-c:a",
-            "pcm_s16le",
-            outPath,
-          ],
-          rawSignal,
-        );
-        const resampledBuf = await readFile(outPath);
-        uniformClips.set(
-          item.beatKey,
-          new Uint8Array(resampledBuf.buffer, resampledBuf.byteOffset, resampledBuf.byteLength),
-        );
       }
-    } else {
-      uniformClips = new Map<string, Uint8Array>();
-      for (const item of referencedEntries) {
-        uniformClips.set(item.beatKey, item.wavBytes);
+
+      const assembled = assembleTimelineWav(timeline, uniformClips, {
+        defaultSampleRate: sampleRate,
+      });
+      if (measurePeak(assembled.samples) > 0) {
+        assembledVoice = assembled;
       }
     }
 
-    const assembled = assembleTimelineWav(timeline, uniformClips, {
-      defaultSampleRate: sampleRate,
-    });
-    if (measurePeak(assembled.samples) === 0) {
-      return await emitSilentResult();
-    }
-
-    const assembledPath = join(tmpDir, "assembled.wav");
-    const masteredPath = join(tmpDir, "mastered.wav");
-    const assembledBytes = encodeWavPcm16(
-      assembled.samples,
-      assembled.sampleRate,
-      assembled.channels,
-    );
-    await writeFile(assembledPath, assembledBytes);
-
-    const monoPrefix = assembled.channels === 1 ? "pan=stereo|c0=c0|c1=c0," : "";
-
-    // Pass 1: EBU R128 loudness measurement on pan-promoted stereo signal.
-    const pass1Filter = `${monoPrefix}loudnorm=I=${targetLufs}:TP=${targetTruePeakDbtp}:LRA=${targetLraLu}:print_format=json`;
-    const pass1 = await runFfmpeg(
-      ffmpegPath,
-      ["-hide_banner", "-i", assembledPath, "-af", pass1Filter, "-f", "null", "-"],
-      rawSignal,
-    );
-    const measured = parseLoudnormJsonFromStderr(pass1.stderr, "pass 1");
-
-    const allPass1Finite =
-      Number.isFinite(measured.inputI) &&
-      Number.isFinite(measured.inputLra) &&
-      Number.isFinite(measured.inputTp) &&
-      Number.isFinite(measured.inputThresh) &&
-      Number.isFinite(measured.targetOffset);
-
-    let loudness: LoudnessStats;
-
-    if (allPass1Finite) {
-      const pass2Filter =
-        `${monoPrefix}loudnorm=I=${targetLufs}:TP=${targetTruePeakDbtp}:LRA=${targetLraLu}` +
-        `:measured_I=${measured.inputI}:measured_LRA=${measured.inputLra}` +
-        `:measured_TP=${measured.inputTp}:measured_thresh=${measured.inputThresh}` +
-        `:offset=${measured.targetOffset}:linear=true:print_format=json,aresample=${sampleRate}`;
-
-      const pass2 = await runFfmpeg(
-        ffmpegPath,
-        [
-          "-y",
-          "-hide_banner",
-          "-i",
-          assembledPath,
-          "-af",
-          pass2Filter,
-          "-map_metadata",
-          "-1",
-          "-fflags",
-          "+bitexact",
-          "-ar",
-          String(sampleRate),
-          "-ac",
-          "2",
-          "-c:a",
-          "pcm_s16le",
-          masteredPath,
-        ],
-        rawSignal,
-      );
-      const outStats = parseLoudnormJsonFromStderr(pass2.stderr, "pass 2");
-      loudness = {
-        inputLufs: finiteOrNull(measured.inputI),
-        outputLufs: finiteOrNull(outStats.outputI),
-        outputTruePeakDbtp: finiteOrNull(outStats.outputTp),
-        outputLraLu: finiteOrNull(outStats.outputLra),
-        normalizationType: outStats.normalizationType === "dynamic" ? "dynamic" : "linear",
-      };
-    } else {
-      // Short (< 400 ms) or near-silent below-gate clips produce non-finite Pass 1 telemetry:
-      // bypass loudnorm cleanly with deterministic stereo resample.
-      const bypassFilter = `${monoPrefix}aresample=${sampleRate}`;
+    // Decode & slice optional background music bed before deciding whether to run combine.
+    let preparedMusic:
+      | { readonly samples: Float32Array; readonly activeFrames: number }
+      | undefined;
+    if (music !== undefined) {
+      const musicDecodedPath = join(tmpDir, "music-decoded.wav");
       await runFfmpeg(
         ffmpegPath,
         [
           "-y",
           "-hide_banner",
           "-i",
-          assembledPath,
+          music.filePath,
+          "-map",
+          "0:a:0",
+          "-vn",
+          "-sn",
+          "-dn",
           "-af",
-          bypassFilter,
+          `aresample=${sampleRate}`,
+          "-map_metadata",
+          "-1",
+          "-fflags",
+          "+bitexact",
+          "-ar",
+          String(sampleRate),
+          "-ac",
+          "2",
+          "-c:a",
+          "pcm_f32le",
+          musicDecodedPath,
+        ],
+        rawSignal,
+      );
+      const decodedBuf = await readFile(musicDecodedPath);
+      const decodedBytes = new Uint8Array(
+        decodedBuf.buffer,
+        decodedBuf.byteOffset,
+        decodedBuf.byteLength,
+      );
+      const decoded = parseWav(decodedBytes, { allowStreamingSentinel: false });
+      if (decoded.channels !== 2 || decoded.sampleRate !== sampleRate) {
+        throw new VideoError(
+          "FFMPEG_FAILED",
+          `ffmpeg decoded music bed into unexpected format (${decoded.sampleRate} Hz, ${decoded.channels}ch)`,
+        );
+      }
+      if (decoded.frameCount === 0) {
+        throw new VideoError(
+          "FFMPEG_FAILED",
+          `music file "${music.filePath}" decoded to zero audio frames`,
+        );
+      }
+
+      const offsetFrames = Math.round(music.startOffsetSec * sampleRate);
+      if (music.startOffsetSec >= decoded.durationSec || offsetFrames >= decoded.frameCount) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `music startOffsetSec (${music.startOffsetSec}s) must be less than decoded track duration (${decoded.durationSec.toFixed(3)}s)`,
+          { astPath: "music.startOffsetSec" },
+        );
+      }
+
+      const postOffsetSamples = decoded.samples.subarray(offsetFrames * 2);
+      const sourceFrames = decoded.frameCount - offsetFrames;
+      const candidate = prepareMusicBedTimeline(
+        postOffsetSamples,
+        sourceFrames,
+        expectedFrames,
+        sampleRate,
+        music.loop,
+      );
+      if (candidate.activeFrames > 0 && measurePeak(candidate.samples) > 0) {
+        preparedMusic = candidate;
+      }
+    }
+
+    if (assembledVoice === undefined && preparedMusic === undefined) {
+      return await emitSilentResult();
+    }
+
+    let wavBytes: Uint8Array;
+    let loudness: LoudnessStats;
+
+    if (preparedMusic === undefined || music === undefined) {
+      // Narration-only parity path: exact unchanged pan-before-2-pass loudnorm to PCM16 WAV.
+      if (assembledVoice === undefined) {
+        return await emitSilentResult();
+      }
+      const assembledPath = join(tmpDir, "assembled.wav");
+      const masteredPath = join(tmpDir, "mastered.wav");
+      await writeFile(
+        assembledPath,
+        encodeWavPcm16(assembledVoice.samples, assembledVoice.sampleRate, assembledVoice.channels),
+      );
+      const monoPrefix = assembledVoice.channels === 1 ? "pan=stereo|c0=c0|c1=c0," : "";
+      const voiceRes = await runBusTwoPassLoudnorm({
+        ffmpegPath,
+        inputPath: assembledPath,
+        outputPath: masteredPath,
+        monoPrefix,
+        sampleRate,
+        targetLufs,
+        targetTruePeakDbtp,
+        targetLraLu,
+        outputCodec: "pcm_s16le",
+        passPrefix: "",
+        signal: rawSignal,
+      });
+      wavBytes = voiceRes.outputBytes;
+      loudness = voiceRes.loudness;
+    } else {
+      // Bus-normalized voice + music combine path:
+      // 1) Level voice bus independently to targetLufs (when voiced clips exist).
+      let voiceSamples: Float32Array | undefined;
+      let voiceBusLoudness: LoudnessStats | undefined;
+      const voicedIntervals: SampleInterval[] = [];
+
+      if (assembledVoice !== undefined) {
+        const assembledPath = join(tmpDir, "assembled.wav");
+        const voiceBusPath = join(tmpDir, "voice-bus.wav");
+        await writeFile(
+          assembledPath,
+          encodeWavPcm16(
+            assembledVoice.samples,
+            assembledVoice.sampleRate,
+            assembledVoice.channels,
+          ),
+        );
+        const monoPrefix = assembledVoice.channels === 1 ? "pan=stereo|c0=c0|c1=c0," : "";
+        const voiceRes = await runBusTwoPassLoudnorm({
+          ffmpegPath,
+          inputPath: assembledPath,
+          outputPath: voiceBusPath,
+          monoPrefix,
+          sampleRate,
+          targetLufs,
+          targetTruePeakDbtp,
+          targetLraLu,
+          outputCodec: "pcm_f32le",
+          passPrefix: "voice ",
+          signal: rawSignal,
+        });
+        const parsedVoiceBus = parseWav(voiceRes.outputBytes, { allowStreamingSentinel: false });
+        if (
+          parsedVoiceBus.channels !== 2 ||
+          parsedVoiceBus.sampleRate !== sampleRate ||
+          parsedVoiceBus.frameCount !== expectedFrames
+        ) {
+          throw new VideoError(
+            "FFMPEG_FAILED",
+            `voice bus produced unexpected frame count ${parsedVoiceBus.frameCount} (expected ${expectedFrames})`,
+          );
+        }
+        voiceSamples = parsedVoiceBus.samples;
+        voiceBusLoudness = voiceRes.loudness;
+
+        const fps = timeline.video.fps;
+        for (const item of referencedEntries) {
+          if (measurePeak(item.parsed.samples) <= 0) {
+            continue;
+          }
+          const s0 = Math.round((item.beat.startFrame / fps) * sampleRate);
+          const slotEnd = Math.min(
+            Math.round((item.beat.endFrame / fps) * sampleRate),
+            expectedFrames,
+          );
+          const clipFramesAtMaster = Math.round(
+            (item.parsed.frameCount / item.parsed.sampleRate) * sampleRate,
+          );
+          const s1 = Math.min(s0 + clipFramesAtMaster, slotEnd);
+          if (s1 > s0) {
+            voicedIntervals.push({ start: s0, end: s1 });
+          }
+        }
+      }
+
+      // 2) Level music bus independently to targetLufs before applying volumeDb / duckDb / fades.
+      const musicPrepPath = join(tmpDir, "music-prep.wav");
+      const musicBusPath = join(tmpDir, "music-bus.wav");
+      await writeFile(musicPrepPath, encodeWavFloat32(preparedMusic.samples, sampleRate, 2));
+      const musicRes = await runBusTwoPassLoudnorm({
+        ffmpegPath,
+        inputPath: musicPrepPath,
+        outputPath: musicBusPath,
+        monoPrefix: "",
+        sampleRate,
+        targetLufs,
+        targetTruePeakDbtp,
+        targetLraLu,
+        outputCodec: "pcm_f32le",
+        passPrefix: "music ",
+        signal: rawSignal,
+      });
+      const parsedMusicBus = parseWav(musicRes.outputBytes, { allowStreamingSentinel: false });
+      if (
+        parsedMusicBus.channels !== 2 ||
+        parsedMusicBus.sampleRate !== sampleRate ||
+        parsedMusicBus.frameCount !== preparedMusic.activeFrames
+      ) {
+        throw new VideoError(
+          "FFMPEG_FAILED",
+          `music bus produced unexpected frame count ${parsedMusicBus.frameCount} (expected ${preparedMusic.activeFrames})`,
+        );
+      }
+
+      // 3) Pure-TS gap-merged ducking, raised-cosine fades, and unclipped float32 sum.
+      const mixedSamples = mixVoiceAndMusic(
+        voiceSamples,
+        parsedMusicBus.samples,
+        preparedMusic.activeFrames,
+        expectedFrames,
+        sampleRate,
+        music,
+        voicedIntervals,
+      );
+      const mixFloatPath = join(tmpDir, "mix-float32.wav");
+      const masteredPath = join(tmpDir, "mastered.wav");
+      await writeFile(mixFloatPath, encodeWavFloat32(mixedSamples, sampleRate, 2));
+
+      // 4) 4x-oversampled lookahead true-peak limiter to exact-length 16-bit stereo PCM WAV.
+      const oversampleRate = Math.min(sampleRate * 4, MAX_LIMITER_OVERSAMPLE_RATE);
+      const tpLinear = 10 ** (targetTruePeakDbtp / 20);
+      const limiterFilter = `aresample=${oversampleRate},alimiter=level=false:limit=${tpLinear}:attack=5:release=50:latency=true,aresample=${sampleRate}`;
+      await runFfmpeg(
+        ffmpegPath,
+        [
+          "-y",
+          "-hide_banner",
+          "-i",
+          mixFloatPath,
+          "-af",
+          limiterFilter,
           "-map_metadata",
           "-1",
           "-fflags",
@@ -784,17 +1360,36 @@ export async function masterNarrationAudio(
         ],
         rawSignal,
       );
+
+      // 5) Single null loudnorm pass measuring the actual final file (`input_*` fields).
+      const telemetryPass = await runFfmpeg(
+        ffmpegPath,
+        [
+          "-hide_banner",
+          "-i",
+          masteredPath,
+          "-af",
+          `loudnorm=I=${targetLufs}:TP=${targetTruePeakDbtp}:LRA=${targetLraLu}:print_format=json`,
+          "-f",
+          "null",
+          "-",
+        ],
+        rawSignal,
+      );
+      const finalTelemetry = parseLoudnormJsonFromStderr(telemetryPass.stderr, "final telemetry");
+      const primaryBus = voiceBusLoudness ?? musicRes.loudness;
+
+      const outBuf = await readFile(masteredPath);
+      wavBytes = new Uint8Array(outBuf.buffer, outBuf.byteOffset, outBuf.byteLength);
       loudness = {
-        inputLufs: finiteOrNull(measured.inputI),
-        outputLufs: null,
-        outputTruePeakDbtp: null,
-        outputLraLu: null,
-        normalizationType: "bypass",
+        inputLufs: primaryBus.inputLufs,
+        outputLufs: finiteOrNull(finalTelemetry.inputI),
+        outputTruePeakDbtp: finiteOrNull(finalTelemetry.inputTp),
+        outputLraLu: finiteOrNull(finalTelemetry.inputLra),
+        normalizationType: primaryBus.normalizationType,
       };
     }
 
-    const outBuf = await readFile(masteredPath);
-    const wavBytes = new Uint8Array(outBuf.buffer, outBuf.byteOffset, outBuf.byteLength);
     const header = parseWavHeader(wavBytes, { allowStreamingSentinel: false });
     if (
       header.channels !== 2 ||
@@ -805,6 +1400,12 @@ export async function masterNarrationAudio(
       throw new VideoError(
         "FFMPEG_FAILED",
         `ffmpeg emitted unexpected mastered WAV format (${header.sampleRate} Hz, ${header.channels}ch, ${header.audioFormat}${header.bitsPerSample})`,
+      );
+    }
+    if (header.frameCount !== expectedFrames) {
+      throw new VideoError(
+        "FFMPEG_FAILED",
+        `ffmpeg emitted mastered WAV with ${header.frameCount} frames (expected ${expectedFrames})`,
       );
     }
 

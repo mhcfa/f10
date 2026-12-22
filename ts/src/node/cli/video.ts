@@ -9,7 +9,7 @@
  * 100% FFmpeg-free and worker-free on `f10 video check`.
  */
 
-import { normalize, resolve } from "node:path";
+import { basename, normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import type { DocumentSummary } from "../../audit.js";
@@ -19,7 +19,18 @@ import { F10Error, formatUnknownValue } from "../../errors.js";
 import type { CompiledDocument, FontSet, ImageAssets } from "../../runtime.js";
 import { assertAllowedKeys, getOwnProperty, isPlainRecord } from "../../validate.js";
 import { formatVideoAuditText } from "../../video/audit.js";
-import { VIDEO_PRESETS } from "../../video/spec.js";
+import {
+  DEFAULT_MUSIC_DUCK_DB,
+  DEFAULT_MUSIC_FADE_IN_SEC,
+  DEFAULT_MUSIC_FADE_OUT_SEC,
+  DEFAULT_MUSIC_START_OFFSET_SEC,
+  DEFAULT_MUSIC_VOLUME_DB,
+  MAX_MUSIC_DUCK_DB,
+  MAX_MUSIC_VOLUME_DB,
+  MIN_MUSIC_DUCK_DB,
+  MIN_MUSIC_VOLUME_DB,
+  VIDEO_PRESETS,
+} from "../../video/spec.js";
 import type { VideoAuditReport, VideoConfig } from "../../video/spec.js";
 import { hydrateAssetManifest } from "../images.js";
 import type { LoudnessStats } from "../video/audio.js";
@@ -32,7 +43,11 @@ import {
   DEFAULT_RASTER_WORKERS,
   deriveDraftVideoConfig,
 } from "../video/config.js";
-import type { VideoConfigOverrides } from "../video/config.js";
+import type {
+  MusicOverrideOptions,
+  VideoConfigOverrides,
+  VideoMusicOption,
+} from "../video/config.js";
 import { isVideoError } from "../video/errors.js";
 import type { VideoQuality } from "../video/mux.js";
 import type { RenderVideoResult, VideoRenderProgressEvent } from "../video/render.js";
@@ -57,6 +72,7 @@ export interface VideoCheckCommand {
   readonly format: VideoCheckFormat;
   readonly video?: VideoConfig;
   readonly videoOverrides?: VideoConfigOverrides;
+  readonly music?: VideoMusicOption;
   readonly fontSources: readonly CliFontSource[];
   readonly bundledFonts: boolean;
   readonly baseDir?: string;
@@ -75,6 +91,7 @@ export interface VideoRenderCommand {
   readonly format: VideoCheckFormat;
   readonly video?: VideoConfig;
   readonly videoOverrides?: VideoConfigOverrides;
+  readonly music?: VideoMusicOption;
   readonly quality: VideoQuality;
   readonly workers: number;
   readonly maxInFlight: number;
@@ -118,6 +135,7 @@ export interface VideoCheckJsonOutput {
   };
   readonly video: VideoAuditReport;
   readonly audio?: VideoCheckAudioSummary;
+  readonly musicPath?: string;
 }
 
 export interface VideoRenderJsonOutput {
@@ -125,6 +143,7 @@ export interface VideoRenderJsonOutput {
   readonly byteLength: number;
   readonly srtPath?: string;
   readonly vttPath?: string;
+  readonly musicPath?: string;
   readonly captionCueCount: number;
   readonly video: VideoConfig;
   readonly quality: VideoQuality;
@@ -160,6 +179,15 @@ export interface VideoCliRuntimeHelpers {
 }
 
 const SIGNED_INT_RE = /^-?[0-9]+$/;
+const SIGNED_FLOAT_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const NEGATIVE_NUM_TOKEN_RE = /^-(?:\d+(?:\.\d+)?|\.\d+)$/;
+const NUMERIC_MUSIC_FLAGS: ReadonlySet<string> = new Set([
+  "--music-volume",
+  "--music-duck",
+  "--music-fade-in",
+  "--music-fade-out",
+  "--music-offset",
+]);
 const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));
 const VIDEO_PRESET_NAMES = [...VIDEO_PRESET_MAP.keys()].join(", ");
 const RASTER_PROGRESS_THROTTLE_MS = 200;
@@ -194,6 +222,14 @@ Options:
       --estimate              Estimate speech durations without synthesizing audio
       --warn-unreferenced-targets  Emit UNREFERENCED_TARGET warnings for unused named nodes
       --concurrency <n>       Max concurrent cold TTS requests (default: ${DEFAULT_TTS_CONCURRENCY})
+      --music <path>          Background music file (resolved from cwd; .wav/.mp3/.flac/.m4a)
+      --no-music              Disable background music even if set in storyboard
+      --music-volume <db>     Unducked bed level relative to -16 LUFS ([${MIN_MUSIC_VOLUME_DB}, ${MAX_MUSIC_VOLUME_DB}]; default: ${DEFAULT_MUSIC_VOLUME_DB})
+      --music-duck <db>       Additional attenuation under narration ([${MIN_MUSIC_DUCK_DB}, ${MAX_MUSIC_DUCK_DB}]; default: ${DEFAULT_MUSIC_DUCK_DB})
+      --music-fade-in <sec>   Music fade-in duration in seconds (default: ${DEFAULT_MUSIC_FADE_IN_SEC})
+      --music-fade-out <sec>  Music fade-out duration in seconds (default: ${DEFAULT_MUSIC_FADE_OUT_SEC})
+      --music-offset <sec>    Start offset into music file in seconds (default: ${DEFAULT_MUSIC_START_OFFSET_SEC})
+      --no-music-loop         Play music once without looping to timeline length
       --font <path>           Register extra font file (repeatable; resolved from cwd)
       --font-dir <dir>        Register .ttf/.otf/.ttc/.otc files in dir (repeatable; resolved from cwd)
       --no-bundled-fonts      Disable preloaded bundled Latin fonts
@@ -226,6 +262,14 @@ Options:
       --estimate              Estimate durations with exact-length silent stereo AAC track
       --warn-unreferenced-targets  Emit UNREFERENCED_TARGET warnings for unused named nodes
       --concurrency <n>       Max concurrent cold TTS requests (default: ${DEFAULT_TTS_CONCURRENCY})
+      --music <path>          Background music file (resolved from cwd; .wav/.mp3/.flac/.m4a)
+      --no-music              Disable background music even if set in storyboard
+      --music-volume <db>     Unducked bed level relative to -16 LUFS ([${MIN_MUSIC_VOLUME_DB}, ${MAX_MUSIC_VOLUME_DB}]; default: ${DEFAULT_MUSIC_VOLUME_DB})
+      --music-duck <db>       Additional attenuation under narration ([${MIN_MUSIC_DUCK_DB}, ${MAX_MUSIC_DUCK_DB}]; default: ${DEFAULT_MUSIC_DUCK_DB})
+      --music-fade-in <sec>   Music fade-in duration in seconds (default: ${DEFAULT_MUSIC_FADE_IN_SEC})
+      --music-fade-out <sec>  Music fade-out duration in seconds (default: ${DEFAULT_MUSIC_FADE_OUT_SEC})
+      --music-offset <sec>    Start offset into music file in seconds (default: ${DEFAULT_MUSIC_START_OFFSET_SEC})
+      --no-music-loop         Play music once without looping to timeline length
       --font <path>           Register extra font file (repeatable; resolved from cwd)
       --font-dir <dir>        Register .ttf/.otf/.ttc/.otc files in dir (repeatable; resolved from cwd)
       --no-bundled-fonts      Disable preloaded bundled Latin fonts
@@ -253,6 +297,165 @@ function parsePositiveIntFlag(raw: string | undefined, fallback: number, flagNam
     throw new CliUsageError(`invalid ${flagName} "${raw}" (must be >= 1)`);
   }
   return parsed;
+}
+
+function parseStrictFiniteFloat(raw: string, flagName: string): number {
+  if (!SIGNED_FLOAT_RE.test(raw)) {
+    throw new CliUsageError(`invalid ${flagName} "${raw}" (expected finite decimal number)`);
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    throw new CliUsageError(`invalid ${flagName} "${raw}" (number out of finite range)`);
+  }
+  return value === 0 ? 0 : value;
+}
+
+function parseFloatRangeFlag(
+  raw: string | undefined,
+  min: number,
+  max: number,
+  flagName: string,
+): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const parsed = parseStrictFiniteFloat(raw, flagName);
+  if (parsed < min || parsed > max) {
+    throw new CliUsageError(`invalid ${flagName} "${raw}" (must be in [${min}, ${max}])`);
+  }
+  return parsed;
+}
+
+function parseNonNegativeFloatFlag(raw: string | undefined, flagName: string): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const parsed = parseStrictFiniteFloat(raw, flagName);
+  if (parsed < 0) {
+    throw new CliUsageError(`invalid ${flagName} "${raw}" (must be >= 0)`);
+  }
+  return parsed;
+}
+
+function coalesceSignedMusicFlags(args: readonly string[]): string[] {
+  const out: string[] = [];
+  let afterTerminator = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (afterTerminator) {
+      out.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      afterTerminator = true;
+      out.push(arg);
+      continue;
+    }
+    const next = args[i + 1];
+    if (NUMERIC_MUSIC_FLAGS.has(arg) && next !== undefined && NEGATIVE_NUM_TOKEN_RE.test(next)) {
+      out.push(`${arg}=${next}`);
+      i += 1;
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+interface RawMusicCliFlags {
+  readonly music?: string;
+  readonly "no-music"?: boolean;
+  readonly "music-volume"?: string;
+  readonly "music-duck"?: string;
+  readonly "music-fade-in"?: string;
+  readonly "music-fade-out"?: string;
+  readonly "music-offset"?: string;
+  readonly "no-music-loop"?: boolean;
+}
+
+function buildCliMusicOption(values: RawMusicCliFlags): VideoMusicOption | undefined {
+  const rawMusic = values.music;
+  const noMusic = values["no-music"] === true;
+  const rawVolume = values["music-volume"];
+  const rawDuck = values["music-duck"];
+  const rawFadeIn = values["music-fade-in"];
+  const rawFadeOut = values["music-fade-out"];
+  const rawOffset = values["music-offset"];
+  const noLoop = values["no-music-loop"] === true;
+
+  const hasMusicSettings =
+    rawMusic !== undefined ||
+    rawVolume !== undefined ||
+    rawDuck !== undefined ||
+    rawFadeIn !== undefined ||
+    rawFadeOut !== undefined ||
+    rawOffset !== undefined ||
+    noLoop;
+
+  if (noMusic) {
+    if (hasMusicSettings) {
+      throw new CliUsageError(
+        "cannot combine --no-music with --music, --music-*, or --no-music-loop",
+      );
+    }
+    return false;
+  }
+
+  if (!hasMusicSettings) {
+    return undefined;
+  }
+
+  if (rawMusic !== undefined) {
+    if (rawMusic.trim().length === 0) {
+      throw new CliUsageError("--music path must not be empty");
+    }
+    if (rawMusic === "-") {
+      throw new CliUsageError(
+        '--music does not support "-" (stdin); specify a background audio file path',
+      );
+    }
+  }
+
+  const volumeDb = parseFloatRangeFlag(
+    rawVolume,
+    MIN_MUSIC_VOLUME_DB,
+    MAX_MUSIC_VOLUME_DB,
+    "--music-volume",
+  );
+  const duckDb = parseFloatRangeFlag(rawDuck, MIN_MUSIC_DUCK_DB, MAX_MUSIC_DUCK_DB, "--music-duck");
+  const fadeInSec = parseNonNegativeFloatFlag(rawFadeIn, "--music-fade-in");
+  const fadeOutSec = parseNonNegativeFloatFlag(rawFadeOut, "--music-fade-out");
+  const startOffsetSec = parseNonNegativeFloatFlag(rawOffset, "--music-offset");
+
+  const override: MusicOverrideOptions = {
+    ...(rawMusic !== undefined ? { file: rawMusic } : {}),
+    ...(volumeDb !== undefined ? { volumeDb } : {}),
+    ...(duckDb !== undefined ? { duckDb } : {}),
+    ...(fadeInSec !== undefined ? { fadeInSec } : {}),
+    ...(fadeOutSec !== undefined ? { fadeOutSec } : {}),
+    ...(startOffsetSec !== undefined ? { startOffsetSec } : {}),
+    ...(noLoop ? { loop: false } : {}),
+  };
+  return override;
+}
+
+function resolveCliMusicOption(
+  cmdMusic: VideoMusicOption | undefined,
+  cwd: string,
+): VideoMusicOption | undefined {
+  if (cmdMusic === undefined || cmdMusic === false) {
+    return cmdMusic;
+  }
+  if (cmdMusic.file === undefined) {
+    return cmdMusic;
+  }
+  return {
+    ...cmdMusic,
+    file: resolve(cwd, cmdMusic.file),
+  };
 }
 
 function parseVideoCheckFormat(raw: string | undefined): VideoCheckFormat {
@@ -362,7 +565,7 @@ function assertDistinctCliOutputPaths(
 function runVideoCheckParseArgs(args: readonly string[]) {
   try {
     return parseArgs({
-      args: [...args],
+      args: coalesceSignedMusicFlags(args),
       options: {
         format: { type: "string", short: "f" },
         preset: { type: "string" },
@@ -374,6 +577,14 @@ function runVideoCheckParseArgs(args: readonly string[]) {
         estimate: { type: "boolean" },
         "warn-unreferenced-targets": { type: "boolean" },
         concurrency: { type: "string" },
+        music: { type: "string" },
+        "no-music": { type: "boolean" },
+        "music-volume": { type: "string" },
+        "music-duck": { type: "string" },
+        "music-fade-in": { type: "string" },
+        "music-fade-out": { type: "string" },
+        "music-offset": { type: "string" },
+        "no-music-loop": { type: "boolean" },
         font: { type: "string", multiple: true },
         "font-dir": { type: "string", multiple: true },
         "no-bundled-fonts": { type: "boolean" },
@@ -427,6 +638,7 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
   const warnUnreferencedTargets = parsed.values["warn-unreferenced-targets"] === true;
+  const music = buildCliMusicOption(parsed.values);
 
   return {
     kind: "video-check",
@@ -434,6 +646,7 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
     storyboard: storyboardPath,
     format,
     ...videoFields,
+    ...(music !== undefined ? { music } : {}),
     fontSources,
     bundledFonts,
     ...(baseDir !== undefined ? { baseDir } : {}),
@@ -448,7 +661,7 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
 function runVideoRenderParseArgs(args: readonly string[]) {
   try {
     return parseArgs({
-      args: [...args],
+      args: coalesceSignedMusicFlags(args),
       options: {
         output: { type: "string", short: "o" },
         format: { type: "string", short: "f" },
@@ -468,6 +681,14 @@ function runVideoRenderParseArgs(args: readonly string[]) {
         estimate: { type: "boolean" },
         "warn-unreferenced-targets": { type: "boolean" },
         concurrency: { type: "string" },
+        music: { type: "string" },
+        "no-music": { type: "boolean" },
+        "music-volume": { type: "string" },
+        "music-duck": { type: "string" },
+        "music-fade-in": { type: "string" },
+        "music-fade-out": { type: "string" },
+        "music-offset": { type: "string" },
+        "no-music-loop": { type: "boolean" },
         font: { type: "string", multiple: true },
         "font-dir": { type: "string", multiple: true },
         "no-bundled-fonts": { type: "boolean" },
@@ -579,6 +800,7 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
   const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
   const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
   const warnUnreferencedTargets = parsed.values["warn-unreferenced-targets"] === true;
+  const music = buildCliMusicOption(parsed.values);
 
   return {
     kind: "video-render",
@@ -587,6 +809,7 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
     output: rawOutput,
     format,
     ...videoFields,
+    ...(music !== undefined ? { music } : {}),
     quality,
     workers,
     maxInFlight,
@@ -699,6 +922,7 @@ export function formatVideoCheckJson(result: VideoCheckResult): string {
     },
     video: result.videoReport,
     ...(audio !== undefined ? { audio } : {}),
+    ...(result.musicPath !== undefined ? { musicPath: result.musicPath } : {}),
   };
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
@@ -706,10 +930,12 @@ export function formatVideoCheckJson(result: VideoCheckResult): string {
 export function formatVideoRenderText(result: RenderVideoResult): string {
   const warningCount =
     result.checkResult.spatialSummary.warningCount + result.checkResult.videoReport.warningCount;
+  const musicSuffix =
+    result.musicPath !== undefined ? ` | music=${basename(result.musicPath)}` : "";
   const lines: string[] = [
     `Rendered ${result.outputPath} (${result.byteLength} bytes, ${result.video.widthPx}x${result.video.heightPx} @ ${result.video.fps}fps, ${result.quality})`,
     `Timeline: ${result.durationSec.toFixed(2)}s | frames=${result.totalFrames} (unique=${result.uniqueRenderUnits}, active=${result.activeFrames}, staticHold=${result.staticHoldFrames}, transition=${result.transitionFrames}) | workers=${result.workers}`,
-    `Audio: source=${result.durationSource} | normalization=${result.loudness.normalizationType} | warnings=${warningCount} | elapsed=${result.elapsedMs}ms`,
+    `Audio: source=${result.durationSource} | normalization=${result.loudness.normalizationType} | warnings=${warningCount} | elapsed=${result.elapsedMs}ms${musicSuffix}`,
   ];
   if (result.srtPath !== undefined) {
     lines.push(`SRT: ${result.srtPath} (${result.captionCueCount} cues)`);
@@ -729,6 +955,7 @@ export function formatVideoRenderJson(result: RenderVideoResult): string {
     byteLength: result.byteLength,
     ...(result.srtPath !== undefined ? { srtPath: result.srtPath } : {}),
     ...(result.vttPath !== undefined ? { vttPath: result.vttPath } : {}),
+    ...(result.musicPath !== undefined ? { musicPath: result.musicPath } : {}),
     captionCueCount: result.captionCueCount,
     video: result.video,
     quality: result.quality,
@@ -794,11 +1021,13 @@ async function runVideoCheck(
   try {
     const compiled = helpers.compileLoadedDocument(loadedSlides, fonts);
     try {
+      const resolvedMusic = resolveCliMusicOption(cmd.music, io.cwd);
       result = await checkVideoWithOverrides(
         compiled,
         loadedStoryboard.storyboard,
         {
           ...(cmd.video !== undefined ? { video: cmd.video } : {}),
+          ...(resolvedMusic !== undefined ? { music: resolvedMusic } : {}),
           baseDir: loadedStoryboard.baseDir,
           ...(cmd.cacheDir !== undefined ? { cacheDir: resolve(io.cwd, cmd.cacheDir) } : {}),
           offline: cmd.offline,
@@ -929,12 +1158,14 @@ async function runVideoRender(
     }
 
     try {
+      const resolvedMusic = resolveCliMusicOption(cmd.music, io.cwd);
       result = await renderVideoInput(
         docInputForRender,
         loadedStoryboard.storyboard,
         {
           outputPath,
           ...(cmd.video !== undefined ? { video: cmd.video } : {}),
+          ...(resolvedMusic !== undefined ? { music: resolvedMusic } : {}),
           quality: cmd.quality,
           workers: cmd.workers,
           maxInFlight: cmd.maxInFlight,

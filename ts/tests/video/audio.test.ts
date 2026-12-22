@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,11 +7,29 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { F10Error } from "../../src/errors.js";
 import { assembleTimelineWav, masterNarrationAudio } from "../../src/node/video/audio.js";
+import type { ResolvedMusicBedInput } from "../../src/node/video/audio.js";
 import { isVideoError } from "../../src/node/video/errors.js";
-import { createSilenceWavPcm16, encodeWavPcm16, parseWavHeader } from "../../src/node/video/wav.js";
+import {
+  createSilenceWavPcm16,
+  encodeWavFloat32,
+  encodeWavPcm16,
+  parseWav,
+  parseWavHeader,
+} from "../../src/node/video/wav.js";
 import { beat, scene, storyboard } from "../../src/video/builders.js";
 import type { DocumentTargets } from "../../src/audit.js";
-import { VIDEO_PRESETS } from "../../src/video/spec.js";
+import {
+  DEFAULT_MUSIC_DUCK_ATTACK_SEC,
+  DEFAULT_MUSIC_DUCK_DB,
+  DEFAULT_MUSIC_DUCK_HOLD_SEC,
+  DEFAULT_MUSIC_DUCK_RELEASE_SEC,
+  DEFAULT_MUSIC_FADE_IN_SEC,
+  DEFAULT_MUSIC_FADE_OUT_SEC,
+  DEFAULT_MUSIC_LOOP,
+  DEFAULT_MUSIC_START_OFFSET_SEC,
+  DEFAULT_MUSIC_VOLUME_DB,
+  VIDEO_PRESETS,
+} from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline.js";
 
 const tempDirs: string[] = [];
@@ -73,6 +92,37 @@ function makeSineWav(
     }
   }
   return encodeWavPcm16(samples, sampleRate, channels);
+}
+
+function rmsWindowDb(samples: Float32Array, aSec: number, bSec: number): number {
+  const a = Math.round(aSec * 48_000) * 2;
+  const b = Math.round(bSec * 48_000) * 2;
+  let sum = 0;
+  for (let i = a; i < b; i += 1) {
+    const s = samples[i] ?? 0;
+    sum += s * s;
+  }
+  const rms = Math.sqrt(sum / Math.max(1, b - a));
+  return rms > 0 ? 20 * Math.log10(rms) : -120;
+}
+
+function makeDefaultMusic(
+  filePath: string,
+  overrides?: Partial<ResolvedMusicBedInput>,
+): ResolvedMusicBedInput {
+  return {
+    filePath,
+    volumeDb: DEFAULT_MUSIC_VOLUME_DB,
+    duckDb: DEFAULT_MUSIC_DUCK_DB,
+    fadeInSec: DEFAULT_MUSIC_FADE_IN_SEC,
+    fadeOutSec: DEFAULT_MUSIC_FADE_OUT_SEC,
+    loop: DEFAULT_MUSIC_LOOP,
+    startOffsetSec: DEFAULT_MUSIC_START_OFFSET_SEC,
+    duckAttackSec: DEFAULT_MUSIC_DUCK_ATTACK_SEC,
+    duckReleaseSec: DEFAULT_MUSIC_DUCK_RELEASE_SEC,
+    duckHoldSec: DEFAULT_MUSIC_DUCK_HOLD_SEC,
+    ...overrides,
+  };
 }
 
 describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stereo mastering", () => {
@@ -498,4 +548,275 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     expect(emptyFieldRes.loudness.normalizationType).toBe("bypass");
     expect(emptyFieldRes.loudness.inputLufs).toBeNull();
   }, 20_000);
+
+  it("round-trips unclipped float32 WAV via encodeWavFloat32 and rejects non-finite samples", () => {
+    const raw = new Float32Array([-2.25, 0, -0, 1.75, 0.5, -0.5]);
+    const encoded = encodeWavFloat32(raw, 48_000, 2);
+    const header = parseWavHeader(encoded, { allowStreamingSentinel: false });
+    expect(header.audioFormat).toBe("float");
+    expect(header.bitsPerSample).toBe(32);
+    expect(header.channels).toBe(2);
+    expect(header.sampleRate).toBe(48_000);
+    expect(header.frameCount).toBe(3);
+
+    const decoded = parseWav(encoded, { allowStreamingSentinel: false });
+    expect(decoded.samples[0]).toBeCloseTo(-2.25, 6);
+    expect(Object.is(decoded.samples[2], 0)).toBe(true);
+    expect(decoded.samples[3]).toBeCloseTo(1.75, 6);
+
+    expect(() => encodeWavFloat32(new Float32Array([Number.NaN, 0]), 48_000, 2)).toThrowError(
+      F10Error,
+    );
+  });
+
+  it("decodes MP3 with embedded cover art, loops clicklessly, trims non-looping tracks, and enforces music errors (Scenario 3)", async () => {
+    const dir = makeTempDir("f10-music-s3-");
+    const srcWavPath = join(dir, "src.wav");
+    const coverPngPath = join(dir, "cover.png");
+    const mp3ArtPath = join(dir, "bed-with-art.mp3");
+
+    // 1.5s stereo WAV -> encode to MP3 with attached PNG album art
+    writeFileSync(srcWavPath, makeSineWav(48_000, 1.5, 0.25, 2, 220));
+    const pngRes = spawnSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-hide_banner",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=red:s=16x16:d=0.1",
+        "-frames:v",
+        "1",
+        coverPngPath,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(pngRes.status, pngRes.stderr).toBe(0);
+
+    const mp3Res = spawnSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-hide_banner",
+        "-i",
+        srcWavPath,
+        "-i",
+        coverPngPath,
+        "-map",
+        "0:a:0",
+        "-map",
+        "1:v:0",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "128k",
+        "-c:v",
+        "png",
+        "-disposition:v:0",
+        "attached_pic",
+        mp3ArtPath,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(mp3Res.status, mp3Res.stderr).toBe(0);
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "s0", durationSec: 4.0, pauseAfter: 0 })],
+        }),
+      ],
+    });
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: MINIMAL_TARGETS,
+      video: VIDEO_PRESETS["1080p"],
+    });
+    const expectedFrames = Math.round((tl.totalFrames / 30) * 48_000);
+
+    const makeMusicOpt = (overrides: Partial<ResolvedMusicBedInput>): ResolvedMusicBedInput =>
+      makeDefaultMusic(mp3ArtPath, { fadeInSec: 0.2, fadeOutSec: 0.3, ...overrides });
+
+    // 1. Loop MP3 with embedded cover art to exact 4.0s expectedFrames (0.000 ms drift) & determinism
+    const loopA = await masterNarrationAudio(tl, new Map(), { music: makeMusicOpt({}) });
+    const loopB = await masterNarrationAudio(tl, new Map(), { music: makeMusicOpt({}) });
+    expect(loopA.sampleRate).toBe(48_000);
+    expect(loopA.channels).toBe(2);
+    expect(loopA.frameCount).toBe(expectedFrames);
+    expect(loopA.durationDriftMs).toBe(0);
+    expect(Buffer.compare(loopA.wavBytes, loopB.wavBytes)).toBe(0);
+    expect(["linear", "dynamic"]).toContain(loopA.loudness.normalizationType);
+    // Looped music stays audible past the 1.5s track length (at 2.5s..3.2s)
+    const loopDecoded = parseWav(loopA.wavBytes);
+    expect(rmsWindowDb(loopDecoded.samples, 2.5, 3.2)).toBeGreaterThan(-40);
+    // Fade-in starts at 0 and fade-out ends at 0
+    expect(Math.abs(loopDecoded.samples[0] ?? 0)).toBeLessThan(0.002);
+    expect(Math.abs(loopDecoded.samples[(expectedFrames - 1) * 2] ?? 0)).toBeLessThan(0.002);
+
+    // 2. Non-looping track shorter than timeline fades out cleanly and zero-fills remainder
+    const noLoopRes = await masterNarrationAudio(tl, new Map(), {
+      music: makeMusicOpt({ filePath: srcWavPath, loop: false, fadeInSec: 0.1, fadeOutSec: 0.3 }),
+    });
+    expect(noLoopRes.frameCount).toBe(expectedFrames);
+    expect(noLoopRes.durationDriftMs).toBe(0);
+    const noLoopDecoded = parseWav(noLoopRes.wavBytes);
+    expect(rmsWindowDb(noLoopDecoded.samples, 0.4, 1.0)).toBeGreaterThan(-40);
+    // Past 1.55s track end, tail is cleanly zero-filled
+    expect(rmsWindowDb(noLoopDecoded.samples, 1.7, 3.9)).toBeLessThan(-90);
+
+    // 3. Post-offset loop works when startOffsetSec < durationSec, and rejects >= durationSec
+    const offsetLoop = await masterNarrationAudio(tl, new Map(), {
+      music: makeMusicOpt({ filePath: srcWavPath, startOffsetSec: 0.5, loop: true }),
+    });
+    expect(offsetLoop.frameCount).toBe(expectedFrames);
+    expect(offsetLoop.durationDriftMs).toBe(0);
+
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        music: makeMusicOpt({ filePath: srcWavPath, startOffsetSec: 1.5 }),
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        music: makeMusicOpt({ filePath: srcWavPath, startOffsetSec: 5.0 }),
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+
+    // 4. Corrupt non-audio file and 0-frame WAV throw VideoError("FFMPEG_FAILED")
+    const corruptPath = join(dir, "not-audio.mp3");
+    writeFileSync(corruptPath, "definitely not audio bytes", "utf8");
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        music: makeMusicOpt({ filePath: corruptPath }),
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "FFMPEG_FAILED" });
+
+    const zeroFramePath = join(dir, "zero-frame.wav");
+    writeFileSync(zeroFramePath, createSilenceWavPcm16(0, 48_000, 2));
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        music: makeMusicOpt({ filePath: zeroFramePath }),
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "FFMPEG_FAILED" });
+
+    // 5. Missing file throws VideoError("AUDIO_FILE_NOT_FOUND")
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        music: makeMusicOpt({ filePath: join(dir, "missing.mp3") }),
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
+  }, 30_000);
+
+  it("levels loud vs quiet music independently, ducks across gap-merged voiced clips without pumping, caps true peak, and keeps silent/music-only levels accurate (Scenario 4)", async () => {
+    const dir = makeTempDir("f10-music-s4-");
+    const loudMusicPath = join(dir, "loud-8lufs.wav");
+    const quietMusicPath = join(dir, "quiet-24lufs.wav");
+    const silentMusicPath = join(dir, "silent.wav");
+
+    writeFileSync(loudMusicPath, makeSineWav(48_000, 3.0, 10 ** (-8 / 20) * Math.SQRT2, 2, 220));
+    writeFileSync(quietMusicPath, makeSineWav(48_000, 3.0, 10 ** (-24 / 20) * Math.SQRT2, 2, 220));
+    writeFileSync(silentMusicPath, createSilenceWavPcm16(48_000 * 2, 48_000, 2));
+
+    // Timeline: 2.0s silent timed intro + 1.5s voice1 + 0.35s pause + 1.5s voice2 + 0.6s pause + 2.5s silent timed outro
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({ id: "intro", durationSec: 2.0, pauseAfter: 0 }),
+            beat({ id: "v1", caption: "First voiced beat.", pauseAfter: 0.35 }),
+            beat({ id: "v2", caption: "Second voiced beat.", pauseAfter: 0.6 }),
+            beat({ id: "outro", durationSec: 2.5, pauseAfter: 0 }),
+          ],
+        }),
+      ],
+    });
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: MINIMAL_TARGETS,
+      video: VIDEO_PRESETS["1080p"],
+      beatDurations: new Map([
+        ["v1", 1.5],
+        ["v2", 1.5],
+      ]),
+    });
+
+    const v1Clip = makeSineWav(24_000, 1.5, 10 ** (-22 / 20) * Math.SQRT2, 1, 330);
+    const v2Clip = makeSineWav(24_000, 1.5, 10 ** (-22 / 20) * Math.SQRT2, 1, 440);
+    const clips = new Map([
+      ["v1", v1Clip],
+      ["v2", v2Clip],
+    ]);
+
+    const loudRes = await masterNarrationAudio(tl, clips, {
+      music: makeDefaultMusic(loudMusicPath),
+    });
+    const quietRes = await masterNarrationAudio(tl, clips, {
+      music: makeDefaultMusic(quietMusicPath),
+    });
+    const expectedFrames = Math.round((tl.totalFrames / 30) * 48_000);
+
+    expect(loudRes.frameCount).toBe(expectedFrames);
+    expect(quietRes.frameCount).toBe(expectedFrames);
+    expect(loudRes.durationDriftMs).toBe(0);
+    expect(quietRes.durationDriftMs).toBe(0);
+    expect(loudRes.loudness.outputTruePeakDbtp ?? 0).toBeLessThanOrEqual(-1.4);
+    expect(quietRes.loudness.outputTruePeakDbtp ?? 0).toBeLessThanOrEqual(-1.4);
+
+    const loudDecoded = parseWav(loudRes.wavBytes);
+    const quietDecoded = parseWav(quietRes.wavBytes);
+
+    // Intro (0.7..1.5s, unducked after 0.5s fade-in, before 1.75s duck attack)
+    const loudIntroDb = rmsWindowDb(loudDecoded.samples, 0.7, 1.5);
+    const quietIntroDb = rmsWindowDb(quietDecoded.samples, 0.7, 1.5);
+    expect(Math.abs(loudIntroDb - quietIntroDb)).toBeLessThanOrEqual(1.0);
+
+    // Inter-beat 0.35s pause (3.55..3.80s): voice is silent here, so ONLY ducked music is present!
+    // Must stay ducked (~8 dB below intro) because 0.35s <= duckHoldSec (1.0s) — zero pumping.
+    const loudPauseDb = rmsWindowDb(loudDecoded.samples, 3.55, 3.8);
+    const quietPauseDb = rmsWindowDb(quietDecoded.samples, 3.55, 3.8);
+    expect(Math.abs(loudPauseDb - quietPauseDb)).toBeLessThanOrEqual(1.0);
+    expect(loudIntroDb - loudPauseDb).toBeGreaterThan(6.5);
+    expect(loudIntroDb - loudPauseDb).toBeLessThan(9.5);
+
+    // Silent timed outro (6.2..6.8s, after 0.6s release from 5.35s, before 1.5s fade-out at 6.95s)
+    // Must return to unducked intro level (confirming silent timed beats are NOT ducked).
+    const loudOutroDb = rmsWindowDb(loudDecoded.samples, 6.2, 6.8);
+    expect(Math.abs(loudOutroDb - loudIntroDb)).toBeLessThanOrEqual(1.0);
+
+    // Hot voice + hot music (+12 dB unducked) stays <= -1.4 dBTP via 4x-oversampled alimiter
+    const hotRes = await masterNarrationAudio(tl, clips, {
+      music: { ...makeDefaultMusic(loudMusicPath), volumeDb: 12, duckDb: 0 },
+    });
+    expect(hotRes.frameCount).toBe(expectedFrames);
+    expect(hotRes.durationDriftMs).toBe(0);
+    expect(hotRes.loudness.outputTruePeakDbtp ?? 0).toBeLessThanOrEqual(-1.4);
+
+    // Music-only (--estimate / empty clips): stays at ~ targetLufs + volumeDb (-22 LUFS), NOT boosted to -16 LUFS
+    const musicOnlyRes = await masterNarrationAudio(tl, new Map(), {
+      music: makeDefaultMusic(loudMusicPath),
+    });
+    expect(musicOnlyRes.frameCount).toBe(expectedFrames);
+    expect(musicOnlyRes.durationDriftMs).toBe(0);
+    expect(["linear", "dynamic"]).toContain(musicOnlyRes.loudness.normalizationType);
+    expect(musicOnlyRes.loudness.outputLufs).not.toBeNull();
+    expect(musicOnlyRes.loudness.outputLufs ?? 0).toBeGreaterThan(-25);
+    expect(musicOnlyRes.loudness.outputLufs ?? 0).toBeLessThan(-19);
+
+    // Narration-only parity: music: undefined matches all-silent music file path cleanly
+    const voiceOnlyA = await masterNarrationAudio(tl, clips);
+    const voiceOnlySilentMusic = await masterNarrationAudio(tl, clips, {
+      music: makeDefaultMusic(silentMusicPath),
+    });
+    expect(Buffer.compare(voiceOnlyA.wavBytes, voiceOnlySilentMusic.wavBytes)).toBe(0);
+    expect(voiceOnlySilentMusic.loudness).toEqual(voiceOnlyA.loudness);
+
+    // Silent timeline + silent music -> silent fast path
+    const allSilent = await masterNarrationAudio(tl, new Map(), {
+      music: makeDefaultMusic(silentMusicPath),
+    });
+    expect(allSilent.loudness.normalizationType).toBe("silent");
+  }, 30_000);
 });

@@ -6,6 +6,8 @@
  * so `checkVideo()` and `f10 video check` stay 100% FFmpeg-free.
  */
 
+import { resolve } from "node:path";
+
 import type { DocumentSummary } from "../../audit.js";
 import type { DocumentInput } from "../../built.js";
 import type { Diagnostic } from "../../diagnostics.js";
@@ -35,14 +37,18 @@ import type {
 } from "./cache.js";
 import {
   resolveDerivedVideoConfig,
+  resolveEffectiveMusicConfig,
   resolveOptionalVideoOption,
   validateThresholdsOption,
+  validateVideoMusicOption,
 } from "./config.js";
-import type { VideoConfigOverrides } from "./config.js";
+import type { VideoConfigOverrides, VideoMusicOption } from "./config.js";
+import { assertMusicFileReadable } from "./music.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
 
 export interface CheckVideoOptions {
   readonly video?: VideoConfig | keyof typeof VIDEO_PRESETS;
+  readonly music?: VideoMusicOption;
   readonly fonts?: FontSet;
   readonly images?: ImageAssets;
   readonly baseDir?: string;
@@ -66,11 +72,13 @@ export interface VideoCheckResult {
   readonly captionCues?: readonly CaptionCue[];
   readonly videoReport: VideoAuditReport;
   readonly audio?: ResolvedStoryboardAudio;
+  readonly musicPath?: string;
   readonly durationSource: "audio" | "estimate";
 }
 
 const CHECK_VIDEO_OPTION_KEYS = keysOf<CheckVideoOptions>({
   video: true,
+  music: true,
   fonts: true,
   images: true,
   baseDir: true,
@@ -123,6 +131,9 @@ export async function checkVideoWithOverrides(
   const thresholds = validateThresholdsOption(
     validatedOpts !== undefined ? getOwnProperty(validatedOpts, "thresholds") : undefined,
   );
+  const musicOption = validateVideoMusicOption(
+    validatedOpts !== undefined ? getOwnProperty(validatedOpts, "music") : undefined,
+  );
 
   const rawSignal = audioFields.signal;
   const validatedTtsOptions = audioFields.hasTtsOptions ? audioFields.ttsOptions : undefined;
@@ -174,6 +185,15 @@ export async function checkVideoWithOverrides(
     const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
       allowDuplicateBeatIds: true,
     });
+    const effectiveBaseDir = resolve(baseDir ?? process.cwd());
+    const effectiveMusic = resolveEffectiveMusicConfig(
+      normalizedStoryboard.music,
+      musicOption,
+      effectiveBaseDir,
+    );
+    if (effectiveMusic !== undefined) {
+      await assertMusicFileReadable(effectiveMusic.filePath);
+    }
     const videoConfig = resolveDerivedVideoConfig(
       explicitVideo,
       targets,
@@ -232,6 +252,7 @@ export async function checkVideoWithOverrides(
       ...(captionCues !== undefined ? { captionCues } : {}),
       videoReport,
       ...(audio !== undefined ? { audio } : {}),
+      ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
       durationSource,
     };
   } finally {

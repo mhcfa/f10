@@ -44,4 +44,14 @@ Build `f10` once (`pnpm build`), then run via `./dist/node/bin.js` (requires Nod
   -o examples/orbital-keynote/out/orbital-keynote.mp4 \
   --srt examples/orbital-keynote/out/orbital-keynote.srt \
   --vtt examples/orbital-keynote/out/orbital-keynote.vtt
+
+# Mix an ambient background music bed with automatic narration ducking (.wav/.mp3/.flac/.m4a)
+./dist/node/bin.js video render \
+  examples/orbital-keynote/slides.ts \
+  examples/orbital-keynote/storyboard.ts \
+  --music /path/to/ambient-bed.mp3 \
+  --music-volume -6 --music-duck -8 \
+  -o examples/orbital-keynote/out/orbital-keynote-music.mp4 \
+  --srt examples/orbital-keynote/out/orbital-keynote-music.srt \
+  --vtt examples/orbital-keynote/out/orbital-keynote-music.vtt
 ```

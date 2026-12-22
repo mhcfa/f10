@@ -197,6 +197,15 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  "DEFAULT_ZOOM_MAX_ZOOM",`,
         `  "MAX_CAMERA_ZOOM",`,
         `  "DEFAULT_ZOOM_DURATION_SEC",`,
+        `  "DEFAULT_MUSIC_VOLUME_DB",`,
+        `  "DEFAULT_MUSIC_DUCK_DB",`,
+        `  "DEFAULT_MUSIC_FADE_IN_SEC",`,
+        `  "DEFAULT_MUSIC_FADE_OUT_SEC",`,
+        `  "DEFAULT_MUSIC_LOOP",`,
+        `  "DEFAULT_MUSIC_START_OFFSET_SEC",`,
+        `  "DEFAULT_MUSIC_DUCK_ATTACK_SEC",`,
+        `  "DEFAULT_MUSIC_DUCK_RELEASE_SEC",`,
+        `  "DEFAULT_MUSIC_DUCK_HOLD_SEC",`,
         `  "MIN_ZOOM_SAFE_BAND_RATIO",`,
         `  "CAMERA_BOUNDS_EPS_PT",`,
         `  // Internalized browser runtime / timeline / audit / speech / flat target exports`,
@@ -232,6 +241,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  "DEFAULT_TRIM_OPTIONS",`,
         `  "createSilenceWavPcm16",`,
         `  "encodeWavPcm16",`,
+        `  "encodeWavFloat32",`,
         `  "parseWav",`,
         `  "parseWavHeader",`,
         `  "trimAndLevelWav",`,
@@ -259,7 +269,12 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  "decodeTextFillCheckReport",`,
         `  "rehydrateVideoError",`,
         `  "normalizeStoryboardSpec",`,
+        `  "normalizeStoryboardMusicSpec",`,
+        `  "normalizeMusicOverrideOptions",`,
         `  "normalizeVoiceSpec",`,
+        `  "validateVideoMusicOption",`,
+        `  "resolveEffectiveMusicConfig",`,
+        `  "assertMusicFileReadable",`,
         `  "writeFileAtomic",`,
         `  "resolveTrimProfile",`,
         `  "measureClipRmsDbfs",`,
@@ -289,14 +304,14 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
 
-    // Verify built .d.ts type export counts (38 browser / 55 Node) and removed types stay absent
+    // Verify built .d.ts type export counts (39 browser / 58 Node) and removed types stay absent
     const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
     const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
     const browserTypes = countExportedTypes(browserDts);
     const nodeTypes = countExportedTypes(nodeDts);
 
-    expect(browserTypes).toHaveLength(38);
-    expect(nodeTypes).toHaveLength(55);
+    expect(browserTypes).toHaveLength(39);
+    expect(nodeTypes).toHaveLength(58);
     for (const expectedType of [
       "RevealChartOrder",
       "TableSection",
@@ -304,9 +319,14 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       "EmphasisFillBlend",
       "SvgDrawFillMode",
       "SvgDrawOrder",
+      "StoryboardMusicSpec",
     ]) {
       expect(browserTypes).toContain(expectedType);
       expect(nodeTypes).toContain(expectedType);
+    }
+    for (const nodeOnlyType of ["MusicOverrideOptions", "VideoMusicOption"]) {
+      expect(browserTypes).not.toContain(nodeOnlyType);
+      expect(nodeTypes).toContain(nodeOnlyType);
     }
     for (const removedType of [
       "GrowBarsOrder",
@@ -464,6 +484,11 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       { estimate: true, onProgress: 123 },
       { estimate: true, thresholds: { warnUnreferencedTargets: "yes" } },
       { estimate: true, thresholds: { warnUnreferencedTargets: 1 } },
+      { estimate: true, music: true },
+      { estimate: true, music: null },
+      { estimate: true, music: "bed.mp3" },
+      { estimate: true, music: { volumeDb: 99 } },
+      { estimate: true, music: { unknownKey: 1 } },
     ]) {
       await expect(async () => {
         await Reflect.apply(checkVideo, undefined, [doc, sb, badOpts]);
@@ -589,5 +614,98 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       ]),
     ).rejects.toBeInstanceOf(F10Error);
     expect(ttsCalled).toBe(false);
+
+    // Scenario 2: music precedence, pre-TTS AUDIO_FILE_NOT_FOUND, and FFmpeg-free readability check
+    const musicDir = mkdtempSync(join(tmpdir(), "f10-check-music-"));
+    try {
+      const dummyMp3 = join(musicDir, "bed.mp3");
+      writeFileSync(dummyMp3, new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00]), undefined);
+
+      const sbWithMissingMusic = storyboard({
+        voice: { provider: "openai", voiceId: "alloy" },
+        music: { file: "missing.mp3", duckDb: -12 },
+        scenes: [
+          scene({
+            pageId: "slide1",
+            beats: [
+              beat({
+                id: "b0",
+                caption: "Hello world.",
+                actions: [{ effect: "reveal", target: target.node("hero") }],
+              }),
+            ],
+          }),
+        ],
+      });
+
+      // music: false disables storyboard.music without AUDIO_FILE_NOT_FOUND and omits musicPath
+      const disabledRes = await checkVideo(doc, sbWithMissingMusic, {
+        baseDir: musicDir,
+        estimate: true,
+        music: false,
+      });
+      expect(disabledRes.hasErrors).toBe(false);
+      expect(Object.hasOwn(disabledRes, "musicPath")).toBe(false);
+
+      // Missing storyboard music fails with AUDIO_FILE_NOT_FOUND BEFORE any TTS call (0 TTS calls)
+      let ttsCalls = 0;
+      await expect(
+        checkVideo(doc, sbWithMissingMusic, {
+          baseDir: musicDir,
+          synthesizer: {
+            synthesize: () => {
+              ttsCalls += 1;
+              return Promise.reject(new Error("TTS must not run when music file is missing"));
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
+      expect(ttsCalls).toBe(0);
+
+      // options.music without file when storyboard.music is unset -> F10Error("INVALID_VALUE")
+      await expect(
+        checkVideo(doc, sb, {
+          baseDir: musicDir,
+          estimate: true,
+          music: { volumeDb: -18 },
+        }),
+      ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+
+      // Existing readable .mp3 passes FFmpeg-free checkVideo and populates musicPath
+      const sbWithReadableMusic = storyboard({
+        voice: { provider: "openai", voiceId: "alloy" },
+        music: { file: "bed.mp3", duckDb: -12 },
+        scenes: [
+          scene({
+            pageId: "slide1",
+            beats: [
+              beat({
+                id: "b0",
+                caption: "Hello world.",
+                actions: [{ effect: "reveal", target: target.node("hero") }],
+              }),
+            ],
+          }),
+        ],
+      });
+      const okMusicRes = await checkVideo(doc, sbWithReadableMusic, {
+        baseDir: musicDir,
+        estimate: true,
+        music: { volumeDb: -18 },
+      });
+      expect(okMusicRes.hasErrors).toBe(false);
+      expect(okMusicRes.musicPath).toBe(dummyMp3);
+
+      // Directory path rejected as AUDIO_FILE_NOT_FOUND
+      await expect(
+        checkVideo(doc, sb, {
+          baseDir: musicDir,
+          estimate: true,
+          music: { file: "." },
+        }),
+      ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
+    } finally {
+      rmSync(musicDir, { recursive: true, force: true });
+    }
   });
 });

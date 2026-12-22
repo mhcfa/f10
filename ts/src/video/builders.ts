@@ -32,7 +32,15 @@ import type {
   SvgDrawOrder,
   TableSection,
 } from "./runtime.js";
-import { MAX_CAMERA_ZOOM, MAX_VOICE_SPEED, MIN_VOICE_SPEED } from "./spec.js";
+import {
+  MAX_CAMERA_ZOOM,
+  MAX_MUSIC_DUCK_DB,
+  MAX_MUSIC_VOLUME_DB,
+  MAX_VOICE_SPEED,
+  MIN_MUSIC_DUCK_DB,
+  MIN_MUSIC_VOLUME_DB,
+  MIN_VOICE_SPEED,
+} from "./spec.js";
 import type {
   ActionSpec,
   AttentionUntil,
@@ -48,6 +56,7 @@ import type {
   SceneSpec,
   SceneTransitionSpec,
   StoryboardDefaultsSpec,
+  StoryboardMusicSpec,
   StoryboardSpec,
   TargetSelector,
   VoiceSpec,
@@ -70,6 +79,7 @@ export interface SceneInput {
 
 export interface StoryboardInput {
   readonly voice?: VoiceSpec;
+  readonly music?: StoryboardMusicSpec;
   readonly pronunciations?: Readonly<Record<string, string>>;
   readonly defaults?: StoryboardDefaultsSpec;
   readonly targetDurationSec?: number;
@@ -125,10 +135,24 @@ const CHART_MARK_KINDS: ReadonlySet<ChartMarkKind> = new Set([
 
 const STORYBOARD_KEYS = keysOf<StoryboardSpec>({
   voice: true,
+  music: true,
   pronunciations: true,
   defaults: true,
   targetDurationSec: true,
   scenes: true,
+});
+
+const STORYBOARD_MUSIC_KEYS = keysOf<StoryboardMusicSpec>({
+  file: true,
+  volumeDb: true,
+  duckDb: true,
+  fadeInSec: true,
+  fadeOutSec: true,
+  loop: true,
+  startOffsetSec: true,
+  duckAttackSec: true,
+  duckReleaseSec: true,
+  duckHoldSec: true,
 });
 
 const SCENE_KEYS = keysOf<SceneSpec>({
@@ -1335,6 +1359,124 @@ export function normalizeVoiceSpec(
   });
 }
 
+function normalizeMusicOptionalFields(
+  raw: object,
+  astPath: string,
+): Omit<Partial<StoryboardMusicSpec>, "file"> {
+  const rawVolumeDb = getOwnProperty(raw, "volumeDb");
+  const rawDuckDb = getOwnProperty(raw, "duckDb");
+  const rawFadeIn = getOwnProperty(raw, "fadeInSec");
+  const rawFadeOut = getOwnProperty(raw, "fadeOutSec");
+  const rawLoop = getOwnProperty(raw, "loop");
+  const rawStartOffset = getOwnProperty(raw, "startOffsetSec");
+  const rawDuckAttack = getOwnProperty(raw, "duckAttackSec");
+  const rawDuckRelease = getOwnProperty(raw, "duckReleaseSec");
+  const rawDuckHold = getOwnProperty(raw, "duckHoldSec");
+
+  return {
+    ...(rawVolumeDb !== undefined
+      ? {
+          volumeDb: assertRangeF32(
+            rawVolumeDb,
+            MIN_MUSIC_VOLUME_DB,
+            MAX_MUSIC_VOLUME_DB,
+            {},
+            joinAstPath(astPath, "volumeDb"),
+          ),
+        }
+      : {}),
+    ...(rawDuckDb !== undefined
+      ? {
+          duckDb: assertRangeF32(
+            rawDuckDb,
+            MIN_MUSIC_DUCK_DB,
+            MAX_MUSIC_DUCK_DB,
+            {},
+            joinAstPath(astPath, "duckDb"),
+          ),
+        }
+      : {}),
+    ...(rawFadeIn !== undefined
+      ? { fadeInSec: assertNonNegativeF32(rawFadeIn, joinAstPath(astPath, "fadeInSec")) }
+      : {}),
+    ...(rawFadeOut !== undefined
+      ? { fadeOutSec: assertNonNegativeF32(rawFadeOut, joinAstPath(astPath, "fadeOutSec")) }
+      : {}),
+    ...(rawLoop !== undefined
+      ? { loop: assertBoolean(rawLoop, joinAstPath(astPath, "loop")) }
+      : {}),
+    ...(rawStartOffset !== undefined
+      ? {
+          startOffsetSec: assertNonNegativeF32(
+            rawStartOffset,
+            joinAstPath(astPath, "startOffsetSec"),
+          ),
+        }
+      : {}),
+    ...(rawDuckAttack !== undefined
+      ? {
+          duckAttackSec: assertNonNegativeF32(rawDuckAttack, joinAstPath(astPath, "duckAttackSec")),
+        }
+      : {}),
+    ...(rawDuckRelease !== undefined
+      ? {
+          duckReleaseSec: assertNonNegativeF32(
+            rawDuckRelease,
+            joinAstPath(astPath, "duckReleaseSec"),
+          ),
+        }
+      : {}),
+    ...(rawDuckHold !== undefined
+      ? { duckHoldSec: assertNonNegativeF32(rawDuckHold, joinAstPath(astPath, "duckHoldSec")) }
+      : {}),
+  };
+}
+
+/**
+ * Normalizes and validates a `StoryboardMusicSpec` object (strict own-key checks, required
+ * non-empty `file`, finite range/non-negative bounds, cycle protection, and `-0` normalization).
+ *
+ * @internal
+ */
+export function normalizeStoryboardMusicSpec(
+  raw: unknown,
+  astPath = "music",
+  seen: Set<object> = new Set(),
+): StoryboardMusicSpec {
+  assertObjectWithKeys(raw, STORYBOARD_MUSIC_KEYS, "StoryboardMusicSpec", astPath);
+  return withCycleGuard(raw, astPath, seen, () => {
+    const file = assertNonEmptyString(getOwnProperty(raw, "file"), joinAstPath(astPath, "file"));
+    return {
+      file,
+      ...normalizeMusicOptionalFields(raw, astPath),
+    };
+  });
+}
+
+/**
+ * Normalizes and validates an optional `MusicOverrideOptions` object (identical field rules as
+ * `StoryboardMusicSpec`, with `file` optional so callers can override gain/duck/fade settings
+ * over `storyboard.music`).
+ *
+ * @internal
+ */
+export function normalizeMusicOverrideOptions(
+  raw: unknown,
+  astPath = "music",
+  seen: Set<object> = new Set(),
+): Partial<StoryboardMusicSpec> {
+  assertObjectWithKeys(raw, STORYBOARD_MUSIC_KEYS, "MusicOverrideOptions", astPath);
+  return withCycleGuard(raw, astPath, seen, () => {
+    const rawFile = getOwnProperty(raw, "file");
+    return {
+      ...(rawFile !== undefined
+        ? { file: assertNonEmptyString(rawFile, joinAstPath(astPath, "file")) }
+        : {}),
+      ...normalizeMusicOptionalFields(raw, astPath),
+    };
+  });
+}
+
 function normalizePronunciations(
   raw: unknown,
   astPath: string,
@@ -1981,6 +2123,7 @@ export function normalizeStoryboardSpec(
   assertObjectWithKeys(raw, STORYBOARD_KEYS, "StoryboardSpec", "storyboard");
   return withCycleGuard(raw, "storyboard", seen, () => {
     const rawVoice = getOwnProperty(raw, "voice");
+    const rawMusic = getOwnProperty(raw, "music");
     const rawPronunciations = getOwnProperty(raw, "pronunciations");
     const rawDefaults = getOwnProperty(raw, "defaults");
     const rawTargetDuration = getOwnProperty(raw, "targetDurationSec");
@@ -2006,6 +2149,9 @@ export function normalizeStoryboardSpec(
 
     return {
       ...(rawVoice !== undefined ? { voice: normalizeVoiceSpec(rawVoice, "voice", seen) } : {}),
+      ...(rawMusic !== undefined
+        ? { music: normalizeStoryboardMusicSpec(rawMusic, "music", seen) }
+        : {}),
       ...(rawPronunciations !== undefined
         ? { pronunciations: normalizePronunciations(rawPronunciations, "pronunciations", seen) }
         : {}),

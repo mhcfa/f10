@@ -1,21 +1,72 @@
 /**
- * Pure zero-I/O video render configuration defaults, draft canvas derivation, and shared
- * option validators used by `check.ts`, `pool.ts`, `render.ts`, and `cli/video.ts`.
+ * Pure zero-I/O video render configuration defaults, draft canvas derivation, music bed option
+ * resolution, and shared validators used by `check.ts`, `pool.ts`, `render.ts`, and `cli/video.ts`.
  *
- * Contains zero `node:*` imports so `check.js` and `bin.js` remain FFmpeg-free and worker-free.
+ * Contains zero FFmpeg, filesystem I/O, or worker imports so `check.js` and `bin.js` remain
+ * FFmpeg-free and worker-free.
  */
+
+import { resolve } from "node:path";
 
 import type { DocumentTargets, Size } from "../../audit.js";
 import { F10Error, formatUnknownValue } from "../../errors.js";
-import { assertObjectWithKeys, getOwnProperty, keysOf } from "../../validate.js";
+import { assertObjectWithKeys, getOwnProperty, isPlainRecord, keysOf } from "../../validate.js";
+import { normalizeMusicOverrideOptions } from "../../video/builders.js";
 import {
+  DEFAULT_MUSIC_DUCK_ATTACK_SEC,
+  DEFAULT_MUSIC_DUCK_DB,
+  DEFAULT_MUSIC_DUCK_HOLD_SEC,
+  DEFAULT_MUSIC_DUCK_RELEASE_SEC,
+  DEFAULT_MUSIC_FADE_IN_SEC,
+  DEFAULT_MUSIC_FADE_OUT_SEC,
+  DEFAULT_MUSIC_LOOP,
+  DEFAULT_MUSIC_START_OFFSET_SEC,
+  DEFAULT_MUSIC_VOLUME_DB,
   DEFAULT_VIDEO_MAX_CANVAS_BYTES,
   DEFAULT_VIDEO_MAX_EDGE_PX,
   DEFAULT_VIDEO_MIN_EDGE_PX,
   VIDEO_PRESETS,
 } from "../../video/spec.js";
-import type { StoryboardSpec, VideoAuditThresholds, VideoConfig } from "../../video/spec.js";
+import type {
+  StoryboardMusicSpec,
+  StoryboardSpec,
+  VideoAuditThresholds,
+  VideoConfig,
+} from "../../video/spec.js";
 import type { VideoQuality } from "./mux.js";
+
+export interface MusicOverrideOptions {
+  readonly file?: string;
+  readonly volumeDb?: number;
+  readonly duckDb?: number;
+  readonly fadeInSec?: number;
+  readonly fadeOutSec?: number;
+  readonly loop?: boolean;
+  readonly startOffsetSec?: number;
+  readonly duckAttackSec?: number;
+  readonly duckReleaseSec?: number;
+  readonly duckHoldSec?: number;
+}
+
+export type VideoMusicOption = false | MusicOverrideOptions;
+
+/**
+ * Fully materialized background music bed configuration passed to `masterNarrationAudio()`.
+ *
+ * @internal
+ */
+export interface ResolvedMusicBedConfig {
+  readonly filePath: string;
+  readonly volumeDb: number;
+  readonly duckDb: number;
+  readonly fadeInSec: number;
+  readonly fadeOutSec: number;
+  readonly loop: boolean;
+  readonly startOffsetSec: number;
+  readonly duckAttackSec: number;
+  readonly duckReleaseSec: number;
+  readonly duckHoldSec: number;
+}
 
 export const DEFAULT_RASTER_WORKERS = 4;
 export const DEFAULT_MAX_IN_FLIGHT = 8;
@@ -317,5 +368,89 @@ export function validateThresholdsOption(raw: unknown): VideoAuditThresholds | u
     ...(maxStaticHoldSec !== undefined ? { maxStaticHoldSec } : {}),
     ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
     ...(rawWarnUnref !== undefined ? { warnUnreferencedTargets: rawWarnUnref } : {}),
+  };
+}
+
+/**
+ * Validates a caller-supplied `options.music` value upfront (`undefined`, `false`, or a strict
+ * `MusicOverrideOptions` plain object).
+ *
+ * @internal
+ */
+export function validateVideoMusicOption(raw: unknown): VideoMusicOption | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (raw === false) {
+    return false;
+  }
+  if (!isPlainRecord(raw)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `music option must be false or a plain MusicOverrideOptions object (got ${formatUnknownValue(raw)})`,
+      { astPath: "music" },
+    );
+  }
+  return normalizeMusicOverrideOptions(raw, "music");
+}
+
+/**
+ * Merges optional caller music overrides (`options.music`) over `storyboard.music`, resolves the
+ * effective audio path against `baseDir`, and materializes all music bed defaults.
+ *
+ * @internal
+ */
+export function resolveEffectiveMusicConfig(
+  storyboardMusic: StoryboardMusicSpec | undefined,
+  optionMusic: VideoMusicOption | undefined,
+  baseDir: string,
+): ResolvedMusicBedConfig | undefined {
+  if (optionMusic === false) {
+    return undefined;
+  }
+  if (optionMusic === undefined) {
+    if (storyboardMusic === undefined) {
+      return undefined;
+    }
+    return {
+      filePath: resolve(baseDir, storyboardMusic.file),
+      volumeDb: storyboardMusic.volumeDb ?? DEFAULT_MUSIC_VOLUME_DB,
+      duckDb: storyboardMusic.duckDb ?? DEFAULT_MUSIC_DUCK_DB,
+      fadeInSec: storyboardMusic.fadeInSec ?? DEFAULT_MUSIC_FADE_IN_SEC,
+      fadeOutSec: storyboardMusic.fadeOutSec ?? DEFAULT_MUSIC_FADE_OUT_SEC,
+      loop: storyboardMusic.loop ?? DEFAULT_MUSIC_LOOP,
+      startOffsetSec: storyboardMusic.startOffsetSec ?? DEFAULT_MUSIC_START_OFFSET_SEC,
+      duckAttackSec: storyboardMusic.duckAttackSec ?? DEFAULT_MUSIC_DUCK_ATTACK_SEC,
+      duckReleaseSec: storyboardMusic.duckReleaseSec ?? DEFAULT_MUSIC_DUCK_RELEASE_SEC,
+      duckHoldSec: storyboardMusic.duckHoldSec ?? DEFAULT_MUSIC_DUCK_HOLD_SEC,
+    };
+  }
+
+  const file = optionMusic.file ?? storyboardMusic?.file;
+  if (file === undefined) {
+    throw new F10Error("INVALID_VALUE", "music.file is required when storyboard.music is not set", {
+      astPath: "music.file",
+    });
+  }
+
+  return {
+    filePath: resolve(baseDir, file),
+    volumeDb: optionMusic.volumeDb ?? storyboardMusic?.volumeDb ?? DEFAULT_MUSIC_VOLUME_DB,
+    duckDb: optionMusic.duckDb ?? storyboardMusic?.duckDb ?? DEFAULT_MUSIC_DUCK_DB,
+    fadeInSec: optionMusic.fadeInSec ?? storyboardMusic?.fadeInSec ?? DEFAULT_MUSIC_FADE_IN_SEC,
+    fadeOutSec: optionMusic.fadeOutSec ?? storyboardMusic?.fadeOutSec ?? DEFAULT_MUSIC_FADE_OUT_SEC,
+    loop: optionMusic.loop ?? storyboardMusic?.loop ?? DEFAULT_MUSIC_LOOP,
+    startOffsetSec:
+      optionMusic.startOffsetSec ??
+      storyboardMusic?.startOffsetSec ??
+      DEFAULT_MUSIC_START_OFFSET_SEC,
+    duckAttackSec:
+      optionMusic.duckAttackSec ?? storyboardMusic?.duckAttackSec ?? DEFAULT_MUSIC_DUCK_ATTACK_SEC,
+    duckReleaseSec:
+      optionMusic.duckReleaseSec ??
+      storyboardMusic?.duckReleaseSec ??
+      DEFAULT_MUSIC_DUCK_RELEASE_SEC,
+    duckHoldSec:
+      optionMusic.duckHoldSec ?? storyboardMusic?.duckHoldSec ?? DEFAULT_MUSIC_DUCK_HOLD_SEC,
   };
 }

@@ -56,11 +56,14 @@ import {
   DEFAULT_MAX_IN_FLIGHT,
   DEFAULT_RASTER_WORKERS,
   resolveDerivedVideoConfig,
+  resolveEffectiveMusicConfig,
   resolveOptionalVideoOption,
   validateThresholdsOption,
+  validateVideoMusicOption,
 } from "./config.js";
-import type { VideoConfigOverrides } from "./config.js";
+import type { VideoConfigOverrides, VideoMusicOption } from "./config.js";
 import { VideoError, isVideoError } from "./errors.js";
+import { assertMusicFileReadable } from "./music.js";
 import { openFfmpegMuxSession } from "./mux.js";
 import type { FfmpegMuxSession, VideoQuality } from "./mux.js";
 import { renderUnitsWithPool } from "./pool.js";
@@ -86,6 +89,7 @@ export type VideoRenderProgressEvent =
 export interface RenderVideoOptions {
   readonly outputPath: string;
   readonly video?: VideoConfig | keyof typeof VIDEO_PRESETS;
+  readonly music?: VideoMusicOption;
   readonly quality?: VideoQuality;
   readonly workers?: number;
   readonly maxInFlight?: number;
@@ -115,6 +119,7 @@ export interface RenderVideoResult {
   readonly byteLength: number;
   readonly srtPath?: string;
   readonly vttPath?: string;
+  readonly musicPath?: string;
   readonly captionCueCount: number;
   readonly video: VideoConfig;
   readonly quality: VideoQuality;
@@ -135,6 +140,7 @@ export interface RenderVideoResult {
 const RENDER_VIDEO_OPTION_KEYS = keysOf<RenderVideoOptions>({
   outputPath: true,
   video: true,
+  music: true,
   quality: true,
   workers: true,
   maxInFlight: true,
@@ -361,6 +367,7 @@ export async function renderVideoInput(
   const onRenderProgress = rawOnRenderProgress;
 
   const thresholds = validateThresholdsOption(getOwnProperty(options, "thresholds"));
+  const musicOption = validateVideoMusicOption(getOwnProperty(options, "music"));
   const audioFields = validateResolveAudioOptionFields(options, "renderVideo");
   const baseDir = audioFields.baseDir;
   const rawOffline = audioFields.offline;
@@ -539,12 +546,20 @@ export async function renderVideoInput(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Normalize and statically resolve once upfront BEFORE any TTS call so spatial errors, static
-    // storyboard errors (including duplicate beat.id), or invalid video config fail fast with
-    // VIDEO_RENDER_BLOCKED and zero TTS calls.
+    // Normalize and statically resolve once upfront BEFORE any TTS call so malformed storyboards,
+    // missing music beds, spatial errors, static storyboard errors, or invalid video config fail
+    // fast with zero TTS calls.
     const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
       allowDuplicateBeatIds: true,
     });
+    const effectiveMusic = resolveEffectiveMusicConfig(
+      normalizedStoryboard.music,
+      musicOption,
+      effectiveBaseDir,
+    );
+    if (effectiveMusic !== undefined) {
+      await assertMusicFileReadable(effectiveMusic.filePath);
+    }
     const videoConfig = resolveDerivedVideoConfig(
       explicitVideo,
       targets,
@@ -570,6 +585,7 @@ export async function renderVideoInput(
         spatialDiagnostics,
         ...(blockedCues !== undefined ? { captionCues: blockedCues } : {}),
         videoReport: blockedAudit.report,
+        ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
         durationSource: "estimate",
       };
       throw new VideoError("VIDEO_RENDER_BLOCKED", buildRenderBlockedMessage(checkResult), {
@@ -636,6 +652,7 @@ export async function renderVideoInput(
       ...(cues !== undefined ? { captionCues: cues } : {}),
       videoReport,
       ...(audio !== undefined ? { audio } : {}),
+      ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
       durationSource,
     };
 
@@ -666,6 +683,7 @@ export async function renderVideoInput(
       masteredAudio = await masterNarrationAudio(timeline, audio?.clips ?? new Map(), {
         outputPath: narrationWavPath,
         ffmpegPath,
+        ...(effectiveMusic !== undefined ? { music: effectiveMusic } : {}),
         ...(callerSignal !== undefined ? { signal: callerSignal } : {}),
       });
     } catch (err: unknown) {
@@ -823,6 +841,7 @@ export async function renderVideoInput(
       byteLength: outInfo.size,
       ...(resolvedSrtPath !== undefined ? { srtPath: resolvedSrtPath } : {}),
       ...(resolvedVttPath !== undefined ? { vttPath: resolvedVttPath } : {}),
+      ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
       captionCueCount: finalCues.length,
       video: {
         widthPx: videoConfig.widthPx,

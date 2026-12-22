@@ -1,14 +1,14 @@
 /**
  * Node conditional entrypoint for `"f10-engine/video"`.
  *
- * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (38 types)
+ * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (39 types)
  * from `../../video/index.js` with exact `Object.is` parity, plus Node `checkVideo()`,
- * `renderVideo()`, and `VideoError` contracts (6 values + 17 types) — without eagerly
- * initializing WASM on import.
+ * `renderVideo()`, music bed options, and `VideoError` contracts (6 values + 19 types) — without
+ * eagerly initializing WASM on import.
  */
 
 // ---------------------------------------------------------------------------
-// Explicit re-exports of browser-safe video SDK (10 values + 38 types)
+// Explicit re-exports of browser-safe video SDK (10 values + 39 types)
 // ---------------------------------------------------------------------------
 
 export type {
@@ -44,6 +44,7 @@ export type {
   SceneTransitionSpec,
   SidecarFormatOptions,
   StoryboardDefaultsSpec,
+  StoryboardMusicSpec,
   StoryboardSpec,
   TargetSelector,
   VideoAuditBeatEntry,
@@ -69,11 +70,13 @@ export { formatSrt, formatVtt } from "../../video/index.js";
 export { formatVideoAuditText } from "../../video/index.js";
 
 // ---------------------------------------------------------------------------
-// Node video exports (6 values + 17 types)
+// Node video exports (6 values + 19 types)
 // ---------------------------------------------------------------------------
 
 export { VIDEO_ERROR_CODES, VideoError, isVideoError, isVideoErrorCode } from "./errors.js";
 export type { VideoErrorCode, VideoErrorOptions } from "./errors.js";
+
+export type { MusicOverrideOptions, VideoMusicOption } from "./config.js";
 
 export type {
   FetchLike,

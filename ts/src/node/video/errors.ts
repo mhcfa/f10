@@ -56,6 +56,7 @@ function isVideoCheckResultLike(value: unknown): value is VideoCheckResult {
   const videoReport: unknown = Reflect.get(value, "videoReport");
   const captionCues: unknown = Reflect.get(value, "captionCues");
   const audio: unknown = Reflect.get(value, "audio");
+  const musicPath: unknown = Reflect.get(value, "musicPath");
 
   if (
     typeof hasErrors !== "boolean" ||
@@ -89,6 +90,10 @@ function isVideoCheckResultLike(value: unknown): value is VideoCheckResult {
   }
 
   if (audio !== undefined && !isNonArrayObject(audio)) {
+    return false;
+  }
+
+  if (musicPath !== undefined && typeof musicPath !== "string") {
     return false;
   }
 

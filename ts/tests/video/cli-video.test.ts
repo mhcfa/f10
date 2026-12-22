@@ -109,6 +109,26 @@ function makeToneWav(sampleRate: number, durationSec: number): Uint8Array {
   return encodeWavPcm16(samples, sampleRate, 1);
 }
 
+function makeCliMusicStoryboard(musicFile?: string) {
+  return storyboard({
+    ...(musicFile !== undefined ? { music: { file: musicFile, duckDb: -12 } } : {}),
+    scenes: [
+      scene({
+        pageId: "slide1",
+        beats: [
+          beat({
+            id: "b0",
+            caption: "CLI music test.",
+            durationSec: 1.5,
+            pauseAfter: 0.2,
+            actions: [{ effect: "reveal", target: target.node("hero") }],
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
 function makeCleanSlides(opts?: {
   readonly overflow?: boolean;
   readonly extraUnusedId?: boolean;
@@ -1932,5 +1952,278 @@ export default storyboard({
     expect(letterProbe.video.width).toBe(720);
     expect(letterProbe.video.height).toBe(932);
     expect(letterProbe.video.rFrameRate).toBe("15/1");
+  }, 60_000);
+
+  it("parses and executes CLI music flags (signed negative dB, --no-music conflicts, cwd resolution, JSON/text output) on check and render (Scenario 5)", async () => {
+    // Help surfaces expose all 8 music flags
+    for (const topic of ["video-check", "video-render"] as const) {
+      const help = formatHelp(topic);
+      for (const flag of [
+        "--music <path>",
+        "--no-music",
+        "--music-volume <db>",
+        "default: -6)",
+        "--music-duck <db>",
+        "default: -8)",
+        "--music-fade-in <sec>",
+        "--music-fade-out <sec>",
+        "--music-offset <sec>",
+        "--no-music-loop",
+      ]) {
+        expect(help, `${topic} missing ${flag}`).toContain(flag);
+      }
+    }
+
+    // Both `--music-volume -18` and `--music-volume=-18` parse identically on check & render
+    const parsedCheck = parseCliArgs([
+      "video",
+      "check",
+      "slides.json",
+      "sb.json",
+      "--music",
+      "bed.mp3",
+      "--music-volume",
+      "-18",
+      "--music-duck",
+      "-12.5",
+      "--music-fade-in",
+      "0.3",
+      "--music-fade-out",
+      "1.0",
+      "--music-offset",
+      "0.5",
+      "--no-music-loop",
+    ]);
+    expect(parsedCheck).toMatchObject({
+      kind: "video-check",
+      music: {
+        file: "bed.mp3",
+        volumeDb: -18,
+        duckDb: -12.5,
+        fadeInSec: 0.3,
+        fadeOutSec: 1,
+        startOffsetSec: 0.5,
+        loop: false,
+      },
+    });
+
+    const parsedRenderEq = parseCliArgs([
+      "video",
+      "render",
+      "slides.json",
+      "sb.json",
+      "-o",
+      "out.mp4",
+      "--music=bed.wav",
+      "--music-volume=-18",
+      "--music-duck=-12",
+    ]);
+    expect(parsedRenderEq).toMatchObject({
+      kind: "video-render",
+      music: { file: "bed.wav", volumeDb: -18, duckDb: -12 },
+    });
+
+    const parsedNoMusic = parseCliArgs(["video", "check", "slides.json", "sb.json", "--no-music"]);
+    expect(parsedNoMusic).toMatchObject({ kind: "video-check", music: false });
+
+    // Invalid music flag usages -> CliUsageError (exit 2)
+    const dir = makeTempDir("f10-cli-music-");
+    const badMusicInvocations: readonly (readonly string[])[] = [
+      ["video", "check", "s.json", "b.json", "--no-music", "--music", "a.mp3"],
+      ["video", "check", "s.json", "b.json", "--no-music", "--music-volume", "-16"],
+      ["video", "check", "s.json", "b.json", "--no-music", "--music-duck", "-8"],
+      ["video", "check", "s.json", "b.json", "--no-music", "--music-fade-in", "0.5"],
+      ["video", "check", "s.json", "b.json", "--no-music", "--music-fade-out", "1"],
+      ["video", "check", "s.json", "b.json", "--no-music", "--music-offset", "0.2"],
+      ["video", "check", "s.json", "b.json", "--no-music", "--no-music-loop"],
+      ["video", "render", "s.json", "b.json", "-o", "o.mp4", "--no-music", "--music", "a.mp3"],
+      ["video", "check", "s.json", "b.json", "--music", "   "],
+      ["video", "check", "s.json", "b.json", "--music", "-"],
+      ["video", "check", "s.json", "b.json", "--music", "--music-volume", "-18"],
+      ["video", "check", "s.json", "b.json", "--music-volume"],
+      ["video", "check", "s.json", "b.json", "--music-volume", "-61"],
+      ["video", "check", "s.json", "b.json", "--music-volume", "13"],
+      ["video", "check", "s.json", "b.json", "--music-volume", "1e1"],
+      ["video", "check", "s.json", "b.json", "--music-duck", "1"],
+      ["video", "check", "s.json", "b.json", "--music-duck", "-49"],
+      ["video", "check", "s.json", "b.json", "--music-fade-in", "-0.5"],
+      ["video", "check", "s.json", "b.json", "--music-fade-out", "-1"],
+      ["video", "check", "s.json", "b.json", "--music-offset", "-2"],
+    ];
+    for (const argv of badMusicInvocations) {
+      expect(() => parseCliArgs(argv), argv.join(" ")).toThrowError(CliUsageError);
+      const res = await captureCli(argv, { cwd: dir });
+      expect(res.exitCode, argv.join(" ")).toBe(2);
+      expect(res.stderr).toMatch(/^error: /);
+    }
+
+    // End-to-end path resolution: --music resolves from cwd, storyboard.music.file resolves from storyboard dir
+    const subDir = join(dir, "deck");
+    mkdirSync(subDir, { recursive: true });
+    const slidesPath = join(subDir, "slides.json");
+    const sbSubPath = join(subDir, "sb.json");
+    const sbMissingMusicPath = join(subDir, "sb-missing-music.json");
+    const cwdMusicPath = join(dir, "cwd-bed.wav");
+    const sbMusicPath = join(subDir, "sb-bed.wav");
+
+    writeFileSync(slidesPath, JSON.stringify(makeCleanSlides()), "utf8");
+    writeFileSync(cwdMusicPath, makeToneWav(48_000, 1.5), undefined);
+    writeFileSync(sbMusicPath, makeToneWav(48_000, 1.5), undefined);
+
+    writeFileSync(sbSubPath, JSON.stringify(makeCliMusicStoryboard("sb-bed.wav")), "utf8");
+    writeFileSync(
+      sbMissingMusicPath,
+      JSON.stringify(makeCliMusicStoryboard("missing-bed.mp3")),
+      "utf8",
+    );
+
+    // 1. Storyboard-relative music resolves from storyboard dir cleanly (FFmpeg-free)
+    const chkSbMusic = await captureCli(
+      ["video", "check", "deck/slides.json", "deck/sb.json", "--estimate", "-f", "json"],
+      { cwd: dir },
+    );
+    expect(chkSbMusic.exitCode, chkSbMusic.stderr).toBe(0);
+    expect(parseJsonOutput(chkSbMusic.stdout).musicPath).toBe(sbMusicPath);
+
+    // 2. CLI --music resolves from cwd, overriding storyboard.music
+    const chkCwdMusic = await captureCli(
+      [
+        "video",
+        "check",
+        "deck/slides.json",
+        "deck/sb.json",
+        "--estimate",
+        "--music",
+        "cwd-bed.wav",
+        "--music-volume",
+        "-18",
+        "--music-duck",
+        "-12",
+        "-f",
+        "json",
+      ],
+      { cwd: dir },
+    );
+    expect(chkCwdMusic.exitCode, chkCwdMusic.stderr).toBe(0);
+    expect(parseJsonOutput(chkCwdMusic.stdout).musicPath).toBe(cwdMusicPath);
+
+    // 3. --no-music suppresses missing storyboard music and omits musicPath
+    const chkDisabled = await captureCli(
+      [
+        "video",
+        "check",
+        "deck/slides.json",
+        "deck/sb-missing-music.json",
+        "--estimate",
+        "--no-music",
+        "-f",
+        "json",
+      ],
+      { cwd: dir },
+    );
+    expect(chkDisabled.exitCode, chkDisabled.stderr).toBe(0);
+    expect(Object.hasOwn(parseJsonOutput(chkDisabled.stdout), "musicPath")).toBe(false);
+
+    // 4. Missing storyboard music without --no-music exits 2 with AUDIO_FILE_NOT_FOUND
+    const chkMissing = await captureCli(
+      ["video", "check", "deck/slides.json", "deck/sb-missing-music.json", "--estimate"],
+      { cwd: dir },
+    );
+    expect(chkMissing.exitCode).toBe(2);
+    expect(chkMissing.stderr).toContain("AUDIO_FILE_NOT_FOUND");
+
+    // 5. Render text output appends `| music=<basename>`, JSON emits `musicPath`, and without music omits it
+    const outTextMp4 = join(dir, "render-music-text.mp4");
+    const renderText = await captureCli(
+      [
+        "video",
+        "render",
+        "deck/slides.json",
+        "deck/sb.json",
+        "--draft",
+        "--estimate",
+        "--width",
+        "320",
+        "--height",
+        "180",
+        "--workers",
+        "1",
+        "--music",
+        "cwd-bed.wav",
+        "--music-volume",
+        "-18",
+        "--music-duck",
+        "-12",
+        "--music-fade-in",
+        "0.2",
+        "--music-fade-out",
+        "0.3",
+        "--music-offset",
+        "0.1",
+        "--no-music-loop",
+        "-o",
+        outTextMp4,
+        "-q",
+      ],
+      { cwd: dir },
+    );
+    expect(renderText.exitCode, renderText.stderr).toBe(0);
+    expect(renderText.stdout).toMatch(/Audio: .* \| music=cwd-bed\.wav\n/);
+
+    const outJsonMp4 = join(dir, "render-music-json.mp4");
+    const renderJson = await captureCli(
+      [
+        "video",
+        "render",
+        "deck/slides.json",
+        "deck/sb.json",
+        "--draft",
+        "--estimate",
+        "--width",
+        "320",
+        "--height",
+        "180",
+        "--workers",
+        "1",
+        "--music",
+        "cwd-bed.wav",
+        "--music-volume=-18",
+        "-o",
+        outJsonMp4,
+        "-f",
+        "json",
+        "-q",
+      ],
+      { cwd: dir },
+    );
+    expect(renderJson.exitCode, renderJson.stderr).toBe(0);
+    const parsedRender = parseRenderJsonOutput(renderJson.stdout);
+    expect(parsedRender.musicPath).toBe(cwdMusicPath);
+    expect(["linear", "dynamic"]).toContain(parsedRender.loudness.normalizationType);
+
+    const outMutedMp4 = join(dir, "render-no-music.mp4");
+    const renderMuted = await captureCli(
+      [
+        "video",
+        "render",
+        "deck/slides.json",
+        "deck/sb-missing-music.json",
+        "--draft",
+        "--estimate",
+        "--width",
+        "320",
+        "--height",
+        "180",
+        "--workers",
+        "1",
+        "--no-music",
+        "-o",
+        outMutedMp4,
+        "-q",
+      ],
+      { cwd: dir },
+    );
+    expect(renderMuted.exitCode, renderMuted.stderr).toBe(0);
+    expect(renderMuted.stdout).not.toContain("music=");
   }, 60_000);
 });

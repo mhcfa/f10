@@ -2417,4 +2417,105 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(readFileSync(srtPath, "utf8")).toContain("12.8 Tbps");
     expect(readFileSync(vttPath, "utf8")).toContain("WEBVTT");
   }, 60_000);
+
+  it("audits FFmpeg-free and renders orbital-keynote draft MP4 with an ephemeral looping --music MP3 bed (Scenario 6)", async () => {
+    const slidesPath = resolve(EXAMPLE_ORBITAL_DIR, "slides.ts");
+    const storyboardPath = resolve(EXAMPLE_ORBITAL_DIR, "storyboard.ts");
+    const outDir = makeTempDir();
+    const musicMp3Path = join(outDir, "orbital-bed.mp3");
+
+    const genMp3 = spawnSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-hide_banner",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=220:sample_rate=48000:duration=3",
+        "-ac",
+        "2",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "128k",
+        musicMp3Path,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(genMp3.status, genMp3.stderr).toBe(0);
+
+    // FFmpeg-free video check accepts --music and reports resolved musicPath
+    const cliCheck = runCli(
+      [
+        "video",
+        "check",
+        slidesPath,
+        storyboardPath,
+        "--estimate",
+        "--music",
+        musicMp3Path,
+        "-f",
+        "json",
+      ],
+      { PATH: "" },
+    );
+    expect(cliCheck.status, cliCheck.stderr).toBe(0);
+    expect(cliCheck.stderr).toBe("");
+    const checkJson = expectRecord(JSON.parse(cliCheck.stdout), "orbital music check JSON");
+    const checkVideoReport = expectRecord(checkJson.video, "orbital music check report");
+    expect(checkJson.hasErrors).toBe(false);
+    expect(checkJson.musicPath).toBe(musicMp3Path);
+    expect(checkVideoReport.errorCount).toBe(0);
+    expect(checkVideoReport.warningCount).toBe(0);
+
+    // Draft MP4 render with looping --music bed under --estimate produces non-silent music audio
+    const mp4Path = join(outDir, "orbital-keynote-music.mp4");
+    const cliRender = runCli(
+      [
+        "video",
+        "render",
+        slidesPath,
+        storyboardPath,
+        "--draft",
+        "--estimate",
+        "--width",
+        "640",
+        "--height",
+        "360",
+        "--music",
+        musicMp3Path,
+        "-o",
+        mp4Path,
+        "-f",
+        "json",
+        "-q",
+      ],
+      envWithoutTtsKeys(),
+    );
+    expect(cliRender.status, cliRender.stderr).toBe(0);
+    expect(cliRender.stderr).toBe("");
+    const renderJson = expectRecord(JSON.parse(cliRender.stdout), "orbital music render JSON");
+    const loudness = expectRecord(renderJson.loudness, "orbital music loudness");
+    expect(renderJson.musicPath).toBe(musicMp3Path);
+    expect(renderJson.warningCount).toBe(0);
+    expect(["linear", "dynamic"]).toContain(loudness.normalizationType);
+    expect(typeof loudness.outputLufs).toBe("number");
+    expect(Number(loudness.outputLufs)).toBeGreaterThan(-25);
+    expect(Number(loudness.outputLufs)).toBeLessThan(-19);
+
+    assertFaststartMoovBeforeMdat(mp4Path);
+    const probe = await probeMp4(mp4Path);
+    expect(probe.video.codecName).toBe("h264");
+    expect(probe.video.pixFmt).toBe("yuv420p");
+    expect(probe.video.width).toBe(640);
+    expect(probe.video.height).toBe(360);
+    expect(probe.video.rFrameRate).toBe("15/1");
+    expect(probe.video.colorPrimaries).toBe("bt709");
+    expect(probe.video.colorTransfer).toBe("bt709");
+    expect(probe.video.colorSpace).toBe("bt709");
+    expect(probe.audio.codecName).toBe("aac");
+    expect(probe.audio.sampleRate).toBe(48_000);
+    expect(probe.audio.channels).toBe(2);
+  }, 60_000);
 });

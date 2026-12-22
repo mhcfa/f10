@@ -1317,4 +1317,140 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       ]),
     );
   });
+
+  it("validates, normalizes, and deep-freezes StoryboardSpec.music and MusicOverrideOptions (Scenario 1)", () => {
+    const sb = storyboard({
+      music: {
+        file: "bed.mp3",
+        volumeDb: -16,
+        duckDb: -12,
+        fadeInSec: 0.4,
+        fadeOutSec: 1.2,
+        loop: false,
+        startOffsetSec: 2,
+        duckAttackSec: 0.2,
+        duckReleaseSec: 0.5,
+        duckHoldSec: 0.8,
+      },
+      scenes: [scene({ pageId: "p1", beats: [beat({ id: "b0", durationSec: 1 })] })],
+    });
+
+    expect(sb.music).toEqual({
+      file: "bed.mp3",
+      volumeDb: -16,
+      duckDb: -12,
+      fadeInSec: 0.4,
+      fadeOutSec: 1.2,
+      loop: false,
+      startOffsetSec: 2,
+      duckAttackSec: 0.2,
+      duckReleaseSec: 0.5,
+      duckHoldSec: 0.8,
+    });
+    expect(Object.isFrozen(sb)).toBe(true);
+    expect(Object.isFrozen(sb.music)).toBe(true);
+
+    // -0 normalization and boundary values
+    const boundarySb = storyboard({
+      music: {
+        file: "ambient.wav",
+        volumeDb: -0,
+        duckDb: -0,
+        fadeInSec: -0,
+        fadeOutSec: -0,
+        startOffsetSec: -0,
+        duckAttackSec: -0,
+        duckReleaseSec: -0,
+        duckHoldSec: -0,
+        loop: true,
+      },
+      scenes: [scene({ pageId: "p1", beats: [beat({ id: "b0", durationSec: 1 })] })],
+    });
+    expect(Object.is(boundarySb.music?.volumeDb, 0)).toBe(true);
+    expect(Object.is(boundarySb.music?.duckDb, 0)).toBe(true);
+    expect(Object.is(boundarySb.music?.fadeInSec, 0)).toBe(true);
+    expect(Object.is(boundarySb.music?.fadeOutSec, 0)).toBe(true);
+    expect(Object.is(boundarySb.music?.startOffsetSec, 0)).toBe(true);
+    expect(Object.is(boundarySb.music?.duckAttackSec, 0)).toBe(true);
+    expect(Object.is(boundarySb.music?.duckReleaseSec, 0)).toBe(true);
+    expect(Object.is(boundarySb.music?.duckHoldSec, 0)).toBe(true);
+
+    const extremesSb = storyboard({
+      music: { file: "a.flac", volumeDb: -60, duckDb: -48 },
+      scenes: [scene({ pageId: "p1", beats: [beat({ id: "b0", durationSec: 1 })] })],
+    });
+    expect(extremesSb.music).toEqual({ file: "a.flac", volumeDb: -60, duckDb: -48 });
+
+    const maxVolSb = storyboard({
+      music: { file: "b.m4a", volumeDb: 12, duckDb: 0 },
+      scenes: [scene({ pageId: "p1", beats: [beat({ id: "b0", durationSec: 1 })] })],
+    });
+    expect(maxVolSb.music).toEqual({ file: "b.m4a", volumeDb: 12, duckDb: 0 });
+
+    // normalizeMusicOverrideOptions permits omitted `file` while validating all other keys strictly
+    expect(builders.normalizeMusicOverrideOptions({ volumeDb: -18, loop: false })).toEqual({
+      volumeDb: -18,
+      loop: false,
+    });
+    expect(builders.normalizeMusicOverrideOptions({})).toEqual({});
+    expect(builders.normalizeMusicOverrideOptions({ file: "x.mp3", duckDb: -0 })).toEqual({
+      file: "x.mp3",
+      duckDb: 0,
+    });
+
+    // Invalid music specs reject with INVALID_VALUE and matching `music.*` astPath
+    const invalidCases: readonly { readonly music: unknown; readonly expectedPath: string }[] = [
+      { music: "bed.mp3", expectedPath: "music" },
+      { music: null, expectedPath: "music" },
+      { music: [], expectedPath: "music" },
+      { music: {}, expectedPath: "music.file" },
+      { music: { file: "" }, expectedPath: "music.file" },
+      { music: { file: "   " }, expectedPath: "music.file" },
+      { music: { file: "bed\n.mp3" }, expectedPath: "music.file" },
+      { music: { file: 123 }, expectedPath: "music.file" },
+      { music: { file: "bed.mp3", unknownKey: 1 }, expectedPath: "music.unknownKey" },
+      { music: { file: "bed.mp3", volumeDb: -61 }, expectedPath: "music.volumeDb" },
+      { music: { file: "bed.mp3", volumeDb: 13 }, expectedPath: "music.volumeDb" },
+      { music: { file: "bed.mp3", volumeDb: Number.NaN }, expectedPath: "music.volumeDb" },
+      {
+        music: { file: "bed.mp3", volumeDb: Number.POSITIVE_INFINITY },
+        expectedPath: "music.volumeDb",
+      },
+      { music: { file: "bed.mp3", duckDb: 1 }, expectedPath: "music.duckDb" },
+      { music: { file: "bed.mp3", duckDb: -49 }, expectedPath: "music.duckDb" },
+      {
+        music: { file: "bed.mp3", duckDb: Number.NEGATIVE_INFINITY },
+        expectedPath: "music.duckDb",
+      },
+      { music: { file: "bed.mp3", fadeInSec: -0.01 }, expectedPath: "music.fadeInSec" },
+      { music: { file: "bed.mp3", fadeOutSec: -1 }, expectedPath: "music.fadeOutSec" },
+      { music: { file: "bed.mp3", startOffsetSec: -0.5 }, expectedPath: "music.startOffsetSec" },
+      { music: { file: "bed.mp3", duckAttackSec: -0.1 }, expectedPath: "music.duckAttackSec" },
+      { music: { file: "bed.mp3", duckReleaseSec: -0.1 }, expectedPath: "music.duckReleaseSec" },
+      { music: { file: "bed.mp3", duckHoldSec: -0.1 }, expectedPath: "music.duckHoldSec" },
+      { music: { file: "bed.mp3", loop: "yes" }, expectedPath: "music.loop" },
+      { music: { file: "bed.mp3", fadeInSec: Number.NaN }, expectedPath: "music.fadeInSec" },
+    ];
+
+    for (const tc of invalidCases) {
+      const err = expectInvalidValue(() =>
+        builders.normalizeStoryboardSpec({
+          music: tc.music,
+          scenes: [{ pageId: "p1", beats: [{ id: "b0", durationSec: 1 }] }],
+        }),
+      );
+      expect(err.astPath, JSON.stringify(tc.music)).toBe(tc.expectedPath);
+    }
+
+    // Override normalizer rejects invalid file, range, unknown keys
+    expect(
+      expectInvalidValue(() => builders.normalizeMusicOverrideOptions({ file: "  " })).astPath,
+    ).toBe("music.file");
+    expect(
+      expectInvalidValue(() => builders.normalizeMusicOverrideOptions({ extra: true })).astPath,
+    ).toBe("music.extra");
+    expect(
+      expectInvalidValue(() => builders.normalizeMusicOverrideOptions({ volumeDb: 15 })).astPath,
+    ).toBe("music.volumeDb");
+  });
 });

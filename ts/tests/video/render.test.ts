@@ -1220,4 +1220,130 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(explicitProbe.video.width).toBe(320);
     expect(explicitProbe.video.height).toBe(240);
   }, 30_000);
+
+  it("supports renderVideo() music precedence, pre-TTS AUDIO_FILE_NOT_FOUND, music: false disable, and --estimate music-only MP4 rendering (Scenarios 2 & 4)", async () => {
+    const dir = makeTempDir("f10-render-music-");
+    const doc = makeSimpleDoc();
+    const bedWavPath = join(dir, "bed.wav");
+    writeFileSync(bedWavPath, makeToneWav(48_000, 1.5, 220));
+
+    const sbWithMissingMusic = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      music: { file: "missing.mp3", duckDb: -12 },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Background music check.",
+              durationSec: 1.5,
+              pauseAfter: 0.2,
+              actions: [{ effect: "reveal", target: target.node("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    // 1. Missing storyboard music throws AUDIO_FILE_NOT_FOUND with 0 TTS calls
+    let ttsCalls = 0;
+    await expect(
+      renderVideo(doc, sbWithMissingMusic, {
+        outputPath: join(dir, "never.mp4"),
+        baseDir: dir,
+        quality: "draft",
+        workers: 1,
+        synthesizer: {
+          synthesize: () => {
+            ttsCalls += 1;
+            return Promise.reject(new Error("TTS must not be called when music is missing"));
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
+    expect(ttsCalls).toBe(0);
+
+    // 2. options.music without file when storyboard.music is unset -> F10Error("INVALID_VALUE")
+    const sbNoMusic = storyboard({
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "No music in storyboard.",
+              durationSec: 1.5,
+              pauseAfter: 0.2,
+              actions: [{ effect: "reveal", target: target.node("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    await expect(
+      renderVideo(doc, sbNoMusic, {
+        outputPath: join(dir, "never2.mp4"),
+        baseDir: dir,
+        estimate: true,
+        music: { volumeDb: -18 },
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+
+    // 3. music: false disables missing storyboard.music and omits musicPath
+    const mutedOut = join(dir, "muted.mp4");
+    const mutedRes = await renderVideo(doc, sbWithMissingMusic, {
+      outputPath: mutedOut,
+      baseDir: dir,
+      video: { widthPx: 320, heightPx: 180, fps: 15 },
+      quality: "draft",
+      estimate: true,
+      music: false,
+      workers: 1,
+    });
+    expect(Object.hasOwn(mutedRes, "musicPath")).toBe(false);
+    expect(Object.hasOwn(mutedRes.checkResult, "musicPath")).toBe(false);
+    expect(mutedRes.loudness.normalizationType).toBe("silent");
+
+    // 4. estimate: true with active music bed (inheriting storyboard.music.file while overriding volumeDb)
+    // emits non-silent, unducked music at ~ targetLufs + volumeDb (not boosted to -16 LUFS)
+    const sbWithBed = storyboard({
+      music: { file: "bed.wav", duckDb: -12, fadeInSec: 0.1, fadeOutSec: 0.1 },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Estimate mode with ambient bed.",
+              durationSec: 2.0,
+              pauseAfter: 0.2,
+              actions: [{ effect: "reveal", target: target.node("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    const musicOut = join(dir, "with-music.mp4");
+    const musicRes = await renderVideo(doc, sbWithBed, {
+      outputPath: musicOut,
+      baseDir: dir,
+      video: { widthPx: 320, heightPx: 180, fps: 15 },
+      quality: "draft",
+      estimate: true,
+      music: { volumeDb: -14 },
+      workers: 1,
+    });
+    expect(musicRes.musicPath).toBe(bedWavPath);
+    expect(musicRes.checkResult.musicPath).toBe(bedWavPath);
+    expect(["linear", "dynamic"]).toContain(musicRes.loudness.normalizationType);
+    expect(musicRes.loudness.outputLufs).not.toBeNull();
+    expect(musicRes.loudness.outputLufs ?? 0).toBeGreaterThan(-34);
+    expect(musicRes.loudness.outputLufs ?? 0).toBeLessThan(-26);
+    assertFaststartMoovBeforeMdat(musicOut);
+    const musicProbe = await probeMp4(musicOut);
+    expect(musicProbe.audio.codecName).toBe("aac");
+    expect(musicProbe.audio.sampleRate).toBe(48_000);
+    expect(musicProbe.audio.channels).toBe(2);
+  }, 30_000);
 });

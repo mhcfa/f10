@@ -35,6 +35,20 @@ export const MIN_VOICE_SPEED = 0.25;
 export const MAX_VOICE_SPEED = 4.0;
 export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts";
 
+export const DEFAULT_MUSIC_VOLUME_DB = -6;
+export const MIN_MUSIC_VOLUME_DB = -60;
+export const MAX_MUSIC_VOLUME_DB = 12;
+export const DEFAULT_MUSIC_DUCK_DB = -8;
+export const MIN_MUSIC_DUCK_DB = -48;
+export const MAX_MUSIC_DUCK_DB = 0;
+export const DEFAULT_MUSIC_FADE_IN_SEC = 0.5;
+export const DEFAULT_MUSIC_FADE_OUT_SEC = 1.5;
+export const DEFAULT_MUSIC_LOOP = true;
+export const DEFAULT_MUSIC_START_OFFSET_SEC = 0;
+export const DEFAULT_MUSIC_DUCK_ATTACK_SEC = 0.25;
+export const DEFAULT_MUSIC_DUCK_RELEASE_SEC = 0.6;
+export const DEFAULT_MUSIC_DUCK_HOLD_SEC = 1.0;
+
 export const DEFAULT_BEAT_PAUSE_SEC = 0.35;
 export const DEFAULT_SCENE_END_PAUSE_SEC = 0.6;
 export const DEFAULT_TRANSITION_DURATION_SEC = 0.35;
@@ -137,6 +151,19 @@ export type VoiceSpec =
       readonly provider: "prerecorded";
       readonly baseDir?: string;
     };
+
+export interface StoryboardMusicSpec {
+  readonly file: string;
+  readonly volumeDb?: number;
+  readonly duckDb?: number;
+  readonly fadeInSec?: number;
+  readonly fadeOutSec?: number;
+  readonly loop?: boolean;
+  readonly startOffsetSec?: number;
+  readonly duckAttackSec?: number;
+  readonly duckReleaseSec?: number;
+  readonly duckHoldSec?: number;
+}
 
 export interface StoryboardDefaultsSpec {
   readonly beatPauseSec?: number;
@@ -370,6 +397,7 @@ export interface SceneSpec {
 
 export interface StoryboardSpec {
   readonly voice?: VoiceSpec;
+  readonly music?: StoryboardMusicSpec;
   readonly pronunciations?: Readonly<Record<string, string>>;
   readonly defaults?: StoryboardDefaultsSpec;
   readonly targetDurationSec?: number;

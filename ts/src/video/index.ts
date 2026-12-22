@@ -34,6 +34,7 @@ export type {
   SceneTransitionSpec,
   SidecarFormatOptions,
   StoryboardDefaultsSpec,
+  StoryboardMusicSpec,
   StoryboardSpec,
   TargetSelector,
   VideoAuditBeatEntry,
