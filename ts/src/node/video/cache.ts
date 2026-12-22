@@ -46,6 +46,7 @@ import {
 const TTS_CACHE_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_TTS_CACHE_SUBDIR = ".f10-cache/tts";
 const DEFAULT_TTS_CONCURRENCY = 4;
+const DEFAULT_GEMINI_TTS_CONCURRENCY = 2;
 
 export type SynthesisVoiceSpec = Exclude<VoiceSpec, { readonly provider: "prerecorded" }>;
 
@@ -683,6 +684,10 @@ export function validateResolveAudioOptionFields(
   };
 }
 
+function resolveDefaultTtsConcurrency(voice: VoiceSpec | undefined): number {
+  return voice?.provider === "gemini" ? DEFAULT_GEMINI_TTS_CONCURRENCY : DEFAULT_TTS_CONCURRENCY;
+}
+
 async function resolveNormalizedStoryboardAudioWithFields(
   normalized: StoryboardSpec,
   fields: ValidatedResolveAudioOptionFields,
@@ -690,7 +695,7 @@ async function resolveNormalizedStoryboardAudioWithFields(
   const baseDirOpt = fields.baseDir;
   const rawCacheDir = fields.cacheDir;
   const offline = fields.offline ?? false;
-  const concurrency = fields.concurrency ?? DEFAULT_TTS_CONCURRENCY;
+  const concurrency = fields.concurrency ?? resolveDefaultTtsConcurrency(normalized.voice);
   const hasTrim = fields.hasTrim;
   const trimEnabled = fields.trimEnabled;
   const trimPrerecorded = fields.trimPrerecorded ?? false;

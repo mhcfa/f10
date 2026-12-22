@@ -500,4 +500,179 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
     }
     expect(isVideoError(errCaught) && errCaught.code === "TTS_REQUEST_FAILED").toBe(true);
   });
+
+  it("defaults cold TTS concurrency to 2 for Gemini (overridable) and 4 for other providers, completing >10-beat Gemini runs across 429 RetryInfo windows", async () => {
+    const workDir = makeTempDir("f10-cache-gemini-conc-");
+    const wavBytes = makePaddedSpeechWav(24_000, 0.25, 0.1);
+    const geminiOkBody = JSON.stringify({
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: "audio/wav",
+                  data: Buffer.from(wavBytes).toString("base64"),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const sixBeats = Array.from({ length: 6 }, (_, i) =>
+      beat({ id: `b${i}`, caption: `Beat number ${i}.` }),
+    );
+
+    // 1. Default Gemini concurrency === 2
+    let inFlight = 0;
+    let peakGeminiDefault = 0;
+    const geminiDefaultFetch: FetchLike = async () => {
+      inFlight += 1;
+      if (inFlight > peakGeminiDefault) {
+        peakGeminiDefault = inFlight;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      return new Response(geminiOkBody, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    await resolveStoryboardAudio(
+      storyboard({
+        voice: { provider: "gemini", voiceId: "Kore" },
+        scenes: [scene({ pageId: "p1", beats: sixBeats })],
+      }),
+      {
+        baseDir: workDir,
+        cacheDir: join(workDir, "cache-gem-default"),
+        ttsOptions: { fetch: geminiDefaultFetch, apiKey: "gem-key" },
+      },
+    );
+    expect(peakGeminiDefault).toBe(2);
+
+    // 2. Explicit concurrency override (4) is respected for Gemini
+    inFlight = 0;
+    let peakGeminiOverride = 0;
+    const geminiOverrideFetch: FetchLike = async () => {
+      inFlight += 1;
+      if (inFlight > peakGeminiOverride) {
+        peakGeminiOverride = inFlight;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      return new Response(geminiOkBody, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    await resolveStoryboardAudio(
+      storyboard({
+        voice: { provider: "gemini", voiceId: "Kore" },
+        scenes: [scene({ pageId: "p1", beats: sixBeats })],
+      }),
+      {
+        baseDir: workDir,
+        cacheDir: join(workDir, "cache-gem-override"),
+        concurrency: 4,
+        ttsOptions: { fetch: geminiOverrideFetch, apiKey: "gem-key" },
+      },
+    );
+    expect(peakGeminiOverride).toBe(4);
+
+    // 3. Non-Gemini (openai) keeps default concurrency === 4
+    inFlight = 0;
+    let peakOpenAiDefault = 0;
+    const openAiFetch: FetchLike = async () => {
+      inFlight += 1;
+      if (inFlight > peakOpenAiDefault) {
+        peakOpenAiDefault = inFlight;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      return new Response(wavBytes, {
+        status: 200,
+        headers: { "content-type": "audio/wav" },
+      });
+    };
+
+    await resolveStoryboardAudio(
+      storyboard({
+        voice: { provider: "openai", voiceId: "alloy" },
+        scenes: [scene({ pageId: "p1", beats: sixBeats })],
+      }),
+      {
+        baseDir: workDir,
+        cacheDir: join(workDir, "cache-oai-default"),
+        ttsOptions: { fetch: openAiFetch, apiKey: "oai-key" },
+      },
+    );
+    expect(peakOpenAiDefault).toBe(4);
+
+    // 4. Simulated Tier 1 10-req window on a 13-beat Gemini storyboard succeeds in one shot
+    const thirteenBeats = Array.from({ length: 13 }, (_, i) =>
+      beat({ id: `k${i}`, caption: `Keynote beat ${i}.` }),
+    );
+    let windowCount = 0;
+    let windowResetAt = 0;
+    let hit429Count = 0;
+    const rateLimitedGeminiFetch: FetchLike = () => {
+      const now = Date.now();
+      if (windowResetAt > 0 && now >= windowResetAt) {
+        windowCount = 0;
+        windowResetAt = 0;
+      }
+      if (windowCount >= 10) {
+        hit429Count += 1;
+        if (windowResetAt === 0) {
+          windowResetAt = now + 25;
+        }
+        const remainingSec = Math.max(0.01, (windowResetAt - now) / 1000);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: "Quota exceeded for metric: generate_requests_per_model, limit: 10",
+                status: "RESOURCE_EXHAUSTED",
+                details: [
+                  {
+                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                    retryDelay: `${remainingSec.toFixed(3)}s`,
+                  },
+                ],
+              },
+            }),
+            { status: 429, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      windowCount += 1;
+      return Promise.resolve(
+        new Response(geminiOkBody, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    };
+
+    const fullRun = await resolveStoryboardAudio(
+      storyboard({
+        voice: { provider: "gemini", voiceId: "Kore" },
+        scenes: [scene({ pageId: "p1", beats: thirteenBeats })],
+      }),
+      {
+        baseDir: workDir,
+        cacheDir: join(workDir, "cache-gem-13"),
+        ttsOptions: { fetch: rateLimitedGeminiFetch, apiKey: "gem-key", retryBaseDelayMs: 1 },
+      },
+    );
+    expect(hit429Count).toBeGreaterThanOrEqual(1);
+    expect(fullRun.stats.synthesized).toBe(13);
+    expect(fullRun.clips.size).toBe(13);
+  });
 });

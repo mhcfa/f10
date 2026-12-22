@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { F10Error } from "../../src/errors.js";
 import { isVideoError } from "../../src/node/video/errors.js";
@@ -107,6 +107,29 @@ const oddFetch: FetchLike = () =>
       headers: { "content-type": "application/octet-stream" },
     }),
   );
+
+function makeGemini429(retryDelay: string): Response {
+  return new Response(
+    JSON.stringify({
+      error: {
+        code: 429,
+        message: "Quota exceeded for metric: generate_requests_per_model, limit: 10",
+        status: "RESOURCE_EXHAUSTED",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            violations: [{ quotaId: "GenerateRequestsPerMinutePerProjectPerModel" }],
+          },
+          {
+            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+            retryDelay,
+          },
+        ],
+      },
+    }),
+    { status: 429, headers: { "content-type": "application/json" } },
+  );
+}
 
 describe("Scenario 3: Zero-dep fetch TTS provider adapters (Gemini, ElevenLabs, OpenAI/local HTTP, prerecorded)", () => {
   it("synthesizes Gemini 3.8 audio/wav and Gemini 3.1 audio/L16;codec=pcm;rate=24000 without systemInstruction or speed", async () => {
@@ -673,5 +696,238 @@ describe("Scenario 4: TTS timeout, transient retry, and secret redaction", () =>
       beatKey: "slow",
     });
     expect(attempts).toBe(1);
+  });
+
+  it("honors Gemini JSON google.rpc.RetryInfo retryDelay with whole-second ceiling pad and fractional precision", async () => {
+    const wavPayload = makeToneWav(24_000, 1_200, 1);
+    const makeGeminiOk = (): Response =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "audio/wav",
+                      data: Buffer.from(wavPayload).toString("base64"),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // 1. Whole-second "23s" pads +1s to 24_000ms (compensating for Google's whole-second floor)
+      let attempts = 0;
+      const wholeSecFetch: FetchLike = () => {
+        attempts += 1;
+        return Promise.resolve(attempts === 1 ? makeGemini429("23s") : makeGeminiOk());
+      };
+      const wholeSecPromise = synthesizeBeat(
+        {
+          text: "Retry whole seconds",
+          beatKey: "g-23s",
+          voice: { provider: "gemini", voiceId: "Kore" },
+        },
+        { fetch: wholeSecFetch, apiKey: "gem-key", retryBaseDelayMs: 1 },
+      );
+      await vi.advanceTimersByTimeAsync(23_999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const wholeSecRes = await wholeSecPromise;
+      expect(attempts).toBe(2);
+      expect(wholeSecRes.frameCount).toBe(1_200);
+
+      // 2. Whole-second "0s" pads +1s to 1_000ms so <1s remaining windows don't burn retries at 0ms
+      attempts = 0;
+      const zeroSecFetch: FetchLike = () => {
+        attempts += 1;
+        return Promise.resolve(attempts === 1 ? makeGemini429("0s") : makeGeminiOk());
+      };
+      const zeroSecPromise = synthesizeBeat(
+        {
+          text: "Retry zero seconds",
+          beatKey: "g-0s",
+          voice: { provider: "gemini", voiceId: "Kore" },
+        },
+        { fetch: zeroSecFetch, apiKey: "gem-key", retryBaseDelayMs: 1 },
+      );
+      await vi.advanceTimersByTimeAsync(999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const zeroSecRes = await zeroSecPromise;
+      expect(attempts).toBe(2);
+      expect(zeroSecRes.frameCount).toBe(1_200);
+
+      // 3. Explicit fractional duration "0.25s" waits exact ceil(250ms) without extra 1s pad
+      attempts = 0;
+      const fracFetch: FetchLike = () => {
+        attempts += 1;
+        return Promise.resolve(attempts === 1 ? makeGemini429("0.25s") : makeGeminiOk());
+      };
+      const fracPromise = synthesizeBeat(
+        {
+          text: "Retry fractional",
+          beatKey: "g-frac",
+          voice: { provider: "gemini", voiceId: "Kore" },
+        },
+        { fetch: fracFetch, apiKey: "gem-key", retryBaseDelayMs: 1 },
+      );
+      await vi.advanceTimersByTimeAsync(249);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const fracRes = await fracPromise;
+      expect(attempts).toBe(2);
+      expect(fracRes.frameCount).toBe(1_200);
+
+      // 4. HTTP Retry-After header takes precedence over Gemini RetryInfo body
+      attempts = 0;
+      const headerWinsFetch: FetchLike = () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: 429,
+                  message: "Rate limited",
+                  details: [
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "30s" },
+                  ],
+                },
+              }),
+              {
+                status: 429,
+                headers: { "content-type": "application/json", "retry-after": "2" },
+              },
+            ),
+          );
+        }
+        return Promise.resolve(makeGeminiOk());
+      };
+      const headerWinsPromise = synthesizeBeat(
+        { text: "Header precedence", voice: { provider: "gemini", voiceId: "Kore" } },
+        { fetch: headerWinsFetch, apiKey: "gem-key", retryBaseDelayMs: 1 },
+      );
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await headerWinsPromise;
+      expect(attempts).toBe(2);
+
+      // 5. Malformed RetryInfo falls back cleanly to exponential backoff
+      attempts = 0;
+      const malformedInfoFetch: FetchLike = () => {
+        attempts += 1;
+        return Promise.resolve(attempts === 1 ? makeGemini429("not-a-duration") : makeGeminiOk());
+      };
+      const malformedPromise = synthesizeBeat(
+        { text: "Malformed RetryInfo", voice: { provider: "gemini", voiceId: "Kore" } },
+        { fetch: malformedInfoFetch, apiKey: "gem-key", retryBaseDelayMs: 50 },
+      );
+      await vi.advanceTimersByTimeAsync(49);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await malformedPromise;
+      expect(attempts).toBe(2);
+
+      // 6. Caller abort cancels immediately during Gemini RetryInfo sleep
+      const abortController = new AbortController();
+      let abortAttempts = 0;
+      const abortFetch: FetchLike = () => {
+        abortAttempts += 1;
+        return Promise.resolve(makeGemini429("23s"));
+      };
+      const abortPromise = synthesizeBeat(
+        {
+          text: "Abort during wait",
+          beatKey: "g-abort",
+          voice: { provider: "gemini", voiceId: "Kore" },
+        },
+        { fetch: abortFetch, apiKey: "gem-key", signal: abortController.signal },
+      );
+      await vi.advanceTimersByTimeAsync(50);
+      expect(abortAttempts).toBe(1);
+      abortController.abort(new Error("user cancelled"));
+      await expect(abortPromise).rejects.toMatchObject({
+        name: "VideoError",
+        code: "TTS_REQUEST_FAILED",
+        provider: "gemini",
+        beatKey: "g-abort",
+      });
+      expect(abortAttempts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails fast without sleeping when server retryDelay or Retry-After exceeds timeoutMs", async () => {
+    let geminiAttempts = 0;
+    const dailyQuotaFetch: FetchLike = () => {
+      geminiAttempts += 1;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: "Daily quota exhausted",
+              details: [
+                { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "36000s" },
+              ],
+            },
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        ),
+      );
+    };
+
+    await expect(
+      synthesizeBeat(
+        { text: "Daily limit", beatKey: "g-rpd", voice: { provider: "gemini", voiceId: "Kore" } },
+        { fetch: dailyQuotaFetch, apiKey: "gem-key", timeoutMs: 5_000, maxRetries: 2 },
+      ),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+      provider: "gemini",
+      beatKey: "g-rpd",
+      status: 429,
+    });
+    expect(geminiAttempts).toBe(1);
+
+    let headerAttempts = 0;
+    const hugeHeaderFetch: FetchLike = () => {
+      headerAttempts += 1;
+      return Promise.resolve(
+        new Response('{"error":{"message":"Retry next hour"}}', {
+          status: 429,
+          headers: { "content-type": "application/json", "retry-after": "3600" },
+        }),
+      );
+    };
+
+    await expect(
+      synthesizeBeat(
+        {
+          text: "Header limit",
+          beatKey: "oai-rpd",
+          voice: { provider: "openai", voiceId: "alloy" },
+        },
+        { fetch: hugeHeaderFetch, apiKey: "sk-key", timeoutMs: 5_000, maxRetries: 2 },
+      ),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+      provider: "openai",
+      beatKey: "oai-rpd",
+      status: 429,
+    });
+    expect(headerAttempts).toBe(1);
   });
 });

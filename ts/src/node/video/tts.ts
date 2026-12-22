@@ -34,6 +34,9 @@ const MAX_ERROR_SNIPPET_CHARS = 512;
 const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const ASCII_WS_RE = /[ \t\r\n]+/g;
 const POSITIVE_INT_RE = /^[0-9]+$/;
+const GEMINI_RETRY_INFO_TYPE_URL = "type.googleapis.com/google.rpc.RetryInfo";
+const GEMINI_WHOLE_SECOND_RETRY_PAD_MS = 1_000;
+const PROTOBUF_DURATION_SEC_RE = /^([0-9]+)(?:\.([0-9]+))?s$/;
 
 export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -438,19 +441,106 @@ function canonicalizeHttpWav(
   }
 }
 
-function parseRetryAfterMs(headerValue: string | null, timeoutMs: number): number | undefined {
+type ServerRetryDelay =
+  | { readonly kind: "none" }
+  | { readonly kind: "wait"; readonly delayMs: number }
+  | { readonly kind: "exceedsTimeout" };
+
+function parseRetryAfterHeader(headerValue: string | null, timeoutMs: number): ServerRetryDelay {
   if (headerValue === null) {
-    return undefined;
+    return { kind: "none" };
   }
   const trimmed = headerValue.trim();
   if (trimmed.length === 0) {
-    return undefined;
+    return { kind: "none" };
   }
   const seconds = Number(trimmed);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(timeoutMs, Math.round(seconds * 1000));
+    const delayMs = Math.round(seconds * 1000);
+    if (!Number.isFinite(delayMs) || delayMs > timeoutMs) {
+      return { kind: "exceedsTimeout" };
+    }
+    return { kind: "wait", delayMs };
   }
-  return undefined;
+  return { kind: "none" };
+}
+
+function parseGeminiRetryInfoDelay(rawBody: string, timeoutMs: number): ServerRetryDelay {
+  const trimmed = rawBody.trim();
+  if (trimmed.length === 0) {
+    return { kind: "none" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { kind: "none" };
+  }
+  if (!isPlainRecord(parsed)) {
+    return { kind: "none" };
+  }
+  const errorObj = getOwnProperty(parsed, "error");
+  if (!isPlainRecord(errorObj)) {
+    return { kind: "none" };
+  }
+  const details = getOwnProperty(errorObj, "details");
+  if (!Array.isArray(details)) {
+    return { kind: "none" };
+  }
+
+  for (const item of details) {
+    if (!isPlainRecord(item)) {
+      continue;
+    }
+    if (getOwnProperty(item, "@type") !== GEMINI_RETRY_INFO_TYPE_URL) {
+      continue;
+    }
+    const rawDelay = getOwnProperty(item, "retryDelay");
+    if (typeof rawDelay !== "string") {
+      continue;
+    }
+    const match = PROTOBUF_DURATION_SEC_RE.exec(rawDelay.trim());
+    if (match === null) {
+      continue;
+    }
+    const wholePart = match[1];
+    const fracPart = match[2];
+    if (wholePart === undefined) {
+      continue;
+    }
+    const seconds = Number(fracPart !== undefined ? `${wholePart}.${fracPart}` : wholePart);
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      return { kind: "exceedsTimeout" };
+    }
+    // Google's API gateway floors fractional seconds in whole-second RetryInfo delays
+    // (e.g. "23.361s" -> "23s", "0.8s" -> "0s"); pad +1s so retries land after window reset.
+    const delayMs =
+      fracPart !== undefined
+        ? Math.ceil(seconds * 1000)
+        : seconds * 1000 + GEMINI_WHOLE_SECOND_RETRY_PAD_MS;
+    if (!Number.isFinite(delayMs) || delayMs > timeoutMs) {
+      return { kind: "exceedsTimeout" };
+    }
+    return { kind: "wait", delayMs };
+  }
+
+  return { kind: "none" };
+}
+
+function resolveServerRetryDelay(
+  retryAfterHeader: string | null,
+  rawBody: string,
+  provider: VoiceSpec["provider"],
+  timeoutMs: number,
+): ServerRetryDelay {
+  const headerDelay = parseRetryAfterHeader(retryAfterHeader, timeoutMs);
+  if (headerDelay.kind !== "none") {
+    return headerDelay;
+  }
+  if (provider === "gemini") {
+    return parseGeminiRetryInfoDelay(rawBody, timeoutMs);
+  }
+  return { kind: "none" };
 }
 
 function isRetryableStatus(status: number): boolean {
@@ -605,10 +695,20 @@ async function fetchWithRetries(params: {
       if (!response.ok) {
         const rawErrText = await response.text().catch(() => "");
         if (isRetryableStatus(response.status) && attempt < maxRetries) {
-          const retryAfter = parseRetryAfterMs(response.headers.get("retry-after"), timeoutMs);
-          const delay = retryAfter ?? Math.min(timeoutMs, retryBaseDelayMs * 2 ** attempt);
-          await sleepWithAbort(delay, callerSignal, provider, beatKey);
-          continue;
+          const serverDelay = resolveServerRetryDelay(
+            response.headers.get("retry-after"),
+            rawErrText,
+            provider,
+            timeoutMs,
+          );
+          if (serverDelay.kind !== "exceedsTimeout") {
+            const delay =
+              serverDelay.kind === "wait"
+                ? serverDelay.delayMs
+                : Math.min(timeoutMs, retryBaseDelayMs * 2 ** attempt);
+            await sleepWithAbort(delay, callerSignal, provider, beatKey);
+            continue;
+          }
         }
         const detail = extractProviderErrorDetail(rawErrText, provider, apiKey);
         throw new VideoError(
