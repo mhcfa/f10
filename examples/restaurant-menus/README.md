@@ -19,18 +19,14 @@ Self-contained subsets (SIL OFL 1.1; see `fonts/OFL-LXGWWenKaiTC.txt` and `fonts
 
 ## Commands
 
-Build `f10` once (`pnpm build`), then audit or render via `./dist/node/bin.js` (requires Node `>=22.18.0`; outputs under `out/` are gitignored):
+Build `f10` once (`pnpm build`), then audit or render via `./dist/node/bin.js` (`dim-sum-sheet-zh.ts` declares `fonts: [fontDir("fonts")]`, so no CLI font flags are needed; requires Node `>=22.18.0`; outputs under `out/` are gitignored):
 
 ```bash
 # Audit layout geometry & verify zero diagnostics
 ./dist/node/bin.js check examples/restaurant-menus/tasting-menu.ts -f summary
-./dist/node/bin.js check examples/restaurant-menus/dim-sum-sheet-zh.ts \
-  --font-dir examples/restaurant-menus/fonts \
-  -f summary
+./dist/node/bin.js check examples/restaurant-menus/dim-sum-sheet-zh.ts -f summary
 
 # Render PDFs (+ optional --debug X-ray overlay)
 ./dist/node/bin.js render examples/restaurant-menus/tasting-menu.ts -o examples/restaurant-menus/out/tasting-menu.pdf
-./dist/node/bin.js render examples/restaurant-menus/dim-sum-sheet-zh.ts \
-  --font-dir examples/restaurant-menus/fonts \
-  -o examples/restaurant-menus/out/dim-sum-sheet-zh.pdf
+./dist/node/bin.js render examples/restaurant-menus/dim-sum-sheet-zh.ts -o examples/restaurant-menus/out/dim-sum-sheet-zh.pdf
 ```

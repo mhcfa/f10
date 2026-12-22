@@ -17,8 +17,8 @@ import type {
   RasterSize,
 } from "../src/audit.js";
 import type { FrameState, PixelSize, SpotlightSpec, TransitionSpec } from "../src/video/runtime.js";
-import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
-import type { DocumentInput } from "../src/built.js";
+import { assetBytes, assetFile, builtDocument, fontDir, isBuiltDocument } from "../src/built.js";
+import type { DocumentInput, FontSource } from "../src/built.js";
 import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
 import type { Diagnostic } from "../src/diagnostics.js";
 import {
@@ -681,9 +681,84 @@ describe("BuiltDocument & AssetSource contract", () => {
 
         const builtOnlySpec = builtDocument({ spec });
         expect(Object.hasOwn(builtOnlySpec, "assets")).toBe(false);
+        expect(Object.hasOwn(builtOnlySpec, "fonts")).toBe(false);
+        expect(Object.hasOwn(builtOnlySpec, "bundledLatin")).toBe(false);
       } finally {
         Reflect.deleteProperty(objProto, "spec");
         Reflect.deleteProperty(objProto, "assets");
+      }
+    }
+  });
+
+  it("validates fontDir(), BuiltDocument.fonts shallow copy/dense-array rules, and bundledLatin boolean", () => {
+    const spec = minimalSpec();
+    const rawBytes = new Uint8Array([1, 2, 3, 4]);
+    const dirSource = fontDir("fonts");
+    expect(dirSource).toEqual({ type: "dir", path: "fonts" });
+
+    // Reject empty / whitespace-only / non-string fontDir paths
+    for (const badPath of ["", "   ", "\t\n", 123, null, undefined]) {
+      let caught: unknown;
+      try {
+        Reflect.apply(fontDir, undefined, [badPath]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+      }
+    }
+
+    // Shallow-copies dense fonts array and preserves explicit bundledLatin boolean
+    const callerFonts: FontSource[] = [assetBytes(rawBytes), assetFile("a.ttf"), dirSource];
+    const built = builtDocument({ spec, fonts: callerFonts, bundledLatin: false });
+    expect(built.fonts).toEqual([assetBytes(rawBytes), assetFile("a.ttf"), dirSource]);
+    expect(built.fonts).not.toBe(callerFonts);
+    callerFonts.push(assetFile("mutated.ttf"));
+    expect(built.fonts).toHaveLength(3);
+    expect(built.bundledLatin).toBe(false);
+
+    // Omits own properties when fonts / bundledLatin / assets are explicitly undefined
+    const omitted = builtDocument({
+      spec,
+      assets: undefined,
+      fonts: undefined,
+      bundledLatin: undefined,
+    });
+    expect(Object.hasOwn(omitted, "assets")).toBe(false);
+    expect(Object.hasOwn(omitted, "fonts")).toBe(false);
+    expect(Object.hasOwn(omitted, "bundledLatin")).toBe(false);
+
+    // Accepts empty dense fonts array
+    const emptyFonts = builtDocument({ spec, fonts: [] });
+    expect(emptyFonts.fonts).toEqual([]);
+
+    // Rejects non-array fonts, sparse holes, undefined elements, and non-boolean bundledLatin
+    const sparseFonts: FontSource[] = [];
+    sparseFonts[1] = assetFile("b.ttf");
+    const invalidFontDocs: readonly unknown[] = [
+      { spec, fonts: null },
+      { spec, fonts: "fonts" },
+      { spec, fonts: {} },
+      { spec, fonts: sparseFonts },
+      { spec, fonts: [undefined] },
+      { spec, fonts: [assetFile("a.ttf"), undefined] },
+      { spec, bundledLatin: "false" },
+      { spec, bundledLatin: 0 },
+      { spec, bundledLatin: null },
+    ];
+    for (const invalid of invalidFontDocs) {
+      let caught: unknown;
+      try {
+        Reflect.apply(builtDocument, undefined, [invalid]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+        expect(Object.hasOwn(caught, "astPath")).toBe(false);
       }
     }
   });

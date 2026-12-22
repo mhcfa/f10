@@ -1,6 +1,6 @@
 # Themes, Assets, and Runtime Reference
 
-Theme registries, lexical theme switching, bundled font coverage, `BuiltDocument` asset manifests, image decoding, browser vs Node.js WASM runtimes, and upfront builder and serialization guards.
+Theme registries, lexical theme switching, bundled font coverage, `BuiltDocument` asset and font manifests, image decoding, browser vs Node.js WASM runtimes, and upfront builder and serialization guards.
 
 ## 1. `ThemeSpec` & Color Rules
 
@@ -101,7 +101,7 @@ class FontSet implements Disposable {
 - `FontFaceInfo`: `{ id, blobId, faceIndex, family, weight, slant: "normal" | "italic" | "oblique", axes?: readonly FontAxisInfo[] }` (`axes` omitted on static faces; `FontAxisInfo`: `{ tag, min, default, max }`).
 - Snapshot semantics: `CompiledDocument` snapshots `FontSet` and retains decoded referenced images at compile time, so mutating or disposing `FontSet` or `ImageAssets` afterward never affects emission.
 
-## 3. Binary Image Assets & `BuiltDocument`
+## 3. Binary Assets, `FontSource` & `BuiltDocument`
 
 ### Supported Formats (Sniffed by Magic Bytes)
 
@@ -133,19 +133,23 @@ class ImageAssets implements Disposable {
 type AssetSource =
   | { readonly type: "bytes"; readonly bytes: Uint8Array }
   | { readonly type: "file"; readonly path: string };
+type FontSource = AssetSource | { readonly type: "dir"; readonly path: string };
 type AssetManifest = Readonly<Record<string, AssetSource>>;
 interface BuiltDocument {
   readonly spec: DocumentSpec;
   readonly assets?: AssetManifest;
+  readonly fonts?: readonly FontSource[];
+  readonly bundledLatin?: boolean;
 }
 type DocumentInput = DocumentSpec | BuiltDocument;
 ```
 
-- `assetBytes(bytes: Uint8Array): AssetSource`: Validates an intrinsic `Uint8Array` (accepts Node `Buffer`, subclasses, and cross-realm views up to `0xffff_ffff` bytes without cloning; rejects forged prototypes, detached buffers, and resized out-of-bounds views with `INVALID_VALUE`).
-- `assetFile(path: string): AssetSource`: Rejects non-strings and empty/whitespace strings (`INVALID_VALUE`) and preserves `path` untrimmed.
-- `builtDocument({ spec, assets? }): BuiltDocument`: Enforces plain objects and the exact `{"spec", "assets"}` envelope, stripping `undefined` asset entries without prototype pollution.
+- `assetBytes(bytes: Uint8Array): AssetSource`: Validates an intrinsic `Uint8Array` (accepts Node `Buffer`, subclasses, and cross-realm views up to `0xffff_ffff` bytes without cloning; rejects forged prototypes, detached buffers, and resized out-of-bounds views with `INVALID_VALUE`). Usable in both `BuiltDocument.assets` and `BuiltDocument.fonts`.
+- `assetFile(path: string): AssetSource`: Rejects non-strings and empty/whitespace strings (`INVALID_VALUE`) and preserves `path` untrimmed. Usable in both `BuiltDocument.assets` and `BuiltDocument.fonts` (in `fonts`, Node enforces a regular file via `statSync().isFile()` and fails fast with `INVALID_FONT` otherwise).
+- `fontDir(path: string): Extract<FontSource, { readonly type: "dir" }>`: Rejects non-strings and empty/whitespace strings (`INVALID_VALUE`) and preserves `path` untrimmed. Valid only in `BuiltDocument.fonts` (never `BuiltDocument.assets`); Node loads top-level `.ttf`/`.otf`/`.ttc`/`.otc` regular files in deterministic UTF-16 order (non-recursive, requiring `>= 1` font file; fails fast with `INVALID_FONT` otherwise).
+- `builtDocument({ spec, assets?, fonts?, bundledLatin? }): BuiltDocument`: Enforces plain objects and the exact `{"spec", "assets", "fonts", "bundledLatin"}` envelope, omits own properties when top-level `assets`/`fonts`/`bundledLatin` are `undefined`, strips `undefined` asset map entries without prototype pollution, shallow-copies dense `Array` `fonts` (rejecting sparse holes or `undefined` elements with `INVALID_VALUE`), and enforces `boolean` for `bundledLatin`.
 - `isBuiltDocument(input: unknown): input is BuiltDocument`: Returns `true` iff `input` is a plain object with an own plain-object `spec` property.
-- Strict envelopes & conflict rule: `compile()` and `hydrateAssetManifest()` enforce exact own-key envelopes on `BuiltDocument` (`{"spec", "assets"}`) and `AssetSource` (`{"type", "bytes"}` / `{"type", "path"}`), rejecting extra keys (`INVALID_VALUE`). Combining non-empty `BuiltDocument.assets` with `options.images` in `compile()` throws `INVALID_VALUE` (empty or all-`undefined` asset maps are allowed alongside `options.images`).
+- Strict envelopes & conflict rules: `compile()`, `checkVideo()`, `renderVideo()`, and `hydrateAssetManifest()` enforce exact own-key envelopes on `BuiltDocument` (`{"spec", "assets", "fonts", "bundledLatin"}`), `AssetSource` (`{"type", "bytes"}` / `{"type", "path"}`), and `FontSource` (`{"type", "dir", "path"}`), rejecting extra keys (`INVALID_VALUE`). Programmatically combining non-empty `BuiltDocument.assets` with `options.images`, or combining `BuiltDocument` with non-empty `fonts` or explicit `bundledLatin !== undefined` with `options.fonts`, throws `INVALID_VALUE` (empty `assets: {}` or empty `fonts: []` with `bundledLatin: undefined` remain allowed alongside options). Temporary `FontSet` and `ImageAssets` handles hydrated from `BuiltDocument` always dispose in `finally`, including on disk, decode, or compile errors.
 
 ## 4. Browser (`"f10-engine"`) vs Node.js (`"f10-engine/node"`) Runtime
 
@@ -162,8 +166,8 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 ### Compile, Probes & Formatters
 
 - Probes, guards & formatters (`"f10-engine"` only, not re-exported by `"f10-engine/node"`): `hasBundledFonts()`, `hasPptxSupport()`, `hasRasterSupport()`, `hasSvgSupport()`, `formatNumber(value, format?)`, and `formatSignedDelta(value, format?)`.
-- Root `compile(input, options?: { fonts?, images? })`: Defaults `fonts` to an auto-disposed `FontSet.withBundledLatin()`, hydrates `assetBytes`, and rejects `assetFile` (`INVALID_VALUE`) uniformly in browser and Node.
-- Node `compile(input, options?: { fonts?, images?, baseDir? })` (`"f10-engine/node"`): Hydrates both `assetBytes` and `assetFile` relative to `baseDir ?? process.cwd()` (`INVALID_IMAGE_ASSET` on read error or blank path).
+- Root `compile(input, options?: { fonts?, images? })`: Hydrates `assetBytes` in `BuiltDocument.assets` and `BuiltDocument.fonts` (respecting `BuiltDocument.bundledLatin ?? true`, auto-disposing temporary handles) and rejects disk `assetFile` and `fontDir` (`INVALID_VALUE`) uniformly in browser and Node.
+- Node `compile(input, options?: { fonts?, images?, baseDir? })` (`"f10-engine/node"`): Hydrates `assetBytes`, `assetFile`, and `fontDir` across `BuiltDocument.assets` and `BuiltDocument.fonts` relative to `baseDir ?? process.cwd()` (`INVALID_IMAGE_ASSET` on image read error or blank path; `INVALID_FONT` on font read error, non-regular file, non-dir/empty `fontDir`, or blank path).
 
 ### Node.js Disk Loaders & Writers (`"f10-engine/node"`, Node `>=22.18.0`)
 
@@ -179,15 +183,15 @@ type DocumentInput = DocumentSpec | BuiltDocument;
 - Strict options objects: `compile` (root and Node), `savePdf`, and all 5 disk loaders enforce plain objects with only allowed own keys, non-blank string `baseDir`, and boolean `bundledLatin` (`INVALID_VALUE`).
 - Pass-through emitter options: `saveDebugPdf`, `savePptx`, and `savePng` validate `options` as a plain object and `baseDir` as a non-blank string (`INVALID_VALUE`), strip `baseDir`, and forward remaining own enumerable keys to WASM (`emitDebugPdf` / `emitPptx` / `emitPng`), where unknown keys fail with `INVALID_JSON` (`savePng` and `compiled.emitPng()`/`emitFrame()` render static resting frames).
 - Blank-path error-code split (non-string paths always throw `INVALID_VALUE`):
-  - `INVALID_VALUE`: `assetFile("   ")`, `baseDir: "   "`, `savePdf`, `saveDebugPdf`, `savePptx`, `savePng`.
-  - `INVALID_IMAGE_ASSET`: `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw `{ type: "file", path: "   " }`.
-  - `INVALID_FONT`: `loadFontFile`, `loadFonts`, `withFallbackFonts`.
+  - `INVALID_VALUE`: `assetFile("   ")`, `fontDir("   ")`, `baseDir: "   "`, `savePdf`, `saveDebugPdf`, `savePptx`, `savePng`.
+  - `INVALID_IMAGE_ASSET`: `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw `{ type: "file", path: "   " }` in `assets`.
+  - `INVALID_FONT`: `loadFontFile`, `loadFonts`, `withFallbackFonts`, and Node `compile()` raw `{ type: "file" | "dir", path: "   " }` or non-file/non-dir/empty-dir targets in `fonts`.
 - Handle disposal: `FontSet`, `ImageAssets`, and `CompiledDocument` implement `Disposable` (`dispose()` and `[Symbol.dispose]()` are idempotent; `.disposed` never throws). Calling methods on or passing disposed handles throws `F10Error("HANDLE_DISPOSED")` (no `astPath`); forged non-instance objects throw `TypeError`.
 
 ## 5. Boundary Guards & Pre-Serialization (`"f10-engine"`)
 
 - Upfront boundary validation:
-  - Every TS builder and sub-spec normalizer (`document`, `page`, containers, `diagram`, `port`, `edge`, `bus`, `busBranch`, `elbowRoute`, `corridorRoute`, `ratioBend`, `offsetBend`, `connectorLabel`, leaves, table/list/inline/gradient/border/track/slot helpers, `chart`, `exhibit`, all 17 chart presets, series/item/mark builders, `theme`, `extendTheme`, `appendFallbackFonts`, `EdgesInput`, `BuiltDocument`/`AssetSource`, and runtime/Node options) enforces plain-object/array inputs and exact allowed own-key sets upfront with `F10Error("INVALID_VALUE")` (naming the unexpected key, `astPath`, and deterministic `(expected one of: ...)` list—never raw `TypeError` or silent `null`/extra-key stripping; known optional keys set to `undefined` remain valid no-ops, while unknown own keys fail even when `undefined`).
+  - Every TS builder and sub-spec normalizer (`document`, `page`, containers, `diagram`, `port`, `edge`, `bus`, `busBranch`, `elbowRoute`, `corridorRoute`, `ratioBend`, `offsetBend`, `connectorLabel`, leaves, table/list/inline/gradient/border/track/slot helpers, `chart`, `exhibit`, all 17 chart presets, series/item/mark builders, `theme`, `extendTheme`, `appendFallbackFonts`, `EdgesInput`, `BuiltDocument`/`AssetSource`/`FontSource`/`fontDir`, and runtime/Node options) enforces plain-object/array inputs and exact allowed own-key sets upfront with `F10Error("INVALID_VALUE")` (naming the unexpected key, `astPath`, and deterministic `(expected one of: ...)` list—never raw `TypeError` or silent `null`/extra-key stripping; known optional keys set to `undefined` remain valid no-ops, while unknown own keys fail even when `undefined`).
   - `BoxStrokeInput` / `StrokeSideSpec` objects continue throwing `F10Error("INVALID_BOX_STROKE")` on unknown keys, mixed uniform/per-side keys, or invalid side specs.
   - Plain-object guards accept standard, null-prototype, and cross-realm plain objects while rejecting `Date`, `Map`, `Set`, `RegExp`, `Uint8Array`, arrays, primitives, and custom class instances (`INVALID_VALUE`).
   - Raw-spec validation and serialization (`assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, `document()`'s `themes[*]` canonical passthrough, and raw JSON `compile()`) preserve unknown own keys so Rust Pass 1 `deny_unknown_fields` (`INVALID_JSON`) catches raw JSON/unbuilt specs; cyclic references fail upfront with `F10Error("INVALID_VALUE")` in chart/mark/sub-spec builders and across the entire document in `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, and `compile()`.

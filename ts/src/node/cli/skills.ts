@@ -31,7 +31,6 @@ export type GuideTopicEntry = GuideReferenceTopicEntry | GuideAllTopicEntry;
 export type GuideMode =
   | { readonly kind: "overview" }
   | { readonly kind: "list" }
-  | { readonly kind: "all" }
   | { readonly kind: "topic"; readonly topic: GuideTopicName };
 
 export type OverwritePolicy = "error" | "replace";
@@ -186,8 +185,6 @@ export function renderGuide(mode: GuideMode, packageRoot: string): string {
   switch (mode.kind) {
     case "overview":
       return ensureTrailingNewline(readSkillFile(skillDir, SKILL_OVERVIEW_FILE));
-    case "all":
-      return renderAllGuides(skillDir);
     case "topic": {
       if (mode.topic === "all") {
         return renderAllGuides(skillDir);

@@ -48,21 +48,21 @@ export function loadImageFile(
 }
 
 /**
- * Hydrates an `AssetManifest` (mixing `assetBytes` and `assetFile` entries) into a fresh
- * `ImageAssets` handle. Resolves `assetFile` paths relative to `options.baseDir ?? process.cwd()`,
- * fails fast with `F10Error("INVALID_IMAGE_ASSET")` preserving `cause` on disk errors, and frees
- * the WASM handle deterministically on any failure.
+ * Internal helper hydrating an already-validated raw `AssetManifest` object into a fresh
+ * `ImageAssets` handle relative to `baseDir ?? process.cwd()`.
+ *
+ * @internal
  */
-export function hydrateAssetManifest(
-  manifest: AssetManifest,
-  options?: BaseDirOptions,
+export function hydrateRawAssetManifest(
+  manifest: unknown,
+  baseDir?: string,
+  context = "AssetManifest",
 ): ImageAssets {
   initNode();
-  const baseDir = parseBaseDirOptions(options, "hydrateAssetManifest options");
   const hydratedEntries = resolveAssetManifestEntries(
     manifest,
     (key, filePath) => readImageFileBytes(key, filePath, baseDir),
-    "AssetManifest",
+    context,
   );
 
   const images = new ImageAssets();
@@ -75,4 +75,19 @@ export function hydrateAssetManifest(
     images.dispose();
     throw err;
   }
+}
+
+/**
+ * Hydrates an `AssetManifest` (mixing `assetBytes` and `assetFile` entries) into a fresh
+ * `ImageAssets` handle. Resolves `assetFile` paths relative to `options.baseDir ?? process.cwd()`,
+ * fails fast with `F10Error("INVALID_IMAGE_ASSET")` preserving `cause` on disk errors, and frees
+ * the WASM handle deterministically on any failure.
+ */
+export function hydrateAssetManifest(
+  manifest: AssetManifest,
+  options?: BaseDirOptions,
+): ImageAssets {
+  initNode();
+  const baseDir = parseBaseDirOptions(options, "hydrateAssetManifest options");
+  return hydrateRawAssetManifest(manifest, baseDir, "AssetManifest");
 }

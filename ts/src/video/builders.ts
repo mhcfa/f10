@@ -18,6 +18,7 @@ import {
   getOwnProperty,
   joinAstPath,
   keysOf,
+  normalizeFiniteF64,
   normalizeFiniteNumber,
   withCycleGuard,
 } from "../validate.js";
@@ -40,6 +41,7 @@ import {
   MIN_MUSIC_DUCK_DB,
   MIN_MUSIC_VOLUME_DB,
   MIN_VOICE_SPEED,
+  VIDEO_PRESETS,
 } from "./spec.js";
 import type {
   ActionSpec,
@@ -59,6 +61,7 @@ import type {
   StoryboardMusicSpec,
   StoryboardSpec,
   TargetSelector,
+  VideoConfig,
   VoiceSpec,
 } from "./spec.js";
 
@@ -78,6 +81,7 @@ export interface SceneInput {
 }
 
 export interface StoryboardInput {
+  readonly video?: VideoConfig | keyof typeof VIDEO_PRESETS;
   readonly voice?: VoiceSpec;
   readonly music?: StoryboardMusicSpec;
   readonly pronunciations?: Readonly<Record<string, string>>;
@@ -134,6 +138,7 @@ const CHART_MARK_KINDS: ReadonlySet<ChartMarkKind> = new Set([
 ]);
 
 const STORYBOARD_KEYS = keysOf<StoryboardSpec>({
+  video: true,
   voice: true,
   music: true,
   pronunciations: true,
@@ -141,6 +146,14 @@ const STORYBOARD_KEYS = keysOf<StoryboardSpec>({
   targetDurationSec: true,
   scenes: true,
 });
+
+const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
+  widthPx: true,
+  heightPx: true,
+  fps: true,
+});
+
+const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));
 
 const STORYBOARD_MUSIC_KEYS = keysOf<StoryboardMusicSpec>({
   file: true,
@@ -1359,77 +1372,39 @@ export function normalizeVoiceSpec(
   });
 }
 
-function normalizeMusicOptionalFields(
-  raw: object,
-  astPath: string,
-): Omit<Partial<StoryboardMusicSpec>, "file"> {
-  const rawVolumeDb = getOwnProperty(raw, "volumeDb");
-  const rawDuckDb = getOwnProperty(raw, "duckDb");
-  const rawFadeIn = getOwnProperty(raw, "fadeInSec");
-  const rawFadeOut = getOwnProperty(raw, "fadeOutSec");
-  const rawLoop = getOwnProperty(raw, "loop");
-  const rawStartOffset = getOwnProperty(raw, "startOffsetSec");
-  const rawDuckAttack = getOwnProperty(raw, "duckAttackSec");
-  const rawDuckRelease = getOwnProperty(raw, "duckReleaseSec");
-  const rawDuckHold = getOwnProperty(raw, "duckHoldSec");
+function assertFiniteF64(value: unknown, astPath: string): number {
+  if (typeof value !== "number") {
+    fail(`expected finite number, got ${formatUnknownValue(value)}`, astPath);
+  }
+  return normalizeFiniteF64(value, astPath);
+}
 
-  return {
-    ...(rawVolumeDb !== undefined
-      ? {
-          volumeDb: assertRangeF32(
-            rawVolumeDb,
-            MIN_MUSIC_VOLUME_DB,
-            MAX_MUSIC_VOLUME_DB,
-            {},
-            joinAstPath(astPath, "volumeDb"),
-          ),
-        }
-      : {}),
-    ...(rawDuckDb !== undefined
-      ? {
-          duckDb: assertRangeF32(
-            rawDuckDb,
-            MIN_MUSIC_DUCK_DB,
-            MAX_MUSIC_DUCK_DB,
-            {},
-            joinAstPath(astPath, "duckDb"),
-          ),
-        }
-      : {}),
-    ...(rawFadeIn !== undefined
-      ? { fadeInSec: assertNonNegativeF32(rawFadeIn, joinAstPath(astPath, "fadeInSec")) }
-      : {}),
-    ...(rawFadeOut !== undefined
-      ? { fadeOutSec: assertNonNegativeF32(rawFadeOut, joinAstPath(astPath, "fadeOutSec")) }
-      : {}),
-    ...(rawLoop !== undefined
-      ? { loop: assertBoolean(rawLoop, joinAstPath(astPath, "loop")) }
-      : {}),
-    ...(rawStartOffset !== undefined
-      ? {
-          startOffsetSec: assertNonNegativeF32(
-            rawStartOffset,
-            joinAstPath(astPath, "startOffsetSec"),
-          ),
-        }
-      : {}),
-    ...(rawDuckAttack !== undefined
-      ? {
-          duckAttackSec: assertNonNegativeF32(rawDuckAttack, joinAstPath(astPath, "duckAttackSec")),
-        }
-      : {}),
-    ...(rawDuckRelease !== undefined
-      ? {
-          duckReleaseSec: assertNonNegativeF32(
-            rawDuckRelease,
-            joinAstPath(astPath, "duckReleaseSec"),
-          ),
-        }
-      : {}),
-    ...(rawDuckHold !== undefined
-      ? { duckHoldSec: assertNonNegativeF32(rawDuckHold, joinAstPath(astPath, "duckHoldSec")) }
-      : {}),
-  };
+function normalizeStoryboardVideo(raw: unknown, astPath: string, seen: Set<object>): VideoConfig {
+  if (typeof raw === "string") {
+    const preset = VIDEO_PRESET_MAP.get(raw);
+    if (preset === undefined) {
+      const valid = [...VIDEO_PRESET_MAP.keys()].join(", ");
+      fail(`unknown video preset "${raw}" (expected one of: ${valid})`, astPath);
+    }
+    return {
+      widthPx: preset.widthPx,
+      heightPx: preset.heightPx,
+      fps: preset.fps,
+    };
+  }
+  assertObjectWithKeys(raw, VIDEO_CONFIG_KEYS, "VideoConfig", astPath);
+  return withCycleGuard(raw, astPath, seen, () => {
+    const widthPx = assertFiniteF64(
+      getOwnProperty(raw, "widthPx"),
+      joinAstPath(astPath, "widthPx"),
+    );
+    const heightPx = assertFiniteF64(
+      getOwnProperty(raw, "heightPx"),
+      joinAstPath(astPath, "heightPx"),
+    );
+    const fps = assertFiniteF64(getOwnProperty(raw, "fps"), joinAstPath(astPath, "fps"));
+    return { widthPx, heightPx, fps };
+  });
 }
 
 /**
@@ -1446,33 +1421,76 @@ export function normalizeStoryboardMusicSpec(
   assertObjectWithKeys(raw, STORYBOARD_MUSIC_KEYS, "StoryboardMusicSpec", astPath);
   return withCycleGuard(raw, astPath, seen, () => {
     const file = assertNonEmptyString(getOwnProperty(raw, "file"), joinAstPath(astPath, "file"));
+    const rawVolumeDb = getOwnProperty(raw, "volumeDb");
+    const rawDuckDb = getOwnProperty(raw, "duckDb");
+    const rawFadeIn = getOwnProperty(raw, "fadeInSec");
+    const rawFadeOut = getOwnProperty(raw, "fadeOutSec");
+    const rawLoop = getOwnProperty(raw, "loop");
+    const rawStartOffset = getOwnProperty(raw, "startOffsetSec");
+    const rawDuckAttack = getOwnProperty(raw, "duckAttackSec");
+    const rawDuckRelease = getOwnProperty(raw, "duckReleaseSec");
+    const rawDuckHold = getOwnProperty(raw, "duckHoldSec");
+
     return {
       file,
-      ...normalizeMusicOptionalFields(raw, astPath),
-    };
-  });
-}
-
-/**
- * Normalizes and validates an optional `MusicOverrideOptions` object (identical field rules as
- * `StoryboardMusicSpec`, with `file` optional so callers can override gain/duck/fade settings
- * over `storyboard.music`).
- *
- * @internal
- */
-export function normalizeMusicOverrideOptions(
-  raw: unknown,
-  astPath = "music",
-  seen: Set<object> = new Set(),
-): Partial<StoryboardMusicSpec> {
-  assertObjectWithKeys(raw, STORYBOARD_MUSIC_KEYS, "MusicOverrideOptions", astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const rawFile = getOwnProperty(raw, "file");
-    return {
-      ...(rawFile !== undefined
-        ? { file: assertNonEmptyString(rawFile, joinAstPath(astPath, "file")) }
+      ...(rawVolumeDb !== undefined
+        ? {
+            volumeDb: assertRangeF32(
+              rawVolumeDb,
+              MIN_MUSIC_VOLUME_DB,
+              MAX_MUSIC_VOLUME_DB,
+              {},
+              joinAstPath(astPath, "volumeDb"),
+            ),
+          }
         : {}),
-      ...normalizeMusicOptionalFields(raw, astPath),
+      ...(rawDuckDb !== undefined
+        ? {
+            duckDb: assertRangeF32(
+              rawDuckDb,
+              MIN_MUSIC_DUCK_DB,
+              MAX_MUSIC_DUCK_DB,
+              {},
+              joinAstPath(astPath, "duckDb"),
+            ),
+          }
+        : {}),
+      ...(rawFadeIn !== undefined
+        ? { fadeInSec: assertNonNegativeF32(rawFadeIn, joinAstPath(astPath, "fadeInSec")) }
+        : {}),
+      ...(rawFadeOut !== undefined
+        ? { fadeOutSec: assertNonNegativeF32(rawFadeOut, joinAstPath(astPath, "fadeOutSec")) }
+        : {}),
+      ...(rawLoop !== undefined
+        ? { loop: assertBoolean(rawLoop, joinAstPath(astPath, "loop")) }
+        : {}),
+      ...(rawStartOffset !== undefined
+        ? {
+            startOffsetSec: assertNonNegativeF32(
+              rawStartOffset,
+              joinAstPath(astPath, "startOffsetSec"),
+            ),
+          }
+        : {}),
+      ...(rawDuckAttack !== undefined
+        ? {
+            duckAttackSec: assertNonNegativeF32(
+              rawDuckAttack,
+              joinAstPath(astPath, "duckAttackSec"),
+            ),
+          }
+        : {}),
+      ...(rawDuckRelease !== undefined
+        ? {
+            duckReleaseSec: assertNonNegativeF32(
+              rawDuckRelease,
+              joinAstPath(astPath, "duckReleaseSec"),
+            ),
+          }
+        : {}),
+      ...(rawDuckHold !== undefined
+        ? { duckHoldSec: assertNonNegativeF32(rawDuckHold, joinAstPath(astPath, "duckHoldSec")) }
+        : {}),
     };
   });
 }
@@ -2122,6 +2140,7 @@ export function normalizeStoryboardSpec(
   const seen = new Set<object>();
   assertObjectWithKeys(raw, STORYBOARD_KEYS, "StoryboardSpec", "storyboard");
   return withCycleGuard(raw, "storyboard", seen, () => {
+    const rawVideo = getOwnProperty(raw, "video");
     const rawVoice = getOwnProperty(raw, "voice");
     const rawMusic = getOwnProperty(raw, "music");
     const rawPronunciations = getOwnProperty(raw, "pronunciations");
@@ -2148,6 +2167,9 @@ export function normalizeStoryboardSpec(
     }
 
     return {
+      ...(rawVideo !== undefined
+        ? { video: normalizeStoryboardVideo(rawVideo, "video", seen) }
+        : {}),
       ...(rawVoice !== undefined ? { voice: normalizeVoiceSpec(rawVoice, "voice", seen) } : {}),
       ...(rawMusic !== undefined
         ? { music: normalizeStoryboardMusicSpec(rawMusic, "music", seen) }

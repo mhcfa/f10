@@ -19,21 +19,17 @@ Self-contained Noto Arabic faces (SIL OFL 1.1; see `fonts/OFL-NotoArabic.txt`) p
 
 ## Commands
 
-Build `f10` once (`pnpm build`), then inspect or render via `./dist/node/bin.js` (outputs under `out/` are gitignored):
+Build `f10` once (`pnpm build`), then inspect or render via `./dist/node/bin.js` (`boarding-pass-ar.ts` declares `fonts: [fontDir("fonts")]`, so no CLI font flags are needed; outputs under `out/` are gitignored):
 
 ```bash
 # Audit layout geometry & verify zero diagnostics
-./dist/node/bin.js check examples/boarding-pass/boarding-pass-ar.ts \
-  --font-dir examples/boarding-pass/fonts \
-  -f summary
+./dist/node/bin.js check examples/boarding-pass/boarding-pass-ar.ts -f summary
 
 # Render PDF (+ optional --debug X-ray overlay)
 ./dist/node/bin.js render examples/boarding-pass/boarding-pass-ar.ts \
-  --font-dir examples/boarding-pass/fonts \
   -o examples/boarding-pass/out/boarding-pass-ar.pdf
 
 ./dist/node/bin.js render examples/boarding-pass/boarding-pass-ar.ts \
-  --font-dir examples/boarding-pass/fonts \
   --debug \
   -o examples/boarding-pass/out/boarding-pass-ar-debug.pdf
 ```

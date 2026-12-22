@@ -161,6 +161,7 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
   it("runs normalizeStoryboardSpec, resolveNormalizedStoryboard, and analyzeResolvedVideoTimeline exactly once in estimate mode", async () => {
     const dir = makeTempDir("f10-single-pass-est-");
     const sb = storyboard({
+      video: { widthPx: 240, heightPx: 136, fps: 15 },
       voice: { provider: "openai", voiceId: "alloy" },
       scenes: [
         scene({
@@ -180,7 +181,6 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
     const res = await renderVideo(makeDoc(), sb, {
       outputPath: join(dir, "est.mp4"),
       srtPath: join(dir, "est.srt"),
-      video: { widthPx: 240, heightPx: 136, fps: 15 },
       quality: "draft",
       estimate: true,
       workers: 1,
@@ -201,6 +201,7 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
     writeFileSync(join(dir, "b0.wav"), makeToneWav(24_000, 0.7));
 
     const sb = storyboard({
+      video: { widthPx: 240, heightPx: 136, fps: 15 },
       scenes: [
         scene({
           pageId: "slide1",
@@ -223,7 +224,6 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
       srtPath: join(dir, "audio.srt"),
       baseDir: dir,
       offline: true,
-      video: { widthPx: 240, heightPx: 136, fps: 15 },
       quality: "draft",
       workers: 1,
     });

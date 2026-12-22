@@ -25,6 +25,7 @@ import {
   edge,
   elbowRoute,
   exhibit,
+  fontDir,
   formatNumber,
   formatSignedDelta,
   fr,
@@ -981,6 +982,204 @@ describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument
     }
   });
 
+  it("supports BuiltDocument.fonts assetBytes and bundledLatin: false in browser-safe compile(), rejecting file/dir and options.fonts conflicts (Scenario 3)", () => {
+    const ttfPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../crates/f10-fonts/fonts/InstrumentSans-Variable.ttf",
+    );
+    const ttfBytes = new Uint8Array(readFileSync(ttfPath));
+
+    const sansOnlySpec = document({
+      defaultPageSize: { width: 240, height: 120 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, text("body", "Browser bytes-only font compile"))],
+    });
+
+    // BuiltDocument with assetBytes + bundledLatin: false compiles cleanly using only supplied bytes and disposes temporary handles
+    const bytesOnlyDoc = builtDocument({
+      spec: sansOnlySpec,
+      fonts: [assetBytes(ttfBytes)],
+      bundledLatin: false,
+    });
+    const fontDisposeSpy = vi.spyOn(FontSet.prototype, "dispose");
+    const imageDisposeSpy = vi.spyOn(ImageAssets.prototype, "dispose");
+    try {
+      {
+        using compiled = compile(bytesOnlyDoc);
+        expect(compiled.hasErrors()).toBe(false);
+        expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+      }
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // BuiltDocument with both assetBytes fonts and image assets disposes both temporary handles
+      fontDisposeSpy.mockClear();
+      imageDisposeSpy.mockClear();
+      const fontsAndImgSpec = document({
+        defaultPageSize: { width: 240, height: 120 },
+        themes: {
+          light: theme({
+            colors: { ink: "#111827" },
+            fonts: { sans: ["Instrument Sans"] },
+            textStyles: {
+              body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+            },
+          }),
+        },
+        defaultTheme: "light",
+        pages: [page({}, image("dot", { width: 16, height: 16 }))],
+      });
+      {
+        using compiled = compile(
+          builtDocument({
+            spec: fontsAndImgSpec,
+            assets: { dot: assetBytes(VALID_PNG_1X1) },
+            fonts: [assetBytes(ttfBytes)],
+            bundledLatin: false,
+          }),
+        );
+        expect(compiled.hasErrors()).toBe(false);
+      }
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // bundledLatin: false without JetBrains Mono fails Pass 2 UNKNOWN_FONT_FAMILY and disposes temporary FontSet
+      const monoSpec = document({
+        defaultPageSize: { width: 240, height: 120 },
+        themes: {
+          light: theme({
+            colors: { ink: "#111827" },
+            fonts: { mono: ["JetBrains Mono"] },
+            textStyles: {
+              body: { fontRole: "mono", size: 11, weight: 400, leading: 15, color: "ink" },
+            },
+          }),
+        },
+        defaultTheme: "light",
+        pages: [page({}, text("body", "Needs mono"))],
+      });
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({ spec: monoSpec, fonts: [assetBytes(ttfBytes)], bundledLatin: false }),
+          ),
+        "UNKNOWN_FONT_FAMILY",
+        'themes["light"].fonts["mono"][0]',
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () => compile(builtDocument({ spec: monoSpec, bundledLatin: false })),
+        "UNKNOWN_FONT_FAMILY",
+        'themes["light"].fonts["mono"][0]',
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Corrupt font bytes fail with INVALID_FONT and dispose temporary FontSet cleanly
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: sansOnlySpec,
+              fonts: [assetBytes(new Uint8Array([0, 1, 2, 3]))],
+              bundledLatin: false,
+            }),
+          ),
+        "INVALID_FONT",
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Corrupt image asset alongside BuiltDocument.fonts fails with INVALID_IMAGE_ASSET and disposes both handles
+      fontDisposeSpy.mockClear();
+      imageDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: fontsAndImgSpec,
+              assets: { dot: assetBytes(new Uint8Array([0, 1, 2, 3])) },
+              fonts: [assetBytes(ttfBytes)],
+              bundledLatin: false,
+            }),
+          ),
+        "INVALID_IMAGE_ASSET",
+        "pages[0].root.child.key",
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fontDisposeSpy.mockRestore();
+      imageDisposeSpy.mockRestore();
+    }
+
+    // Browser-safe compile() rejects assetFile and fontDir in BuiltDocument.fonts with INVALID_VALUE
+    expectF10Error(
+      () => compile(builtDocument({ spec: sansOnlySpec, fonts: [assetFile("a.ttf")] })),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      () => compile(builtDocument({ spec: sansOnlySpec, fonts: [fontDir("fonts")] })),
+      "INVALID_VALUE",
+    );
+
+    // Combining non-empty BuiltDocument.fonts or explicit bundledLatin with options.fonts throws INVALID_VALUE
+    {
+      using externalFonts = FontSet.withBundledLatin();
+      expectF10Error(() => compile(bytesOnlyDoc, { fonts: externalFonts }), "INVALID_VALUE");
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: sansOnlySpec, bundledLatin: true }), {
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: sansOnlySpec, fonts: [], bundledLatin: false }), {
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      // Empty fonts: [] with omitted bundledLatin does NOT conflict with options.fonts
+      using ok = compile(builtDocument({ spec: sansOnlySpec, fonts: [] }), {
+        fonts: externalFonts,
+      });
+      expect(ok.hasErrors()).toBe(false);
+    }
+
+    // Malformed raw BuiltDocument.fonts entries throw INVALID_VALUE
+    const sparse: unknown[] = [assetBytes(ttfBytes)];
+    sparse.length = 2;
+    for (const badDoc of [
+      { spec: sansOnlySpec, fonts: "fonts" },
+      { spec: sansOnlySpec, fonts: sparse },
+      { spec: sansOnlySpec, fonts: [undefined] },
+      { spec: sansOnlySpec, fonts: [{ type: "bytes", bytes: ttfBytes, extra: 1 }] },
+      { spec: sansOnlySpec, fonts: [{ type: "bytes", bytes: "nope" }] },
+      { spec: sansOnlySpec, fonts: [{ type: "file", path: "a.ttf", extra: 1 }] },
+      { spec: sansOnlySpec, fonts: [{ type: "dir", path: "fonts", extra: 1 }] },
+      { spec: sansOnlySpec, fonts: [{ type: "unknown", path: "x" }] },
+      { spec: sansOnlySpec, bundledLatin: "false" },
+    ]) {
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_VALUE");
+    }
+  });
+
   it("enforces strict BuiltDocument, AssetSource, and CompileOptions validation in browser-safe compile()", () => {
     const spec = makeSimpleSpec();
 
@@ -1074,8 +1273,13 @@ describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument
         configurable: true,
         writable: true,
       });
+      Reflect.defineProperty(objProto, "bundledLatin", {
+        value: false,
+        configurable: true,
+        writable: true,
+      });
       try {
-        // BuiltDocument without own assets + compile options without own fonts compiles cleanly.
+        // BuiltDocument without own assets/fonts/bundledLatin + compile options without own fonts compiles cleanly.
         using clean = compile({ spec }, {});
         expect(clean.hasErrors()).toBe(false);
 
@@ -1093,6 +1297,7 @@ describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument
         Reflect.deleteProperty(objProto, "type");
         Reflect.deleteProperty(objProto, "bytes");
         Reflect.deleteProperty(objProto, "fonts");
+        Reflect.deleteProperty(objProto, "bundledLatin");
       }
     }
   });

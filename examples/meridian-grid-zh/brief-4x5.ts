@@ -10,6 +10,7 @@ import {
   chart,
   document,
   flex,
+  fontDir,
   footballField,
   footballFieldRange,
   fr,
@@ -1208,6 +1209,7 @@ const doc: BuiltDocument = builtDocument({
     coverSubstation: assetFile("assets/cover-substation.jpg"),
     markLight: assetFile("assets/meridian-mark-light.svg"),
   },
+  fonts: [fontDir("fonts")],
 });
 
 export default doc;

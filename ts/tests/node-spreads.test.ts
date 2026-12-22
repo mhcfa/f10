@@ -1,9 +1,17 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   F10Error,
@@ -19,6 +27,7 @@ import {
   doubleBorder,
   extendTheme,
   flex,
+  fontDir,
   fr,
   grid,
   gridItem,
@@ -922,6 +931,247 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
       "INVALID_JSON",
       undefined,
       { expectCause: true },
+    );
+  });
+
+  it("hydrates BuiltDocument.fonts (assetFile, fontDir, assetBytes) and bundledLatin in Node compile() (Scenario 3)", () => {
+    const fontFixtureRoot = mkdtempSync(join(fixtureDir, "built-fonts-"));
+    const subFontsDir = join(fontFixtureRoot, "fonts");
+    const emptyFontsDir = join(fontFixtureRoot, "empty-fonts");
+    mkdirSync(subFontsDir, { recursive: true });
+    mkdirSync(emptyFontsDir, { recursive: true });
+
+    const regularPath = join(FONTS_DIR, "InstrumentSans-Variable.ttf");
+    const monoPath = join(FONTS_DIR, "JetBrainsMono-Variable.ttf");
+    const serifPath = join(FONTS_DIR, "Newsreader-Variable.ttf");
+
+    copyFileSync(regularPath, join(fontFixtureRoot, "a.ttf"));
+    copyFileSync(monoPath, join(subFontsDir, "JetBrainsMono-Variable.ttf"));
+    writeFileSync(join(subFontsDir, "OFL.txt"), "license\n", "utf8");
+    const serifBytes = new Uint8Array(readFileSync(serifPath));
+
+    const multiFamilySpec = document({
+      defaultPageSize: { width: 320, height: 180 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: {
+            sans: ["Instrument Sans"],
+            mono: ["JetBrains Mono"],
+            serif: ["Newsreader"],
+          },
+          textStyles: {
+            sans: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+            mono: { fontRole: "mono", size: 10, weight: 400, leading: 14, color: "ink" },
+            serif: { fontRole: "serif", size: 11, weight: 400, leading: 15, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          stack({ gap: 6 }, [
+            text("sans", "Sans from assetFile"),
+            text("mono", "Mono from fontDir"),
+            text("serif", "Serif from assetBytes"),
+          ]),
+        ),
+      ],
+    });
+
+    // Mix assetFile + fontDir + assetBytes with bundledLatin: false relative to baseDir
+    const mixedDoc = builtDocument({
+      spec: multiFamilySpec,
+      fonts: [assetFile("a.ttf"), fontDir("fonts"), assetBytes(serifBytes)],
+      bundledLatin: false,
+    });
+    const fontDisposeSpy = vi.spyOn(FontSet.prototype, "dispose");
+    const imageDisposeSpy = vi.spyOn(ImageAssets.prototype, "dispose");
+    try {
+      {
+        using compiled = compile(mixedDoc, { baseDir: fontFixtureRoot });
+        expect(compiled.hasErrors()).toBe(false);
+        expect(compiled.diagnostics()).toEqual([]);
+        expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+      }
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // bundledLatin: false without serif font fails Pass 2 UNKNOWN_FONT_FAMILY and disposes temporary FontSet
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [assetFile("a.ttf"), fontDir("fonts")],
+              bundledLatin: false,
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "UNKNOWN_FONT_FAMILY",
+        'themes["light"].fonts["serif"][0]',
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Non-file target (directory) on assetFile -> INVALID_FONT (upfront statSync().isFile())
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [assetFile("fonts")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+      // loadFonts / loadFontFile also reject directory path with INVALID_FONT
+      expectF10Error(
+        () => loadFonts(["fonts"], { baseDir: fontFixtureRoot, bundledLatin: false }),
+        "INVALID_FONT",
+      );
+
+      // Non-directory target (regular file) on fontDir -> INVALID_FONT
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [fontDir("a.ttf")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+
+      // Empty directory on fontDir -> INVALID_FONT
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [fontDir("empty-fonts")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+
+      // Missing font file / dir -> INVALID_FONT with cause
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [assetFile("missing.ttf")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+        undefined,
+        { expectCause: true },
+      );
+
+      // Corrupt font file inside fontDir -> INVALID_FONT (and temporary FontSet disposed cleanly)
+      const corruptDir = join(fontFixtureRoot, "corrupt-fonts");
+      mkdirSync(corruptDir, { recursive: true });
+      copyFileSync(regularPath, join(corruptDir, "a.ttf"));
+      writeFileSync(join(corruptDir, "z-corrupt.ttf"), "not-a-valid-ttf", "utf8");
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [fontDir("corrupt-fonts")],
+              bundledLatin: false,
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Corrupt image asset alongside BuiltDocument.fonts -> INVALID_IMAGE_ASSET and both temporary handles disposed
+      writeFileSync(join(fontFixtureRoot, "corrupt.png"), "not-a-png", "utf8");
+      const specWithBadImg = document({
+        defaultPageSize: { width: 240, height: 120 },
+        themes: multiFamilySpec.themes,
+        defaultTheme: "light",
+        pages: [page({}, image("bad", { width: 16, height: 16 }))],
+      });
+      fontDisposeSpy.mockClear();
+      imageDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: specWithBadImg,
+              assets: { bad: assetFile("corrupt.png") },
+              fonts: [assetFile("a.ttf"), fontDir("fonts"), assetBytes(serifBytes)],
+              bundledLatin: false,
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_IMAGE_ASSET",
+        "pages[0].root.child.key",
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fontDisposeSpy.mockRestore();
+      imageDisposeSpy.mockRestore();
+    }
+
+    // Combining non-empty BuiltDocument.fonts or explicit bundledLatin with options.fonts -> INVALID_VALUE
+    {
+      using externalFonts = FontSet.withBundledLatin();
+      expectF10Error(
+        () => compile(mixedDoc, { baseDir: fontFixtureRoot, fonts: externalFonts }),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: multiFamilySpec, bundledLatin: true }), {
+            baseDir: fontFixtureRoot,
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: multiFamilySpec, fonts: [], bundledLatin: false }), {
+            baseDir: fontFixtureRoot,
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      // Empty fonts: [] with omitted bundledLatin allows options.fonts
+      using ok = compile(builtDocument({ spec: multiFamilySpec, fonts: [] }), {
+        baseDir: fontFixtureRoot,
+        fonts: externalFonts,
+      });
+      expect(ok.hasErrors()).toBe(false);
+    }
+
+    // Invalid spec fails fast before performing disk reads for BuiltDocument.fonts
+    expectF10Error(
+      () =>
+        compile(
+          builtDocument({
+            spec: {
+              ...multiFamilySpec,
+              defaultPageSize: { width: Number.NaN, height: 180 },
+            },
+            fonts: [assetFile("missing-never-read.ttf")],
+          }),
+          { baseDir: fontFixtureRoot },
+        ),
+      "INVALID_VALUE",
+      "defaultPageSize.width",
     );
   });
 

@@ -31,6 +31,7 @@ import {
   diagram,
   document,
   edge,
+  fontDir,
   image,
   isF10Error,
   page,
@@ -468,7 +469,7 @@ export default doc;
     "utf8",
   );
 
-  // Module referencing shared asset only present in sharedAssetsDir (for --base-dir override test)
+  // Module referencing shared asset only present in sharedAssetsDir (missing from dirname(input))
   writeFileSync(
     join(nestedDir, "override-base.ts"),
     `import { assetFile, builtDocument } from ${JSON.stringify(DIST_INDEX_URL)};
@@ -611,18 +612,12 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
         "1",
         "-p",
         "#2",
-        "--wrappers",
-        "expanded",
         "--font",
         "a.ttf",
-        "--font-dir",
-        "fonts-a",
         "--font",
-        "b.ttf",
-        "--font-dir=fonts-b",
-        "--no-bundled-fonts",
-        "--base-dir",
-        "assets",
+        "fonts-a",
+        "--font=b.ttf",
+        "--font=fonts-b",
       ]),
     ).toEqual({
       kind: "check",
@@ -630,32 +625,22 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       output: {
         format: "layout",
         pages: [1, "2"],
-        wrappers: "expanded",
       },
-      fontSources: [
-        { kind: "file", path: "a.ttf" },
-        { kind: "dir", path: "fonts-a" },
-        { kind: "file", path: "b.ttf" },
-        { kind: "dir", path: "fonts-b" },
-      ],
-      bundledFonts: false,
-      baseDir: "assets",
+      fontPaths: ["a.ttf", "fonts-a", "b.ttf", "fonts-b"],
     });
 
     expect(parseCliArgs(["check", "doc.json", "-f", "summary"])).toEqual({
       kind: "check",
       input: "doc.json",
       output: { format: "summary" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(parseCliArgs(["check", "doc.json", "--format", "json"])).toEqual({
       kind: "check",
       input: "doc.json",
       output: { format: "json" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(parseCliArgs(["render", "doc.json", "-o", "out.pdf"])).toEqual({
@@ -663,8 +648,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "out.pdf",
       mode: { kind: "strict" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(parseCliArgs(["render", "doc.json", "-o", "out.pptx"])).toEqual({
@@ -672,8 +656,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "out.pptx",
       mode: { kind: "pptx" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(parseCliArgs(["render", "doc.json", "-o", "OUT.PPTX"])).toEqual({
@@ -681,8 +664,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "OUT.PPTX",
       mode: { kind: "pptx" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(parseCliArgs(["render", "doc.json", "-f", "pptx", "-o", "out.bin"])).toEqual({
@@ -690,8 +672,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "out.bin",
       mode: { kind: "pptx" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(parseCliArgs(["render", "doc.json", "-f", "pdf", "-o", "out.pptx"])).toEqual({
@@ -699,8 +680,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "out.pptx",
       mode: { kind: "strict" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(parseCliArgs(["render", "doc.json", "-f", "pdf", "-o", "out.pptx", "--debug"])).toEqual({
@@ -708,8 +688,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "out.pptx",
       mode: { kind: "debug" },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(
@@ -741,8 +720,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
           },
         },
       },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     // Prototype-name keys in --font-map are stored safely as own enumerable properties.
@@ -798,8 +776,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
           },
         },
       },
-      fontSources: [],
-      bundledFonts: true,
+      fontPaths: [],
     });
 
     expect(
@@ -811,7 +788,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
         "--debug",
         "-p",
         "cover",
-        "--font-dir",
+        "--font",
         "custom-fonts",
       ]),
     ).toEqual({
@@ -819,13 +796,11 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       input: "doc.json",
       output: "-",
       mode: { kind: "debug", pages: ["cover"] },
-      fontSources: [{ kind: "dir", path: "custom-fonts" }],
-      bundledFonts: true,
+      fontPaths: ["custom-fonts"],
     });
 
     expect(parseCliArgs(["guide"])).toEqual({ kind: "guide", mode: { kind: "overview" } });
     expect(parseCliArgs(["guide", "--list"])).toEqual({ kind: "guide", mode: { kind: "list" } });
-    expect(parseCliArgs(["guide", "--all"])).toEqual({ kind: "guide", mode: { kind: "all" } });
     expect(parseCliArgs(["guide", "all"])).toEqual({
       kind: "guide",
       mode: { kind: "topic", topic: "all" },
@@ -862,6 +837,13 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       overwrite: "replace",
     });
 
+    // Verify help text lists only surviving flags (no removed flags)
+    for (const removedFlag of ["--font-dir", "--no-bundled-fonts", "--base-dir", "--wrappers"]) {
+      expect(formatHelp("check")).not.toContain(removedFlag);
+      expect(formatHelp("render")).not.toContain(removedFlag);
+    }
+    expect(formatHelp("guide")).not.toContain("--all");
+
     const badInvocations: readonly (readonly string[])[] = [
       ["unknown"],
       ["-v"],
@@ -875,26 +857,31 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       ["check", "a.json", "b.json"],
       ["check", "   "],
       ["check", "a.json", "-f", "yaml"],
-      ["check", "a.json", "--wrappers", "all"],
       ["check", "a.json", "-f", "summary", "-p", "1"],
-      ["check", "a.json", "-f", "json", "--wrappers", "collapsed"],
-      ["check", "a.json", "--base-dir", "   "],
       ["check", "a.json", "--debug"],
+      // Removed flags fail fast with CliUsageError (Scenario 6)
+      ["check", "a.json", "--font-dir", "fonts"],
+      ["check", "a.json", "--no-bundled-fonts"],
+      ["check", "a.json", "--base-dir", "assets"],
+      ["check", "a.json", "--wrappers", "expanded"],
+      ["check", "a.json", "--wrappers", "collapsed"],
       ["render"],
       ["render", "a.json"],
       ["render", "a.json", "-o", "  "],
       ["render", "a.json", "-o", "out.pdf", "-p", "1"],
-      ["render", "a.json", "-o", "out.pdf", "--wrappers", "collapsed"],
-      ["render", "a.json", "-o", "out.pdf", "--debug", "--wrappers", "bogus"],
       ["render", "a.json", "-o", "out.pdf", "--format", "json"],
       ["render", "a.json", "-o", "out.bin", "-f", "PPTX"],
       ["render", "a.json", "-o", "out.pptx", "--debug"],
       ["render", "a.json", "-o", "out.PPTX", "--debug"],
       ["render", "a.json", "-o", "out.pptx", "-p", "1"],
-      ["render", "a.json", "-o", "out.pptx", "--wrappers", "expanded"],
       ["render", "a.json", "-o", "out.bin", "-f", "pptx", "--debug"],
       ["render", "a.json", "-o", "out.bin", "-f", "pptx", "-p", "1"],
-      ["render", "a.json", "-o", "out.bin", "-f", "pptx", "--wrappers", "collapsed"],
+      // Removed flags on render fail fast with CliUsageError (Scenario 6)
+      ["render", "a.json", "-o", "out.pdf", "--font-dir", "fonts"],
+      ["render", "a.json", "-o", "out.pdf", "--no-bundled-fonts"],
+      ["render", "a.json", "-o", "out.pdf", "--base-dir", "assets"],
+      ["render", "a.json", "-o", "out.pdf", "--debug", "--wrappers", "expanded"],
+      ["render", "a.json", "-o", "out.pptx", "--wrappers", "expanded"],
       ["render", "a.json", "-o", "out.pdf", "--font-map", "Instrument Sans=Arial"],
       ["render", "a.json", "-o", "out.pptx", "-f", "pdf", "--font-map", "Instrument Sans=Arial"],
       ["render", "a.json", "-o", "-", "--font-map", "Instrument Sans=Arial"],
@@ -937,6 +924,7 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       ["guide", "consulting"],
       ["guide", "layout", "charts"],
       ["guide", "--bogus"],
+      ["guide", "--all"],
       ["guide", "--list", "--all"],
       ["guide", "--list", "layout"],
       ["guide", "--all", "layout"],
@@ -964,9 +952,6 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
     expect(() => parseCliArgs(["render", "a.json", "-o", "out.pptx", "-p", "1"])).toThrow(
       "(not PPTX output)",
     );
-    expect(() =>
-      parseCliArgs(["render", "a.json", "-o", "out.pptx", "--wrappers", "expanded"]),
-    ).toThrow("(not PPTX output)");
   });
 
   it("formats diagnostics identically to f10-core Markdown lines and formats summaries/errors cleanly", () => {
@@ -1170,8 +1155,8 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
     expect(argsDts).not.toMatch(/\bexport\s+type\s+RenderFormat\b/);
   });
 
-  it("loads stdin and file inputs with correct default and overridden baseDir", async () => {
-    const stdinResult = await loadDocumentInput("-", undefined, {
+  it("loads stdin and file inputs with deterministic cwd / dirname(input) baseDir", async () => {
+    const stdinResult = await loadDocumentInput("-", {
       cwd: sharedAssetsDir,
       readStdin: () => Promise.resolve(JSON.stringify(makeCleanSpec())),
     });
@@ -1179,23 +1164,12 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
 
     const fileResult = await loadDocumentInput(
       relative(fixtureDir, join(nestedDir, "built.json")),
-      undefined,
       {
         cwd: fixtureDir,
         readStdin: () => Promise.resolve(""),
       },
     );
     expect(fileResult.baseDir).toBe(nestedDir);
-
-    const overriddenResult = await loadDocumentInput(
-      relative(fixtureDir, join(nestedDir, "built.json")),
-      relative(fixtureDir, sharedAssetsDir),
-      {
-        cwd: fixtureDir,
-        readStdin: () => Promise.resolve(""),
-      },
-    );
-    expect(overriddenResult.baseDir).toBe(sharedAssetsDir);
   });
 });
 
@@ -1289,7 +1263,7 @@ describe("Scenario 2: check on valid JSON DocumentSpec across all three formats"
 });
 
 describe("Scenario 3: check on stdin (-) and JS/TS authoring modules (.js, .mjs, .cjs, .ts, .mts)", () => {
-  it("compiles raw DocumentSpec and BuiltDocument JSON from stdin with cwd and --base-dir asset resolution", async () => {
+  it("compiles raw DocumentSpec and BuiltDocument JSON from stdin with cwd asset and font resolution", async () => {
     const rawStdin = await captureCli(["check", "-", "--format", "json"], {
       cwd: fixtureDir,
       stdin: JSON.stringify(makeCleanSpec()),
@@ -1316,8 +1290,8 @@ describe("Scenario 3: check on stdin (-) and JS/TS authoring modules (.js, .mjs,
     expect(builtStdinCwd.stdout).toContain('key="photo"');
     expect(builtStdinCwd.stdout).toContain('key="mark"');
 
-    // Override base-dir for stdin BuiltDocument
-    const overrideStdinPayload = JSON.stringify(
+    // Stdin BuiltDocument resolves assets relative to io.cwd (e.g. sharedAssetsDir)
+    const sharedStdinPayload = JSON.stringify(
       builtDocument({
         spec: makeImageBuiltSpec(),
         assets: {
@@ -1326,15 +1300,85 @@ describe("Scenario 3: check on stdin (-) and JS/TS authoring modules (.js, .mjs,
         },
       }),
     );
-    const builtStdinBaseDir = await captureCli(
-      ["check", "-", "--base-dir", relative(fixtureDir, sharedAssetsDir)],
-      {
-        cwd: fixtureDir,
-        stdin: overrideStdinPayload,
-      },
+    const builtStdinSharedCwd = await captureCli(["check", "-"], {
+      cwd: sharedAssetsDir,
+      stdin: sharedStdinPayload,
+    });
+    expect(builtStdinSharedCwd.exitCode).toBe(0);
+    expect(builtStdinSharedCwd.stdout).toContain('key="photo"');
+
+    // Stdin BuiltDocument resolves fonts: [fontDir(...)] and bundledLatin: false relative to io.cwd
+    const stdinFontsRoot = mkdtempSync(join(fixtureDir, "stdin-fonts-"));
+    const stdinFontsDir = join(stdinFontsRoot, "fonts");
+    mkdirSync(stdinFontsDir, { recursive: true });
+    writeFileSync(
+      join(stdinFontsDir, "stdin-cjk.ttf"),
+      buildSyntheticCjkFont({
+        family: "StdinCwdFont",
+        postscript: "StdinCwdFont-Regular",
+        chars: "中文测试",
+      }),
     );
-    expect(builtStdinBaseDir.exitCode).toBe(0);
-    expect(builtStdinBaseDir.stdout).toContain('key="photo"');
+    const stdinCjkSpec = document({
+      defaultPageSize: { width: 320, height: 180 },
+      themes: {
+        cjk: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["StdinCwdFont"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 14, weight: 400, leading: 18, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "cjk",
+      pages: [page({}, text("body", "中文测试"))],
+    });
+    const stdinFontPayload = JSON.stringify(
+      builtDocument({
+        spec: stdinCjkSpec,
+        fonts: [fontDir("fonts")],
+        bundledLatin: false,
+      }),
+    );
+    const stdinFontOk = await captureCli(["check", "-", "--format", "json"], {
+      cwd: stdinFontsRoot,
+      stdin: stdinFontPayload,
+    });
+    expect(stdinFontOk.exitCode, stdinFontOk.stderr).toBe(0);
+    const stdinFontJson = parseCheckJsonOutput(stdinFontOk.stdout);
+    expect(stdinFontJson.summary.canEmitPdf).toBe(true);
+    expect(stdinFontJson.diagnostics).toEqual([]);
+
+    // Running same stdin BuiltDocument from a cwd without fonts/ fails with INVALID_FONT
+    const stdinFontMissing = await captureCli(["check", "-"], {
+      cwd: fixtureDir,
+      stdin: stdinFontPayload,
+    });
+    expect(stdinFontMissing.exitCode).toBe(2);
+    expect(stdinFontMissing.stderr).toMatch(/^error\[INVALID_FONT\]:/);
+
+    // BuiltDocument with bundledLatin: false on stdin disables bundled Instrument Sans
+    const stdinNoBundled = await captureCli(["check", "-"], {
+      cwd: fixtureDir,
+      stdin: JSON.stringify(builtDocument({ spec: makeCleanSpec(), bundledLatin: false })),
+    });
+    expect(stdinNoBundled.exitCode).toBe(2);
+    expect(stdinNoBundled.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
+
+    // Nested double-envelope BuiltDocuments must never double-unwrap (exit 2 with INVALID_JSON)
+    const validSpec = makeCleanSpec();
+    for (const nestedEnvelope of [
+      { spec: { spec: validSpec } },
+      { spec: { ...validSpec, spec: validSpec } },
+    ]) {
+      const nestedRes = await captureCli(["check", "-"], {
+        cwd: fixtureDir,
+        stdin: JSON.stringify(nestedEnvelope),
+      });
+      expect(nestedRes.exitCode).toBe(2);
+      expect(nestedRes.stdout).toBe("");
+      expect(nestedRes.stderr).toContain("error[INVALID_JSON]");
+    }
   });
 
   it("compiles .js, .mjs, .cjs, .ts, and .mts modules exporting direct specs or sync/async factories", async () => {
@@ -1368,44 +1412,26 @@ describe("Scenario 3: check on stdin (-) and JS/TS authoring modules (.js, .mjs,
     expect(nestedBuiltAbs.exitCode).toBe(0);
     expect(nestedBuiltAbs.stdout).toContain('key="photo"');
 
-    // Module referencing file only in sharedAssetsDir fails without --base-dir and succeeds with --base-dir
-    const withoutOverride = await captureCli(["check", join(nestedRel, "override-base.ts")], {
+    // Module referencing file absent from dirname(input) fails with INVALID_IMAGE_ASSET
+    const missingAsset = await captureCli(["check", join(nestedRel, "override-base.ts")], {
       cwd: fixtureDir,
     });
-    expect(withoutOverride.exitCode).toBe(2);
-    expect(withoutOverride.stderr).toContain("error[INVALID_IMAGE_ASSET]");
-
-    const withOverride = await captureCli(
-      [
-        "check",
-        join(nestedRel, "override-base.ts"),
-        "--base-dir",
-        relative(fixtureDir, sharedAssetsDir),
-      ],
-      { cwd: fixtureDir },
-    );
-    expect(withOverride.exitCode).toBe(0);
-    expect(withOverride.stdout).toContain('key="photo"');
+    expect(missingAsset.exitCode).toBe(2);
+    expect(missingAsset.stderr).toContain("error[INVALID_IMAGE_ASSET]");
   });
 });
 
-describe("Scenario 4: check layout filtering (--page and --wrappers) and selector disambiguation", () => {
-  it("matches compiled.toMarkdown('layout', { pages: [1, '2'], wrappers: 'expanded' }) and rejects invalid flags", async () => {
+describe("Scenario 4: check layout filtering (--page) and selector disambiguation", () => {
+  it("matches compiled.toMarkdown('layout', { pages: [2, '2'] }) and rejects invalid or removed flags", async () => {
     using compiled = compile(makeNumericIdMultiPageSpec());
-    const expected = compiled.toMarkdown("layout", { pages: [1, "2"], wrappers: "expanded" });
-    const collapsed = compiled.toMarkdown("layout", { pages: [1], wrappers: "collapsed" });
-    expect(expected).not.toBe(collapsed);
+    const expected = compiled.toMarkdown("layout", { pages: [2, "2"] });
+    const physicalPage2Only = compiled.toMarkdown("layout", { pages: [2] });
+    const id2Only = compiled.toMarkdown("layout", { pages: ["2"] });
+    expect(expected).not.toBe(physicalPage2Only);
+    expect(expected).not.toBe(id2Only);
+    expect(physicalPage2Only).not.toBe(id2Only);
 
-    const res = await captureCli([
-      "check",
-      "numeric-ids.json",
-      "-p",
-      "1",
-      "-p",
-      "#2",
-      "--wrappers",
-      "expanded",
-    ]);
+    const res = await captureCli(["check", "numeric-ids.json", "-p", "2", "-p", "#2"]);
     expect(res.exitCode).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toBe(expected);
@@ -1418,12 +1444,14 @@ describe("Scenario 4: check layout filtering (--page and --wrappers) and selecto
       expect(badRes.stderr).toContain("error[INVALID_PAGE_SELECTOR]:");
     }
 
-    // Combining -p or --wrappers with summary/json fails fast with exit 2
+    // Combining -p with summary/json or passing removed flags fails fast with exit 2
     for (const args of [
       ["check", "numeric-ids.json", "--format", "summary", "-p", "1"],
       ["check", "numeric-ids.json", "--format", "json", "-p", "1"],
-      ["check", "numeric-ids.json", "--format", "summary", "--wrappers", "expanded"],
-      ["check", "numeric-ids.json", "--format", "json", "--wrappers", "collapsed"],
+      ["check", "numeric-ids.json", "--wrappers", "expanded"],
+      ["check", "numeric-ids.json", "--font-dir", "fonts"],
+      ["check", "numeric-ids.json", "--no-bundled-fonts"],
+      ["check", "numeric-ids.json", "--base-dir", "."],
     ]) {
       const badRes = await captureCli(args);
       expect(badRes.exitCode).toBe(2);
@@ -1466,89 +1494,8 @@ describe("Scenario 5: check exit code 1 on Pass 3 hard diagnostics (including fi
   });
 });
 
-describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
-  it("fails fast with UNKNOWN_FONT_FAMILY when bundled fonts are disabled and succeeds when external --font files are supplied", async () => {
-    const withoutFonts = await captureCli(["check", "clean.json", "--no-bundled-fonts"]);
-    expect(withoutFonts.exitCode).toBe(2);
-    expect(withoutFonts.stdout).toBe("");
-    expect(withoutFonts.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
-
-    const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Variable.ttf"));
-    const relSansItalic = relative(
-      fixtureDir,
-      join(FONTS_DIR, "InstrumentSans-Italic-Variable.ttf"),
-    );
-    const relMono = relative(fixtureDir, join(FONTS_DIR, "JetBrainsMono-Variable.ttf"));
-
-    const withExplicitFonts = await captureCli([
-      "check",
-      "clean.json",
-      "--no-bundled-fonts",
-      "--font",
-      relSans,
-      "--font",
-      relSansItalic,
-      "--font",
-      relMono,
-    ]);
-    expect(withExplicitFonts.exitCode).toBe(0);
-    expect(withExplicitFonts.stderr).toBe("");
-    expect(withExplicitFonts.stdout).toContain("Emit PDF: ok");
-
-    // --font always resolves relative to io.cwd (never dirname(input) or --base-dir) on both check and render
-    const cwdFontsDir = mkdtempSync(join(fixtureDir, "cwd-fonts-"));
-    const cwdFontsRel = relative(fixtureDir, cwdFontsDir);
-    copyFileSync(
-      join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
-      join(cwdFontsDir, "InstrumentSans-Variable.ttf"),
-    );
-    copyFileSync(
-      join(FONTS_DIR, "InstrumentSans-Italic-Variable.ttf"),
-      join(cwdFontsDir, "InstrumentSans-Italic-Variable.ttf"),
-    );
-    copyFileSync(
-      join(FONTS_DIR, "JetBrainsMono-Variable.ttf"),
-      join(cwdFontsDir, "JetBrainsMono-Variable.ttf"),
-    );
-
-    const nestedInputRel = join(relative(fixtureDir, nestedDir), "override-base.ts");
-    const sharedBaseRel = relative(fixtureDir, sharedAssetsDir);
-    const cwdFontFlags = [
-      "--no-bundled-fonts",
-      "--font",
-      join(cwdFontsRel, "InstrumentSans-Variable.ttf"),
-      "--font",
-      join(cwdFontsRel, "InstrumentSans-Italic-Variable.ttf"),
-      "--font",
-      join(cwdFontsRel, "JetBrainsMono-Variable.ttf"),
-      "--base-dir",
-      sharedBaseRel,
-    ];
-
-    const nestedCheck = await captureCli(["check", nestedInputRel, ...cwdFontFlags]);
-    expect(nestedCheck.exitCode).toBe(0);
-    expect(nestedCheck.stderr).toBe("");
-    expect(nestedCheck.stdout).toContain("Emit PDF: ok");
-    expect(nestedCheck.stdout).toContain('key="photo"');
-
-    const nestedRender = await captureCli(["render", nestedInputRel, "-o", "-", ...cwdFontFlags]);
-    expect(nestedRender.exitCode).toBe(0);
-    expect(pdfHeaderOf(nestedRender.stdoutBytes)).toBe(PDF_HEADER);
-    expect(nestedRender.stderr).toContain("Wrote stdout");
-
-    // Corrupt or missing --font fails fast with INVALID_FONT and exit 2
-    const corruptFont = await captureCli(["check", "clean.json", "--font", "corrupt.ttf"]);
-    expect(corruptFont.exitCode).toBe(2);
-    expect(corruptFont.stdout).toBe("");
-    expect(corruptFont.stderr).toContain("error[INVALID_FONT]:");
-
-    const missingFont = await captureCli(["check", "clean.json", "--font", "no-such-font.ttf"]);
-    expect(missingFont.exitCode).toBe(2);
-    expect(missingFont.stdout).toBe("");
-    expect(missingFont.stderr).toContain("error[INVALID_FONT]:");
-  });
-
-  it("loads top-level font files deterministically via repeatable --font-dir on check and render", async () => {
+describe("Scenario 6: Unified --font <path> (file or dir) and additive BuiltDocument.fonts composition (Scenario 5)", () => {
+  it("composes BuiltDocument.bundledLatin, BuiltDocument.fonts (dirname), and repeatable --font <file|dir> (cwd) additively on check and render", async () => {
     const dirA = mkdtempSync(join(fixtureDir, "font-dir-a-"));
     const dirB = mkdtempSync(join(fixtureDir, "font-dir-b-"));
     const dirARel = relative(fixtureDir, dirA);
@@ -1571,15 +1518,27 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
       join(FONTS_DIR, "JetBrainsMono-Variable.ttf"),
       join(dirA, "nested", "JetBrainsMono-Variable.ttf"),
     );
+    copyFileSync(
+      join(FONTS_DIR, "JetBrainsMono-Variable.ttf"),
+      join(dirB, "JetBrainsMono-Variable.ttf"),
+    );
 
-    // Non-recursive: JetBrainsMono in nested/ must NOT be loaded when only dirA is supplied.
-    const withoutMono = await captureCli([
-      "check",
-      "clean.json",
-      "--no-bundled-fonts",
-      "--font-dir",
-      dirARel,
-    ]);
+    // BuiltDocument with bundledLatin: false and no fonts fails Pass 2 UNKNOWN_FONT_FAMILY
+    const noBundledDocPath = join(nestedDir, "no-bundled.json");
+    writeFileSync(
+      noBundledDocPath,
+      JSON.stringify(builtDocument({ spec: makeCleanSpec(), bundledLatin: false })),
+      "utf8",
+    );
+    const noBundledRel = relative(fixtureDir, noBundledDocPath);
+
+    const withoutFonts = await captureCli(["check", noBundledRel]);
+    expect(withoutFonts.exitCode).toBe(2);
+    expect(withoutFonts.stdout).toBe("");
+    expect(withoutFonts.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
+
+    // Non-recursive: JetBrainsMono in nested/ must NOT be loaded when only dirA is supplied via --font
+    const withoutMono = await captureCli(["check", noBundledRel, "--font", dirARel]);
     expect(withoutMono.exitCode).toBe(2);
     expect(withoutMono.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
 
@@ -1597,72 +1556,107 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
       join(relative(fixtureDir, sortDir), "m.TTC"),
     ]);
 
-    // Put mono in dirB; verify --font-dir resolves relative to io.cwd even with nested input + --base-dir.
-    copyFileSync(
-      join(FONTS_DIR, "JetBrainsMono-Variable.ttf"),
-      join(dirB, "JetBrainsMono-Variable.ttf"),
-    );
-    const nestedInputRel = join(relative(fixtureDir, nestedDir), "override-base.ts");
-    const sharedBaseRel = relative(fixtureDir, sharedAssetsDir);
-    const dirFlags = [
-      "--no-bundled-fonts",
-      "--font-dir",
+    // Repeatable --font <dir> + --font <dir> resolves from io.cwd even for nested input
+    const checkDirs = await captureCli([
+      "check",
+      noBundledRel,
+      "--font",
       dirARel,
-      "--font-dir",
+      "--font",
       dirBRel,
-      "--base-dir",
-      sharedBaseRel,
-    ];
+    ]);
+    expect(checkDirs.exitCode, checkDirs.stderr).toBe(0);
+    expect(checkDirs.stderr).toBe("");
+    expect(checkDirs.stdout).toContain("Emit PDF: ok");
 
-    const checkRes = await captureCli(["check", nestedInputRel, ...dirFlags]);
-    expect(checkRes.exitCode, checkRes.stderr).toBe(0);
-    expect(checkRes.stderr).toBe("");
-    expect(checkRes.stdout).toContain("Emit PDF: ok");
-
-    const renderDir = await captureCli(["render", nestedInputRel, "-o", "-", ...dirFlags]);
-    expect(renderDir.exitCode, renderDir.stderr).toBe(0);
-    expect(pdfHeaderOf(renderDir.stdoutBytes)).toBe(PDF_HEADER);
-
-    // Byte-for-byte parity with explicit sorted --font arguments.
-    const renderExplicit = await captureCli([
+    const renderDirs = await captureCli([
       "render",
-      nestedInputRel,
+      noBundledRel,
       "-o",
       "-",
-      "--no-bundled-fonts",
+      "--font",
+      dirARel,
+      "--font",
+      dirBRel,
+    ]);
+    expect(renderDirs.exitCode, renderDirs.stderr).toBe(0);
+    expect(pdfHeaderOf(renderDirs.stdoutBytes)).toBe(PDF_HEADER);
+
+    // Byte-for-byte parity with explicit sorted --font file arguments
+    const renderExplicit = await captureCli([
+      "render",
+      noBundledRel,
+      "-o",
+      "-",
       "--font",
       join(dirARel, "InstrumentSans-Italic-Variable.ttf"),
       "--font",
       join(dirARel, "InstrumentSans-Variable.TTF"),
       "--font",
       join(dirBRel, "JetBrainsMono-Variable.ttf"),
-      "--base-dir",
-      sharedBaseRel,
     ]);
     expect(renderExplicit.exitCode, renderExplicit.stderr).toBe(0);
-    expect(Buffer.from(renderDir.stdoutBytes).equals(Buffer.from(renderExplicit.stdoutBytes))).toBe(
-      true,
-    );
+    expect(
+      Buffer.from(renderDirs.stdoutBytes).equals(Buffer.from(renderExplicit.stdoutBytes)),
+    ).toBe(true);
 
-    // Interleaving --font-dir and --font works cleanly.
-    const mixed = await captureCli([
+    // Interleaved --font <dir> and --font <file> works cleanly
+    const interleaved = await captureCli([
       "check",
-      "clean.json",
-      "--no-bundled-fonts",
-      "--font-dir",
+      noBundledRel,
+      "--font",
       dirARel,
       "--font",
       join(dirBRel, "JetBrainsMono-Variable.ttf"),
     ]);
-    expect(mixed.exitCode, mixed.stderr).toBe(0);
+    expect(interleaved.exitCode, interleaved.stderr).toBe(0);
 
-    // Help text documents --font-dir on both check and render.
-    expect(formatHelp("check")).toContain("--font-dir <dir>");
-    expect(formatHelp("render")).toContain("--font-dir <dir>");
+    // Additive composition: BuiltDocument.fonts (resolved from dirname(input)) + CLI --font (resolved from io.cwd)
+    const additiveDir = mkdtempSync(join(fixtureDir, "additive-doc-"));
+    const localFonts = join(additiveDir, "local-fonts");
+    mkdirSync(localFonts, { recursive: true });
+    copyFileSync(
+      join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
+      join(localFonts, "InstrumentSans-Variable.ttf"),
+    );
+    copyFileSync(
+      join(FONTS_DIR, "InstrumentSans-Italic-Variable.ttf"),
+      join(localFonts, "InstrumentSans-Italic-Variable.ttf"),
+    );
+    const additiveDocPath = join(additiveDir, "doc.json");
+    writeFileSync(
+      additiveDocPath,
+      JSON.stringify(
+        builtDocument({
+          spec: makeCleanSpec(),
+          fonts: [fontDir("local-fonts")],
+          bundledLatin: false,
+        }),
+      ),
+      "utf8",
+    );
+    // Without CLI --font for JetBrainsMono, fails UNKNOWN_FONT_FAMILY (proves bundledLatin: false respected)
+    const additiveMissingMono = await captureCli(["check", relative(fixtureDir, additiveDocPath)]);
+    expect(additiveMissingMono.exitCode).toBe(2);
+    expect(additiveMissingMono.stderr).toContain("error[UNKNOWN_FONT_FAMILY]");
+
+    // Appending CLI --font <file> (from io.cwd) composes additively after BuiltDocument.fonts and succeeds!
+    const additiveOk = await captureCli([
+      "check",
+      relative(fixtureDir, additiveDocPath),
+      "--font",
+      join(dirBRel, "JetBrainsMono-Variable.ttf"),
+    ]);
+    expect(additiveOk.exitCode, additiveOk.stderr).toBe(0);
+    expect(additiveOk.stdout).toContain("Emit PDF: ok");
+
+    // Help text documents unified --font <path> (file or directory) on check and render
+    expect(formatHelp("check")).toContain("--font <path>");
+    expect(formatHelp("render")).toContain("--font <path>");
   });
 
-  it("rejects blank, missing, non-directory, empty, broken-symlink, and corrupt --font-dir inputs with exit 2", async () => {
-    const emptyDir = mkdtempSync(join(fixtureDir, "font-dir-empty-"));
+  it("rejects blank, missing, empty-dir, broken-symlink, non-regular (FIFO), and corrupt --font inputs with exit 2", async () => {
+    const emptyDir = mkdtempSync(join(fixtureDir, "font-empty-"));
     writeFileSync(join(emptyDir, "README.txt"), "no fonts here\n", "utf8");
     mkdirSync(join(emptyDir, "sub"));
     copyFileSync(
@@ -1673,6 +1667,9 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     const brokenLinkDir = mkdtempSync(join(fixtureDir, "font-dir-broken-"));
     symlinkSync(join(brokenLinkDir, "missing.otf"), join(brokenLinkDir, "broken.otf"));
 
+    const brokenFileLink = join(fixtureDir, "broken-font-link.ttf");
+    symlinkSync(join(fixtureDir, "no-such-target.ttf"), brokenFileLink);
+
     const corruptDir = mkdtempSync(join(fixtureDir, "font-dir-corrupt-"));
     copyFileSync(
       join(FONTS_DIR, "InstrumentSans-Variable.ttf"),
@@ -1680,28 +1677,36 @@ describe("Scenario 6: Host font flags (--font, --no-bundled-fonts)", () => {
     );
     writeFileSync(join(corruptDir, "bad.ttf"), "not-a-font", "utf8");
 
-    const filePath = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Variable.ttf"));
-
-    for (const badDir of [
+    const badFontArgs: string[] = [
       "",
       "   ",
-      "no-such-font-dir",
-      filePath,
+      "no-such-font.ttf",
+      "corrupt.ttf",
+      relative(fixtureDir, brokenFileLink),
       relative(fixtureDir, emptyDir),
       relative(fixtureDir, brokenLinkDir),
       relative(fixtureDir, corruptDir),
-    ]) {
-      const res = await captureCli(["check", "clean.json", "--font-dir", badDir]);
-      expect(res.exitCode, `expected exit 2 for --font-dir ${JSON.stringify(badDir)}`).toBe(2);
+    ];
+
+    // Also test a real POSIX FIFO when mkfifo is available (verifies upfront statSync().isFile() never hangs)
+    const fifoPath = join(fixtureDir, "not-a-regular-file.ttf");
+    const mkfifoRes = spawnSync("mkfifo", [fifoPath], { encoding: "utf8" });
+    if (mkfifoRes.status === 0) {
+      badFontArgs.push(relative(fixtureDir, fifoPath));
+    }
+
+    for (const badFont of badFontArgs) {
+      const res = await captureCli(["check", "clean.json", "--font", badFont]);
+      expect(res.exitCode, `expected exit 2 for --font ${JSON.stringify(badFont)}`).toBe(2);
       expect(res.stdout).toBe("");
       expect(res.stderr).toContain("error[INVALID_FONT]:");
     }
 
     // Missing value / unsupported subcommand fail CLI arg parsing with exit 2.
-    expect((await captureCli(["check", "clean.json", "--font-dir"])).exitCode).toBe(2);
-    expect(
-      (await captureCli(["guide", "--font-dir", relative(fixtureDir, emptyDir)])).exitCode,
-    ).toBe(2);
+    expect((await captureCli(["check", "clean.json", "--font"])).exitCode).toBe(2);
+    expect((await captureCli(["guide", "--font", relative(fixtureDir, emptyDir)])).exitCode).toBe(
+      2,
+    );
   });
 });
 
@@ -1755,10 +1760,10 @@ describe("Scenario 7: Strict render writes deterministic PDFs and refuses hard d
   });
 });
 
-describe("Scenario 8: Permissive render --debug with --page and --wrappers", () => {
+describe("Scenario 8: Permissive render --debug with --page", () => {
   it("writes a valid debug X-ray PDF matching compiled.emitDebugPdf() and exits 0 even with hard errors", async () => {
     using compiled = compile(makeOverflowMultiPageSpec());
-    const expectedDebugBytes = compiled.emitDebugPdf({ pages: [1], wrappers: "expanded" });
+    const expectedDebugBytes = compiled.emitDebugPdf({ pages: [1] });
 
     const outPath = join(fixtureDir, "debug-filtered.pdf");
     const res = await captureCli([
@@ -1769,8 +1774,6 @@ describe("Scenario 8: Permissive render --debug with --page and --wrappers", () 
       "--debug",
       "-p",
       "1",
-      "--wrappers",
-      "expanded",
     ]);
 
     expect(res.exitCode).toBe(0);
@@ -1792,8 +1795,6 @@ describe("Scenario 8: Permissive render --debug with --page and --wrappers", () 
       "--debug",
       "-p",
       "1",
-      "--wrappers",
-      "expanded",
     ]);
     expect(stdoutDebug.exitCode).toBe(0);
     expect(stdoutDebug.stdout).toBe("");
@@ -1804,11 +1805,14 @@ describe("Scenario 8: Permissive render --debug with --page and --wrappers", () 
       `Wrote debug PDF stdout (${expectedDebugBytes.byteLength} bytes, 1 error, 0 warnings)\n`,
     );
 
-    // Passing -p or --wrappers without --debug fails fast with exit 2 and does not touch disk
+    // Passing -p without --debug or any removed flag fails fast with exit 2 and does not touch disk
     const untouched = join(fixtureDir, "untouched-debug.pdf");
     for (const args of [
       ["render", "overflow.json", "-o", "untouched-debug.pdf", "-p", "1"],
       ["render", "overflow.json", "-o", "untouched-debug.pdf", "--wrappers", "expanded"],
+      ["render", "overflow.json", "-o", "untouched-debug.pdf", "--font-dir", "fonts"],
+      ["render", "overflow.json", "-o", "untouched-debug.pdf", "--no-bundled-fonts"],
+      ["render", "overflow.json", "-o", "untouched-debug.pdf", "--base-dir", "."],
     ]) {
       const bad = await captureCli(args);
       expect(bad.exitCode).toBe(2);
@@ -1934,7 +1938,7 @@ describe("Scenario 9: Fail-fast exit 2 on malformed inputs, bad exports, Pass 1�
       // Pass 2 error -> FontSet still disposed
       fontDisposeSpy.mockClear();
       docDisposeSpy.mockClear();
-      expect((await captureCli(["check", "clean.json", "--no-bundled-fonts"])).exitCode).toBe(2);
+      expect((await captureCli(["check", "missing-image.json"])).exitCode).toBe(2);
       expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
       expect(docDisposeSpy).toHaveBeenCalledTimes(0);
 
@@ -2096,7 +2100,7 @@ describe("Scenario 10: End-to-end Node subprocess verification of compiled dist/
     expect(existsSync(refusedPdfPath)).toBe(false);
   }, 20_000);
 
-  it("compiles a document via external --font with --no-bundled-fonts in a subprocess", () => {
+  it("compiles a document via external --font with BuiltDocument.bundledLatin: false in a subprocess", () => {
     const relSans = relative(fixtureDir, join(FONTS_DIR, "InstrumentSans-Variable.ttf"));
     const relSansItalic = relative(
       fixtureDir,
@@ -2113,12 +2117,18 @@ describe("Scenario 10: End-to-end Node subprocess verification of compiled dist/
     using direct = compile(cleanInput, { fonts: customFonts });
     const expectedPdf = direct.emitPdf();
 
+    const noBundledPath = join(fixtureDir, "clean-no-bundled.json");
+    writeFileSync(
+      noBundledPath,
+      JSON.stringify(builtDocument({ spec: makeCleanSpec(), bundledLatin: false })),
+      "utf8",
+    );
+
     const proc = spawnBin([
       "render",
-      "clean.json",
+      "clean-no-bundled.json",
       "-o",
       "-",
-      "--no-bundled-fonts",
       "--font",
       relSans,
       "--font",
@@ -2867,7 +2877,7 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     }
   });
 
-  it("Scenario 6: f10 guide prints SKILL.md, topic list, exact references, concatenated --all/all, help, and exits 2 on invalid args or missing resources", async () => {
+  it("Scenario 6: f10 guide prints SKILL.md, topic list, exact references, concatenated all, help, and exits 2 on invalid args or missing resources", async () => {
     const srcSkillDir = resolve(REPO_ROOT, "ts/skills/f10-reporting");
     const distSkillDir = resolve(REPO_ROOT, "dist/skills/f10-reporting");
     const skillOverview = readFileSync(join(distSkillDir, "SKILL.md"), "utf8");
@@ -3048,14 +3058,10 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).not.toContain("popIn");
 
     const expectedAll = `${expectedParts.join("\n\n---\n\n")}\n`;
-    const allFlagRun = await captureCli(["guide", "--all"]);
     const allTopicRun = await captureCli(["guide", "all"]);
-    expect(allFlagRun.exitCode).toBe(0);
-    expect(allFlagRun.stderr).toBe("");
-    expect(allFlagRun.stdout).toBe(expectedAll);
     expect(allTopicRun.exitCode).toBe(0);
     expect(allTopicRun.stderr).toBe("");
-    expect(allTopicRun.stdout).toBe(allFlagRun.stdout);
+    expect(allTopicRun.stdout).toBe(expectedAll);
 
     for (const args of [
       ["guide", "--help"],
@@ -3068,6 +3074,7 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(helpRun.stderr).toBe("");
       expect(helpRun.stdout).toBe(formatHelp("guide"));
       expect(helpRun.stdout).not.toContain("consulting");
+      expect(helpRun.stdout).not.toContain("--all");
     }
 
     for (const badArgs of [
@@ -3075,6 +3082,7 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       ["guide", "consulting"],
       ["guide", "layout", "charts"],
       ["guide", "--unknown"],
+      ["guide", "--all"],
       ["guide", "--list", "--all"],
       ["guide", "--list", "layout"],
       ["guide", "--all", "layout"],
@@ -3106,7 +3114,7 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(missingRef.stdout).toBe("");
       expect(missingRef.stderr).toMatch(/^error: /);
 
-      const missingAll = await captureCli(["guide", "--all"], { packageRoot: emptyPkgRoot });
+      const missingAll = await captureCli(["guide", "all"], { packageRoot: emptyPkgRoot });
       expect(missingAll.exitCode).toBe(2);
       expect(missingAll.stdout).toBe("");
       expect(missingAll.stderr).toMatch(/^error: /);
@@ -3621,12 +3629,12 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     }
   });
 
-  it("Scenario 9: compiles and renders a variable font end-to-end via CLI --font and --font-dir", async () => {
+  it("Scenario 9: compiles and renders a variable font end-to-end via unified CLI --font (file and dir)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "f10-cli-variable-font-"));
     try {
-      const fontDir = join(dir, "var-fonts");
-      mkdirSync(fontDir, { recursive: true });
-      const varFontPath = join(fontDir, "TestVariableSans.ttf");
+      const varFontDir = join(dir, "var-fonts");
+      mkdirSync(varFontDir, { recursive: true });
+      const varFontPath = join(varFontDir, "TestVariableSans.ttf");
       writeFileSync(varFontPath, buildSyntheticVariableFont());
 
       const varSpec = document({
@@ -3657,20 +3665,21 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
         ],
       });
       const specPath = join(dir, "variable.json");
-      writeFileSync(specPath, JSON.stringify(varSpec, null, 2), "utf8");
-
-      // 1. `--font` + `--no-bundled-fonts` via `f10 check` and `f10 render`.
-      const checkFile = await captureCli(
-        ["check", specPath, "--no-bundled-fonts", "--font", varFontPath],
-        { cwd: dir },
+      writeFileSync(
+        specPath,
+        JSON.stringify(builtDocument({ spec: varSpec, bundledLatin: false }), null, 2),
+        "utf8",
       );
+
+      // 1. `--font <file>` via `f10 check` and `f10 render`.
+      const checkFile = await captureCli(["check", specPath, "--font", varFontPath], { cwd: dir });
       expect(checkFile.exitCode).toBe(0);
       expect(checkFile.stderr).toBe("");
       expect(checkFile.stdout).toContain("Emit PDF: ok");
 
       const outByFile = join(dir, "out-file.pdf");
       const renderFile = await captureCli(
-        ["render", specPath, "--no-bundled-fonts", "--font", varFontPath, "-o", outByFile],
+        ["render", specPath, "--font", varFontPath, "-o", outByFile],
         { cwd: dir },
       );
       expect(renderFile.exitCode).toBe(0);
@@ -3678,8 +3687,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       const pdfByFile = new Uint8Array(readFileSync(outByFile));
       expect(pdfHeaderOf(pdfByFile)).toBe(PDF_HEADER);
 
-      // 2. `--font-dir` + `--no-bundled-fonts` via `f10 check` and `f10 render` (real bin subprocess).
-      const checkDir = spawnBin(["check", specPath, "--no-bundled-fonts", "--font-dir", fontDir], {
+      // 2. `--font <dir>` via `f10 check` and `f10 render` (real bin subprocess).
+      const checkDir = spawnBin(["check", specPath, "--font", varFontDir], {
         cwd: dir,
       });
       expect(checkDir.status).toBe(0);
@@ -3687,10 +3696,9 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
       expect(checkDir.stdout.toString("utf8")).toContain("Emit PDF: ok");
 
       const outByDir = join(dir, "out-dir.pdf");
-      const renderDir = spawnBin(
-        ["render", specPath, "--no-bundled-fonts", "--font-dir", fontDir, "-o", outByDir],
-        { cwd: dir },
-      );
+      const renderDir = spawnBin(["render", specPath, "--font", varFontDir, "-o", outByDir], {
+        cwd: dir,
+      });
       expect(renderDir.status).toBe(0);
       expect(renderDir.stderr).toBe("");
       const pdfByDir = new Uint8Array(readFileSync(outByDir));
@@ -3936,16 +3944,9 @@ describe("PPTX render CLI: format resolution, --font-map, conflicts, stdout stre
       ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--wrappers", "expanded"],
       ["render", "clean.json", "-f", "pptx", "-o", "pptx-usage-err-dir/a.bin", "--debug"],
       ["render", "clean.json", "-f", "pptx", "-o", "pptx-usage-err-dir/a.bin", "-p", "1"],
-      [
-        "render",
-        "clean.json",
-        "-f",
-        "pptx",
-        "-o",
-        "pptx-usage-err-dir/a.bin",
-        "--wrappers",
-        "collapsed",
-      ],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--font-dir", "fonts"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--no-bundled-fonts"],
+      ["render", "clean.json", "-o", "pptx-usage-err-dir/a.pptx", "--base-dir", "."],
       [
         "render",
         "clean.json",

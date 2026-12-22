@@ -9,7 +9,6 @@ import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { BUILT_DOCUMENT_KEYS, isBuiltDocument } from "../../built.js";
 import type { DocumentInput } from "../../built.js";
 import { F10Error, describeError, formatUnknownValue, isF10Error } from "../../errors.js";
 import {
@@ -17,8 +16,10 @@ import {
   FontSet,
   ImageAssets,
   compileSpecJson,
+  extractBuiltDocumentInput,
   hasRasterSupport,
   resolveAssetManifestEntries,
+  resolveFontSourceEntries,
   snapshotFontSet,
   snapshotImageAssets,
 } from "../../runtime.js";
@@ -37,10 +38,10 @@ import { extractCaptionCues, formatSrt, formatVtt } from "../../video/sidecar.js
 import type {
   SidecarFormatOptions,
   StoryboardSpec,
-  VIDEO_PRESETS,
   VideoAuditThresholds,
   VideoConfig,
 } from "../../video/spec.js";
+import { createNodeFontSourceResolver } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
 import { masterNarrationAudio } from "./audio.js";
@@ -55,13 +56,10 @@ import type { VideoCheckResult } from "./check.js";
 import {
   DEFAULT_MAX_IN_FLIGHT,
   DEFAULT_RASTER_WORKERS,
+  materializeMusicConfig,
   resolveDerivedVideoConfig,
-  resolveEffectiveMusicConfig,
-  resolveOptionalVideoOption,
   validateThresholdsOption,
-  validateVideoMusicOption,
 } from "./config.js";
-import type { VideoConfigOverrides, VideoMusicOption } from "./config.js";
 import { VideoError, isVideoError } from "./errors.js";
 import { assertMusicFileReadable } from "./music.js";
 import { openFfmpegMuxSession } from "./mux.js";
@@ -88,8 +86,6 @@ export type VideoRenderProgressEvent =
 
 export interface RenderVideoOptions {
   readonly outputPath: string;
-  readonly video?: VideoConfig | keyof typeof VIDEO_PRESETS;
-  readonly music?: VideoMusicOption;
   readonly quality?: VideoQuality;
   readonly workers?: number;
   readonly maxInFlight?: number;
@@ -139,8 +135,6 @@ export interface RenderVideoResult {
 
 const RENDER_VIDEO_OPTION_KEYS = keysOf<RenderVideoOptions>({
   outputPath: true,
-  video: true,
-  music: true,
   quality: true,
   workers: true,
   maxInFlight: true,
@@ -261,7 +255,6 @@ export async function renderVideoInput(
   documentInput: unknown,
   storyboardInput: StoryboardSpec,
   options: RenderVideoOptions,
-  videoOverrides?: VideoConfigOverrides,
 ): Promise<RenderVideoResult> {
   const startMs = performance.now();
 
@@ -293,8 +286,6 @@ export async function renderVideoInput(
     }
     quality = rawQuality;
   }
-
-  const explicitVideo = resolveOptionalVideoOption(getOwnProperty(options, "video"));
 
   const rawWorkers = getOwnProperty(options, "workers");
   let workers = DEFAULT_RASTER_WORKERS;
@@ -367,7 +358,6 @@ export async function renderVideoInput(
   const onRenderProgress = rawOnRenderProgress;
 
   const thresholds = validateThresholdsOption(getOwnProperty(options, "thresholds"));
-  const musicOption = validateVideoMusicOption(getOwnProperty(options, "music"));
   const audioFields = validateResolveAudioOptionFields(options, "renderVideo");
   const baseDir = audioFields.baseDir;
   const rawOffline = audioFields.offline;
@@ -415,30 +405,10 @@ export async function renderVideoInput(
     imageEntries = snapshotImageAssets(imagesOpt);
   }
 
-  let spec: unknown;
-  let pendingAssets: unknown;
-  if (isBuiltDocument(documentInput)) {
-    assertAllowedKeys(documentInput, BUILT_DOCUMENT_KEYS, "BuiltDocument");
-    spec = documentInput.spec;
-    const rawAssets = getOwnProperty(documentInput, "assets");
-    if (rawAssets !== undefined) {
-      if (!isPlainRecord(rawAssets)) {
-        throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
-      }
-      const hasAssets = Object.entries(rawAssets).some(([, source]) => source !== undefined);
-      if (hasAssets) {
-        if (imagesOpt !== undefined) {
-          throw new F10Error(
-            "INVALID_VALUE",
-            "cannot combine non-empty BuiltDocument.assets with options.images; supply image assets via only one path",
-          );
-        }
-        pendingAssets = rawAssets;
-      }
-    }
-  } else {
-    spec = documentInput;
-  }
+  const extracted = extractBuiltDocumentInput(documentInput, {
+    hasFontsOption: fontsOpt !== undefined,
+    hasImagesOption: imagesOpt !== undefined,
+  });
 
   const effectiveBaseDir = resolve(baseDir ?? process.cwd());
   const resolvedOutputPath = resolve(effectiveBaseDir, rawOutputPath);
@@ -491,11 +461,19 @@ export async function renderVideoInput(
     );
   }
 
-  const specJson = serializeDocumentValue(spec);
+  const specJson = serializeDocumentValue(extracted.spec);
+  const resolvedBuiltFonts =
+    extracted.fonts !== undefined
+      ? resolveFontSourceEntries(
+          extracted.fonts,
+          createNodeFontSourceResolver(baseDir),
+          "BuiltDocument.fonts",
+        )
+      : undefined;
   const resolvedBuiltAssets =
-    pendingAssets !== undefined
+    extracted.assets !== undefined
       ? resolveAssetManifestEntries(
-          pendingAssets,
+          extracted.assets,
           (key, filePath) => readImageFileBytes(key, filePath, baseDir),
           "BuiltDocument.assets",
         )
@@ -514,8 +492,21 @@ export async function renderVideoInput(
   let vttCommitted = false;
 
   try {
-    const activeFonts = fontsOpt ?? (ownedFonts = FontSet.withBundledLatin());
-    fontSnapshot ??= snapshotFontSet(activeFonts);
+    let activeFonts: FontSet;
+    if (fontsOpt !== undefined) {
+      activeFonts = fontsOpt;
+      fontSnapshot ??= snapshotFontSet(activeFonts);
+    } else {
+      const useBundledLatin = extracted.bundledLatin ?? true;
+      ownedFonts = useBundledLatin ? FontSet.withBundledLatin() : new FontSet();
+      if (resolvedBuiltFonts !== undefined) {
+        for (const bytes of resolvedBuiltFonts) {
+          ownedFonts.register(bytes);
+        }
+      }
+      activeFonts = ownedFonts;
+      fontSnapshot = snapshotFontSet(ownedFonts);
+    }
 
     let activeImages: ImageAssets;
     if (imagesOpt !== undefined) {
@@ -552,21 +543,11 @@ export async function renderVideoInput(
     const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
       allowDuplicateBeatIds: true,
     });
-    const effectiveMusic = resolveEffectiveMusicConfig(
-      normalizedStoryboard.music,
-      musicOption,
-      effectiveBaseDir,
-    );
+    const effectiveMusic = materializeMusicConfig(normalizedStoryboard.music, effectiveBaseDir);
     if (effectiveMusic !== undefined) {
       await assertMusicFileReadable(effectiveMusic.filePath);
     }
-    const videoConfig = resolveDerivedVideoConfig(
-      explicitVideo,
-      targets,
-      normalizedStoryboard,
-      quality,
-      videoOverrides,
-    );
+    const videoConfig = resolveDerivedVideoConfig(targets, normalizedStoryboard, quality);
     const staticResolved = resolveNormalizedStoryboard(normalizedStoryboard, targets, videoConfig);
     const hasStaticErrors = staticResolved.diagnostics.some((diag) => diag.severity === "error");
 

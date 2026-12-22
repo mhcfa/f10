@@ -2,6 +2,7 @@ import type { DocumentInput } from "../built.js";
 import { compileWithFileResolver } from "../runtime.js";
 import type { CompiledDocument, CompileOptions, FontSet, ImageAssets } from "../runtime.js";
 import { assertOptionalBaseDir, assertPlainOptions, getOwnProperty } from "../validate.js";
+import { createNodeFontSourceResolver } from "./fonts.js";
 import { readImageFileBytes } from "./images.js";
 import { initNode } from "./wasm.js";
 
@@ -23,9 +24,10 @@ export interface NodeCompileOptions extends CompileOptions {
 const NODE_COMPILE_OPTION_KEYS: ReadonlySet<string> = new Set(["fonts", "images", "baseDir"]);
 
 /**
- * Automatically initializes WASM in Node.js, hydrates `BuiltDocument.assets` (supporting both
- * `assetBytes` and disk `assetFile` entries relative to `options.baseDir ?? process.cwd()`), and
- * compiles the document deterministically with guaranteed cleanup of temporary WASM handles.
+ * Automatically initializes WASM in Node.js, hydrates `BuiltDocument.assets` and
+ * `BuiltDocument.fonts` (supporting `assetBytes`, disk `assetFile`, and `fontDir` entries
+ * relative to `options.baseDir ?? process.cwd()`, plus `BuiltDocument.bundledLatin`), and compiles
+ * the document deterministically with guaranteed cleanup of temporary WASM handles.
  */
 export function compile(input: DocumentInput, options?: NodeCompileOptions): CompiledDocument {
   initNode();
@@ -47,7 +49,10 @@ export function compile(input: DocumentInput, options?: NodeCompileOptions): Com
     runtimeOptions = stripped;
   }
 
-  return compileWithFileResolver(input, runtimeOptions, (key, filePath) =>
-    readImageFileBytes(key, filePath, baseDir),
+  return compileWithFileResolver(
+    input,
+    runtimeOptions,
+    (key, filePath) => readImageFileBytes(key, filePath, baseDir),
+    createNodeFontSourceResolver(baseDir),
   );
 }

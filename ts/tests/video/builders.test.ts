@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { F10Error, isF10Error } from "../../src/errors.js";
 import * as builders from "../../src/video/builders.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
+import { VIDEO_PRESETS } from "../../src/video/spec.js";
 
 function expectInvalidValue(fn: () => unknown): F10Error {
   let caught: unknown;
@@ -1318,7 +1319,7 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     );
   });
 
-  it("validates, normalizes, and deep-freezes StoryboardSpec.music and MusicOverrideOptions (Scenario 1)", () => {
+  it("validates, normalizes, and deep-freezes StoryboardSpec.music", () => {
     const sb = storyboard({
       music: {
         file: "bed.mp3",
@@ -1387,17 +1388,6 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     });
     expect(maxVolSb.music).toEqual({ file: "b.m4a", volumeDb: 12, duckDb: 0 });
 
-    // normalizeMusicOverrideOptions permits omitted `file` while validating all other keys strictly
-    expect(builders.normalizeMusicOverrideOptions({ volumeDb: -18, loop: false })).toEqual({
-      volumeDb: -18,
-      loop: false,
-    });
-    expect(builders.normalizeMusicOverrideOptions({})).toEqual({});
-    expect(builders.normalizeMusicOverrideOptions({ file: "x.mp3", duckDb: -0 })).toEqual({
-      file: "x.mp3",
-      duckDb: 0,
-    });
-
     // Invalid music specs reject with INVALID_VALUE and matching `music.*` astPath
     const invalidCases: readonly { readonly music: unknown; readonly expectedPath: string }[] = [
       { music: "bed.mp3", expectedPath: "music" },
@@ -1441,16 +1431,86 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       );
       expect(err.astPath, JSON.stringify(tc.music)).toBe(tc.expectedPath);
     }
+  });
 
-    // Override normalizer rejects invalid file, range, unknown keys
-    expect(
-      expectInvalidValue(() => builders.normalizeMusicOverrideOptions({ file: "  " })).astPath,
-    ).toBe("music.file");
-    expect(
-      expectInvalidValue(() => builders.normalizeMusicOverrideOptions({ extra: true })).astPath,
-    ).toBe("music.extra");
-    expect(
-      expectInvalidValue(() => builders.normalizeMusicOverrideOptions({ volumeDb: 15 })).astPath,
-    ).toBe("music.volumeDb");
+  it("canonicalizes StoryboardSpec.video presets and plain VideoConfig, omits 720pDraft, and preserves finite f64 values for validateVideoConfig (Scenario 1)", () => {
+    expect(Object.keys(VIDEO_PRESETS).toSorted()).toEqual([
+      "1080p",
+      "portrait4x5",
+      "square1080p",
+      "vertical1080p",
+    ]);
+    expect("720pDraft" in VIDEO_PRESETS).toBe(false);
+
+    const baseScenes = [scene({ pageId: "p1", beats: [beat({ id: "b0", durationSec: 1 })] })];
+
+    // All 4 presets expand to deep-frozen canonical VideoConfig clones without mutating VIDEO_PRESETS
+    for (const presetName of ["1080p", "vertical1080p", "square1080p", "portrait4x5"] as const) {
+      const presetRef = VIDEO_PRESETS[presetName];
+      const wasPresetFrozen = Object.isFrozen(presetRef);
+      const sb = storyboard({ video: presetName, scenes: baseScenes });
+      expect(sb.video).toEqual(presetRef);
+      expect(sb.video).not.toBe(presetRef);
+      expect(Object.isFrozen(sb)).toBe(true);
+      expect(Object.isFrozen(sb.video)).toBe(true);
+      expect(Object.isFrozen(presetRef)).toBe(wasPresetFrozen);
+    }
+
+    // Explicit plain VideoConfig with -0 normalization and finite f64 passthrough (e.g., odd/out-of-range/large finite numbers flow to validateVideoConfig)
+    const customSb = storyboard({
+      video: { widthPx: 3840, heightPx: 2160, fps: 60 },
+      scenes: baseScenes,
+    });
+    expect(customSb.video).toEqual({ widthPx: 3840, heightPx: 2160, fps: 60 });
+    expect(Object.isFrozen(customSb.video)).toBe(true);
+
+    const zeroAndLargeSb = storyboard({
+      video: { widthPx: -0, heightPx: 1e40, fps: 1921 },
+      scenes: baseScenes,
+    });
+    expect(Object.is(zeroAndLargeSb.video?.widthPx, 0)).toBe(true);
+    expect(zeroAndLargeSb.video?.heightPx).toBe(1e40);
+    expect(zeroAndLargeSb.video?.fps).toBe(1921);
+
+    // Omitting video or passing undefined omits own `video` property
+    const omittedSb = storyboard({ video: undefined, scenes: baseScenes });
+    expect(Object.hasOwn(omittedSb, "video")).toBe(false);
+
+    // Invalid presets, non-objects, unknown keys, non-number fields, NaN/Infinity reject with INVALID_VALUE and matching astPath
+    const invalidVideoCases: readonly { readonly video: unknown; readonly expectedPath: string }[] =
+      [
+        { video: "720pDraft", expectedPath: "video" },
+        { video: "4k", expectedPath: "video" },
+        { video: "", expectedPath: "video" },
+        { video: null, expectedPath: "video" },
+        { video: 1080, expectedPath: "video" },
+        { video: [], expectedPath: "video" },
+        {
+          video: { widthPx: 1920, heightPx: 1080, fps: 30, extra: true },
+          expectedPath: "video.extra",
+        },
+        { video: { widthPx: "1920", heightPx: 1080, fps: 30 }, expectedPath: "video.widthPx" },
+        { video: { heightPx: 1080, fps: 30 }, expectedPath: "video.widthPx" },
+        { video: { widthPx: 1920, heightPx: null, fps: 30 }, expectedPath: "video.heightPx" },
+        { video: { widthPx: 1920, heightPx: 1080, fps: "30" }, expectedPath: "video.fps" },
+        { video: { widthPx: Number.NaN, heightPx: 1080, fps: 30 }, expectedPath: "video.widthPx" },
+        {
+          video: { widthPx: 1920, heightPx: Number.POSITIVE_INFINITY, fps: 30 },
+          expectedPath: "video.heightPx",
+        },
+        {
+          video: { widthPx: 1920, heightPx: 1080, fps: Number.NEGATIVE_INFINITY },
+          expectedPath: "video.fps",
+        },
+      ];
+    for (const tc of invalidVideoCases) {
+      const err = expectInvalidValue(() =>
+        builders.normalizeStoryboardSpec({
+          video: tc.video,
+          scenes: [{ pageId: "p1", beats: [{ id: "b0", durationSec: 1 }] }],
+        }),
+      );
+      expect(err.astPath, JSON.stringify(tc.video)).toBe(tc.expectedPath);
+    }
   });
 });

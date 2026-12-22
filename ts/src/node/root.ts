@@ -121,7 +121,7 @@ export {
   vSpacer,
 } from "../index.js";
 
-export { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../index.js";
+export { assetBytes, assetFile, builtDocument, fontDir, isBuiltDocument } from "../index.js";
 
 export { DIAGNOSTIC_CODES, isDiagnosticCode } from "../index.js";
 

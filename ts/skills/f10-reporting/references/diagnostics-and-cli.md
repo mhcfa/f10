@@ -113,7 +113,7 @@ Check codes with `isDiagnosticCode(value)`. Compiler diagnostics never set both 
 - `GRID_COLLISION` (`error`): Overlapping pinned cell ranges in `grid` (attributed to the later colliding child). Fix by adjusting coordinates/spans or switching to auto-placement.
 - `GRID_OUT_OF_BOUNDS` (`error`): `grid` item extends past `columns` or explicit `rows` (attributed to the offending child). Fix by shrinking coordinates/spans, adding tracks, or omitting explicit `rows`.
 - `MISSING_GLYPH` (`error`): Unmapped codepoint or unmatched font stack, deduplicated per node (`missing glyph: U+XXXX`, `missing glyphs: ...` for 2–8, `missing N unique glyphs: ... (+K more)` above 8).
-  - Fix: Register fallback fonts (`FontSet`, `--font`/`--font-dir`) and append via `appendFallbackFonts`/`withFallbackFonts`, or replace unsupported characters.
+  - Fix: Declare custom fonts in `BuiltDocument.fonts` (with `assetFile` or `fontDir`) or pass via `FontSet` / `--font <path>`, append via `appendFallbackFonts`/`withFallbackFonts`, or replace unsupported characters.
 - `CHART_TOO_SMALL` (`error`): Inner `plotBox` `< minPlotSize`, polar circle diameter `< min(minPlotSize.width, minPlotSize.height)`, polar or treemap `right` legend taller than vertical viewport minus outer padding, or `sankey` plot width/height insufficient for minimum column/node gaps. Clears the chart body and skips `CHART_LABEL_COLLISION`.
   - `MISSING_GLYPH` parity: Even under `CHART_TOO_SMALL`, Pass 3 still reports `MISSING_GLYPH` for frame/axis/legend text (including secondary axis ticks/label, rendered `lineOverlay` legend labels, and rendered `bubble` size legends when `sizeLegendLoc !== "none"`).
   - Pre-measured labels also preserve `MISSING_GLYPH` parity: `multiScenarioLines` / `stackedArea` endpoints, explicit-`yLim` vertical bar labels/totals, horizontal/stacked-horizontal/`footballField` labels, `segmentLabels: "fit"` nonzero labels, `scatter`/`bubble` `point.label`, in-domain `growthArrow` pills, `pie`/`donut` slice labels, legend labels, and `centerValue`/`centerLabel`, `treemap`/`groupedTreemap` enabled tile labels, group headers, and visible legend labels, and `sankey` enabled node labels and stage headers.
@@ -166,17 +166,15 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
 
 ### Accepted `<input>` Forms
 
-- `-`: UTF-8 JSON on stdin (`DocumentSpec`, `BuiltDocument`, or `StoryboardSpec` plain object; `baseDir` defaults to `cwd`; `f10 video` accepts `-` on at most one of `<slides>` or `<storyboard>`).
-- `.json` (case-insensitive): JSON file (`baseDir` defaults to `dirname(input)`).
-- `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` (case-sensitive; `.cts`/`.jsx`/`.tsx` rejected): Native Node module whose `default` export is a plain `DocumentSpec`/`BuiltDocument` (or `StoryboardSpec` for `f10 video`; class instances rejected) or zero-arg sync/async factory returning one (`baseDir` defaults to `dirname(input)`).
+- `-`: UTF-8 JSON on stdin (`DocumentSpec`, `BuiltDocument`, or `StoryboardSpec` plain object; relative paths resolve from `cwd`; `f10 video` accepts `-` on at most one of `<slides>` or `<storyboard>`).
+- `.json` (case-insensitive): JSON file (relative `BuiltDocument.assets`/`fonts` and storyboard audio/cache paths resolve from `dirname(input)`).
+- `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` (case-sensitive; `.cts`/`.jsx`/`.tsx` rejected): Native Node module whose `default` export is a plain `DocumentSpec`/`BuiltDocument` (or `StoryboardSpec` for `f10 video`; class instances rejected) or zero-arg sync/async factory returning one (relative paths resolve from `dirname(input)`).
 
 ### `f10 check <input> [options]`
 
 - `-f, --format <layout|summary|json>`: Default `layout`. `summary` prints `# <title>`, counts, optional `Codes:`, `Pages:`, and `Diagnostics:`. `json` prints 2-space `{ summary, diagnostics }`. On exit `1`, stdout still receives the full report.
-- `-p, --page <selector>` and `--wrappers <collapsed|expanded>`: Valid only with `-f layout` (rejected on `summary`/`json`, even `--wrappers collapsed`).
-- `--font <path>` / `--font-dir <dir>`: Repeatable font file or directory resolved from `cwd` (interleaved order preserved). `--font-dir` non-recursively registers top-level `.ttf`/`.otf`/`.ttc`/`.otc` regular files (case-insensitive, follows symlinks, ignores subdirectories) in UTF-16 order, failing with `INVALID_FONT` (exit `2`) if empty, missing, broken symlink, or invalid.
-- `--no-bundled-fonts`: Disables bundled `Instrument Sans`, `JetBrains Mono`, and `Newsreader`.
-- `--base-dir <dir>`: Overrides base directory for `BuiltDocument` `assetFile` paths (resolved from `cwd`).
+- `-p, --page <selector>`: Repeatable page filter; valid only with `-f layout` (rejected on `summary`/`json`).
+- `--font <path>`: Repeatable extra font file or directory resolved from `cwd` (auto-detects regular file vs. directory via `statSync`; directories load top-level `.ttf`/`.otf`/`.ttc`/`.otc` regular files in non-recursive UTF-16 order, failing with `INVALID_FONT` exit `2` if blank, missing, empty, broken symlink, non-regular, or corrupt). Composes additively: starts from `BuiltDocument.bundledLatin ?? true`, registers `BuiltDocument.fonts` (resolved from `dirname(input)` or `cwd` for stdin), then appends CLI `--font` entries in flag order.
 
 ### `f10 render <input> -o <path> [options]`
 
@@ -184,18 +182,18 @@ Binary `f10` runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`
   - Status lines: `Wrote <path|stdout> (<bytes> bytes, <N> page|pages)`, `Wrote debug PDF <path|stdout> (<bytes> bytes, <E> error|errors, <W> warning|warnings)` (whole-doc counts even with `-p`), or `Wrote PPTX <path|stdout> (<bytes> bytes, <N> slide|slides)`.
 - `-f, --format <pdf|pptx>`: Defaults to `"pptx"` when `-o` ends with `.pptx` (case-insensitive), else `"pdf"`. Use `-f pptx -o -` to stream PPTX to stdout.
 - `--font-map <from=to>`: Repeatable, PPTX-only; splits on the first `=`. Usage error (exit `2`) on missing `=`, blank source/target, exact duplicates, or PDF output; case-insensitive duplicates fail with `INVALID_PPTX_OPTIONS` (exit `2`).
-- `--debug`, `-p, --page`, `--wrappers`: PDF-only (`--debug` rejected on PPTX; `-p`/`--wrappers` require `--debug`).
-- `--font`, `--font-dir`, `--no-bundled-fonts`, `--base-dir`: Same as `check`.
+- `--debug`, `-p, --page`: PDF-only (`--debug` rejected on PPTX; `-p` requires `--debug`).
+- `--font <path>`: Same additive file-or-directory behavior as `check`.
 
 ### `f10 video check` & `f10 video render`
 
-- `f10 video check <slides> <storyboard> [options]`: Runs FFmpeg-free spatial, TTS/audio (or `--estimate`), and CFR temporal audit.
-- `f10 video render <slides> <storyboard> -o <path> [options]`: Masters audio (`-16 LUFS` stereo), rasterizes frames via worker pool, muxes BT.709 H.264/AAC CFR `.mp4`, and writes optional atomic `.srt`/`.vtt` sidecars (requires `ffmpeg`; rejects `-` on `-o`/`--srt`/`--vtt`).
-- See `references/video-and-storyboards.md` for full `f10 video` flags, presets, caching, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, and `VideoError`.
+- `f10 video check <slides> <storyboard> [-f text|json] [--estimate | --offline] [--font <path>...]`: Runs FFmpeg-free spatial, TTS/audio (or `--estimate`), music-bed readability, and CFR temporal audit (honors `F10_TTS_CACHE_DIR`).
+- `f10 video render <slides> <storyboard> -o <path> [--draft] [--estimate | --offline] [--srt <path>] [--vtt <path>] [--font <path>...]`: Masters audio (`-16 LUFS` stereo), rasterizes frames via worker pool, muxes BT.709 H.264/AAC CFR `.mp4`, and writes optional atomic `.srt`/`.vtt` sidecars (requires `ffmpeg`; rejects `-` on `-o`/`--srt`/`--vtt`; honors `F10_FFMPEG_PATH` and `F10_TTS_CACHE_DIR`; writes plain-text status to stdout and TTY-aware throttled progress to stderr).
+- See `references/video-and-storyboards.md` for full `f10 video` behavior, `StoryboardSpec.video` / `VIDEO_PRESETS`, caching, `VIDEO_AUDIT_DIAGNOSTIC_CODES`, and `VideoError`.
 
 ### `f10 guide` & `f10 agent init`
 
-- `f10 guide [--list] [--all] [topic]`: Prints `SKILL.md` (no args), topic list (`--list`: `layout`, `charts`, `themes`, `diagnostics`, `video`, `all`), one reference (`<topic>`), or all 6 concatenated with `\n\n---\n\n` (`--all`/`all`). Conflicting flags, unknown topics, or missing resources exit `2`.
+- `f10 guide [--list] [topic]`: Prints `SKILL.md` (no args), topic list (`--list`: `layout`, `charts`, `themes`, `diagnostics`, `video`, `all`), one reference (`<topic>`), or all 6 concatenated with `\n\n---\n\n` (`f10 guide all`). Conflicting flags, unknown topics, or missing resources exit `2`.
 - `f10 agent init [--dest <dir>] [-f|--force]`:
   - Bare `f10 agent` prints help (`exit 0`). Copies packaged `f10-reporting` skill into `<dest>/.agents/skills/f10-reporting` (`dest` defaults to `cwd`) and prints `Initialized f10-reporting skill in <targetDir>`.
   - Missing or empty target directories succeed without `--force`; non-empty directories, files, or symlinks require `-f`/`--force`. Refuses overlaps with the `f10` package root or packaged skill directory with exit `2` even under `--force`.

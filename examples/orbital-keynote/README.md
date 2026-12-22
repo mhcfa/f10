@@ -26,7 +26,7 @@ Build `f10` once (`pnpm build`), then run via `./dist/node/bin.js` (requires Nod
 ./dist/node/bin.js video check \
   examples/orbital-keynote/slides.ts \
   examples/orbital-keynote/storyboard.ts \
-  --estimate --warn-unreferenced-targets
+  --estimate
 
 # Fast 720p draft MP4 + .srt/.vtt sidecars (keyless, requires ffmpeg)
 ./dist/node/bin.js video render \
@@ -45,13 +45,6 @@ Build `f10` once (`pnpm build`), then run via `./dist/node/bin.js` (requires Nod
   --srt examples/orbital-keynote/out/orbital-keynote.srt \
   --vtt examples/orbital-keynote/out/orbital-keynote.vtt
 
-# Mix an ambient background music bed with automatic narration ducking (.wav/.mp3/.flac/.m4a)
-./dist/node/bin.js video render \
-  examples/orbital-keynote/slides.ts \
-  examples/orbital-keynote/storyboard.ts \
-  --music /path/to/ambient-bed.mp3 \
-  --music-volume -6 --music-duck -8 \
-  -o examples/orbital-keynote/out/orbital-keynote-music.mp4 \
-  --srt examples/orbital-keynote/out/orbital-keynote-music.srt \
-  --vtt examples/orbital-keynote/out/orbital-keynote-music.vtt
 ```
+
+To mix a ducked ambient background music bed (`.wav`/`.mp3`/`.flac`/`.m4a`), declare `music: { file: "ambient-bed.mp3", volumeDb: -6, duckDb: -8 }` inside `storyboard.ts` and run `f10 video render` as above.

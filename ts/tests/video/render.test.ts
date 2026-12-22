@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,7 +10,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -23,6 +25,7 @@ import {
   diagram,
   document,
   edge,
+  fontDir,
   image,
   page,
   port,
@@ -34,7 +37,11 @@ import {
 } from "../../src/index.js";
 import { compile } from "../../src/node/index.js";
 import { checkVideo } from "../../src/node/video/check.js";
-import { deriveDefaultVideoConfig, selectReferencePageSize } from "../../src/node/video/config.js";
+import {
+  deriveDefaultVideoConfig,
+  resolveDerivedVideoConfig,
+  selectReferencePageSize,
+} from "../../src/node/video/config.js";
 import { isVideoError } from "../../src/node/video/errors.js";
 import { renderVideo } from "../../src/node/video/render.js";
 import type { VideoRenderProgressEvent } from "../../src/node/video/render.js";
@@ -345,6 +352,7 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     });
 
     const sb = storyboard({
+      video: { widthPx: 320, heightPx: 180, fps: 15 },
       scenes: [
         scene({
           pageId: "intro",
@@ -395,7 +403,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
         vttPath: join(outDir, "subs", "deck.vtt"),
         baseDir: workDir,
         offline: true,
-        video: { widthPx: 320, heightPx: 180, fps: 15 },
         quality: "final",
         workers: 2,
         maxInFlight: 4,
@@ -475,27 +482,26 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     expect(readdirSync(join(outDir, "subs")).toSorted()).toEqual(["deck.srt", "deck.vtt"]);
   }, 20_000);
 
-  it("supports quality: 'draft' default preset (720pDraft), vertical 9:16, and square 1:1 canvases", async () => {
+  it("supports quality: 'draft' page-aspect default, preset/4K downscaling, and vertical/square canvases (Scenario 1)", async () => {
     const dir = makeTempDir("f10-render-aspects-");
     const doc = makeSimpleDoc();
-    const sb = storyboard({
-      scenes: [
-        scene({
-          pageId: "slide1",
-          beats: [
-            beat({
-              id: "b0",
-              caption: "Short check.",
-              durationSec: 0.4,
-              pauseAfter: 0.1,
-              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.2 }],
-            }),
-          ],
-        }),
-      ],
-    });
+    const baseScenes = [
+      scene({
+        pageId: "slide1",
+        beats: [
+          beat({
+            id: "b0",
+            caption: "Short check.",
+            durationSec: 0.4,
+            pauseAfter: 0.1,
+            actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.2 }],
+          }),
+        ],
+      }),
+    ];
+    const sb = storyboard({ scenes: baseScenes });
 
-    // quality: "draft" without explicit video defaults to 720pDraft (1280x720@15)
+    // quality: "draft" without explicit video derives 1280x720@15 from 16:9 page aspect
     const draftRes = await renderVideo(doc, sb, {
       outputPath: join(dir, "draft-default.mp4"),
       quality: "draft",
@@ -511,14 +517,33 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     expect(draftProbe.video.height).toBe(720);
     expect(draftProbe.video.rFrameRate).toBe("15/1");
 
+    // Storyboard with video: "1080p" and custom 4K 60fps both downscale to 1280x720 @ 15fps under draft
+    for (const [label, videoInput] of [
+      ["preset-1080p", "1080p"],
+      ["custom-4k-60", { widthPx: 3840, heightPx: 2160, fps: 60 }],
+    ] as const) {
+      const scaledSb = storyboard({ video: videoInput, scenes: baseScenes });
+      const res = await renderVideo(doc, scaledSb, {
+        outputPath: join(dir, `${label}-draft.mp4`),
+        quality: "draft",
+        estimate: true,
+        workers: 1,
+      });
+      expect(res.video).toEqual({ widthPx: 1280, heightPx: 720, fps: 15 });
+      const probe = await probeMp4(res.outputPath);
+      expect(probe.video.width).toBe(1280);
+      expect(probe.video.height).toBe(720);
+      expect(probe.video.rFrameRate).toBe("15/1");
+    }
+
     // 9:16 vertical & 1:1 square
     for (const [label, video] of [
       ["vertical", { widthPx: 180, heightPx: 320, fps: 15 }],
       ["square", { widthPx: 240, heightPx: 240, fps: 15 }],
     ] as const) {
-      const res = await renderVideo(doc, sb, {
+      const aspectSb = storyboard({ video, scenes: baseScenes });
+      const res = await renderVideo(doc, aspectSb, {
         outputPath: join(dir, `${label}.mp4`),
-        video,
         quality: "draft",
         estimate: true,
         workers: 1,
@@ -529,7 +554,7 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
       expect(probe.video.height).toBe(video.heightPx);
       expect(probe.video.nbReadFrames).toBe(res.totalFrames);
     }
-  }, 20_000);
+  }, 30_000);
 });
 
 describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors, odd width), --estimate / all-silent render, page-aspect defaults, validation, and failure cleanup", () => {
@@ -589,12 +614,24 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(overflowOutDir)).toBe(false);
 
-    // (b) Odd widthPx: 1921 -> VIDEO_RENDER_BLOCKED, 0 TTS/FFmpeg calls, 0 parent dir
+    // (b) Semantically invalid storyboard.video (odd widthPx: 1921) -> INVALID_VIDEO_CONFIG & VIDEO_RENDER_BLOCKED
+    // even under quality: "draft" (must NOT silently round or run TTS/FFmpeg)
+    const oddSb = storyboard({
+      video: { widthPx: 1921, heightPx: 1080, fps: 30 },
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: cleanSb.scenes,
+    });
+    const oddCheck = await checkVideo(makeSimpleDoc(), oddSb, { estimate: true });
+    expect(oddCheck.hasErrors).toBe(true);
+    expect(oddCheck.videoReport.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG")).toBe(
+      true,
+    );
+
     const oddOutDir = join(dir, "never-created-odd");
     try {
-      await renderVideo(makeSimpleDoc(), cleanSb, {
+      await renderVideo(makeSimpleDoc(), oddSb, {
         outputPath: join(oddOutDir, "out.mp4"),
-        video: { widthPx: 1921, heightPx: 1080, fps: 30 },
+        quality: "draft",
         ttsOptions: forbiddenTtsOptions,
         ffmpegPath: spyFfmpeg,
       });
@@ -603,6 +640,11 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       expect(isVideoError(err)).toBe(true);
       if (isVideoError(err)) {
         expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(err.checkResult?.videoReport.video).toEqual({
+          widthPx: 1921,
+          heightPx: 1080,
+          fps: 30,
+        });
         expect(
           err.checkResult?.videoReport.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG"),
         ).toBe(true);
@@ -741,6 +783,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
 
     // 1. estimate: true (voiced storyboard with zero WAVs/network)
     const voicedSb = storyboard({
+      video: { widthPx: 240, heightPx: 136, fps: 15 },
       voice: { provider: "openai", voiceId: "alloy" },
       scenes: [
         scene({
@@ -757,7 +800,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     });
     const estRes = await renderVideo(doc, voicedSb, {
       outputPath: join(dir, "estimate.mp4"),
-      video: { widthPx: 240, heightPx: 136, fps: 15 },
       quality: "draft",
       estimate: true,
       workers: 1,
@@ -773,6 +815,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
 
     // 2. All-silent visual-only storyboard (voice: undefined, say: "") without estimate
     const silentSb = storyboard({
+      video: { widthPx: 240, heightPx: 136, fps: 15 },
       scenes: [
         scene({
           pageId: "slide1",
@@ -790,7 +833,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     });
     const silentRes = await renderVideo(doc, silentSb, {
       outputPath: join(dir, "silent-only.mp4"),
-      video: { widthPx: 240, heightPx: 136, fps: 15 },
       quality: "draft",
       workers: 1,
     });
@@ -911,6 +953,23 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       }),
     ).rejects.toMatchObject({ name: "F10Error", code: "HANDLE_DISPOSED" });
 
+    // Removed options.video and options.music fail fast with INVALID_VALUE before compile/TTS
+    for (const removedOpt of [
+      { video: "1080p" },
+      { video: { widthPx: 320, heightPx: 180, fps: 15 } },
+      { music: false },
+      { music: { file: "bed.wav" } },
+      { music: { volumeDb: -18 } },
+    ]) {
+      await expect(async () => {
+        await Reflect.apply(renderVideo, undefined, [
+          doc,
+          sb,
+          { outputPath: join(dir, "removed.mp4"), estimate: true, ...removedOpt },
+        ]);
+      }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    }
+
     // Combined non-empty BuiltDocument.assets + options.images -> INVALID_VALUE
     const liveImages = new ImageAssets();
     try {
@@ -934,6 +993,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     const dir = makeTempDir("f10-render-cleanup-");
     const doc = makeSimpleDoc();
     const sb = storyboard({
+      video: { widthPx: 320, heightPx: 180, fps: 15 },
       scenes: [
         scene({
           pageId: "slide1",
@@ -964,7 +1024,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
           outputPath: join(failOutDir, "broken.mp4"),
           srtPath: join(failOutDir, "broken.srt"),
           vttPath: join(failOutDir, "broken.vtt"),
-          video: { widthPx: 320, heightPx: 180, fps: 15 },
           quality: "draft",
           workers: 2,
           estimate: true,
@@ -999,7 +1058,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
         await renderVideo(doc, sb, {
           outputPath: join(abortOutDir, "aborted.mp4"),
           srtPath: join(abortOutDir, "aborted.srt"),
-          video: { widthPx: 320, heightPx: 180, fps: 15 },
           quality: "draft",
           workers: 2,
           estimate: true,
@@ -1039,7 +1097,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
         await renderVideo(doc, sb, {
           outputPath: join(exit0OutDir, "broken-exit0.mp4"),
           srtPath: join(exit0OutDir, "broken-exit0.srt"),
-          video: { widthPx: 320, heightPx: 180, fps: 15 },
           quality: "draft",
           workers: 2,
           estimate: true,
@@ -1114,6 +1171,31 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       widthPx: 720,
       heightPx: 1018,
       fps: 15,
+    });
+    // Non-positive/invalid page sizes and empty targets fall back to 1080p (final) or derived 720p@15 (draft)
+    expect(deriveDefaultVideoConfig({ width: 0, height: 540 }, "final")).toEqual({
+      widthPx: 1920,
+      heightPx: 1080,
+      fps: 30,
+    });
+    expect(deriveDefaultVideoConfig({ width: 0, height: 540 }, "draft")).toEqual({
+      widthPx: 1280,
+      heightPx: 720,
+      fps: 15,
+    });
+    expect(
+      resolveDerivedVideoConfig({ pages: [] }, makeSimpleAspectStoryboard("missing"), "draft"),
+    ).toEqual({
+      widthPx: 1280,
+      heightPx: 720,
+      fps: 15,
+    });
+    expect(
+      resolveDerivedVideoConfig({ pages: [] }, makeSimpleAspectStoryboard("missing"), "final"),
+    ).toEqual({
+      widthPx: 1920,
+      heightPx: 1080,
+      fps: 30,
     });
 
     // Extreme aspect ratio (1:25) clamped within <= 16_384px edge cap and <= 256 MiB byte cap
@@ -1208,9 +1290,12 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(draftProbe.video.height).toBe(900);
 
     const explicitDraftOut = join(dir, "explicit-draft.mp4");
-    const explicitDraft = await renderVideo(fourFiveDoc, makeSimpleAspectStoryboard("p"), {
-      outputPath: explicitDraftOut,
+    const explicitSb = storyboard({
       video: { widthPx: 320, heightPx: 240, fps: 15 },
+      scenes: makeSimpleAspectStoryboard("p").scenes,
+    });
+    const explicitDraft = await renderVideo(fourFiveDoc, explicitSb, {
+      outputPath: explicitDraftOut,
       quality: "draft",
       estimate: true,
       workers: 1,
@@ -1221,7 +1306,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(explicitProbe.video.height).toBe(240);
   }, 30_000);
 
-  it("supports renderVideo() music precedence, pre-TTS AUDIO_FILE_NOT_FOUND, music: false disable, and --estimate music-only MP4 rendering (Scenarios 2 & 4)", async () => {
+  it("supports storyboard.music pre-TTS AUDIO_FILE_NOT_FOUND and --estimate music-only MP4 rendering (Scenario 2)", async () => {
     const dir = makeTempDir("f10-render-music-");
     const doc = makeSimpleDoc();
     const bedWavPath = join(dir, "bed.wav");
@@ -1264,51 +1349,10 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
     expect(ttsCalls).toBe(0);
 
-    // 2. options.music without file when storyboard.music is unset -> F10Error("INVALID_VALUE")
-    const sbNoMusic = storyboard({
-      scenes: [
-        scene({
-          pageId: "slide1",
-          beats: [
-            beat({
-              id: "b0",
-              caption: "No music in storyboard.",
-              durationSec: 1.5,
-              pauseAfter: 0.2,
-              actions: [{ effect: "reveal", target: target.node("hero") }],
-            }),
-          ],
-        }),
-      ],
-    });
-    await expect(
-      renderVideo(doc, sbNoMusic, {
-        outputPath: join(dir, "never2.mp4"),
-        baseDir: dir,
-        estimate: true,
-        music: { volumeDb: -18 },
-      }),
-    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
-
-    // 3. music: false disables missing storyboard.music and omits musicPath
-    const mutedOut = join(dir, "muted.mp4");
-    const mutedRes = await renderVideo(doc, sbWithMissingMusic, {
-      outputPath: mutedOut,
-      baseDir: dir,
-      video: { widthPx: 320, heightPx: 180, fps: 15 },
-      quality: "draft",
-      estimate: true,
-      music: false,
-      workers: 1,
-    });
-    expect(Object.hasOwn(mutedRes, "musicPath")).toBe(false);
-    expect(Object.hasOwn(mutedRes.checkResult, "musicPath")).toBe(false);
-    expect(mutedRes.loudness.normalizationType).toBe("silent");
-
-    // 4. estimate: true with active music bed (inheriting storyboard.music.file while overriding volumeDb)
-    // emits non-silent, unducked music at ~ targetLufs + volumeDb (not boosted to -16 LUFS)
+    // 2. estimate: true with storyboard.music emits non-silent, unducked music at ~ targetLufs + volumeDb
     const sbWithBed = storyboard({
-      music: { file: "bed.wav", duckDb: -12, fadeInSec: 0.1, fadeOutSec: 0.1 },
+      video: { widthPx: 320, heightPx: 180, fps: 15 },
+      music: { file: "bed.wav", volumeDb: -14, duckDb: -12, fadeInSec: 0.1, fadeOutSec: 0.1 },
       scenes: [
         scene({
           pageId: "slide1",
@@ -1328,10 +1372,8 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     const musicRes = await renderVideo(doc, sbWithBed, {
       outputPath: musicOut,
       baseDir: dir,
-      video: { widthPx: 320, heightPx: 180, fps: 15 },
       quality: "draft",
       estimate: true,
-      music: { volumeDb: -14 },
       workers: 1,
     });
     expect(musicRes.musicPath).toBe(bedWavPath);
@@ -1345,5 +1387,125 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(musicProbe.audio.codecName).toBe("aac");
     expect(musicProbe.audio.sampleRate).toBe(48_000);
     expect(musicProbe.audio.channels).toBe(2);
+  }, 30_000);
+
+  it("hydrates BuiltDocument.fonts (fontDir) and bundledLatin: false across checkVideo() and multi-worker renderVideo() (Scenario 4)", async () => {
+    const dir = makeTempDir("f10-video-built-fonts-");
+    const fontsSubdir = join(dir, "fonts");
+    mkdirSync(fontsSubdir, { recursive: true });
+
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+    const zhFontSrc = resolve(repoRoot, "examples/meridian-grid-zh/fonts/NotoSansCJKsc-VF.ttf");
+    copyFileSync(zhFontSrc, join(fontsSubdir, "NotoSansCJKsc-VF.ttf"));
+
+    const zhDoc = builtDocument({
+      spec: document({
+        defaultTheme: "zh",
+        defaultPageSize: { width: 480, height: 270 },
+        themes: {
+          zh: theme({
+            colors: { bg: "#FFFFFF", ink: "#111827" },
+            fonts: { sans: ["Noto Sans CJK SC"] },
+            textStyles: {
+              title: { fontRole: "sans", size: 20, weight: 700, leading: 26, color: "ink" },
+            },
+            tableStyles: {},
+          }),
+        },
+        pages: [
+          page({
+            id: "zh1",
+            size: { width: 480, height: 270 },
+            root: box({
+              id: "headline",
+              width: 360,
+              height: 80,
+              padding: 12,
+              child: text("title", "子午电网系统营收拐点"),
+            }),
+          }),
+        ],
+      }),
+      fonts: [fontDir("fonts")],
+      bundledLatin: false,
+    });
+
+    const zhSb = storyboard({
+      video: { widthPx: 320, heightPx: 180, fps: 15 },
+      scenes: [
+        scene({
+          pageId: "zh1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "子午电网系统营收拐点。",
+              durationSec: 0.5,
+              pauseAfter: 0.1,
+              actions: [{ effect: "reveal", target: target.node("headline"), durationSec: 0.25 }],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    // 1. checkVideo hydrates BuiltDocument.fonts with zero MISSING_GLYPH diagnostics
+    const checkRes = await checkVideo(zhDoc, zhSb, { baseDir: dir, estimate: true });
+    expect(checkRes.hasErrors).toBe(false);
+    expect(checkRes.spatialDiagnostics.filter((d) => d.code === "MISSING_GLYPH")).toEqual([]);
+
+    // 2. renderVideo hydrates BuiltDocument.fonts and snapshots blobs across workers: 2
+    const outMp4 = join(dir, "zh-custom-fonts.mp4");
+    const renderRes = await renderVideo(zhDoc, zhSb, {
+      outputPath: outMp4,
+      baseDir: dir,
+      quality: "draft",
+      estimate: true,
+      workers: 2,
+    });
+    expect(renderRes.checkResult.hasErrors).toBe(false);
+    expect(
+      renderRes.checkResult.spatialDiagnostics.filter((d) => d.code === "MISSING_GLYPH"),
+    ).toEqual([]);
+    expect(renderRes.workers).toBe(2);
+    assertFaststartMoovBeforeMdat(outMp4);
+    const probe = await probeMp4(outMp4);
+    expect(probe.video.width).toBe(320);
+    expect(probe.video.height).toBe(180);
+
+    // 3. Combining BuiltDocument.fonts or bundledLatin with options.fonts throws INVALID_VALUE in both checkVideo & renderVideo
+    const externalFonts = FontSet.withBundledLatin();
+    try {
+      await expect(
+        checkVideo(zhDoc, zhSb, { baseDir: dir, estimate: true, fonts: externalFonts }),
+      ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+      await expect(
+        renderVideo(zhDoc, zhSb, {
+          outputPath: join(dir, "conflict.mp4"),
+          baseDir: dir,
+          estimate: true,
+          fonts: externalFonts,
+        }),
+      ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+
+      const bundledOnlyDoc = builtDocument({
+        spec: makeSimpleDoc(),
+        bundledLatin: false,
+      });
+      await expect(
+        checkVideo(bundledOnlyDoc, makeSimpleAspectStoryboard("slide1"), {
+          estimate: true,
+          fonts: externalFonts,
+        }),
+      ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+      await expect(
+        renderVideo(bundledOnlyDoc, makeSimpleAspectStoryboard("slide1"), {
+          outputPath: join(dir, "conflict2.mp4"),
+          estimate: true,
+          fonts: externalFonts,
+        }),
+      ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    } finally {
+      externalFonts.dispose();
+    }
   }, 30_000);
 });

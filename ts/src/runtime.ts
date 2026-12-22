@@ -2151,6 +2151,41 @@ export function compileSpecJson(
 
 export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;
 
+/**
+ * Host resolver seam translating `BuiltDocument.fonts` disk entries (`file` / `dir`) into raw
+ * font byte blobs.
+ *
+ * @internal
+ */
+export interface FontSourceResolver {
+  readonly resolveFile: (filePath: string) => Uint8Array;
+  readonly resolveDir: (dirPath: string) => readonly Uint8Array[];
+}
+
+/**
+ * Validated extraction of a `DocumentSpec` or `BuiltDocument` envelope shared across
+ * `compileWithFileResolver()`, `renderVideoInput()`, and CLI document preparation.
+ *
+ * @internal
+ */
+export interface ExtractedDocumentInput {
+  readonly isBuilt: boolean;
+  readonly spec: unknown;
+  readonly assets: object | undefined;
+  readonly fonts: readonly unknown[] | undefined;
+  readonly bundledLatin: boolean | undefined;
+}
+
+/**
+ * Programmatic conflict flags passed to `extractBuiltDocumentInput()`.
+ *
+ * @internal
+ */
+export interface ExtractDocumentConflictOptions {
+  readonly hasFontsOption?: boolean;
+  readonly hasImagesOption?: boolean;
+}
+
 function rejectBrowserFileAsset(key: string, filePath: string): never {
   throw new F10Error(
     "INVALID_VALUE",
@@ -2158,9 +2193,167 @@ function rejectBrowserFileAsset(key: string, filePath: string): never {
   );
 }
 
+const REJECT_BROWSER_FONT_SOURCE_RESOLVER: FontSourceResolver = {
+  resolveFile(filePath: string): never {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `font source uses file path (${filePath}), which is unsupported in browser-safe f10-engine compile(); use assetBytes() or "f10-engine/node" compile()`,
+    );
+  },
+  resolveDir(dirPath: string): never {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `font source uses dir path (${dirPath}), which is unsupported in browser-safe f10-engine compile(); use assetBytes() or "f10-engine/node" compile()`,
+    );
+  },
+};
+
 const COMPILE_OPTION_KEYS: ReadonlySet<string> = new Set(["fonts", "images"]);
 const ASSET_BYTES_KEYS: ReadonlySet<string> = new Set(["type", "bytes"]);
 const ASSET_FILE_KEYS: ReadonlySet<string> = new Set(["type", "path"]);
+
+/**
+ * Internal shared `BuiltDocument` extractor and programmatic conflict guard used by
+ * `compileWithFileResolver()`, `renderVideoInput()`, and CLI hydration.
+ *
+ * @internal
+ */
+export function extractBuiltDocumentInput(
+  input: unknown,
+  conflicts?: ExtractDocumentConflictOptions,
+): ExtractedDocumentInput {
+  if (!isBuiltDocument(input)) {
+    return {
+      isBuilt: false,
+      spec: input,
+      assets: undefined,
+      fonts: undefined,
+      bundledLatin: undefined,
+    };
+  }
+
+  assertAllowedKeys(input, BUILT_DOCUMENT_KEYS, "BuiltDocument");
+  const spec: unknown = input.spec;
+
+  let assets: object | undefined;
+  const rawAssets = getOwnProperty(input, "assets");
+  if (rawAssets !== undefined) {
+    if (!isPlainRecord(rawAssets)) {
+      throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
+    }
+    const hasAssets = Object.entries(rawAssets).some(([, source]) => source !== undefined);
+    if (hasAssets) {
+      if (conflicts?.hasImagesOption === true) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          "cannot combine non-empty BuiltDocument.assets with options.images; supply image assets via only one path",
+        );
+      }
+      assets = rawAssets;
+    }
+  }
+
+  let fonts: readonly unknown[] | undefined;
+  const rawFonts = getOwnProperty(input, "fonts");
+  if (rawFonts !== undefined) {
+    if (!Array.isArray(rawFonts)) {
+      throw new F10Error("INVALID_VALUE", "BuiltDocument.fonts must be an array");
+    }
+    const denseFonts: unknown[] = [];
+    for (let i = 0; i < rawFonts.length; i += 1) {
+      if (!Object.hasOwn(rawFonts, i)) {
+        throw new F10Error("INVALID_VALUE", `BuiltDocument.fonts[${i}] must not be a sparse hole`);
+      }
+      const entry: unknown = rawFonts[i];
+      if (entry === undefined) {
+        throw new F10Error("INVALID_VALUE", `BuiltDocument.fonts[${i}] must not be undefined`);
+      }
+      denseFonts.push(entry);
+    }
+    if (denseFonts.length > 0) {
+      fonts = denseFonts;
+    }
+  }
+
+  let bundledLatin: boolean | undefined;
+  const rawBundledLatin = getOwnProperty(input, "bundledLatin");
+  if (rawBundledLatin !== undefined) {
+    if (typeof rawBundledLatin !== "boolean") {
+      throw new F10Error("INVALID_VALUE", "BuiltDocument.bundledLatin must be a boolean");
+    }
+    bundledLatin = rawBundledLatin;
+  }
+
+  if ((fonts !== undefined || bundledLatin !== undefined) && conflicts?.hasFontsOption === true) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "cannot combine BuiltDocument.fonts or BuiltDocument.bundledLatin with options.fonts; supply fonts via only one path",
+    );
+  }
+
+  return {
+    isBuilt: true,
+    spec,
+    assets,
+    fonts,
+    bundledLatin,
+  };
+}
+
+/**
+ * Internal canonical `FontSource[]` validator/resolver shared across browser-safe `compile()`,
+ * `f10-engine/node` `compile()`, `renderVideoInput()`, and CLI hydration.
+ *
+ * @internal
+ */
+export function resolveFontSourceEntries(
+  sources: readonly unknown[],
+  resolver: FontSourceResolver,
+  context = "BuiltDocument.fonts",
+): readonly Uint8Array[] {
+  const blobs: Uint8Array[] = [];
+  for (let i = 0; i < sources.length; i += 1) {
+    if (!Object.hasOwn(sources, i)) {
+      throw new F10Error("INVALID_VALUE", `${context}[${i}] must not be a sparse hole`);
+    }
+    const rawSource: unknown = sources[i];
+    if (!isPlainRecord(rawSource)) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid font source at ${context}[${i}]: expected object`,
+      );
+    }
+    const sourceType = getOwnProperty(rawSource, "type");
+    if (sourceType === "bytes") {
+      assertAllowedKeys(rawSource, ASSET_BYTES_KEYS, `${context}[${i}] bytes source`);
+      const rawBytes = getOwnProperty(rawSource, "bytes");
+      if (!isGenuineUint8Array(rawBytes)) {
+        throw new F10Error("INVALID_VALUE", `${context}[${i}] bytes must be a valid Uint8Array`);
+      }
+      blobs.push(rawBytes);
+    } else if (sourceType === "file") {
+      assertAllowedKeys(rawSource, ASSET_FILE_KEYS, `${context}[${i}] file source`);
+      const rawPath = getOwnProperty(rawSource, "path");
+      if (typeof rawPath !== "string") {
+        throw new F10Error("INVALID_VALUE", `${context}[${i}] file source path must be a string`);
+      }
+      blobs.push(resolver.resolveFile(rawPath));
+    } else if (sourceType === "dir") {
+      assertAllowedKeys(rawSource, ASSET_FILE_KEYS, `${context}[${i}] dir source`);
+      const rawPath = getOwnProperty(rawSource, "path");
+      if (typeof rawPath !== "string") {
+        throw new F10Error("INVALID_VALUE", `${context}[${i}] dir source path must be a string`);
+      }
+      blobs.push(...resolver.resolveDir(rawPath));
+    } else {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid font source at ${context}[${i}]: unsupported type "${formatUnknownValue(sourceType)}"`,
+      );
+    }
+  }
+  return blobs;
+}
 
 /**
  * Internal canonical `AssetManifest` validator/resolver shared across browser-safe `compile()`,
@@ -2216,6 +2409,7 @@ export function compileWithFileResolver(
   input: unknown,
   options: CompileOptions | undefined,
   resolveFile: FileAssetResolver,
+  resolveFonts: FontSourceResolver = REJECT_BROWSER_FONT_SOURCE_RESOLVER,
 ): CompiledDocument {
   assertInitialized();
 
@@ -2236,42 +2430,38 @@ export function compileWithFileResolver(
     unwrapImageAssets(imagesOpt);
   }
 
-  let spec: unknown;
-  let pendingAssets: unknown;
+  const extracted = extractBuiltDocumentInput(input, {
+    hasFontsOption: fontsOpt !== undefined,
+    hasImagesOption: imagesOpt !== undefined,
+  });
 
-  if (isBuiltDocument(input)) {
-    assertAllowedKeys(input, BUILT_DOCUMENT_KEYS, "BuiltDocument");
-    spec = input.spec;
-    const rawAssets = getOwnProperty(input, "assets");
-    if (rawAssets !== undefined) {
-      if (!isPlainRecord(rawAssets)) {
-        throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
-      }
-      const hasAssets = Object.entries(rawAssets).some(([, source]) => source !== undefined);
-      if (hasAssets) {
-        if (imagesOpt !== undefined) {
-          throw new F10Error(
-            "INVALID_VALUE",
-            "cannot combine non-empty BuiltDocument.assets with options.images; supply image assets via only one path",
-          );
-        }
-        pendingAssets = rawAssets;
-      }
-    }
-  } else {
-    spec = input;
-  }
-
-  const specJson = serializeDocumentValue(spec);
+  const specJson = serializeDocumentValue(extracted.spec);
+  const resolvedFonts =
+    extracted.fonts !== undefined
+      ? resolveFontSourceEntries(extracted.fonts, resolveFonts, "BuiltDocument.fonts")
+      : undefined;
   const resolvedAssets =
-    pendingAssets !== undefined
-      ? resolveAssetManifestEntries(pendingAssets, resolveFile, "BuiltDocument.assets")
+    extracted.assets !== undefined
+      ? resolveAssetManifestEntries(extracted.assets, resolveFile, "BuiltDocument.assets")
       : undefined;
 
   let ownedFonts: FontSet | null = null;
   let ownedImages: ImageAssets | null = null;
   try {
-    const fonts = fontsOpt ?? (ownedFonts = FontSet.withBundledLatin());
+    let fonts: FontSet;
+    if (fontsOpt !== undefined) {
+      fonts = fontsOpt;
+    } else {
+      const useBundledLatin = extracted.bundledLatin ?? true;
+      ownedFonts = useBundledLatin ? FontSet.withBundledLatin() : new FontSet();
+      if (resolvedFonts !== undefined) {
+        for (const bytes of resolvedFonts) {
+          ownedFonts.register(bytes);
+        }
+      }
+      fonts = ownedFonts;
+    }
+
     let images: ImageAssets;
     if (imagesOpt !== undefined) {
       images = imagesOpt;
@@ -2298,8 +2488,9 @@ export function compileWithFileResolver(
 /**
  * Compiles a canonical `DocumentSpec` or `BuiltDocument` against hermetic fonts and images.
  *
- * Browser-safe: accepts `assetBytes` entries in `BuiltDocument.assets` and rejects `assetFile`
- * entries or combining non-empty `BuiltDocument.assets` with `options.images`.
+ * Browser-safe: accepts `assetBytes` entries in `BuiltDocument.assets` and `BuiltDocument.fonts`
+ * (and `BuiltDocument.bundledLatin`), rejecting disk `assetFile` / `fontDir` entries or combining
+ * `BuiltDocument` assets/fonts with `options.images` / `options.fonts`.
  */
 export function compile(input: DocumentInput, options?: CompileOptions): CompiledDocument {
   return compileWithFileResolver(input, options, rejectBrowserFileAsset);

@@ -267,9 +267,15 @@ export type {
   TextOptions,
 } from "./builders.js";
 
-export { assetBytes, assetFile, builtDocument, isBuiltDocument } from "./built.js";
+export { assetBytes, assetFile, builtDocument, fontDir, isBuiltDocument } from "./built.js";
 
-export type { AssetManifest, AssetSource, BuiltDocument, DocumentInput } from "./built.js";
+export type {
+  AssetManifest,
+  AssetSource,
+  BuiltDocument,
+  DocumentInput,
+  FontSource,
+} from "./built.js";
 
 export { DIAGNOSTIC_CODES, isDiagnosticCode } from "./diagnostics.js";
 

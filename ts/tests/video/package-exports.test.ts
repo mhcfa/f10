@@ -304,14 +304,14 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
 
-    // Verify built .d.ts type export counts (39 browser / 58 Node) and removed types stay absent
+    // Verify built .d.ts type export counts (39 browser / 56 Node) and removed types stay absent
     const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
     const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
     const browserTypes = countExportedTypes(browserDts);
     const nodeTypes = countExportedTypes(nodeDts);
 
     expect(browserTypes).toHaveLength(39);
-    expect(nodeTypes).toHaveLength(58);
+    expect(nodeTypes).toHaveLength(56);
     for (const expectedType of [
       "RevealChartOrder",
       "TableSection",
@@ -324,11 +324,10 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       expect(browserTypes).toContain(expectedType);
       expect(nodeTypes).toContain(expectedType);
     }
-    for (const nodeOnlyType of ["MusicOverrideOptions", "VideoMusicOption"]) {
-      expect(browserTypes).not.toContain(nodeOnlyType);
-      expect(nodeTypes).toContain(nodeOnlyType);
-    }
     for (const removedType of [
+      "MusicOverrideOptions",
+      "VideoMusicOption",
+      "VideoConfigOverrides",
       "GrowBarsOrder",
       "CameraRect",
       "CameraSpec",
@@ -484,11 +483,12 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       { estimate: true, onProgress: 123 },
       { estimate: true, thresholds: { warnUnreferencedTargets: "yes" } },
       { estimate: true, thresholds: { warnUnreferencedTargets: 1 } },
-      { estimate: true, music: true },
-      { estimate: true, music: null },
-      { estimate: true, music: "bed.mp3" },
-      { estimate: true, music: { volumeDb: 99 } },
-      { estimate: true, music: { unknownKey: 1 } },
+      // Removed options.video and options.music fail fast with INVALID_VALUE before compile/TTS
+      { estimate: true, video: "1080p" },
+      { estimate: true, video: { widthPx: 1920, heightPx: 1080, fps: 30 } },
+      { estimate: true, music: false },
+      { estimate: true, music: { file: "bed.mp3" } },
+      { estimate: true, music: { volumeDb: -18 } },
     ]) {
       await expect(async () => {
         await Reflect.apply(checkVideo, undefined, [doc, sb, badOpts]);
@@ -575,8 +575,13 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       });
       expect(compiled.summary().pageCount).toBe(1);
 
-      const res = await checkVideo(compiled, sb, { estimate: true, video: "1080p" });
+      const sbWithPreset = storyboard({
+        ...sb,
+        video: "1080p",
+      });
+      const res = await checkVideo(compiled, sbWithPreset, { estimate: true });
       expect(res.hasErrors).toBe(false);
+      expect(res.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
       expect(res.durationSource).toBe("estimate");
       expect(Object.hasOwn(res, "audio")).toBe(false);
       expect(Object.hasOwn(res, "captionReport")).toBe(false);
@@ -615,7 +620,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     ).rejects.toBeInstanceOf(F10Error);
     expect(ttsCalled).toBe(false);
 
-    // Scenario 2: music precedence, pre-TTS AUDIO_FILE_NOT_FOUND, and FFmpeg-free readability check
+    // Scenario 2: storyboard.music pre-TTS AUDIO_FILE_NOT_FOUND and FFmpeg-free readability check
     const musicDir = mkdtempSync(join(tmpdir(), "f10-check-music-"));
     try {
       const dummyMp3 = join(musicDir, "bed.mp3");
@@ -638,15 +643,6 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         ],
       });
 
-      // music: false disables storyboard.music without AUDIO_FILE_NOT_FOUND and omits musicPath
-      const disabledRes = await checkVideo(doc, sbWithMissingMusic, {
-        baseDir: musicDir,
-        estimate: true,
-        music: false,
-      });
-      expect(disabledRes.hasErrors).toBe(false);
-      expect(Object.hasOwn(disabledRes, "musicPath")).toBe(false);
-
       // Missing storyboard music fails with AUDIO_FILE_NOT_FOUND BEFORE any TTS call (0 TTS calls)
       let ttsCalls = 0;
       await expect(
@@ -662,19 +658,10 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
       expect(ttsCalls).toBe(0);
 
-      // options.music without file when storyboard.music is unset -> F10Error("INVALID_VALUE")
-      await expect(
-        checkVideo(doc, sb, {
-          baseDir: musicDir,
-          estimate: true,
-          music: { volumeDb: -18 },
-        }),
-      ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
-
       // Existing readable .mp3 passes FFmpeg-free checkVideo and populates musicPath
       const sbWithReadableMusic = storyboard({
         voice: { provider: "openai", voiceId: "alloy" },
-        music: { file: "bed.mp3", duckDb: -12 },
+        music: { file: "bed.mp3", volumeDb: -18, duckDb: -12 },
         scenes: [
           scene({
             pageId: "slide1",
@@ -691,17 +678,20 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       const okMusicRes = await checkVideo(doc, sbWithReadableMusic, {
         baseDir: musicDir,
         estimate: true,
-        music: { volumeDb: -18 },
       });
       expect(okMusicRes.hasErrors).toBe(false);
       expect(okMusicRes.musicPath).toBe(dummyMp3);
 
-      // Directory path rejected as AUDIO_FILE_NOT_FOUND
+      // Directory path in storyboard.music.file rejected as AUDIO_FILE_NOT_FOUND
+      const sbWithDirMusic = storyboard({
+        voice: { provider: "openai", voiceId: "alloy" },
+        music: { file: "." },
+        scenes: sbWithReadableMusic.scenes,
+      });
       await expect(
-        checkVideo(doc, sb, {
+        checkVideo(doc, sbWithDirMusic, {
           baseDir: musicDir,
           estimate: true,
-          music: { file: "." },
         }),
       ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
     } finally {

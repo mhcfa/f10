@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +36,7 @@ const EXAMPLE_ZH_FONTS_DIR = resolve(EXAMPLE_ZH_DIR, "fonts");
 const EXAMPLE_ORBITAL_DIR = resolve(REPO_ROOT, "examples/orbital-keynote");
 const EXAMPLE_RPG_DIR = resolve(REPO_ROOT, "examples/rpg-character-sheet");
 const EXAMPLE_BOARDING_DIR = resolve(REPO_ROOT, "examples/boarding-pass");
-const EXAMPLE_BOARDING_FONTS_DIR = resolve(EXAMPLE_BOARDING_DIR, "fonts");
+const EXAMPLE_MENUS_DIR = resolve(REPO_ROOT, "examples/restaurant-menus");
 const PT_RE = String.raw`\d+(?:\.\d+)?`;
 const PLOT_BOX_RE = String.raw`plotBox: ${PT_RE}x${PT_RE}pt \(L${PT_RE} T${PT_RE} R${PT_RE} B${PT_RE}\)`;
 
@@ -360,7 +360,7 @@ async function loadExampleBuiltDocument(filePath: string): Promise<{
   readonly doc: BuiltDocument;
   readonly baseDir: string;
 }> {
-  const loaded = await loadDocumentInput(filePath, undefined, {
+  const loaded = await loadDocumentInput(filePath, {
     cwd: REPO_ROOT,
     readStdin: () => Promise.resolve(""),
   });
@@ -381,6 +381,8 @@ function buildUniformSliceDocument(
   return builtDocument({
     spec,
     ...(doc.assets !== undefined ? { assets: doc.assets } : {}),
+    ...(doc.fonts !== undefined ? { fonts: doc.fonts } : {}),
+    ...(doc.bundledLatin !== undefined ? { bundledLatin: doc.bundledLatin } : {}),
   });
 }
 
@@ -924,7 +926,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     ]);
   });
 
-  it("checks deck-16x9.ts, brief-4x5.ts, and tearsheet-letter.ts cleanly via --font-dir with zero preset, cross-example, or legacy SVG diagram artifacts", async () => {
+  it("checks and renders deck-16x9.ts, brief-4x5.ts, and tearsheet-letter.ts cleanly with zero CLI font flags (Scenario 8)", async () => {
     assertSelfContainedRawExampleDir(EXAMPLE_ZH_DIR);
     assertNoLegacySvgDiagramArtifacts(EXAMPLE_ZH_DIR);
 
@@ -956,7 +958,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       },
     ]) {
       const input = resolve(EXAMPLE_ZH_DIR, entry.file);
-      const check = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "json"]);
+      const check = runCli(["check", input, "-f", "json"]);
       expect(check.status, `${entry.file}: ${check.stderr}`).toBe(0);
 
       const parsed = expectRecord(JSON.parse(check.stdout), `zh/${entry.file} check JSON`);
@@ -965,9 +967,10 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
       expect(summary.errorCount).toBe(0);
       expect(summary.warningCount).toBe(0);
       expect(summary.canEmitPdf).toBe(true);
+      expect(parsed.diagnostics).toEqual([]);
 
       if (entry.file === "deck-16x9.ts") {
-        const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
+        const layout = runCli(["check", input, "-f", "layout"]);
         expect(layout.status, `zh/deck-16x9 layout: ${layout.stderr}`).toBe(0);
         for (const preset of [
           "stackedArea",
@@ -1026,7 +1029,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         expect(layout.stdout).toContain("| straight (projected) |");
       }
       if (entry.file === "brief-4x5.ts") {
-        const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
+        const layout = runCli(["check", input, "-f", "layout"]);
         expect(layout.status, `zh/brief-4x5 layout: ${layout.stderr}`).toBe(0);
         expect(layout.stdout).toContain("| stackedHorizontalBars | plotBox:");
         expect(layout.stdout).toContain("| stackedArea | plotBox:");
@@ -1050,7 +1053,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         );
       }
       if (entry.file === "tearsheet-letter.ts") {
-        const layout = runCli(["check", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-f", "layout"]);
+        const layout = runCli(["check", input, "-f", "layout"]);
         expect(layout.status, `zh/tearsheet-letter layout: ${layout.stderr}`).toBe(0);
         expect(layout.stdout).toContain("| stackedArea | plotBox:");
         expect(layout.stdout).toMatch(
@@ -1090,8 +1093,8 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
 
       const pdfA = join(outDir, `${entry.file}.a.pdf`);
       const pdfB = join(outDir, `${entry.file}.b.pdf`);
-      const renderA = runCli(["render", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-o", pdfA]);
-      const renderB = runCli(["render", input, "--font-dir", EXAMPLE_ZH_FONTS_DIR, "-o", pdfB]);
+      const renderA = runCli(["render", input, "-o", pdfA]);
+      const renderB = runCli(["render", input, "-o", pdfB]);
       expect(renderA.status, `${entry.file} render A: ${renderA.stderr}`).toBe(0);
       expect(renderB.status, `${entry.file} render B: ${renderB.stderr}`).toBe(0);
       const bytesA = readFileSync(pdfA);
@@ -1101,22 +1104,8 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
 
       const pptxA = join(outDir, `${entry.file}.a.pptx`);
       const pptxB = join(outDir, `${entry.file}.b.pptx`);
-      const pptxRenderA = runCli([
-        "render",
-        input,
-        "--font-dir",
-        EXAMPLE_ZH_FONTS_DIR,
-        "-o",
-        pptxA,
-      ]);
-      const pptxRenderB = runCli([
-        "render",
-        input,
-        "--font-dir",
-        EXAMPLE_ZH_FONTS_DIR,
-        "-o",
-        pptxB,
-      ]);
+      const pptxRenderA = runCli(["render", input, "-o", pptxA]);
+      const pptxRenderB = runCli(["render", input, "-o", pptxB]);
       expect(pptxRenderA.status, `zh/${entry.file} pptx A: ${pptxRenderA.stderr}`).toBe(0);
       expect(pptxRenderB.status, `zh/${entry.file} pptx B: ${pptxRenderB.stderr}`).toBe(0);
       expect(pptxRenderA.stdout).toContain(`Wrote PPTX ${pptxA}`);
@@ -1193,8 +1182,6 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
         const mappedRender = runCli([
           "render",
           input,
-          "--font-dir",
-          EXAMPLE_ZH_FONTS_DIR,
           "-o",
           mappedPptx,
           "--font-map",
@@ -1265,9 +1252,7 @@ describe("examples/meridian-grid-zh E2E showcase", () => {
     expect(doc.spec.pages).toHaveLength(20);
     expect(doc.assets?.gridArchitecture).toBeUndefined();
 
-    const fontFiles = listFontDirFiles(EXAMPLE_ZH_FONTS_DIR, REPO_ROOT);
-    using fonts = loadFonts(fontFiles, { baseDir: REPO_ROOT });
-    using compiled = compile(doc, { fonts, baseDir });
+    using compiled = compile(doc, { baseDir });
     expect(compiled.diagnostics()).toEqual([]);
 
     const unmappedA = compiled.emitPptx();
@@ -1391,20 +1376,53 @@ describe("examples/rpg-character-sheet E2E showcase", () => {
   }, 30_000);
 });
 
+describe("examples/restaurant-menus E2E showcase", () => {
+  it("checks and renders dim-sum-sheet-zh.ts cleanly with zero CLI font flags (Scenario 8)", () => {
+    const input = resolve(EXAMPLE_MENUS_DIR, "dim-sum-sheet-zh.ts");
+    const check = runCli(["check", input, "-f", "json"]);
+    expect(check.status, check.stderr).toBe(0);
+    const parsed = expectRecord(JSON.parse(check.stdout), "dim-sum-sheet-zh check JSON");
+    const summary = expectRecord(parsed.summary, "dim-sum-sheet-zh summary");
+    expect(summary.pageCount).toBe(1);
+    expect(summary.errorCount).toBe(0);
+    expect(summary.warningCount).toBe(0);
+    expect(summary.canEmitPdf).toBe(true);
+    expect(parsed.diagnostics).toEqual([]);
+
+    const outDir = makeTempDir();
+    const pdfA = join(outDir, "dim-sum-a.pdf");
+    const pdfB = join(outDir, "dim-sum-b.pdf");
+    expect(runCli(["render", input, "-o", pdfA]).status).toBe(0);
+    expect(runCli(["render", input, "-o", pdfB]).status).toBe(0);
+    const bytesA = readFileSync(pdfA);
+    const bytesB = readFileSync(pdfB);
+    expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+    expect(bytesA.equals(bytesB)).toBe(true);
+  }, 30_000);
+});
+
 describe("examples/boarding-pass E2E showcase", () => {
-  it("rejects mixed-size boarding-pass-ar.ts for PPTX and emits deterministic 2-slide RTL PPTX on uniform passes", async () => {
+  it("checks and renders boarding-pass-ar.ts with zero CLI font flags, rejects mixed-size PPTX, and emits deterministic 2-slide RTL PPTX on uniform passes (Scenario 8)", async () => {
     const input = resolve(EXAMPLE_BOARDING_DIR, "boarding-pass-ar.ts");
     const outDir = makeTempDir();
+
+    const check = runCli(["check", input, "-f", "json"]);
+    expect(check.status, check.stderr).toBe(0);
+    const checkJson = expectRecord(JSON.parse(check.stdout), "boarding-pass-ar check JSON");
+    const checkSummary = expectRecord(checkJson.summary, "boarding-pass-ar summary");
+    expect(checkSummary.pageCount).toBe(3);
+    expect(checkSummary.errorCount).toBe(0);
+    expect(checkSummary.warningCount).toBe(0);
+    expect(checkJson.diagnostics).toEqual([]);
+
+    const pdfOut = join(outDir, "boarding-pass-ar.pdf");
+    const pdfRender = runCli(["render", input, "-o", pdfOut]);
+    expect(pdfRender.status, pdfRender.stderr).toBe(0);
+    expect(readFileSync(pdfOut).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+
     const blockedDir = join(outDir, "mixed-boarding");
     const blockedPptx = join(blockedDir, "boarding.pptx");
-    const mixed = runCli([
-      "render",
-      input,
-      "--font-dir",
-      EXAMPLE_BOARDING_FONTS_DIR,
-      "-o",
-      blockedPptx,
-    ]);
+    const mixed = runCli(["render", input, "-o", blockedPptx]);
     expect(mixed.status).toBe(2);
     expect(mixed.stderr).toContain("PPTX_EMIT_FAILED");
     expect(mixed.stderr).toContain("page 3");
@@ -1414,10 +1432,9 @@ describe("examples/boarding-pass E2E showcase", () => {
     const { doc, baseDir } = await loadExampleBuiltDocument(input);
     const uniformPasses = buildUniformSliceDocument(doc, (pages) => pages.slice(0, 2));
     expect(uniformPasses.spec.pages).toHaveLength(2);
+    expect(uniformPasses.fonts).toEqual(doc.fonts);
 
-    const fontFiles = listFontDirFiles(EXAMPLE_BOARDING_FONTS_DIR, REPO_ROOT);
-    using fonts = loadFonts(fontFiles, { baseDir: REPO_ROOT });
-    using compiled = compile(uniformPasses, { fonts, baseDir });
+    using compiled = compile(uniformPasses, { baseDir });
     expect(compiled.diagnostics()).toEqual([]);
 
     const pptxA = compiled.emitPptx();
@@ -1501,7 +1518,7 @@ describe("examples/orbital-keynote E2E showcase", () => {
     };
 
     const { doc, baseDir } = await loadExampleBuiltDocument(slidesPath);
-    const { storyboard } = await loadStoryboardInput(storyboardPath, undefined, io);
+    const { storyboard } = await loadStoryboardInput(storyboardPath, io);
 
     // Exercises all 6 scenes, 13 beats, all 7 motion actions, all 3 transitions, and all 3 emphasis styles.
     expect(storyboard.scenes.map((sc) => sc.pageId)).toEqual([
@@ -1750,17 +1767,10 @@ describe("examples/orbital-keynote E2E showcase", () => {
 
     // FFmpeg-free CLI `video check` passes cleanly with PATH="".
     const cliCheck = runCli(
-      [
-        "video",
-        "check",
-        slidesPath,
-        storyboardPath,
-        "--estimate",
-        "--warn-unreferenced-targets",
-        "-f",
-        "json",
-      ],
-      { PATH: "" },
+      ["video", "check", slidesPath, storyboardPath, "--estimate", "-f", "json"],
+      {
+        PATH: "",
+      },
     );
     expect(cliCheck.status, cliCheck.stderr).toBe(0);
     expect(cliCheck.stderr).toBe("");
@@ -1790,19 +1800,16 @@ describe("examples/orbital-keynote E2E showcase", () => {
         srtPath,
         "--vtt",
         vttPath,
-        "-f",
-        "json",
-        "-q",
       ],
       envWithoutTtsKeys(),
     );
     expect(cliRender.status, cliRender.stderr).toBe(0);
-    expect(cliRender.stderr).toBe("");
-    const renderJson = expectRecord(JSON.parse(cliRender.stdout), "orbital video render JSON");
-    expect(renderJson.quality).toBe("draft");
-    expect(renderJson.video).toEqual({ widthPx: 1280, heightPx: 720, fps: 15 });
-    expect(renderJson.warningCount).toBe(0);
-    expect(renderJson.captionCueCount).toBe(13);
+    expect(cliRender.stdout).toContain(`Rendered ${mp4Path}`);
+    expect(cliRender.stdout).toContain("1280x720 @ 15fps, draft");
+    expect(cliRender.stdout).toContain("warnings=0");
+    expect(cliRender.stdout).toContain(`SRT: ${srtPath} (13 cues)`);
+    expect(cliRender.stdout).toContain(`VTT: ${vttPath} (13 cues)`);
+    expect(cliRender.stderr).toContain("Finalizing MP4...");
 
     assertFaststartMoovBeforeMdat(mp4Path);
     const probe = await probeMp4(mp4Path);
@@ -1822,7 +1829,7 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(readFileSync(vttPath, "utf8")).toContain("WEBVTT");
   }, 60_000);
 
-  it("audits FFmpeg-free and renders orbital-keynote draft MP4 with an ephemeral looping --music MP3 bed (Scenario 6)", async () => {
+  it("audits FFmpeg-free and renders orbital-keynote draft MP4 with an ephemeral looping storyboard.music MP3 bed", async () => {
     const slidesPath = resolve(EXAMPLE_ORBITAL_DIR, "slides.ts");
     const storyboardPath = resolve(EXAMPLE_ORBITAL_DIR, "storyboard.ts");
     const outDir = makeTempDir();
@@ -1849,19 +1856,24 @@ describe("examples/orbital-keynote E2E showcase", () => {
     );
     expect(genMp3.status, genMp3.stderr).toBe(0);
 
-    // FFmpeg-free video check accepts --music and reports resolved musicPath
+    const { storyboard: baseStoryboard } = await loadStoryboardInput(storyboardPath, {
+      cwd: REPO_ROOT,
+      readStdin: () => Promise.resolve(""),
+    });
+    const musicStoryboardPath = join(outDir, "storyboard-music.json");
+    writeFileSync(
+      musicStoryboardPath,
+      JSON.stringify({
+        ...baseStoryboard,
+        video: { widthPx: 640, heightPx: 360, fps: 15 },
+        music: { file: basename(musicMp3Path) },
+      }),
+      "utf8",
+    );
+
+    // FFmpeg-free video check validates storyboard.music readability and reports resolved musicPath
     const cliCheck = runCli(
-      [
-        "video",
-        "check",
-        slidesPath,
-        storyboardPath,
-        "--estimate",
-        "--music",
-        musicMp3Path,
-        "-f",
-        "json",
-      ],
+      ["video", "check", slidesPath, musicStoryboardPath, "--estimate", "-f", "json"],
       { PATH: "" },
     );
     expect(cliCheck.status, cliCheck.stderr).toBe(0);
@@ -1873,40 +1885,18 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(checkVideoReport.errorCount).toBe(0);
     expect(checkVideoReport.warningCount).toBe(0);
 
-    // Draft MP4 render with looping --music bed under --estimate produces non-silent music audio
+    // Draft MP4 render with looping storyboard.music bed under --estimate produces non-silent music audio
     const mp4Path = join(outDir, "orbital-keynote-music.mp4");
     const cliRender = runCli(
-      [
-        "video",
-        "render",
-        slidesPath,
-        storyboardPath,
-        "--draft",
-        "--estimate",
-        "--width",
-        "640",
-        "--height",
-        "360",
-        "--music",
-        musicMp3Path,
-        "-o",
-        mp4Path,
-        "-f",
-        "json",
-        "-q",
-      ],
+      ["video", "render", slidesPath, musicStoryboardPath, "--draft", "--estimate", "-o", mp4Path],
       envWithoutTtsKeys(),
     );
     expect(cliRender.status, cliRender.stderr).toBe(0);
-    expect(cliRender.stderr).toBe("");
-    const renderJson = expectRecord(JSON.parse(cliRender.stdout), "orbital music render JSON");
-    const loudness = expectRecord(renderJson.loudness, "orbital music loudness");
-    expect(renderJson.musicPath).toBe(musicMp3Path);
-    expect(renderJson.warningCount).toBe(0);
-    expect(["linear", "dynamic"]).toContain(loudness.normalizationType);
-    expect(typeof loudness.outputLufs).toBe("number");
-    expect(Number(loudness.outputLufs)).toBeGreaterThan(-25);
-    expect(Number(loudness.outputLufs)).toBeLessThan(-19);
+    expect(cliRender.stdout).toContain(`Rendered ${mp4Path}`);
+    expect(cliRender.stdout).toContain("640x360 @ 15fps, draft");
+    expect(cliRender.stdout).toContain("warnings=0");
+    expect(cliRender.stdout).toContain(`music=${basename(musicMp3Path)}`);
+    expect(cliRender.stdout).toMatch(/normalization=(linear|dynamic)/);
 
     assertFaststartMoovBeforeMdat(mp4Path);
     const probe = await probeMp4(mp4Path);

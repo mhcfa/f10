@@ -22,11 +22,10 @@ import { extractCaptionCues } from "../../video/sidecar.js";
 import type {
   CaptionCue,
   StoryboardSpec,
-  VIDEO_PRESETS,
   VideoAuditReport,
   VideoAuditThresholds,
-  VideoConfig,
 } from "../../video/spec.js";
+import { createNodeFontSourceResolver } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
 import { resolveNormalizedStoryboardAudio, validateResolveAudioOptionFields } from "./cache.js";
@@ -36,19 +35,14 @@ import type {
   TtsProgressEvent,
 } from "./cache.js";
 import {
+  materializeMusicConfig,
   resolveDerivedVideoConfig,
-  resolveEffectiveMusicConfig,
-  resolveOptionalVideoOption,
   validateThresholdsOption,
-  validateVideoMusicOption,
 } from "./config.js";
-import type { VideoConfigOverrides, VideoMusicOption } from "./config.js";
 import { assertMusicFileReadable } from "./music.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
 
 export interface CheckVideoOptions {
-  readonly video?: VideoConfig | keyof typeof VIDEO_PRESETS;
-  readonly music?: VideoMusicOption;
   readonly fonts?: FontSet;
   readonly images?: ImageAssets;
   readonly baseDir?: string;
@@ -77,8 +71,6 @@ export interface VideoCheckResult {
 }
 
 const CHECK_VIDEO_OPTION_KEYS = keysOf<CheckVideoOptions>({
-  video: true,
-  music: true,
   fonts: true,
   images: true,
   baseDir: true,
@@ -96,22 +88,19 @@ const CHECK_VIDEO_OPTION_KEYS = keysOf<CheckVideoOptions>({
 });
 
 /**
- * Internal check orchestrator supporting optional partial CLI video dimension overrides applied
- * after page-aspect derivation in a single compile pass.
+ * Runs a complete FFmpeg-free spatial + audio/estimate + temporal video audit.
  *
- * @internal
+ * Accepts either a raw `DocumentInput` (compiled via Node WASM with `BuiltDocument` assets/fonts
+ * hydration and disposed automatically) or a caller-owned `CompiledDocument` (reused without
+ * disposal; rejects `fonts`/`images` options).
  */
-export async function checkVideoWithOverrides(
+export async function checkVideo(
   documentInput: DocumentInput | CompiledDocument,
   storyboardInput: StoryboardSpec,
   options?: CheckVideoOptions,
-  videoOverrides?: VideoConfigOverrides,
 ): Promise<VideoCheckResult> {
   const validatedOpts = assertPlainOptions(options, "checkVideo options", CHECK_VIDEO_OPTION_KEYS);
 
-  const explicitVideo = resolveOptionalVideoOption(
-    validatedOpts !== undefined ? getOwnProperty(validatedOpts, "video") : undefined,
-  );
   const audioFields = validateResolveAudioOptionFields(validatedOpts, "checkVideo");
   const baseDir = audioFields.baseDir;
   const rawOffline = audioFields.offline;
@@ -130,9 +119,6 @@ export async function checkVideoWithOverrides(
 
   const thresholds = validateThresholdsOption(
     validatedOpts !== undefined ? getOwnProperty(validatedOpts, "thresholds") : undefined,
-  );
-  const musicOption = validateVideoMusicOption(
-    validatedOpts !== undefined ? getOwnProperty(validatedOpts, "music") : undefined,
   );
 
   const rawSignal = audioFields.signal;
@@ -171,8 +157,11 @@ export async function checkVideoWithOverrides(
       }
       compileOpts = stripped;
     }
-    compiled = compileWithFileResolver(documentInput, compileOpts, (key, filePath) =>
-      readImageFileBytes(key, filePath, baseDir),
+    compiled = compileWithFileResolver(
+      documentInput,
+      compileOpts,
+      (key, filePath) => readImageFileBytes(key, filePath, baseDir),
+      createNodeFontSourceResolver(baseDir),
     );
   }
 
@@ -186,21 +175,11 @@ export async function checkVideoWithOverrides(
       allowDuplicateBeatIds: true,
     });
     const effectiveBaseDir = resolve(baseDir ?? process.cwd());
-    const effectiveMusic = resolveEffectiveMusicConfig(
-      normalizedStoryboard.music,
-      musicOption,
-      effectiveBaseDir,
-    );
+    const effectiveMusic = materializeMusicConfig(normalizedStoryboard.music, effectiveBaseDir);
     if (effectiveMusic !== undefined) {
       await assertMusicFileReadable(effectiveMusic.filePath);
     }
-    const videoConfig = resolveDerivedVideoConfig(
-      explicitVideo,
-      targets,
-      normalizedStoryboard,
-      "final",
-      videoOverrides,
-    );
+    const videoConfig = resolveDerivedVideoConfig(targets, normalizedStoryboard, "final");
 
     const estimate = rawEstimate === true;
     const durationSource: "audio" | "estimate" = estimate ? "estimate" : "audio";
@@ -260,18 +239,4 @@ export async function checkVideoWithOverrides(
       compiled.dispose();
     }
   }
-}
-
-/**
- * Runs a complete FFmpeg-free spatial + audio/estimate + temporal video audit.
- *
- * Accepts either a raw `DocumentInput` (compiled via Node WASM and disposed automatically) or a
- * caller-owned `CompiledDocument` (reused without disposal; rejects `fonts`/`images` options).
- */
-export async function checkVideo(
-  documentInput: DocumentInput | CompiledDocument,
-  storyboardInput: StoryboardSpec,
-  options?: CheckVideoOptions,
-): Promise<VideoCheckResult> {
-  return checkVideoWithOverrides(documentInput, storyboardInput, options);
 }

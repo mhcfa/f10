@@ -313,7 +313,12 @@ describe("Scenario 1: FontSet/ImageAssets snapshotting, compileSpecJson fidelity
       heightPx: 900,
       fps: 15,
     });
-    expect(deriveDraftVideoConfig(VIDEO_PRESETS["720pDraft"])).toEqual({
+    expect(deriveDraftVideoConfig({ widthPx: 1280, heightPx: 720, fps: 15 })).toEqual({
+      widthPx: 1280,
+      heightPx: 720,
+      fps: 15,
+    });
+    expect(deriveDraftVideoConfig({ widthPx: 3840, heightPx: 2160, fps: 60 })).toEqual({
       widthPx: 1280,
       heightPx: 720,
       fps: 15,

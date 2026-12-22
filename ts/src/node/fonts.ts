@@ -4,6 +4,7 @@ import { extname, join, resolve } from "node:path";
 import type { FontFaceInfo } from "../audit.js";
 import { F10Error } from "../errors.js";
 import { assertLiveFontSet, FontSet } from "../runtime.js";
+import type { FontSourceResolver } from "../runtime.js";
 import type { ThemeSpec } from "../spec.js";
 import { appendFallbackFonts } from "../theme.js";
 import {
@@ -129,6 +130,22 @@ export function listFontDirFiles(dirPath: string, baseDir?: string): readonly st
 }
 
 function readFontFileBytes(filePath: string, resolvedPath: string): Uint8Array {
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(resolvedPath);
+  } catch (err: unknown) {
+    throw new F10Error(
+      "INVALID_FONT",
+      `failed to read font file "${filePath}" (resolved: "${resolvedPath}")`,
+      { cause: err },
+    );
+  }
+  if (!stats.isFile()) {
+    throw new F10Error(
+      "INVALID_FONT",
+      `font file "${filePath}" (resolved: "${resolvedPath}") is not a regular file`,
+    );
+  }
   try {
     return readFileSync(resolvedPath);
   } catch (err: unknown) {
@@ -138,6 +155,72 @@ function readFontFileBytes(filePath: string, resolvedPath: string): Uint8Array {
       { cause: err },
     );
   }
+}
+
+/**
+ * Creates a Node disk resolver for `BuiltDocument.fonts` (`file` and `dir` entries) resolved
+ * relative to `baseDir ?? process.cwd()`.
+ *
+ * @internal
+ */
+export function createNodeFontSourceResolver(baseDir?: string): FontSourceResolver {
+  return {
+    resolveFile(filePath: string): Uint8Array {
+      const resolvedPath = resolveFontFilePath(filePath, baseDir);
+      return readFontFileBytes(filePath, resolvedPath);
+    },
+    resolveDir(dirPath: string): readonly Uint8Array[] {
+      const filePaths = listFontDirFiles(dirPath, baseDir);
+      return filePaths.map((entryPath) =>
+        readFontFileBytes(entryPath, resolveFontFilePath(entryPath, baseDir)),
+      );
+    },
+  };
+}
+
+/**
+ * Reads a CLI `--font <path>` entry (auto-detecting regular file vs. directory via `statSync`)
+ * relative to `baseDir ?? process.cwd()`, failing fast with `F10Error("INVALID_FONT")` on blank,
+ * missing, empty-directory, broken-symlink, or non-regular paths.
+ *
+ * @internal
+ */
+export function readFontPathBytes(fontPath: string, baseDir?: string): readonly Uint8Array[] {
+  if (typeof fontPath !== "string") {
+    throw new F10Error("INVALID_VALUE", "font path must be a string");
+  }
+  if (fontPath.trim().length === 0) {
+    throw new F10Error("INVALID_FONT", "font path must not be empty or whitespace-only");
+  }
+  const validatedBaseDir = assertOptionalBaseDir(baseDir);
+  const resolvedPath = resolve(validatedBaseDir ?? process.cwd(), fontPath);
+
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(resolvedPath);
+  } catch (err: unknown) {
+    throw new F10Error(
+      "INVALID_FONT",
+      `failed to read font path "${fontPath}" (resolved: "${resolvedPath}")`,
+      { cause: err },
+    );
+  }
+
+  if (stats.isDirectory()) {
+    const filePaths = listFontDirFiles(fontPath, validatedBaseDir);
+    return filePaths.map((entryPath) =>
+      readFontFileBytes(entryPath, resolveFontFilePath(entryPath, validatedBaseDir)),
+    );
+  }
+
+  if (stats.isFile()) {
+    return [readFontFileBytes(fontPath, resolvedPath)];
+  }
+
+  throw new F10Error(
+    "INVALID_FONT",
+    `font path "${fontPath}" (resolved: "${resolvedPath}") is not a regular file or directory`,
+  );
 }
 
 /**

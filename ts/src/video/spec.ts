@@ -188,7 +188,6 @@ export interface VideoConfig {
 
 export const VIDEO_PRESETS = {
   "1080p": { widthPx: 1920, heightPx: 1080, fps: 30 },
-  "720pDraft": { widthPx: 1280, heightPx: 720, fps: 15 },
   vertical1080p: { widthPx: 1080, heightPx: 1920, fps: 30 },
   square1080p: { widthPx: 1080, heightPx: 1080, fps: 30 },
   portrait4x5: { widthPx: 1080, heightPx: 1350, fps: 30 },
@@ -396,6 +395,7 @@ export interface SceneSpec {
 }
 
 export interface StoryboardSpec {
+  readonly video?: VideoConfig;
   readonly voice?: VoiceSpec;
   readonly music?: StoryboardMusicSpec;
   readonly pronunciations?: Readonly<Record<string, string>>;

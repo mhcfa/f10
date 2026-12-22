@@ -1,6 +1,6 @@
 /**
- * Pure zero-I/O video render configuration defaults, draft canvas derivation, music bed option
- * resolution, and shared validators used by `check.ts`, `pool.ts`, `render.ts`, and `cli/video.ts`.
+ * Pure zero-I/O video render configuration defaults, draft canvas derivation, music bed
+ * materialization, and shared validators used by `check.ts`, `pool.ts`, and `render.ts`.
  *
  * Contains zero FFmpeg, filesystem I/O, or worker imports so `check.js` and `bin.js` remain
  * FFmpeg-free and worker-free.
@@ -10,8 +10,8 @@ import { resolve } from "node:path";
 
 import type { DocumentTargets, Size } from "../../audit.js";
 import { F10Error, formatUnknownValue } from "../../errors.js";
-import { assertObjectWithKeys, getOwnProperty, isPlainRecord, keysOf } from "../../validate.js";
-import { normalizeMusicOverrideOptions } from "../../video/builders.js";
+import { assertObjectWithKeys, getOwnProperty, keysOf } from "../../validate.js";
+import { validateVideoConfig } from "../../video/resolver.js";
 import {
   DEFAULT_MUSIC_DUCK_ATTACK_SEC,
   DEFAULT_MUSIC_DUCK_DB,
@@ -34,21 +34,6 @@ import type {
   VideoConfig,
 } from "../../video/spec.js";
 import type { VideoQuality } from "./mux.js";
-
-export interface MusicOverrideOptions {
-  readonly file?: string;
-  readonly volumeDb?: number;
-  readonly duckDb?: number;
-  readonly fadeInSec?: number;
-  readonly fadeOutSec?: number;
-  readonly loop?: boolean;
-  readonly startOffsetSec?: number;
-  readonly duckAttackSec?: number;
-  readonly duckReleaseSec?: number;
-  readonly duckHoldSec?: number;
-}
-
-export type VideoMusicOption = false | MusicOverrideOptions;
 
 /**
  * Fully materialized background music bed configuration passed to `masterNarrationAudio()`.
@@ -89,8 +74,6 @@ const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
   targetDurationSec: true,
   warnUnreferencedTargets: true,
 });
-
-const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));
 
 function assertPositiveEvenPx(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 2 || value % 2 !== 0) {
@@ -161,7 +144,9 @@ export function deriveDefaultVideoConfig(
   const heightPt = pageSize.height;
 
   if (!Number.isFinite(widthPt) || !Number.isFinite(heightPt) || widthPt <= 0 || heightPt <= 0) {
-    return VIDEO_PRESETS[quality === "draft" ? "720pDraft" : "1080p"];
+    return quality === "draft"
+      ? deriveDraftVideoConfig(VIDEO_PRESETS["1080p"])
+      : { ...VIDEO_PRESETS["1080p"] };
   }
 
   const shortPt = Math.min(widthPt, heightPt);
@@ -223,109 +208,34 @@ export function selectReferencePageSize(
 }
 
 /**
- * Partial CLI canvas overrides applied on top of a derived or preset base `VideoConfig`.
- *
- * @internal
- */
-export interface VideoConfigOverrides {
-  readonly widthPx?: number;
-  readonly heightPx?: number;
-  readonly fps?: number;
-}
-
-/**
- * Validates an optional `video` option fail-fast before document compilation, returning `undefined`
- * when omitted so callers can derive default dimensions from the document's page aspect ratio.
- *
- * @internal
- */
-export function resolveOptionalVideoOption(rawVideo: unknown): VideoConfig | undefined {
-  if (rawVideo === undefined) {
-    return undefined;
-  }
-  return resolveVideoOption(rawVideo);
-}
-
-/**
- * Resolves the final `VideoConfig` from an optional explicit `VideoConfig`, document targets +
- * storyboard reference page aspect ratio, quality preset, and optional partial CLI overrides.
+ * Resolves the effective `VideoConfig` from `storyboard.video` (downscaling valid configs under
+ * `quality: "draft"`, while preserving semantically invalid configs verbatim so audit emits
+ * `INVALID_VIDEO_CONFIG`) or from the first referenced page's aspect ratio.
  *
  * @internal
  */
 export function resolveDerivedVideoConfig(
-  explicitVideo: VideoConfig | undefined,
   targets: DocumentTargets,
   storyboard: StoryboardSpec,
   quality: VideoQuality = "final",
-  overrides?: VideoConfigOverrides,
 ): VideoConfig {
-  let base: VideoConfig;
-  if (explicitVideo !== undefined) {
-    base = explicitVideo;
-  } else {
-    const refSize = selectReferencePageSize(targets, storyboard);
-    base =
-      refSize !== undefined
-        ? deriveDefaultVideoConfig(refSize, quality)
-        : VIDEO_PRESETS[quality === "draft" ? "720pDraft" : "1080p"];
-  }
-  if (overrides === undefined) {
-    return base;
-  }
-  return {
-    widthPx: overrides.widthPx ?? base.widthPx,
-    heightPx: overrides.heightPx ?? base.heightPx,
-    fps: overrides.fps ?? base.fps,
-  };
-}
-
-/**
- * Shared option resolver accepting an explicit `VideoConfig`, a preset name from `VIDEO_PRESETS`,
- * or `undefined` (falling back to `defaultPreset`, default `"1080p"`).
- *
- * @internal
- */
-export function resolveVideoOption(
-  rawVideo: unknown,
-  defaultPreset: keyof typeof VIDEO_PRESETS = "1080p",
-): VideoConfig {
-  if (rawVideo === undefined) {
-    return VIDEO_PRESETS[defaultPreset];
-  }
-  if (typeof rawVideo === "string") {
-    const preset = VIDEO_PRESET_MAP.get(rawVideo);
-    if (preset === undefined) {
-      const valid = [...VIDEO_PRESET_MAP.keys()].join(", ");
-      throw new F10Error(
-        "INVALID_VALUE",
-        `unknown video preset "${rawVideo}" (expected one of: ${valid})`,
-      );
+  if (storyboard.video !== undefined) {
+    if (quality === "draft" && validateVideoConfig(storyboard.video).length === 0) {
+      return deriveDraftVideoConfig(storyboard.video);
     }
-    return preset;
+    return {
+      widthPx: storyboard.video.widthPx,
+      heightPx: storyboard.video.heightPx,
+      fps: storyboard.video.fps,
+    };
   }
-  assertObjectWithKeys(rawVideo, VIDEO_CONFIG_KEYS, "VideoConfig", "video");
-  const widthPx = getOwnProperty(rawVideo, "widthPx");
-  const heightPx = getOwnProperty(rawVideo, "heightPx");
-  const fps = getOwnProperty(rawVideo, "fps");
-  if (typeof widthPx !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `video.widthPx must be a number (got ${formatUnknownValue(widthPx)})`,
-    );
+  const refSize = selectReferencePageSize(targets, storyboard);
+  if (refSize !== undefined) {
+    return deriveDefaultVideoConfig(refSize, quality);
   }
-  if (typeof heightPx !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `video.heightPx must be a number (got ${formatUnknownValue(heightPx)})`,
-    );
-  }
-  if (typeof fps !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `video.fps must be a number (got ${formatUnknownValue(fps)})`,
-    );
-  }
-  return { widthPx, heightPx, fps };
+  return quality === "draft"
+    ? deriveDraftVideoConfig(VIDEO_PRESETS["1080p"])
+    : { ...VIDEO_PRESETS["1080p"] };
 }
 
 /**
@@ -372,85 +282,27 @@ export function validateThresholdsOption(raw: unknown): VideoAuditThresholds | u
 }
 
 /**
- * Validates a caller-supplied `options.music` value upfront (`undefined`, `false`, or a strict
- * `MusicOverrideOptions` plain object).
+ * Materializes `storyboard.music` defaults and resolves its audio file path relative to `baseDir`.
  *
  * @internal
  */
-export function validateVideoMusicOption(raw: unknown): VideoMusicOption | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (raw === false) {
-    return false;
-  }
-  if (!isPlainRecord(raw)) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `music option must be false or a plain MusicOverrideOptions object (got ${formatUnknownValue(raw)})`,
-      { astPath: "music" },
-    );
-  }
-  return normalizeMusicOverrideOptions(raw, "music");
-}
-
-/**
- * Merges optional caller music overrides (`options.music`) over `storyboard.music`, resolves the
- * effective audio path against `baseDir`, and materializes all music bed defaults.
- *
- * @internal
- */
-export function resolveEffectiveMusicConfig(
+export function materializeMusicConfig(
   storyboardMusic: StoryboardMusicSpec | undefined,
-  optionMusic: VideoMusicOption | undefined,
   baseDir: string,
 ): ResolvedMusicBedConfig | undefined {
-  if (optionMusic === false) {
+  if (storyboardMusic === undefined) {
     return undefined;
   }
-  if (optionMusic === undefined) {
-    if (storyboardMusic === undefined) {
-      return undefined;
-    }
-    return {
-      filePath: resolve(baseDir, storyboardMusic.file),
-      volumeDb: storyboardMusic.volumeDb ?? DEFAULT_MUSIC_VOLUME_DB,
-      duckDb: storyboardMusic.duckDb ?? DEFAULT_MUSIC_DUCK_DB,
-      fadeInSec: storyboardMusic.fadeInSec ?? DEFAULT_MUSIC_FADE_IN_SEC,
-      fadeOutSec: storyboardMusic.fadeOutSec ?? DEFAULT_MUSIC_FADE_OUT_SEC,
-      loop: storyboardMusic.loop ?? DEFAULT_MUSIC_LOOP,
-      startOffsetSec: storyboardMusic.startOffsetSec ?? DEFAULT_MUSIC_START_OFFSET_SEC,
-      duckAttackSec: storyboardMusic.duckAttackSec ?? DEFAULT_MUSIC_DUCK_ATTACK_SEC,
-      duckReleaseSec: storyboardMusic.duckReleaseSec ?? DEFAULT_MUSIC_DUCK_RELEASE_SEC,
-      duckHoldSec: storyboardMusic.duckHoldSec ?? DEFAULT_MUSIC_DUCK_HOLD_SEC,
-    };
-  }
-
-  const file = optionMusic.file ?? storyboardMusic?.file;
-  if (file === undefined) {
-    throw new F10Error("INVALID_VALUE", "music.file is required when storyboard.music is not set", {
-      astPath: "music.file",
-    });
-  }
-
   return {
-    filePath: resolve(baseDir, file),
-    volumeDb: optionMusic.volumeDb ?? storyboardMusic?.volumeDb ?? DEFAULT_MUSIC_VOLUME_DB,
-    duckDb: optionMusic.duckDb ?? storyboardMusic?.duckDb ?? DEFAULT_MUSIC_DUCK_DB,
-    fadeInSec: optionMusic.fadeInSec ?? storyboardMusic?.fadeInSec ?? DEFAULT_MUSIC_FADE_IN_SEC,
-    fadeOutSec: optionMusic.fadeOutSec ?? storyboardMusic?.fadeOutSec ?? DEFAULT_MUSIC_FADE_OUT_SEC,
-    loop: optionMusic.loop ?? storyboardMusic?.loop ?? DEFAULT_MUSIC_LOOP,
-    startOffsetSec:
-      optionMusic.startOffsetSec ??
-      storyboardMusic?.startOffsetSec ??
-      DEFAULT_MUSIC_START_OFFSET_SEC,
-    duckAttackSec:
-      optionMusic.duckAttackSec ?? storyboardMusic?.duckAttackSec ?? DEFAULT_MUSIC_DUCK_ATTACK_SEC,
-    duckReleaseSec:
-      optionMusic.duckReleaseSec ??
-      storyboardMusic?.duckReleaseSec ??
-      DEFAULT_MUSIC_DUCK_RELEASE_SEC,
-    duckHoldSec:
-      optionMusic.duckHoldSec ?? storyboardMusic?.duckHoldSec ?? DEFAULT_MUSIC_DUCK_HOLD_SEC,
+    filePath: resolve(baseDir, storyboardMusic.file),
+    volumeDb: storyboardMusic.volumeDb ?? DEFAULT_MUSIC_VOLUME_DB,
+    duckDb: storyboardMusic.duckDb ?? DEFAULT_MUSIC_DUCK_DB,
+    fadeInSec: storyboardMusic.fadeInSec ?? DEFAULT_MUSIC_FADE_IN_SEC,
+    fadeOutSec: storyboardMusic.fadeOutSec ?? DEFAULT_MUSIC_FADE_OUT_SEC,
+    loop: storyboardMusic.loop ?? DEFAULT_MUSIC_LOOP,
+    startOffsetSec: storyboardMusic.startOffsetSec ?? DEFAULT_MUSIC_START_OFFSET_SEC,
+    duckAttackSec: storyboardMusic.duckAttackSec ?? DEFAULT_MUSIC_DUCK_ATTACK_SEC,
+    duckReleaseSec: storyboardMusic.duckReleaseSec ?? DEFAULT_MUSIC_DUCK_RELEASE_SEC,
+    duckHoldSec: storyboardMusic.duckHoldSec ?? DEFAULT_MUSIC_DUCK_HOLD_SEC,
   };
 }

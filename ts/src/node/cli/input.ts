@@ -124,12 +124,10 @@ async function loadModuleObject(
 
 async function loadPlainObjectInput(
   input: string,
-  baseDirOption: string | undefined,
   io: CliInputSourceIo,
   expectedKind: string,
 ): Promise<{ readonly value: object; readonly baseDir: string }> {
   if (input === "-") {
-    const baseDir = baseDirOption !== undefined ? resolve(io.cwd, baseDirOption) : io.cwd;
     let raw: string;
     try {
       raw = await io.readStdin();
@@ -138,7 +136,7 @@ async function loadPlainObjectInput(
     }
     return {
       value: parseJsonObject(raw, "stdin", expectedKind),
-      baseDir,
+      baseDir: io.cwd,
     };
   }
 
@@ -152,8 +150,7 @@ async function loadPlainObjectInput(
     );
   }
 
-  const baseDir =
-    baseDirOption !== undefined ? resolve(io.cwd, baseDirOption) : dirname(resolvedPath);
+  const baseDir = dirname(resolvedPath);
 
   if (isJson) {
     let raw: string;
@@ -179,20 +176,15 @@ async function loadPlainObjectInput(
 
 /**
  * Loads a `DocumentInput` (`DocumentSpec | BuiltDocument`) from stdin (`-`), a `.json` file, or
- * a native Node ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), and resolves the
- * effective `baseDir` for `BuiltDocument.assets` `assetFile` entries.
+ * a native Node ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), and resolves `baseDir`
+ * (`dirname(input)` for files, `io.cwd` for stdin) for `BuiltDocument.assets` and
+ * `BuiltDocument.fonts`.
  */
 export async function loadDocumentInput(
   input: string,
-  baseDirOption: string | undefined,
   io: CliInputSourceIo,
 ): Promise<LoadedDocumentInput> {
-  const loaded = await loadPlainObjectInput(
-    input,
-    baseDirOption,
-    io,
-    "DocumentSpec or BuiltDocument",
-  );
+  const loaded = await loadPlainObjectInput(input, io, "DocumentSpec or BuiltDocument");
   return {
     document: loaded.value,
     baseDir: loaded.baseDir,
@@ -201,15 +193,14 @@ export async function loadDocumentInput(
 
 /**
  * Loads and validates a `StoryboardSpec` from stdin (`-`), a `.json` file, or a native Node
- * ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), resolving `baseDir` for relative
- * pre-recorded audio files and `.f10-cache/tts/`.
+ * ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), resolving `baseDir` (`dirname(input)`
+ * for files, `io.cwd` for stdin) for relative pre-recorded audio, music, and `.f10-cache/tts/`.
  */
 export async function loadStoryboardInput(
   input: string,
-  baseDirOption: string | undefined,
   io: CliInputSourceIo,
 ): Promise<LoadedStoryboardInput> {
-  const loaded = await loadPlainObjectInput(input, baseDirOption, io, "StoryboardSpec");
+  const loaded = await loadPlainObjectInput(input, io, "StoryboardSpec");
   const storyboard = normalizeStoryboardSpec(loaded.value, { allowDuplicateBeatIds: true });
   return {
     storyboard,
