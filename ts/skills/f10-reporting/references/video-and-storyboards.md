@@ -192,12 +192,12 @@ All 4 entrance actions accept mutually exclusive `target` or non-empty `targets[
 
 ### `VoiceSpec` Providers (4)
 
-| Provider      | Default model            | Env API key          | Notes                                                  |
-| :------------ | :----------------------- | :------------------- | :----------------------------------------------------- |
-| `gemini`      | `gemini-3.8-flash-tts`   | `GEMINI_API_KEY`     | `voiceId`, optional `speed`, `style`, `languageCode`   |
-| `elevenlabs`  | `eleven_multilingual_v2` | `ELEVENLABS_API_KEY` | `voiceId`, optional `speed`, `continuity`              |
-| `openai`      | `gpt-4o-mini-tts`        | `OPENAI_API_KEY`     | `voiceId`, optional `speed`, `baseUrl`, `instructions` |
-| `prerecorded` | none                     | none                 | Loads `.wav` from disk on every run                    |
+| Provider      | Default model            | Env API key          | Notes                                                                                           |
+| :------------ | :----------------------- | :------------------- | :---------------------------------------------------------------------------------------------- |
+| `gemini`      | `gemini-3.8-flash-tts`   | `GEMINI_API_KEY`     | `voiceId` (prebuilt, `voice_...`, or `voicekey_...`), optional `speed`, `style`, `languageCode` |
+| `elevenlabs`  | `eleven_multilingual_v2` | `ELEVENLABS_API_KEY` | `voiceId`, optional `speed`, `continuity`                                                       |
+| `openai`      | `gpt-4o-mini-tts`        | `OPENAI_API_KEY`     | `voiceId`, optional `speed`, `baseUrl`, `instructions`                                          |
+| `prerecorded` | none                     | none                 | Loads `.wav` from disk on every run                                                             |
 
 - For `openai` with a custom `baseUrl` (default `"https://api.openai.com/v1"`), `OPENAI_API_KEY` is never auto-forwarded to loopback or plaintext `http:` hosts. Pass explicit `ttsOptions.apiKey` when a local server requires authentication.
 - For `prerecorded`, resolve each beat from `beat.audioFile` (relative to `baseDir`) or `<baseDir>/<voice.baseDir ?? ".">/<beatKey>.wav`, where `beatKey` is `beat.id` or `scene-<sceneIndex>.beat-<beatIndex>`.

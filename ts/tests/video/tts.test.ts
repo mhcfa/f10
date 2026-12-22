@@ -182,7 +182,7 @@ describe("Scenario 3: Zero-dep fetch TTS provider adapters (Gemini, ElevenLabs, 
         responseModalities: ["AUDIO"],
         speechConfig: {
           voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: "Kore" },
+            voice: "Kore",
           },
           languageCode: "en-US",
         },
@@ -193,10 +193,46 @@ describe("Scenario 3: Zero-dep fetch TTS provider adapters (Gemini, ElevenLabs, 
     expect(res38.frameCount).toBe(2_400);
     expect(parseWavHeader(res38.wavBytes).durationSec).toBeCloseTo(0.1, 6);
 
+    // Gemini 3.8 custom stored voice ID (`voice_...`) with calibrated style
+    await synthesizeBeat(
+      {
+        text: "Quarterly revenue reached new highs.",
+        beatKey: "custom-voice",
+        voice: {
+          provider: "gemini",
+          voiceId: "voice_abc123xyz",
+          style: "Natural, conversational delivery with relaxed pace.",
+        },
+      },
+      { fetch: mockFetch, apiKey: "gem-test-key" },
+    );
+    expect(capturedBody).toEqual({
+      contents: [
+        {
+          parts: [
+            {
+              text: "Quarterly revenue reached new highs.",
+              speechMetadata: { style: "Natural, conversational delivery with relaxed pace." },
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            voice: "voice_abc123xyz",
+          },
+        },
+      },
+    });
+
     // Gemini 3.1 raw headerless PCM16 (`audio/L16;codec=pcm;rate=24000`)
     const rawPcm = wavPayload.subarray(44);
-    const mockFetch31: FetchLike = () =>
-      Promise.resolve(
+    let capturedBody31: unknown = undefined;
+    const mockFetch31: FetchLike = (_input, init) => {
+      capturedBody31 = parseRequestBodyJson(init);
+      return Promise.resolve(
         new Response(
           JSON.stringify({
             candidates: [
@@ -217,6 +253,7 @@ describe("Scenario 3: Zero-dep fetch TTS provider adapters (Gemini, ElevenLabs, 
           { status: 200, headers: { "content-type": "application/json" } },
         ),
       );
+    };
 
     const res31 = await synthesizeBeat(
       {
@@ -229,6 +266,17 @@ describe("Scenario 3: Zero-dep fetch TTS provider adapters (Gemini, ElevenLabs, 
       },
       { fetch: mockFetch31, apiKey: "gem-preview-key" },
     );
+    expect(capturedBody31).toEqual({
+      contents: [{ parts: [{ text: "Hello preview." }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            voice: "Puck",
+          },
+        },
+      },
+    });
     expect(res31.sampleRate).toBe(24_000);
     expect(res31.channels).toBe(1);
     expect(res31.frameCount).toBe(2_400);

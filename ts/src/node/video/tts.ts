@@ -782,9 +782,7 @@ async function synthesizeGemini(
 
   const speechConfig: Record<string, unknown> = {
     voiceConfig: {
-      prebuiltVoiceConfig: {
-        voiceName: voice.voiceId,
-      },
+      voice: voice.voiceId,
     },
   };
   if (voice.languageCode !== undefined) {
