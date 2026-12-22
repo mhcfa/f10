@@ -333,9 +333,10 @@ export function formatVideoAuditText(report: VideoAuditReport): string {
         b.startSec !== undefined && b.endSec !== undefined
           ? `[${formatClock(b.startSec)} - ${formatClock(b.endSec)}] `
           : "";
+      const timingLabel = b.spokenText !== undefined ? "speech" : "duration";
       const timingDetail =
         b.speechDurationSec !== undefined && b.exactSilencePadSec !== undefined
-          ? ` (speech ${b.speechDurationSec.toFixed(2)}s + pad ${b.exactSilencePadSec.toFixed(2)}s)`
+          ? ` (${timingLabel} ${b.speechDurationSec.toFixed(2)}s + pad ${b.exactSilencePadSec.toFixed(2)}s)`
           : "";
       const actionsDetail = b.actions.length > 0 ? ` | actions: ${b.actions.join(", ")}` : "";
       const captionDetail =

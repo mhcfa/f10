@@ -747,5 +747,36 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
     expect(formatted).toContain("reveal([kpi-1, kpi-2])");
     expect(formatted).toContain('revealChart(sk.sankeyPath("rev"->"gp"->"fcf"))');
     expect(formatted).toContain('highlight(sk.sankeyPath("rev"->"gp"->"fcf"))');
+    expect(formatted).toContain("(duration 1.00s + pad 0.00s)");
+    expect(formatted).not.toContain("(speech ");
+  });
+
+  it("prints (duration ...) for silent beats and (speech ...) for voiced beats in formatVideoAuditText", () => {
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { id: "silent-timed", durationSec: 2.6, pauseAfter: 0.35 },
+              { id: "silent-pause", pauseAfter: 0.5 },
+              {
+                id: "spoken-beat",
+                caption: "Spoken narration.",
+                durationSec: 1.5,
+                pauseAfter: 0.3,
+              },
+            ],
+          }),
+        ],
+      }),
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+    expect(report.hasErrors).toBe(false);
+    const text = formatVideoAuditText(report);
+    expect(text).toContain('beat "silent-timed" (duration 2.60s + pad ');
+    expect(text).toContain('beat "silent-pause" (duration 0.00s + pad 0.50s)');
+    expect(text).toContain('beat "spoken-beat" (speech 1.50s + pad 0.30s)');
   });
 });
