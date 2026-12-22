@@ -9595,4 +9595,142 @@ fn diagram_collision_sibling_labels_self_piercing_endpoints_and_outward_self_loo
     );
 }
 
+#[test]
+fn diagram_corridor_collision_clearance_hint_all_sides_and_leg_blockers() {
+    let fonts = default_latin_fonts();
+
+    // 600x400 diagram exercising:
+    // - conn 0 (Top): `t-a` (x=20..60, y=140..170) -> `t-b` (x=220..260, y=140..170), clearance 20 (lane y=120).
+    //   Hits `t-mid1` (x=90..130, y=90..130 => needs 50pt) and `t-mid2` (x=150..190, y=79.75..130 => needs 60.25 -> 60.3pt).
+    // - conn 1 (Bottom): `b-a` (x=20..60, y=220..250) -> `b-b` (x=220..260, y=220..250), clearance 20 (lane y=270).
+    //   Hits `b-mid` (x=110..170, y=260..305 => bottom=305, base=250 => needs 55pt).
+    // - conn 2 (Left): `l-a` (x=420..450, y=20..50) -> `l-b` (x=420..450, y=170..200), clearance 20 (lane x=400).
+    //   Hits `l-mid` (x=370..410, y=80..140 => left=370, base=420 => needs 50pt).
+    // - conn 3 (Right): `r-a` (x=490..520, y=20..50) -> `r-b` (x=490..520, y=170..200), clearance 20 (lane x=540).
+    //   Hits `r-mid` (x=530..575, y=80..140 => right=575, base=520 => needs 55pt).
+    // - conn 4 (Top, leg-blocked): `leg-a` (x=300..340, y=340..370) -> `leg-b` (x=460..500, y=340..370), clearance 50 (lane y=290).
+    //   `leg-cap` (x=295..345, y=300..325) blocks the vertical leg above `leg-a` (not the lane) -> NO clearance hint!
+    let doc = single_page_diagram_doc(
+        (600.0, 400.0),
+        json!({
+            "type": "diagram",
+            "child": {
+                "type": "box",
+                "width": 600.0,
+                "height": 400.0,
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        placed_layer_item(20.0, 140.0, painted_anchor_box("t-a", 40.0, 30.0)),
+                        placed_layer_item(220.0, 140.0, painted_anchor_box("t-b", 40.0, 30.0)),
+                        placed_layer_item(90.0, 90.0, painted_anchor_box("t-mid1", 40.0, 40.0)),
+                        placed_layer_item(150.0, 79.75, painted_anchor_box("t-mid2", 40.0, 50.25)),
+                        placed_layer_item(20.0, 220.0, painted_anchor_box("b-a", 40.0, 30.0)),
+                        placed_layer_item(220.0, 220.0, painted_anchor_box("b-b", 40.0, 30.0)),
+                        placed_layer_item(110.0, 260.0, painted_anchor_box("b-mid", 60.0, 45.0)),
+                        placed_layer_item(420.0, 20.0, painted_anchor_box("l-a", 30.0, 30.0)),
+                        placed_layer_item(420.0, 170.0, painted_anchor_box("l-b", 30.0, 30.0)),
+                        placed_layer_item(370.0, 80.0, painted_anchor_box("l-mid", 40.0, 60.0)),
+                        placed_layer_item(490.0, 20.0, painted_anchor_box("r-a", 30.0, 30.0)),
+                        placed_layer_item(490.0, 170.0, painted_anchor_box("r-b", 30.0, 30.0)),
+                        placed_layer_item(530.0, 80.0, painted_anchor_box("r-mid", 45.0, 60.0)),
+                        placed_layer_item(300.0, 340.0, painted_anchor_box("leg-a", 40.0, 30.0)),
+                        placed_layer_item(460.0, 340.0, painted_anchor_box("leg-b", 40.0, 30.0)),
+                        placed_layer_item(295.0, 300.0, painted_anchor_box("leg-cap", 50.0, 25.0))
+                    ]
+                }
+            },
+            "connectors": [
+                {
+                    "type": "edge",
+                    "from": { "anchor": "t-a", "side": "top" },
+                    "to": { "anchor": "t-b", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "b-a", "side": "bottom" },
+                    "to": { "anchor": "b-b", "side": "bottom" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "l-a", "side": "left" },
+                    "to": { "anchor": "l-b", "side": "left" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "r-a", "side": "right" },
+                    "to": { "anchor": "r-b", "side": "right" },
+                    "route": { "type": "corridor", "clearance": 20.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                },
+                {
+                    "type": "edge",
+                    "from": { "anchor": "leg-a", "side": "top" },
+                    "to": { "anchor": "leg-b", "side": "top" },
+                    "route": { "type": "corridor", "clearance": 50.0 },
+                    "stroke": { "weight": 1.0, "color": "ink" }
+                }
+            ]
+        }),
+    );
+
+    let (_, out) = layout_value(&doc, &fonts);
+    let msg_for = |path: &str| {
+        out.diagnostics
+            .iter()
+            .find(|d| d.ast_path.as_deref() == Some(path))
+            .unwrap_or_else(|| panic!("missing diagnostic at {path} in {:?}", out.diagnostics))
+            .message
+            .as_str()
+    };
+
+    assert_eq!(
+        msg_for("pages[0].root.connectors[0]"),
+        r#"connector edge (t-a -> t-b) intersects 2 obstacles [anchor "t-mid1", anchor "t-mid2"]; increase corridor clearance above 60.3pt to clear"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[1]"),
+        r#"connector edge (b-a -> b-b) intersects 1 obstacle [anchor "b-mid"]; increase corridor clearance above 55pt to clear"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[2]"),
+        r#"connector edge (l-a -> l-b) intersects 1 obstacle [anchor "l-mid"]; increase corridor clearance above 50pt to clear"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[3]"),
+        r#"connector edge (r-a -> r-b) intersects 1 obstacle [anchor "r-mid"]; increase corridor clearance above 55pt to clear"#
+    );
+    assert_eq!(
+        msg_for("pages[0].root.connectors[4]"),
+        r#"connector edge (leg-a -> leg-b) intersects 1 obstacle [anchor "leg-cap"]"#
+    );
+
+    // Applying the hinted clearances clears all 4 lane-colliding corridors (leaving only conn 4 leg blocker).
+    let mut cleared_doc = doc;
+    let conns = cleared_doc["pages"][0]["root"]["connectors"]
+        .as_array_mut()
+        .unwrap();
+    conns[0]["route"]["clearance"] = json!(60.3);
+    conns[1]["route"]["clearance"] = json!(55.0);
+    conns[2]["route"]["clearance"] = json!(50.0);
+    conns[3]["route"]["clearance"] = json!(55.0);
+    let (_, cleared_out) = layout_value(&cleared_doc, &fonts);
+    assert_eq!(
+        cleared_out.diagnostics.len(),
+        1,
+        "applying hinted corridor clearances must clear conn 0..=3, got: {:?}",
+        cleared_out.diagnostics
+    );
+    assert_eq!(
+        cleared_out.diagnostics[0].ast_path.as_deref(),
+        Some("pages[0].root.connectors[4]")
+    );
+}
+
 mod charts;
