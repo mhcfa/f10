@@ -133,10 +133,9 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
   </tr>
 </table>
 
-For narrated video examples, see:
+For a narrated video example, see:
 
 - **16:9 kinetic keynote:** `examples/orbital-keynote/` (`slides.ts` + `storyboard.ts`), a 6-slide dual-theme (`obsidian` + warm `paperLight`) widescreen briefing exercising whole-SVG and multi-layer `target.svgElement` choreography (`orbital-constellation.svg` + `vela-mark-dark.svg`) alongside all 7 motion actions (`reveal`, `revealRows`, `revealChart` across 5 chart types, `draw` on SVGs/rules/marks/diagrams, `highlight`, `emphasisBox` with dark `Screen` and light `Multiply` blends, and `zoom` with intra-beat fractional pans and multi-target `svgElement` / `diagramAnchor` framing) plus `fade`/`slide`/`cut` transitions and `.srt`/`.vtt` sidecars.
-- **Single-source printed-memo walkthrough:** `examples/meridian-grid/` (`tearsheet-letter.ts` + `tearsheet-storyboard.ts`), a 5-scene narrated tour directly on the US Letter equity research tearsheet—auto-deriving native `1080×1398` US Letter video (or full-bleed `1920×1080` via `--preset 1080p`) from the unchanged PDF/PPTX document with page-level spotlight dimming, continuous camera zoom, sub-target chart/table/list/diagram highlights, inline prose spans, custom pronunciations, and `.srt`/`.vtt` sidecars.
 
 ## License
 

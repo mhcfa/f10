@@ -682,7 +682,7 @@ const page1 = page(
       ]),
 
       // Headline + Rating/Target Box band
-      row({ id: "p1-hero-band", gap: 14, valign: "stretch", label: "p1-hero-band" }, [
+      row({ gap: 14, valign: "stretch", label: "p1-hero-band" }, [
         flex(
           1.78,
           stack({ gap: 5.5, align: "stretch" }, [
@@ -691,13 +691,10 @@ const page1 = page(
               "displayHeadline",
               `${COMPANY.name}: Software-Attached Storage Inflects to Self-Funded Cash Flow`,
             ),
-            text("deckItalic", [
-              `High-margin GridOS telemetry (${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin, ${COMPANY.gridOsNdrPct}% NDR) lifts recurring mix to ${fmtPct(recShareFy26Pct)} in FY\u00A02026E while revenue crosses $1B (${fmtDollarM(revFy26)}, ${fmtSignedPct(revYoyFy26Pct)} YoY). `,
-              span(
-                { id: "p1-deck-target" },
-                `We reiterate ${COMPANY.rating} with a ${fmtPrice(COMPANY.targetPrice12m)} 12-month price target.`,
-              ),
-            ]),
+            text(
+              "deckItalic",
+              `High-margin GridOS telemetry (${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin, ${COMPANY.gridOsNdrPct}% NDR) lifts recurring mix to ${fmtPct(recShareFy26Pct)} in FY\u00A02026E while revenue crosses $1B (${fmtDollarM(revFy26)}, ${fmtSignedPct(revYoyFy26Pct)} YoY). We reiterate ${COMPANY.rating} with a ${fmtPrice(COMPANY.targetPrice12m)} 12-month price target.`,
+            ),
             vSpacer(1),
             row({ gap: 14, valign: "center" }, [
               text("meta", `ANALYST: ${COMPANY.analyst.toUpperCase()}`),
@@ -714,7 +711,6 @@ const page1 = page(
         ),
         box(
           {
-            id: "p1-rating-box",
             width: 178,
             fill: "parchment",
             stroke: {
@@ -768,57 +764,45 @@ const page1 = page(
           flex(
             1.02,
             stack({ gap: 5.5, align: "stretch", label: "p1-left-col" }, [
-              stack({ id: "p1-thesis-section", gap: 5.5, align: "stretch" }, [
-                stack({ gap: 2 }, [
-                  text("kickerNavy", "SECTION I  ·  INVESTMENT THESIS"),
-                  text("sectionHeading", "From Hardware Builder to Grid Platform"),
-                ]),
-                text("prose", [
-                  `${COMPANY.legalName} (`,
-                  strong(COMPANY.ticker),
-                  `) enters FY\u00A02026E at a decisive operating inflection. Following peak manufacturing buildout across FY\u00A02022–FY\u00A02023 (free cash flow of ${fmtDollarM(fcfFy22)} and ${fmtDollarM(fcfFy23)}), `,
-                  span({ id: "p1-backlog-metric" }, [
-                    `contracted utility backlog has expanded +${COMPANY.backlogYoyPct.toFixed(0)}% YoY to `,
-                    strong(
-                      `$${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`,
-                    ),
-                  ]),
-                  `, providing ${backlogCoverX.toFixed(1)}x coverage of projected FY\u00A02026E revenue (${fmtDollarM(revFy26)}).`,
-                  sup("1"),
-                ]),
-                text("prose", [
-                  `Critically, mix quality is shifting faster than headline scale implies. `,
-                  emph("GridOS Software & Telemetry"),
-                  ` reaches ${fmtDollarM(COMPANY.gridOsArrM)} ARR in FY\u00A02026E at an ${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin, lifting blended gross margin from ${fmtPct(gmFy25Pct)} in FY\u00A02025 to ${fmtPct(gmFy26Pct)} in FY\u00A02026E and driving +${ebitdaLiftBps} bps of adjusted EBITDA leverage (${fmtPct(ebitdaMarginFy25Pct)} to ${fmtPct(ebitdaMarginFy26Pct)}).`,
-                ]),
-                // Pull quote
-                box(
-                  {
-                    id: "p1-pull-quote",
-                    fill: "parchment",
-                    stroke: {
-                      top: { weight: 0.85, color: "oxblood" },
-                      bottom: { weight: 0.85, color: "oxblood" },
-                    },
-                    padding: [6.5, 9],
-                    label: "p1-pull-quote",
-                  },
-                  stack({ gap: 2.5 }, [
-                    text("pullQuote", [
-                      `“Despite growing revenue +${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp faster than peers with +${(subjectPeer.recurringSharePct - PEER_MEDIAN.recurringSharePct).toFixed(1)}pp higher recurring mix, `,
-                      span(
-                        { id: "p1-discount-phrase" },
-                        `MGS trades at a ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x EV/EBITDA discount.`,
-                      ),
-                      `”`,
-                    ]),
-                    text(
-                      "caption",
-                      `— ${COMPANY.author.toUpperCase()}, ${COMPANY.date.toUpperCase()}`,
-                    ),
-                  ]),
-                ),
+              stack({ gap: 2 }, [
+                text("kickerNavy", "SECTION I  ·  INVESTMENT THESIS"),
+                text("sectionHeading", "From Hardware Builder to Grid Platform"),
               ]),
+              text("prose", [
+                `${COMPANY.legalName} (`,
+                strong(COMPANY.ticker),
+                `) enters FY\u00A02026E at a decisive operating inflection. Following peak manufacturing buildout across FY\u00A02022–FY\u00A02023 (free cash flow of ${fmtDollarM(fcfFy22)} and ${fmtDollarM(fcfFy23)}), contracted utility backlog has expanded +${COMPANY.backlogYoyPct.toFixed(0)}% YoY to `,
+                strong(`$${COMPANY.backlogB.toFixed(1)}B (${COMPANY.backlogGwh.toFixed(1)} GWh)`),
+                `, providing ${backlogCoverX.toFixed(1)}x coverage of projected FY\u00A02026E revenue (${fmtDollarM(revFy26)}).`,
+                sup("1"),
+              ]),
+              text("prose", [
+                `Critically, mix quality is shifting faster than headline scale implies. `,
+                emph("GridOS Software & Telemetry"),
+                ` reaches ${fmtDollarM(COMPANY.gridOsArrM)} ARR in FY\u00A02026E at an ${fmtPct(SEGMENTS[2].grossMarginFy26e)} gross margin, lifting blended gross margin from ${fmtPct(gmFy25Pct)} in FY\u00A02025 to ${fmtPct(gmFy26Pct)} in FY\u00A02026E and driving +${ebitdaLiftBps} bps of adjusted EBITDA leverage (${fmtPct(ebitdaMarginFy25Pct)} to ${fmtPct(ebitdaMarginFy26Pct)}).`,
+              ]),
+              // Pull quote
+              box(
+                {
+                  fill: "parchment",
+                  stroke: {
+                    top: { weight: 0.85, color: "oxblood" },
+                    bottom: { weight: 0.85, color: "oxblood" },
+                  },
+                  padding: [6.5, 9],
+                  label: "p1-pull-quote",
+                },
+                stack({ gap: 2.5 }, [
+                  text(
+                    "pullQuote",
+                    `“Despite growing revenue +${(subjectPeer.revGrowthFy26e - PEER_MEDIAN.revGrowthFy26e).toFixed(1)}pp faster than peers with +${(subjectPeer.recurringSharePct - PEER_MEDIAN.recurringSharePct).toFixed(1)}pp higher recurring mix, MGS trades at a ${(PEER_MEDIAN.evEbitdaFy26e - subjectPeer.evEbitdaFy26e).toFixed(1)}x EV/EBITDA discount.”`,
+                  ),
+                  text(
+                    "caption",
+                    `— ${COMPANY.author.toUpperCase()}, ${COMPANY.date.toUpperCase()}`,
+                  ),
+                ]),
+              ),
               // Core Thesis Pillars list
               stack({ gap: 3 }, [
                 text("kickerNavy", "THREE PILLARS OF CONVICTION"),
@@ -914,7 +898,7 @@ const page1 = page(
                       }),
                     ],
                   }),
-                  { id: "p1-chart-rev", label: "p1-chart-rev" },
+                  { label: "p1-chart-rev" },
                 ),
                 source: text(
                   "caption",
@@ -923,21 +907,19 @@ const page1 = page(
                 gap: 4,
                 headerGap: 1.5,
                 height: 204,
-                id: "p1-exhibit-rev",
                 label: "p1-exhibit-rev",
               }),
 
               hRule({ weight: 0.5, color: "ruleMid" }),
 
               // Compact P&L & Cash Flow table
-              stack({ id: "p1-pnl-wrap", gap: 3, align: "stretch", label: "p1-pnl-wrap" }, [
+              stack({ gap: 3, align: "stretch", label: "p1-pnl-wrap" }, [
                 text("kickerNavy", "TABLE 1  ·  SUMMARY P&L & CASH FLOW ($M)"),
                 row({ justify: "space-between", valign: "center" }, [
                   text("exhibitTitle", "Condensed Financial Schedule (FY24–FY28E)"),
                   text("caption", "Non-GAAP", { align: "end" }),
                 ]),
                 table({
-                  id: "p1-pnl-table",
                   tableStyle: "pnlCompact",
                   label: "p1-pnl-table",
                   columns: [
@@ -1227,7 +1209,7 @@ const page2 = page(
                     }),
                   ],
                 }),
-                { id: "p2-chart-scenarios", label: "p2-chart-scenarios" },
+                { label: "p2-chart-scenarios" },
               ),
               source: text(
                 "caption",
@@ -1235,7 +1217,6 @@ const page2 = page(
               ),
               gap: 4,
               headerGap: 1.5,
-              id: "p2-exhibit-scenarios",
               label: "p2-exhibit-scenarios",
             }),
           ),
@@ -1267,11 +1248,10 @@ const page2 = page(
                         bridgeTotal("FY26E", ebitdaFy26),
                       ],
                     }),
-                    { id: "p2-chart-ebitda-bridge", label: "p2-chart-ebitda-bridge" },
+                    { label: "p2-chart-ebitda-bridge" },
                   ),
                   gap: 3.5,
                   headerGap: 1.5,
-                  id: "p2-exhibit-ebitda-bridge",
                   label: "p2-exhibit-ebitda-bridge",
                 }),
               ),
@@ -1287,7 +1267,7 @@ const page2 = page(
       hRule({ weight: 0.5, color: "ruleMid" }),
 
       // Middle full-width Peer Comps table
-      stack({ id: "p2-peer-section", gap: 3.5, align: "stretch", label: "p2-peer-section" }, [
+      stack({ gap: 3.5, align: "stretch", label: "p2-peer-section" }, [
         stack({ gap: 1, align: "stretch" }, [
           text("kickerNavy", "TABLE 2  ·  COMPARABLE COMPANY ANALYSIS"),
           row({ justify: "space-between", valign: "center" }, [
@@ -1300,7 +1280,6 @@ const page2 = page(
           ]),
         ]),
         table({
-          id: "p2-peer-table",
           tableStyle: "peerEditorial",
           label: "p2-peer-table",
           columns: [
@@ -1388,14 +1367,13 @@ const page2 = page(
           vRule({ weight: 0.5, color: "ruleMid" }),
           flex(
             0.94,
-            stack({ id: "p2-risks-section", gap: 4.0, align: "stretch" }, [
+            stack({ gap: 4.0, align: "stretch" }, [
               stack({ gap: 1.5 }, [
                 text("kicker", "SECTION II  ·  KEY RISKS & CATALYSTS"),
                 text("sectionHeading", "Downside Factors & Watch Items"),
               ]),
               list(
                 {
-                  id: "p2-risks-list",
                   textStyle: "proseCompact",
                   marker: dashMarker(4.5, 0.85),
                   markerColor: "oxblood",
@@ -1558,7 +1536,7 @@ const page3 = page(
               sankeyLink("ebitda", "taxwc", taxWcFy26M),
             ],
           }),
-          { id: "p3-chart-pnl-sankey", label: "p3-chart-pnl-sankey" },
+          { label: "p3-chart-pnl-sankey" },
         ),
         source: text(
           "caption",
@@ -1567,7 +1545,6 @@ const page3 = page(
         gap: 4.5,
         headerGap: 1.5,
         height: 292,
-        id: "p3-exhibit-pnl-sankey",
         label: "p3-exhibit-pnl-sankey",
       }),
 
@@ -1701,7 +1678,7 @@ const page3 = page(
                     }),
                   ],
                 }),
-                { id: "p3-chart-area-mix", label: "p3-chart-area-mix" },
+                { label: "p3-chart-area-mix" },
               ),
               source: text(
                 "caption",
@@ -1709,7 +1686,6 @@ const page3 = page(
               ),
               gap: 3.5,
               headerGap: 1.5,
-              id: "p3-exhibit-area-mix",
               label: "p3-exhibit-area-mix",
             }),
           ),
@@ -1721,7 +1697,7 @@ const page3 = page(
       // Lower unit-economics KPI tiles + concise 2-column synthesis prose
       flex(
         1,
-        stack({ id: "p3-synthesis-stack", gap: 7, align: "stretch", label: "p3-synthesis-stack" }, [
+        stack({ gap: 7, align: "stretch", label: "p3-synthesis-stack" }, [
           grid({ cols: 4, gap: 7, align: "stretch", valign: "stretch" }, [
             box(
               {
@@ -1761,7 +1737,6 @@ const page3 = page(
             ),
             box(
               {
-                id: "p3-kpi-rec-gp",
                 fill: "parchment",
                 stroke: { top: { weight: 1.4, color: "oxblood" } },
                 padding: [5, 7],
@@ -1782,12 +1757,7 @@ const page3 = page(
                   text("kickerNavy", "SECTION III  ·  EARNINGS CONVERSION ANATOMY"),
                   text("proseCompact", [
                     strong("Cash-flow discipline at scale: "),
-                    `Of every $100 in FY\u00A02026E revenue, $61.80 covers direct COGS and $38.20 flows to gross profit. Operating discipline holds R&D ($112M, 9.9%) and SG&A ($100M, 8.8%) below 19% combined, `,
-                    span(
-                      { id: "p3-fcf-conversion" },
-                      `preserving $220M in Adjusted EBITDA and $126M in Free Cash Flow`,
-                    ),
-                    ` after $69M of expansion capex and $25M of cash tax & working capital.`,
+                    `Of every $100 in FY\u00A02026E revenue, $61.80 covers direct COGS and $38.20 flows to gross profit. Operating discipline holds R&D ($112M, 9.9%) and SG&A ($100M, 8.8%) below 19% combined, preserving $220M in Adjusted EBITDA and $126M in Free Cash Flow after $69M of expansion capex and $25M of cash tax & working capital.`,
                   ]),
                 ]),
               ),
@@ -1900,7 +1870,7 @@ const page4 = page(
               ),
             ],
           }),
-          { id: "p4-chart-pnl-treemap", label: "p4-chart-pnl-treemap" },
+          { label: "p4-chart-pnl-treemap" },
         ),
         source: text(
           "caption",
@@ -1909,7 +1879,6 @@ const page4 = page(
         gap: 4.5,
         headerGap: 1.5,
         height: 266,
-        id: "p4-exhibit-pnl-treemap",
         label: "p4-exhibit-pnl-treemap",
       }),
 
@@ -1958,7 +1927,7 @@ const page4 = page(
                     ),
                   ],
                 }),
-                { id: "p4-chart-regional-treemap", label: "p4-chart-regional-treemap" },
+                { label: "p4-chart-regional-treemap" },
               ),
               source: text(
                 "caption",
@@ -1966,7 +1935,6 @@ const page4 = page(
               ),
               gap: 3.5,
               headerGap: 1.5,
-              id: "p4-exhibit-regional-treemap",
               label: "p4-exhibit-regional-treemap",
             }),
           ),
@@ -1997,7 +1965,7 @@ const page4 = page(
                     }),
                   ),
                 }),
-                { id: "p4-chart-peer-treemap", label: "p4-chart-peer-treemap" },
+                { label: "p4-chart-peer-treemap" },
               ),
               source: text(
                 "caption",
@@ -2005,7 +1973,6 @@ const page4 = page(
               ),
               gap: 3.5,
               headerGap: 1.5,
-              id: "p4-exhibit-peer-treemap",
               label: "p4-exhibit-peer-treemap",
             }),
           ),
@@ -2170,18 +2137,13 @@ const page5 = page(
       row({ gap: 12, valign: "stretch", label: "p5-top-band" }, [
         flex(
           1.16,
-          stack({ id: "p5-stack-section", gap: 4.5, align: "stretch" }, [
+          stack({ gap: 4.5, align: "stretch" }, [
             text("kickerNavy", "SECTION V  ·  INTEGRATED PLATFORM ARCHITECTURE"),
-            text("proseCompact", [
-              `Meridian vertically integrates LFP storage enclosures, SiC grid-forming inverters, and GridOS cloud telemetry across ${COMPANY.deployedSites} utility sites (${fmtPct(COMPANY.availabilityPct)} uptime). Hardware delivers $${fmtInt(ANNUAL.hardwareSubtotal[idxFy26])}M scale while `,
-              span(
-                { id: "p5-gm-lift" },
-                `software and O&M lift blended FY\u00A02026E gross margin to ${fmtPct(gmFy26Pct)}`,
-              ),
-              `.`,
-            ]),
+            text(
+              "proseCompact",
+              `Meridian vertically integrates LFP storage enclosures, SiC grid-forming inverters, and GridOS cloud telemetry across ${COMPANY.deployedSites} utility sites (${fmtPct(COMPANY.availabilityPct)} uptime). Hardware delivers $${fmtInt(ANNUAL.hardwareSubtotal[idxFy26])}M scale while software and O&M lift blended FY\u00A02026E gross margin to ${fmtPct(gmFy26Pct)}.`,
+            ),
             table({
-              id: "p5-stack-table",
               tableStyle: "pnlCompact",
               label: "p5-stack-table",
               columns: [
@@ -2250,7 +2212,6 @@ const page5 = page(
           "caption",
           `Source: ${COMPANY.name} technical briefings and ${COMPANY.author} FY\u00A02026E model.`,
         ),
-        id: "p5-exhibit-architecture",
         label: "p5-exhibit-architecture",
       }),
 

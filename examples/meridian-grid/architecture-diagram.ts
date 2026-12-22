@@ -1117,7 +1117,6 @@ export function buildMeridianPortraitDiagram(): NodeSpec {
 
   // Tier 4: 5-stage economic value & cash-conversion ladder
   interface TierCard {
-    readonly id?: string;
     readonly anchor?: string;
     readonly badge: string;
     readonly title: string;
@@ -1169,7 +1168,6 @@ export function buildMeridianPortraitDiagram(): NodeSpec {
       border: "diagRuleMid",
     },
     {
-      id: "p5-stage5-card",
       anchor: "stage5",
       badge: "05 · FREE CASH FLOW",
       title: "Self-Funded Engine",
@@ -1191,7 +1189,6 @@ export function buildMeridianPortraitDiagram(): NodeSpec {
         i === tierCards.length - 1 ? 1.08 : 1,
         box(
           {
-            ...(c.id !== undefined ? { id: c.id } : {}),
             ...(c.anchor !== undefined ? { anchor: c.anchor } : {}),
             fill: c.fill,
             stroke: cardStroke(
@@ -1226,7 +1223,6 @@ export function buildMeridianPortraitDiagram(): NodeSpec {
 
   return diagram(
     {
-      id: "p5-arch-diagram",
       label: "p5-arch-diagram",
       connectors: [
         edge({
