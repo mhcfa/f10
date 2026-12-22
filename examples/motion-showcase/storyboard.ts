@@ -9,12 +9,13 @@ import { beat, scene, storyboard, target } from "f10-engine/video";
  * Showcases every `"f10-engine/video"` drawing and animation styling:
  * - Sankey: `target.sankeyPath` hop-by-hop `revealChart`, concurrent `targets[]` fan-out with
  *   DAG-frontier anchor skipping, unit `reveal` on `sankeyPath`, union-deduplicated `highlight`,
- *   `emphasisBox` on `sankeyNode`, whole-chart stage wave, and granular `sankeyStage`/`sankeyNode`/`sankeyLink`.
- * - Diagram: staged `diagramAnchor` + `diagramConnector` + `diagramBusBranch` `targets[]` build,
- *   explicit connector-label `reveal`, dotted/dashed/corridor zero-drift stroke reveal, whole-diagram
- *   horizontal `bus` junction-split fan-out, and peer-dimming `highlight`.
+ *   multi-`sankeyPath` union `zoom` with zero-bounce pan, `emphasisBox` on `sankeyNode`, whole-chart
+ *   stage wave, and granular `sankeyStage`/`sankeyNode`/`sankeyLink`.
+ * - Diagram: staged `diagramAnchor` + `diagramConnector` + progressive trunk/crossbar-arm
+ *   `diagramBusBranch` `targets[]` build, explicit connector-label `reveal`, dotted/dashed/corridor
+ *   zero-drift stroke reveal, whole-diagram horizontal `bus` junction-split fan-out, and peer dimming.
  * - Camera: pre-framed `zoom({ durationSec: 0 })` across incoming transitions, mid-scene hard cuts,
- *   multi-target union framing, and optical dolly release.
+ *   multi-`sankeyPath` & mixed `[treemapGroup, span]` union framing, and optical dolly release.
  * - SVG: all 4 `draw` combinations (`traceThenFill`/`fade` × `sequential`/`parallel`) + layered
  *   `target.svgElement` `targets[]` draw and spotlighting.
  * - Charts & entrances: `stackedTimelineBars` `order: "category"` vs `"series"`, mixed-preset
@@ -123,6 +124,18 @@ export default storyboard({
               untilAt: 0.5,
             },
             {
+              effect: "zoom",
+              targets: [
+                target.sankeyPath("chart-sankey-paths", ["ent", "rnd", "fcf"]),
+                target.sankeyPath("chart-sankey-paths", ["ent", "infra", "fcf"]),
+              ],
+              paddingPt: 24,
+              maxZoom: 2.0,
+              durationSec: 0.45,
+              at: 0.04,
+              untilAt: 0.5,
+            },
+            {
               effect: "emphasisBox",
               target: target.sankeyNode("chart-sankey-paths", "fcf"),
               style: "box",
@@ -140,6 +153,15 @@ export default storyboard({
                 target.sankeyPath("chart-sankey-paths", ["rev", "ent", "gtm", "reinv"]),
               ],
               dimOpacity: 0.22,
+              at: 0.5,
+              until: "sceneEnd",
+            },
+            {
+              effect: "zoom",
+              target: target.sankeyPath("chart-sankey-paths", ["gtm", "reinv"]),
+              paddingPt: 28,
+              maxZoom: 2.2,
+              durationSec: 0.45,
               at: 0.5,
               until: "sceneEnd",
             },
@@ -337,7 +359,7 @@ export default storyboard({
               ],
               delaySec: 0.12,
               staggerSec: 0.38,
-              durationSec: 0.44,
+              durationSec: 0.52,
             },
             {
               effect: "draw",
@@ -665,6 +687,18 @@ export default storyboard({
               effect: "highlight",
               target: target.treemapGroup("chart-treemap", "Compute"),
               dimOpacity: 0.28,
+              at: 0.66,
+              until: "sceneEnd",
+            },
+            {
+              effect: "zoom",
+              targets: [
+                target.treemapGroup("chart-treemap", "Compute"),
+                target.span("s6-wash-span"),
+              ],
+              paddingPt: 22,
+              maxZoom: 2.2,
+              durationSec: 0.5,
               at: 0.66,
               until: "sceneEnd",
             },

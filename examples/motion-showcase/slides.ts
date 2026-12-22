@@ -286,7 +286,7 @@ const sankeyPathsPage = page(
             title: text("cardTitle", "Capital Flow DAG ($100M ARR Allocation)"),
             subtitle: text(
               "cardSub",
-              "Beat 1: spine path -> Beat 2: targets[] concurrent fan-out -> Beat 3: reveal unit paths + cross-links -> Beat 4: union highlight",
+              "Beat 1: spine path -> Beat 2: targets[] concurrent fan-out -> Beat 3: reveal unit paths + cross-links -> Beat 4: path highlight & zoom",
             ),
             gap: 8,
             headerGap: 2,
@@ -381,8 +381,8 @@ const sankeyPathsPage = page(
           1,
           stepChip({
             id: "s1-chip-4",
-            label: "4 · highlight + emphasisBox",
-            detail: "Union-dedup path pools & sankeyNode box",
+            label: "4 · highlight + zoom + box",
+            detail: "sankeyPath union zoom, dedup pools & box",
           }),
         ),
       ]),
@@ -574,7 +574,7 @@ const diagramStagedPage = page(
                     text("diagTitle", "Core Wavelength Router · Individual Bus Branch Fan-Out"),
                     text(
                       "bodyMuted",
-                      "Branches draw one-by-one via draw({ targets: [diagramBusBranch(...)] })",
+                      "Trunk & crossbar arms sweep progressively via draw({ targets: [diagramBusBranch(...)] })",
                     ),
                   ]),
                 ),
@@ -1010,9 +1010,11 @@ const chartChoreographyPage = page(
         text("body", [
           "Mixed-preset ",
           strong("revealChart({ targets: [stackedArea, groupedTreemap] })"),
-          " keeps each chart's native choreography while light-theme ",
+          " pairs with mixed ",
+          strong("zoom([treemapGroup, span])"),
+          " and light-theme ",
           span({ id: "s6-wash-span", color: "teal", weight: 700 }, 'fillBlend: "auto" -> Multiply'),
-          " washes highlight inline text cleanly.",
+          ".",
         ]),
       ),
     ]),

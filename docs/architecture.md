@@ -189,7 +189,7 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── client-onboarding-form/     # Static A4 KYC / corporate onboarding form
 │   ├── meridian-grid/              # Showcase spreads (16:9 deck, 4:5 brief, Letter tearsheet, X-ray)
 │   ├── meridian-grid-zh/           # Self-contained Simplified Chinese showcase with local CJK subsets
-│   ├── motion-showcase/            # Silent 7-slide 16:9 motion catalog (Sankey paths, diagrams, SVG 2x2 matrix, targets[], camera cuts)
+│   ├── motion-showcase/            # Silent 7-slide 16:9 motion catalog (Sankey path & chart zoom, diagrams, SVG 2x2 matrix, targets[], camera cuts)
 │   ├── orbital-keynote/            # Dual-theme 16:9 kinetic keynote & full 7-action narrated video showcase
 │   ├── red-header-notice-zh/       # Simplified Chinese A4 red-header official notice with vector seal
 │   ├── restaurant-menus/           # Narrow tasting menu & Traditional Chinese dim sum tick sheet

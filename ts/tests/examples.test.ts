@@ -20,7 +20,7 @@ import type { BuiltDocument, DocumentSpec, PageSpec } from "../src/index.js";
 import { loadDocumentInput, loadStoryboardInput } from "../src/node/cli/input.js";
 import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts, savePptx } from "../src/node/index.js";
-import { checkVideo, formatSrt, formatVtt } from "../src/node/video/index.js";
+import { checkVideo, formatSrt, formatVideoAuditText, formatVtt } from "../src/node/video/index.js";
 import { openRasterSession } from "../src/video/runtime.js";
 import { solveVideoTimeline } from "../src/video/timeline/index.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "./helpers/mp4.js";
@@ -1950,19 +1950,71 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(checkResult.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
     expect(checkResult.captionCues).toEqual([]);
 
-    // Verify Scene 3 beat 0 pre-frames camera immediately (durationSec: 0) at scene start.
+    // Silent beats must report `duration` rather than `speech` in human-readable audit output.
+    const auditText = formatVideoAuditText(checkResult.videoReport);
+    expect(auditText).toContain("(duration 2.60s + pad ");
+    expect(auditText).not.toContain("(speech ");
+
+    // Verify Scene 0 (`sankeyPath` union zoom + pan), Scene 3 (pre-framed camera), and
+    // Scene 5 (mixed `[treemapGroup, span]` zoom) solve cleanly and render via WASM RasterSession.
     const tl = solveVideoTimeline({
       storyboard,
       targets: compiled.targets(),
       video: checkResult.videoReport.video,
     });
+    const scene0 = tl.scenes[0];
     const scene3 = tl.scenes[3];
+    const scene5 = tl.scenes[5];
+    expect(scene0).toBeDefined();
     expect(scene3).toBeDefined();
+    expect(scene5).toBeDefined();
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: 320, height: 180 },
+    });
+
+    if (scene0 !== undefined) {
+      const highlightBeat = scene0.beats[3];
+      expect(highlightBeat).toBeDefined();
+      if (highlightBeat !== undefined) {
+        const z1Frame =
+          highlightBeat.startFrame + Math.round(0.32 * 30 * highlightBeat.speechDurationSec);
+        const z2Frame =
+          highlightBeat.startFrame + Math.round(0.8 * 30 * highlightBeat.speechDurationSec);
+        const u1 = tl.stateAt(z1Frame);
+        const u2 = tl.stateAt(z2Frame);
+        expect(u1.type).toBe("frame");
+        expect(u2.type).toBe("frame");
+        if (u1.type === "frame" && u2.type === "frame") {
+          expect(u1.state.camera).toBeDefined();
+          expect(u2.state.camera).toBeDefined();
+          expect(u2.state.camera?.rect.width).toBeLessThan(u1.state.camera?.rect.width ?? 0);
+          session.renderFrame(u1.page, u1.state);
+          session.renderFrame(u2.page, u2.state);
+        }
+      }
+    }
+
     if (scene3 !== undefined) {
       const preFramed = tl.stateAt(scene3.startFrame);
       expect(preFramed.type).toBe("frame");
       if (preFramed.type === "frame") {
         expect(preFramed.state.camera).toBeDefined();
+      }
+    }
+
+    if (scene5 !== undefined) {
+      const mixedBeat = scene5.beats[1];
+      expect(mixedBeat).toBeDefined();
+      if (mixedBeat !== undefined) {
+        const zFrame = mixedBeat.startFrame + Math.round(0.9 * 30 * mixedBeat.speechDurationSec);
+        const u = tl.stateAt(zFrame);
+        expect(u.type).toBe("frame");
+        if (u.type === "frame") {
+          expect(u.state.camera).toBeDefined();
+          expect(u.state.camera?.rect.x).toBeGreaterThan(200);
+          expect(u.state.camera?.rect.y).toBeGreaterThan(150);
+          session.renderFrame(u.page, u.state);
+        }
       }
     }
   });
