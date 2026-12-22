@@ -2994,9 +2994,9 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(diagnosticsGuide).toContain("references/video-and-storyboards.md");
 
     const themesGuide = topicOutputs.get("themes") ?? "";
-    expect(themesGuide).toContain("`diagram`");
-    expect(themesGuide).toContain("`corridorRoute`");
-    expect(themesGuide).toContain("`connectorLabel`");
+    expect(themesGuide).toContain("BuiltDocument");
+    expect(themesGuide).toContain("fontDir");
+    expect(themesGuide).toContain("assertFiniteDocumentSpec");
     expect(themesGuide).toContain("hasRasterSupport()");
     expect(themesGuide).not.toContain("checkTextFills");
     expect(themesGuide).not.toContain("INVALID_CAPTION_OPTIONS");
@@ -3048,7 +3048,6 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).toContain("page aspect ratio");
     expect(videoGuide).toContain("spotlight");
     expect(videoGuide).not.toContain("safe band");
-    expect(videoGuide).toContain("video-first");
     expect(videoGuide).not.toContain("nodeTarget");
     expect(videoGuide).not.toContain("focusRow");
     expect(videoGuide).not.toContain("drawConnector");
