@@ -8,10 +8,10 @@ import {
   frameTargetKey,
   resolveStoryboard,
   resolveTargetSelector,
-} from "../../src/video/resolver.js";
+} from "../../src/video/resolver/index.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
 import type { ActionSpec, StoryboardSpec } from "../../src/video/spec.js";
-import { solveVideoTimeline } from "../../src/video/timeline.js";
+import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 
 const RECT = { x: 0, y: 0, width: 100, height: 50 };
 

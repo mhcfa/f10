@@ -1,0 +1,862 @@
+/**
+ * Strict target-selector resolver, action-target compatibility validator,
+ * duplicate-entrance & conflict detector, and unreferenced-target analyzer.
+ *
+ * Shared single source of truth used by both `solveVideoTimeline` and `auditVideoTimeline`.
+ */
+
+import type {
+  ChartTarget,
+  ChartTargets,
+  DocumentTargets,
+  NodeTargetInfo,
+  PageTargets,
+  SpanTargetInfo,
+  SvgElementTargetInfo,
+} from "../../audit.js";
+import { normalizeStoryboardSpec } from "../builders.js";
+import type { FrameTarget } from "../runtime.js";
+import type { ActionSpec, StoryboardSpec, VideoAuditDiagnostic, VideoConfig } from "../spec.js";
+import { checkAndExpandAction } from "./actions.js";
+import { resolveTargetSelector } from "./selectors.js";
+import {
+  STACKED_BAR_PRESETS,
+  actionResolvedTargets,
+  assertExhaustive,
+  chartTargetKey,
+  computeRectsUnion,
+  describeAction,
+  describeTargetSelector,
+  frameTargetKey,
+  validateVideoConfig,
+} from "./types.js";
+import type {
+  AutoChartMarkEntry,
+  AutoConnectorLabelEntry,
+  EntranceOwnershipEntry,
+  ResolvedActionEntry,
+  ResolvedSankeyPathTargetResult,
+  ResolvedScenePlan,
+  ResolvedSingleTargetResult,
+  ResolvedStoryboardResult,
+  ResolvedTargetResult,
+  StackedCategoryOwnerEntry,
+  TargetResolution,
+  TargetResolutionFailure,
+} from "./types.js";
+
+export {
+  STACKED_BAR_PRESETS,
+  actionResolvedTargets,
+  chartTargetKey,
+  computeRectsUnion,
+  describeAction,
+  frameTargetKey,
+  resolveTargetSelector,
+  validateVideoConfig,
+};
+export type {
+  AutoChartMarkEntry,
+  AutoConnectorLabelEntry,
+  EntranceOwnershipEntry,
+  ResolvedActionEntry,
+  ResolvedSankeyPathTargetResult,
+  ResolvedScenePlan,
+  ResolvedSingleTargetResult,
+  ResolvedStoryboardResult,
+  ResolvedTargetResult,
+  StackedCategoryOwnerEntry,
+  TargetResolution,
+  TargetResolutionFailure,
+};
+
+// ---------------------------------------------------------------------------
+// Duplicate-entrance overlap lattice
+// ---------------------------------------------------------------------------
+
+function isTableRowTarget(t: FrameTarget): boolean {
+  return t.type === "tableHeaderRow" || t.type === "tableBodyRow";
+}
+
+function sankeyNodeBelongsToStage(
+  chart: ChartTargets | undefined,
+  stageIndex: number,
+  nodeId: string,
+): boolean {
+  const stage = chart?.sankeyStages?.find((s) => s.stageIndex === stageIndex);
+  return stage !== undefined && stage.nodeIds.includes(nodeId);
+}
+
+function chartTargetsOverlapStructurally(
+  a: ChartTarget,
+  b: ChartTarget,
+  chart: ChartTargets | undefined,
+): boolean {
+  if (chartTargetKey(a) === chartTargetKey(b)) {
+    return true;
+  }
+  const pairCheck = (x: ChartTarget, y: ChartTarget): boolean => {
+    if (x.kind === "series") {
+      if (
+        (y.kind === "groupedBar" || y.kind === "stackedSegment" || y.kind === "xyPoint") &&
+        y.seriesIndex === x.seriesIndex
+      ) {
+        return true;
+      }
+      if (y.kind === "stackCategory") {
+        return true;
+      }
+    }
+    if (x.kind === "stackCategory" && y.kind === "stackedSegment") {
+      return y.categoryIndex === x.categoryIndex;
+    }
+    if (x.kind === "treemapGroup" && y.kind === "tile") {
+      return y.groupIndex === x.groupIndex;
+    }
+    if (x.kind === "sankeyStage" && y.kind === "sankeyNode") {
+      return sankeyNodeBelongsToStage(chart, x.stageIndex, y.nodeId);
+    }
+    return false;
+  };
+  return pairCheck(a, b) || pairCheck(b, a);
+}
+
+export function frameTargetsOverlapForEntrance(
+  a: FrameTarget,
+  b: FrameTarget,
+  nodeById: ReadonlyMap<string, NodeTargetInfo>,
+): boolean {
+  if (frameTargetKey(a) === frameTargetKey(b)) {
+    return true;
+  }
+
+  // ChartRole vs Chart
+  if (a.type === "chartRole" && b.type === "chart" && a.id === b.id) {
+    return (
+      (a.role === "mark" && b.target.kind === "mark") ||
+      (a.role === "data" && b.target.kind !== "mark")
+    );
+  }
+  if (b.type === "chartRole" && a.type === "chart" && a.id === b.id) {
+    return (
+      (b.role === "mark" && a.target.kind === "mark") ||
+      (b.role === "data" && a.target.kind !== "mark")
+    );
+  }
+
+  // Chart vs Chart
+  if (a.type === "chart" && b.type === "chart" && a.id === b.id) {
+    const owner = nodeById.get(a.id);
+    const chart = owner?.detail?.type === "chart" ? owner.detail : undefined;
+    if (!chartTargetsOverlapStructurally(a.target, b.target, chart)) {
+      return false;
+    }
+    return a.part === undefined || b.part === undefined || a.part === b.part;
+  }
+
+  // DiagramConnector (bus) vs DiagramBusBranch
+  if (
+    a.type === "diagramConnector" &&
+    b.type === "diagramBusBranch" &&
+    a.id === b.id &&
+    a.index === b.connectorIndex
+  ) {
+    return true;
+  }
+  if (
+    b.type === "diagramConnector" &&
+    a.type === "diagramBusBranch" &&
+    a.id === b.id &&
+    b.index === a.connectorIndex
+  ) {
+    return true;
+  }
+
+  // Table row vs Table column on same table
+  if (
+    ((isTableRowTarget(a) && b.type === "tableColumn") ||
+      (isTableRowTarget(b) && a.type === "tableColumn")) &&
+    a.id === b.id
+  ) {
+    return true;
+  }
+
+  // Table cell vs Table row / Table column on same table
+  const cellOverlaps = (
+    cell: Extract<FrameTarget, { readonly type: "tableCell" }>,
+    other: FrameTarget,
+  ): boolean => {
+    if (other.id !== cell.id) {
+      return false;
+    }
+    const sec = cell.section ?? "body";
+    if (other.type === "tableHeaderRow") {
+      return sec === "header" && other.index === cell.rowIndex;
+    }
+    if (other.type === "tableBodyRow") {
+      return sec === "body" && other.index === cell.rowIndex;
+    }
+    if (other.type === "tableColumn") {
+      const owner = nodeById.get(cell.id);
+      if (owner?.detail?.type === "table") {
+        const rows = sec === "header" ? owner.detail.headerRows : owner.detail.bodyRows;
+        const info = rows[cell.rowIndex]?.cells.find((c) => c.colStart === cell.colIndex);
+        if (info !== undefined) {
+          return info.colStart <= other.index && other.index < info.colStart + info.colSpan;
+        }
+      }
+      return cell.colIndex === other.index;
+    }
+    return false;
+  };
+  if (a.type === "tableCell" && cellOverlaps(a, b)) {
+    return true;
+  }
+  if (b.type === "tableCell" && cellOverlaps(b, a)) {
+    return true;
+  }
+
+  // SVG node vs SvgElement on the same SVG image node
+  if (
+    ((a.type === "node" && b.type === "svgElement") ||
+      (b.type === "node" && a.type === "svgElement")) &&
+    a.id === b.id
+  ) {
+    return true;
+  }
+
+  // Ancestor vs descendant SvgElement on the same SVG image node
+  if (a.type === "svgElement" && b.type === "svgElement" && a.id === b.id) {
+    const owner = nodeById.get(a.id);
+    if (
+      owner?.detail?.type === "image" &&
+      owner.detail.format === "svg" &&
+      owner.detail.svgElements !== undefined
+    ) {
+      return (
+        isSvgElementAncestor(owner.detail.svgElements, a.elementId, b.elementId) ||
+        isSvgElementAncestor(owner.detail.svgElements, b.elementId, a.elementId)
+      );
+    }
+  }
+
+  return false;
+}
+
+function isSvgElementAncestor(
+  svgElements: readonly SvgElementTargetInfo[],
+  candidateAncestorId: string,
+  descendantId: string,
+): boolean {
+  const parentById = new Map<string, string | undefined>();
+  for (const el of svgElements) {
+    parentById.set(el.id, el.parentId);
+  }
+  let cur = parentById.get(descendantId);
+  const visited = new Set<string>();
+  while (cur !== undefined && !visited.has(cur)) {
+    if (cur === candidateAncestorId) {
+      return true;
+    }
+    visited.add(cur);
+    cur = parentById.get(cur);
+  }
+  return false;
+}
+
+function isWholeSankeyNodeCoverage(
+  existing: FrameTarget,
+  chartId: string,
+  nodeId: string,
+  nodeById: ReadonlyMap<string, NodeTargetInfo>,
+): boolean {
+  if (existing.type !== "chart" || existing.id !== chartId || existing.part !== undefined) {
+    return false;
+  }
+  if (existing.target.kind === "sankeyNode") {
+    return existing.target.nodeId === nodeId;
+  }
+  if (existing.target.kind === "sankeyStage") {
+    const owner = nodeById.get(chartId);
+    const chart = owner?.detail?.type === "chart" ? owner.detail : undefined;
+    return sankeyNodeBelongsToStage(chart, existing.target.stageIndex, nodeId);
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Whole-storyboard resolution & validation
+// ---------------------------------------------------------------------------
+
+interface AttentionConflictWindow {
+  readonly usesDelaySec: boolean;
+  readonly start: number;
+  readonly end: number;
+}
+
+interface AttentionConflictSpec {
+  readonly intraActionKeys: readonly string[];
+  readonly interActionKeys: readonly string[];
+  readonly window: AttentionConflictWindow;
+}
+
+function attentionWindowsOverlap(a: AttentionConflictWindow, b: AttentionConflictWindow): boolean {
+  if (a.usesDelaySec || b.usesDelaySec) {
+    return true;
+  }
+  return a.start < b.end && b.start < a.end;
+}
+
+function attentionConflictSpec(
+  action: ActionSpec,
+  resolved: ResolvedTargetResult | undefined,
+  resolvedTargets: readonly ResolvedTargetResult[] | undefined,
+): AttentionConflictSpec | undefined {
+  switch (action.effect) {
+    case "highlight": {
+      const list = resolvedTargets ?? (resolved !== undefined ? [resolved] : []);
+      if (list.length > 0) {
+        const intraActionKeys: string[] = [];
+        const interActionSet = new Set<string>();
+        for (const r of list) {
+          if (r.selectorType === "sankeyPath") {
+            intraActionKeys.push(
+              `highlight:sankeyPath:${JSON.stringify(r.ownerNode.id)}:${r.nodeIds.map((nid) => JSON.stringify(nid)).join("->")}`,
+            );
+            for (const pt of r.pathTargets) {
+              interActionSet.add(`highlight:target:${frameTargetKey(pt)}`);
+            }
+          } else {
+            const key = `highlight:target:${frameTargetKey(r.frameTarget)}`;
+            intraActionKeys.push(key);
+            interActionSet.add(key);
+          }
+        }
+        return {
+          intraActionKeys,
+          interActionKeys: [...interActionSet],
+          window: {
+            usesDelaySec: action.delaySec !== undefined,
+            start: action.at ?? 0,
+            end: action.untilAt ?? Number.POSITIVE_INFINITY,
+          },
+        };
+      }
+      if (action.rect !== undefined) {
+        const key = `highlight:rect:${action.rect.x},${action.rect.y},${action.rect.width},${action.rect.height}`;
+        return {
+          intraActionKeys: [key],
+          interActionKeys: [key],
+          window: {
+            usesDelaySec: action.delaySec !== undefined,
+            start: action.at ?? 0,
+            end: action.untilAt ?? Number.POSITIVE_INFINITY,
+          },
+        };
+      }
+      return undefined;
+    }
+    case "emphasisBox": {
+      const key =
+        resolved !== undefined && resolved.selectorType !== "sankeyPath"
+          ? `emphasisBox:target:${frameTargetKey(resolved.frameTarget)}`
+          : action.rect !== undefined
+            ? `emphasisBox:rect:${action.rect.x},${action.rect.y},${action.rect.width},${action.rect.height}`
+            : undefined;
+      if (key === undefined) {
+        return undefined;
+      }
+      return {
+        intraActionKeys: [key],
+        interActionKeys: [key],
+        window: {
+          usesDelaySec: action.delaySec !== undefined,
+          start: action.at ?? 0,
+          end: action.untilAt ?? Number.POSITIVE_INFINITY,
+        },
+      };
+    }
+    case "zoom":
+      return {
+        intraActionKeys: ["zoom"],
+        interActionKeys: ["zoom"],
+        window: {
+          usesDelaySec: action.delaySec !== undefined,
+          start: action.at ?? 0,
+          end: action.untilAt ?? Number.POSITIVE_INFINITY,
+        },
+      };
+    case "reveal":
+    case "revealRows":
+    case "revealChart":
+    case "draw":
+      return undefined;
+    default:
+      return assertExhaustive(action, "ActionSpec");
+  }
+}
+
+/**
+ * Resolves an already-normalized `StoryboardSpec` against `DocumentTargets` and `VideoConfig`.
+ *
+ * @internal
+ */
+export function resolveNormalizedStoryboard(
+  storyboard: StoryboardSpec,
+  targets: DocumentTargets,
+  video: VideoConfig,
+): ResolvedStoryboardResult {
+  const diagnostics: VideoAuditDiagnostic[] = [];
+  const videoDiags = validateVideoConfig(video);
+  diagnostics.push(...videoDiags);
+
+  // Index DocumentTargets pages by pageId
+  const pageById = new Map<string, PageTargets>();
+  for (const page of targets.pages) {
+    if (page.pageId !== undefined) {
+      pageById.set(page.pageId, page);
+    }
+  }
+
+  if (storyboard.scenes.length === 0) {
+    diagnostics.push({
+      code: "EMPTY_STORYBOARD",
+      severity: "error",
+      message: "storyboard must contain at least one scene",
+    });
+  }
+
+  // Track duplicate beat.id across entire storyboard
+  const seenBeatIds = new Map<
+    string,
+    { readonly sceneIndex: number; readonly beatIndex: number }
+  >();
+
+  // Track referenced node IDs per referenced pageId
+  const referencedNodesByPage = new Map<string, Set<string>>();
+  const referencedPagesInOrder: PageTargets[] = [];
+  const seenReferencedPageIds = new Set<string>();
+  const resolvedScenes: ResolvedScenePlan[] = [];
+
+  for (let sceneIndex = 0; sceneIndex < storyboard.scenes.length; sceneIndex += 1) {
+    const scene = storyboard.scenes[sceneIndex];
+    if (scene === undefined) {
+      continue;
+    }
+
+    const pageTargets = pageById.get(scene.pageId);
+    const nodeById = new Map<string, NodeTargetInfo>();
+    const spanById = new Map<string, SpanTargetInfo>();
+    if (pageTargets === undefined) {
+      diagnostics.push({
+        code: "UNKNOWN_PAGE_ID",
+        severity: "error",
+        sceneIndex,
+        pageId: scene.pageId,
+        message: `scene[${sceneIndex}] references unknown pageId ${JSON.stringify(scene.pageId)}`,
+      });
+    } else {
+      for (const node of pageTargets.nodes) {
+        nodeById.set(node.id, node);
+      }
+      for (const sp of pageTargets.spans) {
+        spanById.set(sp.id, sp);
+      }
+      if (!seenReferencedPageIds.has(scene.pageId)) {
+        seenReferencedPageIds.add(scene.pageId);
+        referencedPagesInOrder.push(pageTargets);
+        referencedNodesByPage.set(scene.pageId, new Set());
+      }
+    }
+
+    if (scene.beats.length === 0) {
+      diagnostics.push({
+        code: "EMPTY_SCENE",
+        severity: "error",
+        sceneIndex,
+        pageId: scene.pageId,
+        message: `scene[${sceneIndex}] (pageId "${scene.pageId}") must contain at least one beat`,
+      });
+    }
+
+    const sceneActions: ResolvedActionEntry[] = [];
+    const sceneEntrances: {
+      readonly frameTarget: FrameTarget;
+      readonly ownerNodeId: string;
+      readonly beatIndex: number;
+      readonly effect: ActionSpec["effect"];
+    }[] = [];
+    const explicitEntranceKeys = new Set<string>();
+    const explicitEntranceTargets: FrameTarget[] = [];
+    const refNodes = referencedNodesByPage.get(scene.pageId);
+
+    for (let beatIndex = 0; beatIndex < scene.beats.length; beatIndex += 1) {
+      const beat = scene.beats[beatIndex];
+      if (beat === undefined) {
+        continue;
+      }
+
+      if (beat.id !== undefined) {
+        const prev = seenBeatIds.get(beat.id);
+        if (prev !== undefined) {
+          diagnostics.push({
+            code: "INVALID_BEAT_TIMING",
+            severity: "error",
+            sceneIndex,
+            beatIndex,
+            pageId: scene.pageId,
+            message: `duplicate beat id ${JSON.stringify(beat.id)} (first seen at scene ${prev.sceneIndex} beat ${prev.beatIndex})`,
+          });
+        } else {
+          seenBeatIds.set(beat.id, { sceneIndex, beatIndex });
+        }
+      }
+
+      const beatAttentionWindows = new Map<string, AttentionConflictWindow[]>();
+      const actions = beat.actions ?? [];
+
+      for (let actionIndex = 0; actionIndex < actions.length; actionIndex += 1) {
+        const action = actions[actionIndex];
+        if (action === undefined) {
+          continue;
+        }
+
+        const targetDesc =
+          action.target !== undefined
+            ? describeTargetSelector(action.target)
+            : "targets" in action && action.targets !== undefined
+              ? `[${action.targets.map(describeTargetSelector).join(", ")}]`
+              : "rect" in action && action.rect !== undefined
+                ? `rect(${action.rect.x},${action.rect.y},${action.rect.width}x${action.rect.height})`
+                : action.effect;
+
+        if (pageTargets === undefined) {
+          continue;
+        }
+
+        let resolvedTarget: ResolvedTargetResult | undefined;
+        let resolvedTargets: ResolvedTargetResult[] | undefined;
+        if (action.target !== undefined) {
+          const res = resolveTargetSelector(action.target, nodeById, spanById);
+          if (!res.ok) {
+            diagnostics.push({
+              code: res.code,
+              severity: "error",
+              sceneIndex,
+              beatIndex,
+              pageId: scene.pageId,
+              target: targetDesc,
+              message: res.message,
+            });
+            continue;
+          }
+          resolvedTarget = res;
+        } else if ("targets" in action && action.targets !== undefined) {
+          const list: ResolvedTargetResult[] = [];
+          let failed = false;
+          for (const sel of action.targets) {
+            const res = resolveTargetSelector(sel, nodeById, spanById);
+            if (!res.ok) {
+              diagnostics.push({
+                code: res.code,
+                severity: "error",
+                sceneIndex,
+                beatIndex,
+                pageId: scene.pageId,
+                target: describeTargetSelector(sel),
+                message: res.message,
+              });
+              failed = true;
+            } else {
+              list.push(res);
+            }
+          }
+          if (failed) {
+            continue;
+          }
+          resolvedTargets = list;
+        }
+
+        // Record referenced node IDs (owner node + alias label/anchor node if present)
+        if (refNodes !== undefined) {
+          const refsToAdd =
+            resolvedTargets ?? (resolvedTarget !== undefined ? [resolvedTarget] : []);
+          for (const rt of refsToAdd) {
+            if (rt.ownerNode !== undefined) {
+              refNodes.add(rt.ownerNode.id);
+            }
+            if (rt.selectorType !== "sankeyPath" && rt.aliasNode !== undefined) {
+              refNodes.add(rt.aliasNode.id);
+            }
+          }
+        }
+
+        // Compatibility & entrance expansion
+        const compat = checkAndExpandAction(
+          action,
+          resolvedTarget,
+          resolvedTargets,
+          pageTargets.size,
+        );
+        if (!compat.ok) {
+          diagnostics.push({
+            code: "INCOMPATIBLE_ACTION_TARGET",
+            severity: "error",
+            sceneIndex,
+            beatIndex,
+            pageId: scene.pageId,
+            target: targetDesc,
+            message: compat.message,
+          });
+          continue;
+        }
+
+        // Count named connector labels auto-entered by draw as referenced
+        if (refNodes !== undefined) {
+          for (const autoLbl of compat.autoConnectorLabels) {
+            if (autoLbl.labelElementId !== undefined) {
+              refNodes.add(autoLbl.labelElementId);
+            }
+          }
+        }
+
+        // Duplicate entrance detection & DAG-frontier shared-node anchor skipping for sankeyPath
+        let hasDuplicateEntrance = false;
+        let finalEntranceItems: readonly EntranceOwnershipEntry[] = compat.entranceItems;
+        if (compat.entranceItems.length > 0) {
+          const resolvedList =
+            resolvedTargets ?? (resolvedTarget !== undefined ? [resolvedTarget] : []);
+          const keptItems: EntranceOwnershipEntry[] = [];
+          const keptCountByTargetIndex = new Map<number, number>();
+          const hopCounters = new Map<number, number>();
+
+          for (const item of compat.entranceItems) {
+            const origin = resolvedList[item.targetIndex];
+            const isFromSankeyPath = origin?.selectorType === "sankeyPath";
+            const isSankeyPathNode =
+              isFromSankeyPath &&
+              item.frameTarget.type === "chart" &&
+              item.frameTarget.target.kind === "sankeyNode" &&
+              item.frameTarget.part === undefined;
+
+            let skipAsEarlierAnchor = false;
+            let overlappingExisting: (typeof sceneEntrances)[number] | undefined;
+            for (const existing of sceneEntrances) {
+              if (
+                !frameTargetsOverlapForEntrance(item.frameTarget, existing.frameTarget, nodeById)
+              ) {
+                continue;
+              }
+              if (
+                isSankeyPathNode &&
+                existing.beatIndex < beatIndex &&
+                item.frameTarget.type === "chart" &&
+                item.frameTarget.target.kind === "sankeyNode" &&
+                isWholeSankeyNodeCoverage(
+                  existing.frameTarget,
+                  item.frameTarget.id,
+                  item.frameTarget.target.nodeId,
+                  nodeById,
+                )
+              ) {
+                skipAsEarlierAnchor = true;
+                continue;
+              }
+              overlappingExisting = existing;
+              break;
+            }
+
+            if (overlappingExisting !== undefined) {
+              diagnostics.push({
+                code: "DUPLICATE_ENTRANCE",
+                severity: "error",
+                sceneIndex,
+                beatIndex,
+                pageId: scene.pageId,
+                target: targetDesc,
+                message: `duplicate entrance "${action.effect}" on "${targetDesc}" overlaps earlier "${overlappingExisting.effect}" from beat ${overlappingExisting.beatIndex}`,
+              });
+              hasDuplicateEntrance = true;
+              break;
+            }
+
+            if (skipAsEarlierAnchor) {
+              continue;
+            }
+
+            const intraOverlap = keptItems.find(
+              (prev) =>
+                prev.targetIndex !== item.targetIndex &&
+                frameTargetsOverlapForEntrance(item.frameTarget, prev.frameTarget, nodeById),
+            );
+            if (intraOverlap !== undefined) {
+              diagnostics.push({
+                code: "DUPLICATE_ENTRANCE",
+                severity: "error",
+                sceneIndex,
+                beatIndex,
+                pageId: scene.pageId,
+                target: targetDesc,
+                message: `duplicate entrance "${action.effect}" on "${targetDesc}" has overlapping targets within the same action`,
+              });
+              hasDuplicateEntrance = true;
+              break;
+            }
+
+            if (action.effect === "revealChart" && isFromSankeyPath) {
+              const hopIndex = hopCounters.get(item.targetIndex) ?? 0;
+              hopCounters.set(item.targetIndex, hopIndex + 1);
+              keptItems.push({ ...item, sankeyPathHopIndex: hopIndex });
+            } else {
+              keptItems.push(item);
+            }
+            keptCountByTargetIndex.set(
+              item.targetIndex,
+              (keptCountByTargetIndex.get(item.targetIndex) ?? 0) + 1,
+            );
+          }
+
+          if (!hasDuplicateEntrance) {
+            for (let ti = 0; ti < resolvedList.length; ti += 1) {
+              if (
+                resolvedList[ti]?.selectorType === "sankeyPath" &&
+                (keptCountByTargetIndex.get(ti) ?? 0) === 0
+              ) {
+                diagnostics.push({
+                  code: "DUPLICATE_ENTRANCE",
+                  severity: "error",
+                  sceneIndex,
+                  beatIndex,
+                  pageId: scene.pageId,
+                  target: targetDesc,
+                  message: `duplicate entrance "${action.effect}" on "${targetDesc}" has no unentered sankeyPath elements`,
+                });
+                hasDuplicateEntrance = true;
+                break;
+              }
+            }
+          }
+
+          if (!hasDuplicateEntrance) {
+            finalEntranceItems = keptItems;
+            for (const item of finalEntranceItems) {
+              sceneEntrances.push({
+                frameTarget: item.frameTarget,
+                ownerNodeId: item.ownerNodeId,
+                beatIndex,
+                effect: action.effect,
+              });
+              explicitEntranceKeys.add(item.targetKey);
+              explicitEntranceTargets.push(item.frameTarget);
+            }
+          }
+        }
+
+        // Same-beat window-overlap-aware attention conflict detection
+        const conflictSpec = attentionConflictSpec(action, resolvedTarget, resolvedTargets);
+        if (conflictSpec !== undefined) {
+          let hasConflict = false;
+          const seenInAction = new Set<string>();
+          for (const key of conflictSpec.intraActionKeys) {
+            if (seenInAction.has(key)) {
+              hasConflict = true;
+              break;
+            }
+            seenInAction.add(key);
+          }
+          if (!hasConflict) {
+            for (const key of conflictSpec.interActionKeys) {
+              const existingWindows = beatAttentionWindows.get(key);
+              if (
+                existingWindows !== undefined &&
+                existingWindows.some((w) => attentionWindowsOverlap(w, conflictSpec.window))
+              ) {
+                hasConflict = true;
+                break;
+              }
+            }
+          }
+          if (hasConflict) {
+            diagnostics.push({
+              code: "CONFLICTING_ACTION",
+              severity: "error",
+              sceneIndex,
+              beatIndex,
+              pageId: scene.pageId,
+              target: targetDesc,
+              message: `conflicting ${action.effect} action on "${targetDesc}" within scene ${sceneIndex} beat ${beatIndex}`,
+            });
+            continue;
+          }
+          for (const key of conflictSpec.interActionKeys) {
+            const existingWindows = beatAttentionWindows.get(key) ?? [];
+            existingWindows.push(conflictSpec.window);
+            beatAttentionWindows.set(key, existingWindows);
+          }
+        }
+
+        if (!hasDuplicateEntrance) {
+          sceneActions.push({
+            sceneIndex,
+            beatIndex,
+            actionIndex,
+            action,
+            targetDescription: targetDesc,
+            ...(resolvedTarget !== undefined ? { resolvedTarget } : {}),
+            ...(resolvedTargets !== undefined ? { resolvedTargets } : {}),
+            entranceItems: finalEntranceItems,
+            autoConnectorLabels: compat.autoConnectorLabels,
+            autoChartMarks: compat.autoChartMarks,
+            stackedCategoryOwners: compat.stackedCategoryOwners,
+          });
+        }
+      }
+    }
+
+    resolvedScenes.push({
+      sceneIndex,
+      scene,
+      ...(pageTargets !== undefined ? { pageTargets } : {}),
+      nodeById,
+      spanById,
+      actions: sceneActions,
+      explicitEntranceKeys,
+      explicitEntranceTargets,
+    });
+  }
+
+  // Collect unreferenced targets strictly for pages referenced by >= 1 scene.
+  // UNREFERENCED_TARGET diagnostics are opt-in in `audit.ts` via `thresholds.warnUnreferencedTargets`.
+  const unreferencedTargets: { readonly pageId: string; readonly nodeId: string }[] = [];
+  for (const pageTargets of referencedPagesInOrder) {
+    const pid = pageTargets.pageId;
+    if (pid === undefined) {
+      continue;
+    }
+    const refSet = referencedNodesByPage.get(pid);
+    for (const node of pageTargets.nodes) {
+      if (refSet === undefined || !refSet.has(node.id)) {
+        unreferencedTargets.push({ pageId: pid, nodeId: node.id });
+      }
+    }
+  }
+
+  return {
+    storyboard,
+    scenes: resolvedScenes,
+    unreferencedTargets,
+    diagnostics,
+    videoValid: videoDiags.length === 0,
+  };
+}
+
+export function resolveStoryboard(
+  rawStoryboard: StoryboardSpec,
+  targets: DocumentTargets,
+  video: VideoConfig,
+): ResolvedStoryboardResult {
+  // Validate raw unbuilt StoryboardSpec upfront while preserving collected audit errors
+  // (EMPTY_STORYBOARD, EMPTY_SCENE, duplicate beat.id -> INVALID_BEAT_TIMING, etc.).
+  const storyboard = normalizeStoryboardSpec(rawStoryboard, { allowDuplicateBeatIds: true });
+  return resolveNormalizedStoryboard(storyboard, targets, video);
+}

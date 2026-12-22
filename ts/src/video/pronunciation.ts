@@ -42,7 +42,7 @@ function compareKeysLongestFirst(a: string, b: string): number {
  * Normalizes visual caption text while preserving intentional `\n` line breaks:
  * trims and collapses horizontal whitespace per line, returning `undefined` if empty.
  */
-export function normalizeCaptionText(raw: string): string | undefined {
+function normalizeCaptionText(raw: string): string | undefined {
   const lines = raw.split("\n").map((line) => line.replace(HORIZONTAL_WS_RE, " ").trim());
   const normalized = lines.join("\n").trim();
   return normalized.length > 0 ? normalized : undefined;
@@ -52,7 +52,7 @@ export function normalizeCaptionText(raw: string): string | undefined {
  * Normalizes spoken text by collapsing all whitespace sequences (`\s+`) to a single ASCII space
  * and trimming ends, returning `undefined` if empty.
  */
-export function normalizeSpokenText(raw: string): string | undefined {
+function normalizeSpokenText(raw: string): string | undefined {
   const normalized = raw.replace(ALL_WS_RE, " ").trim();
   return normalized.length > 0 ? normalized : undefined;
 }

@@ -28,7 +28,7 @@ import type { SolvedBeat, SolvedVideoTimeline } from "../../video/spec.js";
 import { writeFileAtomic } from "./atomic.js";
 import type { CachedBeatAudio } from "./cache.js";
 import type { ResolvedMusicBedConfig } from "./config.js";
-import { VideoError } from "./errors.js";
+import { VideoError, getErrnoCode } from "./errors.js";
 import { assertMusicFileReadable } from "./music.js";
 import {
   createSilenceWavPcm16,
@@ -39,10 +39,10 @@ import {
 } from "./wav.js";
 import type { WavAudio } from "./wav.js";
 
-export const DEFAULT_MASTER_SAMPLE_RATE = 48_000;
-export const DEFAULT_LOUDNESS_TARGET_LUFS = -16;
-export const DEFAULT_TRUE_PEAK_DBTP = -1.5;
-export const DEFAULT_LRA_LU = 11;
+const DEFAULT_MASTER_SAMPLE_RATE = 48_000;
+const DEFAULT_LOUDNESS_TARGET_LUFS = -16;
+const DEFAULT_TRUE_PEAK_DBTP = -1.5;
+const DEFAULT_LRA_LU = 11;
 
 const MAX_CLIP_OVERRUN_MS = 10;
 const MIN_SAMPLE_RATE = 8_000;
@@ -53,7 +53,6 @@ const MAX_LIMITER_OVERSAMPLE_RATE = 384_000;
 const LOUDNORM_JSON_RE = /\{[^{}]*"input_i"\s*:[^{}]*\}/g;
 
 export type BeatClipInput = ReadonlyMap<string, CachedBeatAudio | Uint8Array>;
-export type ResolvedMusicBedInput = ResolvedMusicBedConfig;
 
 export interface MasterAudioOptions {
   readonly outputPath?: string;
@@ -63,7 +62,7 @@ export interface MasterAudioOptions {
   readonly targetTruePeakDbtp?: number;
   readonly targetLraLu?: number;
   readonly sampleRate?: number;
-  readonly music?: ResolvedMusicBedInput;
+  readonly music?: ResolvedMusicBedConfig;
   readonly signal?: AbortSignal;
 }
 
@@ -101,7 +100,7 @@ const MASTER_OPTION_KEYS = keysOf<MasterAudioOptions>({
   signal: true,
 });
 
-const RESOLVED_MUSIC_BED_KEYS = keysOf<ResolvedMusicBedInput>({
+const RESOLVED_MUSIC_BED_KEYS = keysOf<ResolvedMusicBedConfig>({
   filePath: true,
   volumeDb: true,
   duckDb: true,
@@ -290,14 +289,6 @@ export function assembleTimelineWav(
     durationSec: normalizeZero(totalAudioFrames / sampleRate),
     samples: outSamples,
   };
-}
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code: unknown = Reflect.get(err, "code");
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
 }
 
 function trimStderrSnippet(stderr: string): string {
@@ -520,7 +511,7 @@ function assertNonNegativeOption(value: unknown, label: string): number {
   return normalizeZero(value);
 }
 
-function validateMusicBedInput(raw: unknown): ResolvedMusicBedInput | undefined {
+function validateMusicBedInput(raw: unknown): ResolvedMusicBedConfig | undefined {
   if (raw === undefined) {
     return undefined;
   }
@@ -727,7 +718,7 @@ function mixVoiceAndMusic(
   activeFrames: number,
   expectedFrames: number,
   sampleRate: number,
-  music: ResolvedMusicBedInput,
+  music: ResolvedMusicBedConfig,
   voicedIntervals: readonly SampleInterval[],
 ): Float32Array {
   const mix = new Float32Array(expectedFrames * 2);

@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 
 import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
-import { VideoError } from "./errors.js";
+import { VideoError, getErrnoCode } from "./errors.js";
 
 export type VideoQuality = "final" | "draft";
 
@@ -42,14 +42,6 @@ export interface FfmpegMuxSession {
 type ChildOutcome =
   | { readonly kind: "ok" }
   | { readonly kind: "error"; readonly error: VideoError };
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code: unknown = Reflect.get(err, "code");
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
-}
 
 function trimStderrSnippet(stderr: string): string {
   const trimmed = stderr.trim();

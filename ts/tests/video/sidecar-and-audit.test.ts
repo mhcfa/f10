@@ -15,7 +15,7 @@ import {
 } from "../../src/video/index.js";
 import type { CaptionCue, VideoAuditReport } from "../../src/video/index.js";
 import { extractCaptionCues } from "../../src/video/sidecar.js";
-import { solveVideoTimeline } from "../../src/video/timeline.js";
+import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 
 const RECT = { x: 0, y: 0, width: 200, height: 100 };
 

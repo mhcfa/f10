@@ -4,8 +4,8 @@
 
 import { F10Error, formatUnknownValue } from "../errors.js";
 import { beatKey, countSpeechUnits, resolveBeatSpeech } from "./pronunciation.js";
-import { describeAction, resolveStoryboard } from "./resolver.js";
-import type { ResolvedStoryboardResult } from "./resolver.js";
+import { describeAction, resolveStoryboard } from "./resolver/index.js";
+import type { ResolvedStoryboardResult } from "./resolver/index.js";
 import {
   DEFAULT_MAX_CJK_CHARS_PER_MIN,
   DEFAULT_MAX_STATIC_HOLD_SEC,
@@ -24,7 +24,7 @@ import type {
   VideoAuditThresholds,
   VideoConfig,
 } from "./spec.js";
-import { analyzeResolvedVideoTimeline } from "./timeline.js";
+import { analyzeResolvedVideoTimeline } from "./timeline/index.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, isVideoAuditDiagnosticCode };
 

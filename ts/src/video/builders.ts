@@ -1413,7 +1413,7 @@ function normalizeStoryboardVideo(raw: unknown, astPath: string, seen: Set<objec
  *
  * @internal
  */
-export function normalizeStoryboardMusicSpec(
+function normalizeStoryboardMusicSpec(
   raw: unknown,
   astPath = "music",
   seen: Set<object> = new Set(),

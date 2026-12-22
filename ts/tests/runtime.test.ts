@@ -85,7 +85,7 @@ import {
   decodeDiagnosticList,
   decodeDocumentTargets,
   decodeFontFaceInfoList,
-} from "../src/runtime.js";
+} from "../src/decode.js";
 import { RasterSession, openRasterSession } from "../src/video/runtime.js";
 import type { FrameState, PixelSize, TransitionSpec } from "../src/video/runtime.js";
 import {

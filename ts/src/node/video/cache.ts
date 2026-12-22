@@ -23,7 +23,7 @@ import { beatKey, resolveBeatSpeech } from "../../video/pronunciation.js";
 import { DEFAULT_GEMINI_TTS_MODEL, DEFAULT_VOICE_SPEED } from "../../video/spec.js";
 import type { StoryboardSpec, VoiceSpec } from "../../video/spec.js";
 import { writeFileAtomic } from "./atomic.js";
-import { VideoError, isVideoError } from "./errors.js";
+import { VideoError, getErrnoCode, isVideoError } from "./errors.js";
 import {
   DEFAULT_ELEVENLABS_TTS_MODEL,
   DEFAULT_OPENAI_BASE_URL,
@@ -43,9 +43,9 @@ import {
   trimAndLevelWav,
 } from "./wav.js";
 
-export const TTS_CACHE_SCHEMA_VERSION = 1 as const;
+const TTS_CACHE_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_TTS_CACHE_SUBDIR = ".f10-cache/tts";
-export const DEFAULT_TTS_CONCURRENCY = 4;
+const DEFAULT_TTS_CONCURRENCY = 4;
 
 export type SynthesisVoiceSpec = Exclude<VoiceSpec, { readonly provider: "prerecorded" }>;
 
@@ -295,14 +295,6 @@ export function computeTtsCacheKey(input: TtsCacheKeyInput): string {
   return sha256Hex(JSON.stringify(canonicalPayload));
 }
 
-function getFsErrorCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code: unknown = Reflect.get(err, "code");
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
-}
-
 interface CacheEntryData {
   readonly wavPath: string;
   readonly wavBytes: Uint8Array;
@@ -454,7 +446,7 @@ async function readValidatedCacheEntry(
   try {
     wavBuf = await readFile(wavPath);
   } catch (err: unknown) {
-    if (getFsErrorCode(err) === "ENOENT") {
+    if (getErrnoCode(err) === "ENOENT") {
       wavMissing = true;
     } else {
       throw new VideoError(
@@ -473,7 +465,7 @@ async function readValidatedCacheEntry(
   try {
     jsonStr = await readFile(jsonPath, "utf8");
   } catch (err: unknown) {
-    if (getFsErrorCode(err) === "ENOENT") {
+    if (getErrnoCode(err) === "ENOENT") {
       jsonMissing = true;
     } else {
       throw new VideoError(

@@ -180,8 +180,8 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── src/                        # Browser-safe SDK
 │   │   ├── node/                   # Host loaders (`pdf.ts`, `pptx.ts`, `png.ts` `savePng()`)
 │   │   │   ├── cli/                # Zero-dep CLI (`args.ts`, `common.ts`, `format.ts`, `index.ts`, `input.ts`, `skills.ts`, `video.ts`)
-│   │   │   └── video/              # Node `"./video"` runtime (`errors.ts`, `atomic.ts`, `config.ts`, `music.ts`, `wav.ts`, `tts.ts`, `cache.ts`, `audio.ts`, `check.ts`, `worker.ts`, `pool.ts`, `mux.ts`, `render.ts`, `index.ts`)
-│   │   └── video/                  # Browser-safe ES2023 `"./video"` storyboard DSL (`target` namespace, 7 actions), internal target resolver, CFR timeline solver, sidecar `.srt`/`.vtt` formatters, temporal audit, and internal `runtime.ts` (`RasterSession`/`openRasterSession`)
+│   │   │   └── video/              # Node `"./video"` runtime (`errors.ts`, `atomic.ts`, `config.ts`, `music.ts`, `preflight.ts`, `wav.ts`, `tts.ts`, `cache.ts`, `audio.ts`, `check.ts`, `worker.ts`, `pool.ts`, `mux.ts`, `render.ts`, `index.ts`)
+│   │   └── video/                  # Browser-safe ES2023 `"./video"` storyboard DSL (`target` namespace, 7 actions), internal `resolver/` & `timeline/` passes, sidecar `.srt`/`.vtt` formatters, temporal audit, and internal `runtime.ts` (`RasterSession`/`openRasterSession`)
 │   ├── skills/f10-reporting/       # Packaged TypeScript authoring skill + references
 │   └── tests/                      # Vitest suites
 ├── examples/

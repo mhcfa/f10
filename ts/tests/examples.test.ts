@@ -22,7 +22,7 @@ import { listFontDirFiles } from "../src/node/fonts.js";
 import { compile, loadFonts, savePptx } from "../src/node/index.js";
 import { checkVideo, formatSrt, formatVtt } from "../src/node/video/index.js";
 import { openRasterSession } from "../src/video/runtime.js";
-import { solveVideoTimeline } from "../src/video/timeline.js";
+import { solveVideoTimeline } from "../src/video/timeline/index.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "./helpers/mp4.js";
 import { extractPdfPageText } from "./helpers/pdf.js";
 import { parseZip } from "./helpers/zip.js";

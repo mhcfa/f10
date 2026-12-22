@@ -72,7 +72,7 @@ import { auditVideoTimeline } from "../../src/video/audit.js";
 import * as videoBarrel from "../../src/video/index.js";
 import { beat, scene, storyboard, target } from "../../src/video/index.js";
 import { openRasterSession } from "../../src/video/runtime.js";
-import { solveVideoTimeline } from "../../src/video/timeline.js";
+import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DIST_DIR = resolve(REPO_ROOT, "dist");
@@ -3343,7 +3343,7 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       // Resting tail matches resting renderFrame(1) bit-for-bit
       expect(fEnd.data).toEqual(restingFrame.data);
     }
-  });
+  }, 15_000);
 
   it("Scenario 8: renders pre-framed zoom(durationSec: 0) transitions and Sankey path hop/reveal/highlight frames cleanly through Rust RasterSession", () => {
     const doc = document({

@@ -18,12 +18,12 @@ import {
 import { normalizeVoiceSpec } from "../../video/builders.js";
 import { DEFAULT_GEMINI_TTS_MODEL } from "../../video/spec.js";
 import type { VoiceSpec } from "../../video/spec.js";
-import { VideoError, isVideoError } from "./errors.js";
+import { VideoError, isSignalAborted, isVideoError } from "./errors.js";
 import { encodeWavPcm16, parseWav, wrapPcm16AsWav } from "./wav.js";
 
-export const DEFAULT_TTS_TIMEOUT_MS = 120_000;
-export const DEFAULT_TTS_MAX_RETRIES = 2;
-export const DEFAULT_TTS_RETRY_BASE_DELAY_MS = 1_500;
+const DEFAULT_TTS_TIMEOUT_MS = 120_000;
+const DEFAULT_TTS_MAX_RETRIES = 2;
+const DEFAULT_TTS_RETRY_BASE_DELAY_MS = 1_500;
 export const DEFAULT_ELEVENLABS_TTS_MODEL = "eleven_multilingual_v2";
 export const DEFAULT_OPENAI_TTS_MODEL = "gpt-4o-mini-tts";
 export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
@@ -537,10 +537,6 @@ function sleepWithAbort(
     }, delayMs);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
-}
-
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
 }
 
 function isAbortLikeError(err: unknown): boolean {

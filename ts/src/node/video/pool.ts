@@ -25,7 +25,7 @@ import { openRasterSession } from "../../video/runtime.js";
 import type { RasterSession } from "../../video/runtime.js";
 import type { FrameRun, RenderUnit } from "../../video/spec.js";
 import { initNode } from "../wasm.js";
-import { VideoError, isVideoErrorCode, rehydrateVideoError } from "./errors.js";
+import { VideoError, isSignalAborted, isVideoErrorCode, rehydrateVideoError } from "./errors.js";
 import type {
   RasterWorkerInitData,
   RasterWorkerRequest,
@@ -66,18 +66,12 @@ function isNonNegativeSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
-
 /**
  * Resolves the compiled ESM raster worker URL, preferring the sibling `./worker.js` when running
  * from `dist/node/video/pool.js` and falling back to `dist/node/video/worker.js` when Vitest runs
  * TypeScript source directly.
- *
- * @internal
  */
-export function resolveWorkerUrl(): URL {
+function resolveWorkerUrl(): URL {
   const sibling = new URL("./worker.js", import.meta.url);
   if (existsSync(fileURLToPath(sibling))) {
     return sibling;

@@ -4142,7 +4142,7 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
         images.insert("icon", svg_bytes.to_vec());
     }
 
-    let mut row_children = vec![
+    let row_children = vec![
         json!({
             "size": { "type": "auto" },
             "node": {
@@ -4169,18 +4169,18 @@ fn camera_resting_identity_uniform_zoom_cache_reuse_and_mediabox_clip() {
                 "child": { "type": "image", "key": "photo", "fit": "cover" }
             }
         }),
+        #[cfg(feature = "svg")]
+        json!({
+            "size": { "type": "auto" },
+            "node": {
+                "type": "box",
+                "id": "svg-box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "key": "icon", "fit": "contain" }
+            }
+        }),
     ];
-    #[cfg(feature = "svg")]
-    row_children.push(json!({
-        "size": { "type": "auto" },
-        "node": {
-            "type": "box",
-            "id": "svg-box",
-            "width": 40.0,
-            "height": 40.0,
-            "child": { "type": "image", "key": "icon", "fit": "contain" }
-        }
-    }));
 
     let chart_and_table_row = json!({
         "type": "row",

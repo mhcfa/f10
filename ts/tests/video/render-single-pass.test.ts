@@ -6,15 +6,14 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as BuildersModule from "../../src/video/builders.js";
-import type * as ResolverModule from "../../src/video/resolver.js";
-import type * as TimelineModule from "../../src/video/timeline.js";
+import type * as ResolverModule from "../../src/video/resolver/index.js";
+import type * as TimelineModule from "../../src/video/timeline/index.js";
 
 const counts = vi.hoisted(() => ({
   normalizeStoryboardSpec: 0,
   resolveNormalizedStoryboard: 0,
   resolveStoryboard: 0,
   analyzeResolvedVideoTimeline: 0,
-  analyzeVideoTimeline: 0,
   solveVideoTimeline: 0,
 }));
 
@@ -31,7 +30,7 @@ vi.mock("../../src/video/builders.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../src/video/resolver.js", async (importOriginal) => {
+vi.mock("../../src/video/resolver/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof ResolverModule>();
   return {
     ...actual,
@@ -50,7 +49,7 @@ vi.mock("../../src/video/resolver.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../src/video/timeline.js", async (importOriginal) => {
+vi.mock("../../src/video/timeline/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof TimelineModule>();
   return {
     ...actual,
@@ -59,12 +58,6 @@ vi.mock("../../src/video/timeline.js", async (importOriginal) => {
     ): ReturnType<typeof actual.analyzeResolvedVideoTimeline> => {
       counts.analyzeResolvedVideoTimeline += 1;
       return actual.analyzeResolvedVideoTimeline(...args);
-    },
-    analyzeVideoTimeline: (
-      ...args: Parameters<typeof actual.analyzeVideoTimeline>
-    ): ReturnType<typeof actual.analyzeVideoTimeline> => {
-      counts.analyzeVideoTimeline += 1;
-      return actual.analyzeVideoTimeline(...args);
     },
     solveVideoTimeline: (
       ...args: Parameters<typeof actual.solveVideoTimeline>
@@ -95,7 +88,6 @@ function resetCounts(): void {
   counts.resolveNormalizedStoryboard = 0;
   counts.resolveStoryboard = 0;
   counts.analyzeResolvedVideoTimeline = 0;
-  counts.analyzeVideoTimeline = 0;
   counts.solveVideoTimeline = 0;
 }
 
@@ -153,9 +145,11 @@ afterEach(() => {
 });
 
 describe("Scenario 10: Single-pass normalization & timeline analysis in renderVideo()", () => {
-  it("does not import solveVideoTimeline in render.ts", () => {
+  it("does not import solveVideoTimeline in render.ts or preflight.ts", () => {
     const renderSrc = readFileSync(resolve(REPO_ROOT, "ts/src/node/video/render.ts"), "utf8");
+    const preflightSrc = readFileSync(resolve(REPO_ROOT, "ts/src/node/video/preflight.ts"), "utf8");
     expect(renderSrc).not.toMatch(/\bsolveVideoTimeline\b/);
+    expect(preflightSrc).not.toMatch(/\bsolveVideoTimeline\b/);
   });
 
   it("runs normalizeStoryboardSpec, resolveNormalizedStoryboard, and analyzeResolvedVideoTimeline exactly once in estimate mode", async () => {
@@ -192,7 +186,6 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
     expect(counts.resolveNormalizedStoryboard).toBe(1);
     expect(counts.resolveStoryboard).toBe(0);
     expect(counts.analyzeResolvedVideoTimeline).toBe(1);
-    expect(counts.analyzeVideoTimeline).toBe(0);
     expect(counts.solveVideoTimeline).toBe(0);
   }, 20_000);
 
@@ -234,7 +227,6 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
     expect(counts.resolveNormalizedStoryboard).toBe(1);
     expect(counts.resolveStoryboard).toBe(0);
     expect(counts.analyzeResolvedVideoTimeline).toBe(1);
-    expect(counts.analyzeVideoTimeline).toBe(0);
     expect(counts.solveVideoTimeline).toBe(0);
   }, 20_000);
 });

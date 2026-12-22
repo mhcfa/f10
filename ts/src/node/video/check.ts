@@ -14,11 +14,10 @@ import type { Diagnostic } from "../../diagnostics.js";
 import { F10Error } from "../../errors.js";
 import { CompiledDocument, compileWithFileResolver } from "../../runtime.js";
 import type { CompileOptions, FontSet, ImageAssets } from "../../runtime.js";
-import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
+import { assertPlainOptions, keysOf } from "../../validate.js";
 import { auditResolvedVideoTimeline } from "../../video/audit.js";
 import { normalizeStoryboardSpec } from "../../video/builders.js";
-import { resolveNormalizedStoryboard } from "../../video/resolver.js";
-import { extractCaptionCues } from "../../video/sidecar.js";
+import { resolveNormalizedStoryboard } from "../../video/resolver/index.js";
 import type {
   CaptionCue,
   StoryboardSpec,
@@ -28,18 +27,15 @@ import type {
 import { createNodeFontSourceResolver } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
-import { resolveNormalizedStoryboardAudio, validateResolveAudioOptionFields } from "./cache.js";
-import type {
-  ResolveStoryboardAudioOptions,
-  ResolvedStoryboardAudio,
-  TtsProgressEvent,
-} from "./cache.js";
-import {
-  materializeMusicConfig,
-  resolveDerivedVideoConfig,
-  validateThresholdsOption,
-} from "./config.js";
+import { resolveNormalizedStoryboardAudio } from "./cache.js";
+import type { ResolvedStoryboardAudio, TtsProgressEvent } from "./cache.js";
+import { materializeMusicConfig, resolveDerivedVideoConfig } from "./config.js";
 import { assertMusicFileReadable } from "./music.js";
+import {
+  assembleVideoCheckResult,
+  buildAudioResolveOptions,
+  validateSharedCheckRenderOptions,
+} from "./preflight.js";
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
 
 export interface CheckVideoOptions {
@@ -101,28 +97,12 @@ export async function checkVideo(
 ): Promise<VideoCheckResult> {
   const validatedOpts = assertPlainOptions(options, "checkVideo options", CHECK_VIDEO_OPTION_KEYS);
 
-  const audioFields = validateResolveAudioOptionFields(validatedOpts, "checkVideo");
-  const baseDir = audioFields.baseDir;
-  const rawOffline = audioFields.offline;
-
-  const rawEstimate =
-    validatedOpts !== undefined ? getOwnProperty(validatedOpts, "estimate") : undefined;
-  if (rawEstimate !== undefined && typeof rawEstimate !== "boolean") {
-    throw new F10Error("INVALID_VALUE", "checkVideo estimate option must be a boolean");
-  }
-  if (rawOffline === true && rawEstimate === true) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      "checkVideo cannot combine offline: true and estimate: true",
-    );
-  }
-
-  const thresholds = validateThresholdsOption(
-    validatedOpts !== undefined ? getOwnProperty(validatedOpts, "thresholds") : undefined,
+  const { audioFields, estimate, thresholds } = validateSharedCheckRenderOptions(
+    validatedOpts,
+    "checkVideo",
   );
-
+  const baseDir = audioFields.baseDir;
   const rawSignal = audioFields.signal;
-  const validatedTtsOptions = audioFields.hasTtsOptions ? audioFields.ttsOptions : undefined;
 
   const hasFontsOpt =
     validatedOpts !== undefined &&
@@ -181,31 +161,11 @@ export async function checkVideo(
     }
     const videoConfig = resolveDerivedVideoConfig(targets, normalizedStoryboard, "final");
 
-    const estimate = rawEstimate === true;
     const durationSource: "audio" | "estimate" = estimate ? "estimate" : "audio";
     let audio: ResolvedStoryboardAudio | undefined;
 
     if (!estimate) {
-      const combinedSignal =
-        rawSignal !== undefined && validatedTtsOptions?.signal !== undefined
-          ? AbortSignal.any([rawSignal, validatedTtsOptions.signal])
-          : (rawSignal ?? validatedTtsOptions?.signal);
-
-      const audioOpts: ResolveStoryboardAudioOptions = {
-        ...(baseDir !== undefined ? { baseDir } : {}),
-        ...(audioFields.cacheDir !== undefined ? { cacheDir: audioFields.cacheDir } : {}),
-        ...(rawOffline !== undefined ? { offline: rawOffline } : {}),
-        ...(audioFields.concurrency !== undefined ? { concurrency: audioFields.concurrency } : {}),
-        ...(audioFields.hasTrim ? { trim: audioFields.trimEnabled } : {}),
-        ...(audioFields.trimPrerecorded !== undefined
-          ? { trimPrerecorded: audioFields.trimPrerecorded }
-          : {}),
-        ...(audioFields.synthesizer !== undefined ? { synthesizer: audioFields.synthesizer } : {}),
-        ...(validatedTtsOptions !== undefined ? { ttsOptions: validatedTtsOptions } : {}),
-        ...(audioFields.onProgress !== undefined ? { onProgress: audioFields.onProgress } : {}),
-        ...(combinedSignal !== undefined ? { signal: combinedSignal } : {}),
-      };
-
+      const audioOpts = buildAudioResolveOptions(audioFields, rawSignal);
       audio = await resolveNormalizedStoryboardAudio(normalizedStoryboard, audioOpts);
     }
 
@@ -219,21 +179,15 @@ export async function checkVideo(
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 
-    const videoReport = audited.report;
-    const captionCues =
-      audited.timeline !== undefined ? extractCaptionCues(audited.timeline) : undefined;
-    const hasErrors = compiled.hasErrors() || videoReport.hasErrors;
-
-    return {
-      hasErrors,
+    return assembleVideoCheckResult({
+      spatialHasErrors: compiled.hasErrors(),
       spatialSummary,
       spatialDiagnostics,
-      ...(captionCues !== undefined ? { captionCues } : {}),
-      videoReport,
+      audited,
+      durationSource,
       ...(audio !== undefined ? { audio } : {}),
       ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
-      durationSource,
-    };
+    });
   } finally {
     if (!callerOwnedCompiled) {
       compiled.dispose();

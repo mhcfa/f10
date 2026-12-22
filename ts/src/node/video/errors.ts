@@ -3,7 +3,7 @@
  * for Node TTS adapters, content-hash audio cache, WAV parsing, FFmpeg mastering/muxing,
  * raster worker pools, and blocked video renders.
  *
- * Kept strictly separate from `ts/src/errors.ts` so `CORE_ERROR_CODES` (42) and
+ * Kept strictly separate from `ts/src/errors.ts` so `CORE_ERROR_CODES` (43) and
  * `RUNTIME_ERROR_CODES` (4) stay locked 1:1 with `f10-core` and `f10-wasm`.
  */
 
@@ -161,6 +161,28 @@ export function isVideoErrorCode(value: unknown): value is VideoErrorCode {
 
 export function isVideoError(value: unknown): value is VideoError {
   return value instanceof VideoError;
+}
+
+/**
+ * Extracts a Node.js `ErrnoException`-style string `code` (e.g. `"ENOENT"`) if present.
+ *
+ * @internal
+ */
+export function getErrnoCode(err: unknown): string | undefined {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    const code: unknown = Reflect.get(err, "code");
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Returns `true` when an optional `AbortSignal` is already in the aborted state.
+ *
+ * @internal
+ */
+export function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
 
 /**

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { F10Error } from "../../src/errors.js";
 import { assembleTimelineWav, masterNarrationAudio } from "../../src/node/video/audio.js";
-import type { ResolvedMusicBedInput } from "../../src/node/video/audio.js";
+import type { ResolvedMusicBedConfig } from "../../src/node/video/config.js";
 import { isVideoError } from "../../src/node/video/errors.js";
 import {
   createSilenceWavPcm16,
@@ -30,7 +30,7 @@ import {
   DEFAULT_MUSIC_VOLUME_DB,
   VIDEO_PRESETS,
 } from "../../src/video/spec.js";
-import { solveVideoTimeline } from "../../src/video/timeline.js";
+import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 
 const tempDirs: string[] = [];
 
@@ -108,8 +108,8 @@ function rmsWindowDb(samples: Float32Array, aSec: number, bSec: number): number 
 
 function makeDefaultMusic(
   filePath: string,
-  overrides?: Partial<ResolvedMusicBedInput>,
-): ResolvedMusicBedInput {
+  overrides?: Partial<ResolvedMusicBedConfig>,
+): ResolvedMusicBedConfig {
   return {
     filePath,
     volumeDb: DEFAULT_MUSIC_VOLUME_DB,
@@ -636,7 +636,7 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     });
     const expectedFrames = Math.round((tl.totalFrames / 30) * 48_000);
 
-    const makeMusicOpt = (overrides: Partial<ResolvedMusicBedInput>): ResolvedMusicBedInput =>
+    const makeMusicOpt = (overrides: Partial<ResolvedMusicBedConfig>): ResolvedMusicBedConfig =>
       makeDefaultMusic(mp3ArtPath, { fadeInSec: 0.2, fadeOutSec: 0.3, ...overrides });
 
     // 1. Loop MP3 with embedded cover art to exact 4.0s expectedFrames (0.000 ms drift) & determinism

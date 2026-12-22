@@ -32,7 +32,7 @@ import { serializeDocumentValue } from "../../src/validate.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { openRasterSession } from "../../src/video/runtime.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
-import { solveVideoTimeline } from "../../src/video/timeline.js";
+import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const SAMPLE_FONT_PATH_1 = resolve(REPO_ROOT, "crates/f10-fonts/fonts/InstrumentSans-Variable.ttf");

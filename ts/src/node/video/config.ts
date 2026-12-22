@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import type { DocumentTargets, Size } from "../../audit.js";
 import { F10Error, formatUnknownValue } from "../../errors.js";
 import { assertObjectWithKeys, getOwnProperty, keysOf } from "../../validate.js";
-import { validateVideoConfig } from "../../video/resolver.js";
+import { validateVideoConfig } from "../../video/resolver/index.js";
 import {
   DEFAULT_MUSIC_DUCK_ATTACK_SEC,
   DEFAULT_MUSIC_DUCK_DB,

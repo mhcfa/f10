@@ -33,40 +33,34 @@ import {
 } from "../../validate.js";
 import { auditResolvedVideoTimeline } from "../../video/audit.js";
 import { normalizeStoryboardSpec } from "../../video/builders.js";
-import { resolveNormalizedStoryboard } from "../../video/resolver.js";
-import { extractCaptionCues, formatSrt, formatVtt } from "../../video/sidecar.js";
-import type {
-  SidecarFormatOptions,
-  StoryboardSpec,
-  VideoAuditThresholds,
-  VideoConfig,
-} from "../../video/spec.js";
+import { resolveNormalizedStoryboard } from "../../video/resolver/index.js";
+import { formatSrt, formatVtt } from "../../video/sidecar.js";
+import type { SidecarFormatOptions, StoryboardSpec, VideoConfig } from "../../video/spec.js";
 import { createNodeFontSourceResolver } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
 import { masterNarrationAudio } from "./audio.js";
 import type { LoudnessStats, MasteredAudioResult } from "./audio.js";
-import { resolveNormalizedStoryboardAudio, validateResolveAudioOptionFields } from "./cache.js";
-import type {
-  ResolveStoryboardAudioOptions,
-  ResolvedStoryboardAudio,
-  TtsProgressEvent,
-} from "./cache.js";
-import type { VideoCheckResult } from "./check.js";
+import { resolveNormalizedStoryboardAudio } from "./cache.js";
+import type { ResolvedStoryboardAudio } from "./cache.js";
+import type { CheckVideoOptions, VideoCheckResult } from "./check.js";
 import {
   DEFAULT_MAX_IN_FLIGHT,
   DEFAULT_RASTER_WORKERS,
   materializeMusicConfig,
   resolveDerivedVideoConfig,
-  validateThresholdsOption,
 } from "./config.js";
-import { VideoError, isVideoError } from "./errors.js";
+import { VideoError, getErrnoCode, isSignalAborted, isVideoError } from "./errors.js";
 import { assertMusicFileReadable } from "./music.js";
 import { openFfmpegMuxSession } from "./mux.js";
 import type { FfmpegMuxSession, VideoQuality } from "./mux.js";
 import { renderUnitsWithPool } from "./pool.js";
 import type { RasterPoolStats } from "./pool.js";
-import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
+import {
+  assembleVideoCheckResult,
+  buildAudioResolveOptions,
+  validateSharedCheckRenderOptions,
+} from "./preflight.js";
 
 export type VideoRenderProgressEvent =
   | { readonly phase: "preflight"; readonly status: "started" | "completed" }
@@ -84,7 +78,7 @@ export type VideoRenderProgressEvent =
     }
   | { readonly phase: "mux"; readonly status: "finalizing" | "completed" };
 
-export interface RenderVideoOptions {
+export interface RenderVideoOptions extends CheckVideoOptions {
   readonly outputPath: string;
   readonly quality?: VideoQuality;
   readonly workers?: number;
@@ -93,21 +87,7 @@ export interface RenderVideoOptions {
   readonly vttPath?: string;
   readonly sidecarOptions?: SidecarFormatOptions;
   readonly ffmpegPath?: string;
-  readonly fonts?: FontSet;
-  readonly images?: ImageAssets;
-  readonly baseDir?: string;
-  readonly cacheDir?: string;
-  readonly offline?: boolean;
-  readonly estimate?: boolean;
-  readonly concurrency?: number;
-  readonly trim?: boolean;
-  readonly trimPrerecorded?: boolean;
-  readonly thresholds?: VideoAuditThresholds;
-  readonly synthesizer?: TtsSynthesizer;
-  readonly ttsOptions?: TtsSynthesizeOptions;
-  readonly onProgress?: (event: TtsProgressEvent) => void;
   readonly onRenderProgress?: (event: VideoRenderProgressEvent) => void;
-  readonly signal?: AbortSignal;
 }
 
 export interface RenderVideoResult {
@@ -162,14 +142,6 @@ const RENDER_VIDEO_OPTION_KEYS = keysOf<RenderVideoOptions>({
 const SIDECAR_OPTION_KEYS = keysOf<SidecarFormatOptions>({
   maxCharsPerLine: true,
 });
-
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const code: unknown = Reflect.get(err, "code");
-    return typeof code === "string" ? code : undefined;
-  }
-  return undefined;
-}
 
 function isRenderProgressCallback(
   value: unknown,
@@ -239,10 +211,6 @@ function createCallerAbortError(signal: AbortSignal | undefined): VideoError {
   return new VideoError("WORKER_FAILED", "video render aborted by caller", {
     cause: signal?.reason,
   });
-}
-
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
 }
 
 /**
@@ -357,22 +325,11 @@ export async function renderVideoInput(
   }
   const onRenderProgress = rawOnRenderProgress;
 
-  const thresholds = validateThresholdsOption(getOwnProperty(options, "thresholds"));
-  const audioFields = validateResolveAudioOptionFields(options, "renderVideo");
+  const { audioFields, estimate, thresholds } = validateSharedCheckRenderOptions(
+    options,
+    "renderVideo",
+  );
   const baseDir = audioFields.baseDir;
-  const rawOffline = audioFields.offline;
-
-  const rawEstimate = getOwnProperty(options, "estimate");
-  if (rawEstimate !== undefined && typeof rawEstimate !== "boolean") {
-    throw new F10Error("INVALID_VALUE", "renderVideo estimate option must be a boolean");
-  }
-  if (rawOffline === true && rawEstimate === true) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      "renderVideo cannot combine offline: true and estimate: true",
-    );
-  }
-  const estimate = rawEstimate === true;
 
   const rawFonts = getOwnProperty(options, "fonts");
   let fontsOpt: FontSet | undefined;
@@ -558,17 +515,14 @@ export async function renderVideoInput(
         estimateMissingDurations: true,
         ...(thresholds !== undefined ? { thresholds } : {}),
       });
-      const blockedCues =
-        blockedAudit.timeline !== undefined ? extractCaptionCues(blockedAudit.timeline) : undefined;
-      const checkResult: VideoCheckResult = {
-        hasErrors: true,
+      const checkResult = assembleVideoCheckResult({
+        spatialHasErrors: compiled.hasErrors(),
         spatialSummary,
         spatialDiagnostics,
-        ...(blockedCues !== undefined ? { captionCues: blockedCues } : {}),
-        videoReport: blockedAudit.report,
-        ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
+        audited: blockedAudit,
         durationSource: "estimate",
-      };
+        ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
+      });
       throw new VideoError("VIDEO_RENDER_BLOCKED", buildRenderBlockedMessage(checkResult), {
         checkResult,
       });
@@ -582,26 +536,7 @@ export async function renderVideoInput(
     let audio: ResolvedStoryboardAudio | undefined;
 
     if (!estimate) {
-      const validatedTtsOptions = audioFields.hasTtsOptions ? audioFields.ttsOptions : undefined;
-      const combinedAudioSignal =
-        callerSignal !== undefined && validatedTtsOptions?.signal !== undefined
-          ? AbortSignal.any([callerSignal, validatedTtsOptions.signal])
-          : (callerSignal ?? validatedTtsOptions?.signal);
-
-      const audioOpts: ResolveStoryboardAudioOptions = {
-        ...(baseDir !== undefined ? { baseDir } : {}),
-        ...(audioFields.cacheDir !== undefined ? { cacheDir: audioFields.cacheDir } : {}),
-        ...(rawOffline !== undefined ? { offline: rawOffline } : {}),
-        ...(audioFields.concurrency !== undefined ? { concurrency: audioFields.concurrency } : {}),
-        ...(audioFields.hasTrim ? { trim: audioFields.trimEnabled } : {}),
-        ...(audioFields.trimPrerecorded !== undefined
-          ? { trimPrerecorded: audioFields.trimPrerecorded }
-          : {}),
-        ...(audioFields.synthesizer !== undefined ? { synthesizer: audioFields.synthesizer } : {}),
-        ...(validatedTtsOptions !== undefined ? { ttsOptions: validatedTtsOptions } : {}),
-        ...(audioFields.onProgress !== undefined ? { onProgress: audioFields.onProgress } : {}),
-        ...(combinedAudioSignal !== undefined ? { signal: combinedAudioSignal } : {}),
-      };
+      const audioOpts = buildAudioResolveOptions(audioFields, callerSignal);
 
       try {
         audio = await resolveNormalizedStoryboardAudio(normalizedStoryboard, audioOpts);
@@ -622,20 +557,16 @@ export async function renderVideoInput(
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 
-    const videoReport = audited.report;
     const timeline = audited.timeline;
-    const cues = timeline !== undefined ? extractCaptionCues(timeline) : undefined;
-
-    const checkResult: VideoCheckResult = {
-      hasErrors: compiled.hasErrors() || videoReport.hasErrors,
+    const checkResult = assembleVideoCheckResult({
+      spatialHasErrors: compiled.hasErrors(),
       spatialSummary,
       spatialDiagnostics,
-      ...(cues !== undefined ? { captionCues: cues } : {}),
-      videoReport,
+      audited,
+      durationSource,
       ...(audio !== undefined ? { audio } : {}),
       ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
-      durationSource,
-    };
+    });
 
     if (checkResult.hasErrors || timeline === undefined) {
       throw new VideoError("VIDEO_RENDER_BLOCKED", buildRenderBlockedMessage(checkResult), {
@@ -645,7 +576,7 @@ export async function renderVideoInput(
 
     onRenderProgress?.({ phase: "preflight", status: "completed" });
 
-    const finalCues = cues ?? [];
+    const finalCues = checkResult.captionCues ?? [];
     const srtContent =
       resolvedSrtPath !== undefined ? formatSrt(finalCues, sidecarOptions) : undefined;
     const vttContent =

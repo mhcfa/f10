@@ -36,12 +36,16 @@ jobs:
           cargo clippy --no-default-features --all-targets -- -D warnings
           cargo clippy -p f10-core --no-default-features --features svg --all-targets -- -D warnings
           cargo clippy -p f10-core --no-default-features --features pptx --all-targets -- -D warnings
+          cargo clippy -p f10-core --no-default-features --features raster --all-targets -- -D warnings
+          cargo clippy -p f10-core --no-default-features --features raster,svg --all-targets -- -D warnings
       - name: Run unit and integration tests (default & feature matrix)
         run: |
           cargo test
           cargo test --no-default-features
           cargo test -p f10-core --no-default-features --features svg
           cargo test -p f10-core --no-default-features --features pptx
+          cargo test -p f10-core --no-default-features --features raster
+          cargo test -p f10-core --no-default-features --features raster,svg
 
   typescript:
     name: TypeScript & WASM (build, typecheck, lint, format, test)

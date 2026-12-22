@@ -5,7 +5,7 @@ members = ["crates/f10-core", "crates/f10-fonts", "crates/f10-wasm"]
 [workspace.package]
 version = "0.5.0"
 edition = "2024"
-description = "Programmatic document compiler with deterministic in-memory layout verification, print-grade PDF, and editable PPTX emission"
+description = "Programmatic document compiler with deterministic in-memory layout verification, print-grade PDF, editable PPTX, and deterministic RGBA8/PNG emission"
 authors = ["Michael (Chencheng) Hu, CFA"]
 license = "Apache-2.0"
 repository = "https://github.com/mhcfa/f10"
