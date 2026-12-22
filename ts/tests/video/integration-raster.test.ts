@@ -3654,6 +3654,302 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       expect(diffRgbPixels(fMid.data, fEnd.data)).toBeGreaterThan(100);
     }
   });
+
+  it("Scenario 6: renders chart sub-target and sankeyPath zoom (with highlight & emphasisBox) end-to-end through WASM RasterSession with resting parity after release", () => {
+    const doc = document({
+      defaultPageSize: { width: 960, height: 540 },
+      defaultTheme: "base",
+      themes: {
+        base: theme({
+          colors: {
+            bg: "#F8FAFC",
+            white: "#FFFFFF",
+            ink: "#0F172A",
+            muted: "#64748B",
+            border: "#CBD5E1",
+            red: "#DC2626",
+            blue: "#2563EB",
+            green: "#16A34A",
+            amber: "#D97706",
+          },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            head: { fontRole: "sans", size: 16, weight: 700, leading: 20, color: "ink" },
+            body: { fontRole: "sans", size: 10, weight: 400, leading: 13, color: "ink" },
+          },
+          chart: {
+            fontRole: "sans",
+            series: ["blue", "green", "red", "amber"],
+            actualColor: "blue",
+            forecastColor: "green",
+            positiveColor: "green",
+            negativeColor: "red",
+            mutedBarColor: "muted",
+            axisColor: "ink",
+            gridColor: "border",
+            labelColor: "ink",
+            mutedLabelColor: "muted",
+            forecastZoneFill: "bg",
+            legendCardFill: "white",
+            legendCardBorder: "border",
+            calloutFill: "bg",
+            referenceLineColor: "muted",
+            markerHaloColor: "white",
+            compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+            minPlotSize: { width: 80, height: 50 },
+            typography: {
+              regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+              compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+            },
+          },
+        }),
+      },
+      pages: [
+        page(
+          { id: "charts", fill: "bg" },
+          box(
+            { padding: 24, align: "stretch", valign: "start" },
+            stack({ gap: 16, align: "stretch" }, [
+              text("head", "Revenue Flow & Quarterly Trend"),
+              box(
+                { height: 220, align: "stretch", valign: "stretch" },
+                row({ gap: 20, valign: "stretch" }, [
+                  {
+                    size: { type: "flex", weight: 1 },
+                    node: box(
+                      { padding: 14, fill: "white", align: "stretch", valign: "stretch" },
+                      chart(
+                        sankey({
+                          stages: [
+                            sankeyStage([sankeyNode("rev", "Revenue", { color: "red" })], {
+                              label: "In",
+                            }),
+                            sankeyStage([sankeyNode("gp", "Gross Profit", { color: "green" })], {
+                              label: "Mid",
+                            }),
+                            sankeyStage(
+                              [
+                                sankeyNode("rd", "R&D", { color: "blue" }),
+                                sankeyNode("sga", "SG&A", { color: "amber" }),
+                              ],
+                              { label: "Out" },
+                            ),
+                          ],
+                          links: [
+                            sankeyLink("rev", "gp", 100),
+                            sankeyLink("gp", "rd", 60),
+                            sankeyLink("gp", "sga", 40),
+                          ],
+                          valueFmt: "${:.0f}M",
+                          nodeLabels: "nameAndValue",
+                          linkColorMode: "source",
+                          fillOpacity: 0.65,
+                        }),
+                        { id: "sk" },
+                      ),
+                    ),
+                  },
+                  {
+                    size: { type: "flex", weight: 1 },
+                    node: box(
+                      { padding: 14, fill: "white", align: "stretch", valign: "stretch" },
+                      chart(
+                        timelineBars({
+                          categories: ["Q1", "Q2", "Q3"],
+                          values: [80, 140, 110],
+                          showValues: true,
+                        }),
+                        { id: "bars" },
+                      ),
+                    ),
+                  },
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const targets = compiled.targets();
+
+    // Verify real WASM targets() decodes frozen positive-area ChartTargetEntry.rect on both charts.
+    const page0 = targets.pages[0];
+    const skNode = page0?.nodes.find((n) => n.id === "sk");
+    const barsNode = page0?.nodes.find((n) => n.id === "bars");
+    expect(skNode?.detail?.type).toBe("chart");
+    expect(barsNode?.detail?.type).toBe("chart");
+    if (skNode?.detail?.type === "chart") {
+      for (const entry of skNode.detail.targets) {
+        expect(entry.rect).toBeDefined();
+        expect(Object.isFrozen(entry.rect)).toBe(true);
+        expect(entry.rect?.width).toBeGreaterThan(0);
+        expect(entry.rect?.height).toBeGreaterThan(0);
+      }
+    }
+    if (barsNode?.detail?.type === "chart") {
+      for (const entry of barsNode.detail.targets) {
+        expect(entry.rect).toBeDefined();
+        expect(Object.isFrozen(entry.rect)).toBe(true);
+        expect(entry.rect?.width).toBeGreaterThan(0);
+        expect(entry.rect?.height).toBeGreaterThan(0);
+      }
+    }
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "charts",
+          beats: [
+            {
+              id: "b-sankey-path",
+              durationSec: 1.2,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.sankeyPath("sk", ["rev", "gp", "rd"]),
+                  paddingPt: 16,
+                  maxZoom: 2.8,
+                  durationSec: 0.3,
+                  until: "nextBeat",
+                },
+                {
+                  effect: "highlight",
+                  target: target.sankeyPath("sk", ["rev", "gp", "rd"]),
+                  dimOpacity: 0.2,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b-sankey-node",
+              durationSec: 1.2,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.sankeyNode("sk", "rev"),
+                  paddingPt: 16,
+                  maxZoom: 3.0,
+                  durationSec: 0.3,
+                  until: "nextBeat",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.sankeyNode("sk", "rev"),
+                  style: "box",
+                  strokeColor: "#DC2626",
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b-bar-and-release",
+              durationSec: 1.6,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.bar("bars", "Q2"),
+                  paddingPt: 18,
+                  maxZoom: 3.0,
+                  durationSec: 0.3,
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "highlight",
+                  target: target.bar("bars", "Q2"),
+                  dimOpacity: 0.25,
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.bar("bars", "Q2"),
+                  style: "box",
+                  strokeColor: "#2563EB",
+                  at: 0,
+                  untilAt: 0.5,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const video = { widthPx: 480, heightPx: 270, fps: 10 } as const;
+    const audit = auditVideoTimeline({ storyboard: sb, targets, video });
+    expect(audit.hasErrors).toBe(false);
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    const resting = session.renderFrame(1);
+
+    // Render EVERY frame across all 3 beats — zero INVALID_FRAME_STATE errors.
+    for (let f = 0; f < tl.totalFrames; f += 1) {
+      const unit = tl.stateAt(f);
+      expect(unit.type).toBe("frame");
+      if (unit.type === "frame") {
+        const rendered = session.renderFrame(unit.page, unit.state);
+        expect(rendered.width).toBe(480);
+        expect(rendered.height).toBe(270);
+      }
+    }
+
+    // Verify zoomed framing produces real pixel expansion for sankeyPath, sankeyNode, and bar.
+    const uPath = tl.stateAt(6); // t = 0.6s: settled sankeyPath zoom + highlight
+    const uNode = tl.stateAt(18); // t = 1.8s: settled sankeyNode("rev") zoom + emphasisBox
+    const uBar = tl.stateAt(28); // t = 2.8s: settled bar("Q2") zoom + highlight + emphasisBox
+    const uReleased = tl.stateAt(tl.totalFrames - 1); // t = 3.9s: fully released back to resting
+
+    expect(uPath.type).toBe("frame");
+    expect(uNode.type).toBe("frame");
+    expect(uBar.type).toBe("frame");
+    expect(uReleased.type).toBe("frame");
+
+    if (
+      uPath.type === "frame" &&
+      uNode.type === "frame" &&
+      uBar.type === "frame" &&
+      uReleased.type === "frame"
+    ) {
+      expect(uPath.state.camera).toBeDefined();
+      expect(uNode.state.camera).toBeDefined();
+      expect(uBar.state.camera).toBeDefined();
+      expect(uReleased.state.camera).toBeUndefined();
+      expect(uReleased.state).toEqual({});
+
+      const fPath = session.renderFrame(uPath.page, uPath.state);
+      const fNode = session.renderFrame(uNode.page, uNode.state);
+      const fBar = session.renderFrame(uBar.page, uBar.state);
+      const fReleased = session.renderFrame(uReleased.page, uReleased.state);
+
+      // Zoomed sankeyNode("rev", red) enlarges red pixels significantly over resting.
+      const restRed = countRgbPixels(resting.data, isRedRgb);
+      const nodeZoomRed = countRgbPixels(fNode.data, isRedRgb);
+      expect(nodeZoomRed).toBeGreaterThan(restRed * 2);
+
+      // Zoomed bar("Q2", blue) enlarges blue pixels significantly over resting.
+      const restBlue = countRgbPixels(resting.data, isBlueRgb);
+      const barZoomBlue = countRgbPixels(fBar.data, isBlueRgb);
+      expect(barZoomBlue).toBeGreaterThan(restBlue * 2);
+
+      // Zoomed sankeyPath frames distinct viewport from both resting and bar zoom.
+      expect(diffRgbPixels(fPath.data, resting.data)).toBeGreaterThan(10_000);
+      expect(diffRgbPixels(fPath.data, fBar.data)).toBeGreaterThan(10_000);
+
+      // After release, rendered frame matches resting bit-for-bit.
+      expect(Buffer.from(fReleased.data).equals(Buffer.from(resting.data))).toBe(true);
+    }
+  }, 15_000);
 });
 
 function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {

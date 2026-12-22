@@ -1587,9 +1587,9 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     expect(validRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(validRes.unreferencedTargets.some((u) => u.nodeId === "hero-box")).toBe(false);
 
-    // 2. Unsupported zoom selectors (chart, chartRole, diagramConnector, diagramBusBranch) emit INCOMPATIBLE_ACTION_TARGET.
+    // 2. Unsupported zoom selectors (explicit chart part, chartRole, diagramConnector, diagramBusBranch) emit INCOMPATIBLE_ACTION_TARGET.
     const unsupportedZooms: readonly ActionSpec[] = [
-      { effect: "zoom", target: target.bar("c-timeline", 0) },
+      { effect: "zoom", target: target.bar("c-timeline", 0, "shape") },
       { effect: "zoom", target: target.chartRole("c-timeline", "data") },
       { effect: "zoom", target: target.diagramConnector("diag", 0) },
       { effect: "zoom", target: target.diagramBusBranch("diag", { fromAnchor: "hub" }, 0) },
@@ -2646,53 +2646,62 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
                     label: "Revenue",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 60, y: 120, width: 32, height: 140 },
                   },
                   {
                     target: { kind: "sankeyNode", nodeId: "alt" },
                     label: "Alt In",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 60, y: 280, width: 32, height: 90 },
                   },
                   {
                     target: { kind: "sankeyNode", nodeId: "gp" },
                     label: "Gross Profit",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 220, y: 140, width: 32, height: 120 },
                   },
                   {
                     target: { kind: "sankeyNode", nodeId: "ebitda" },
                     label: "EBITDA",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 380, y: 150, width: 32, height: 100 },
                   },
                   {
                     target: { kind: "sankeyNode", nodeId: "rd" },
                     label: "Opex",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 380, y: 270, width: 32, height: 60 },
                   },
                   {
                     target: { kind: "sankeyNode", nodeId: "sga" },
                     label: "Opex",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 380, y: 340, width: 32, height: 50 },
                   },
                   {
                     target: { kind: "sankeyNode", nodeId: "fcf" },
                     label: "FCF",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 540, y: 160, width: 32, height: 70 },
                   },
                   {
                     target: { kind: "sankeyNode", nodeId: "tax" },
                     label: "Tax",
                     hasShape: true,
                     hasLabel: true,
+                    rect: { x: 540, y: 250, width: 32, height: 50 },
                   },
                   {
                     target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
                     hasShape: true,
                     hasLabel: false,
+                    rect: { x: 92, y: 130, width: 128, height: 110 },
                   },
                   {
                     target: { kind: "sankeyLink", sourceId: "alt", targetId: "gp" },
@@ -2817,7 +2826,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
 
     // --- Scenario 4: target.sankeyPath action compatibility matrix ---
     const validPath = target.sankeyPath("sk", ["rev", "gp"]);
-    for (const effect of ["revealChart", "reveal", "highlight"] as const) {
+    for (const effect of ["revealChart", "reveal", "highlight", "zoom"] as const) {
       const okRes = resolveStoryboard(
         storyboard({
           scenes: [scene({ pageId: "p1", beats: [{ actions: [{ effect, target: validPath }] }] })],
@@ -2830,7 +2839,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
         effect,
       ).toEqual([]);
     }
-    for (const effect of ["draw", "revealRows", "emphasisBox", "zoom"] as const) {
+    for (const effect of ["draw", "revealRows", "emphasisBox"] as const) {
       const badRes = resolveStoryboard(
         storyboard({
           scenes: [scene({ pageId: "p1", beats: [{ actions: [{ effect, target: validPath }] }] })],
@@ -3429,6 +3438,361 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
         VIDEO_PRESETS["1080p"],
       );
       expect(r.diagnostics.some((d) => d.code === "CONFLICTING_ACTION")).toBe(true);
+    }
+  });
+
+  it("supports zoom on chart sub-targets, sankeyPath, and mixed targets[] while rejecting explicit parts, missing/zero-area rects, and non-zoomable selectors (Scenarios 4 & 5)", () => {
+    const chartZoomTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "hero-card",
+              kind: "box",
+              astPath: "pages[0].root.children[0].node",
+              rect: { x: 640, y: 40, width: 260, height: 120 },
+            },
+            {
+              id: "sk",
+              kind: "chart",
+              astPath: "pages[0].root.children[1].node",
+              rect: { x: 40, y: 60, width: 520, height: 220 },
+              detail: {
+                type: "chart",
+                preset: "sankey",
+                categories: [],
+                series: [],
+                marks: [],
+                sankeyStages: [
+                  { stageIndex: 0, label: "In", nodeIds: ["rev"] },
+                  { stageIndex: 1, label: "Mid", nodeIds: ["gp"] },
+                  { stageIndex: 2, label: "Out", nodeIds: ["rd", "sga"] },
+                ],
+                targets: [
+                  {
+                    target: { kind: "sankeyStage", stageIndex: 0 },
+                    label: "In",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 50, y: 70, width: 60, height: 190 },
+                  },
+                  {
+                    target: { kind: "sankeyStage", stageIndex: 1 },
+                    label: "Mid",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 250, y: 80, width: 60, height: 170 },
+                  },
+                  {
+                    target: { kind: "sankeyStage", stageIndex: 2 },
+                    label: "Out",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 450, y: 80, width: 70, height: 180 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rev" },
+                    label: "Revenue",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 55, y: 90, width: 24, height: 150 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "gp" },
+                    label: "Gross Profit",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 255, y: 100, width: 24, height: 130 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rd" },
+                    label: "R&D",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 460, y: 95, width: 24, height: 70 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "sga" },
+                    label: "SG&A",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 460, y: 180, width: 24, height: 60 },
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 79, y: 95, width: 176, height: 130 },
+                  },
+                  {
+                    // Link with zero primitives (omitted rect) -> sankeyPath still frames endpoints!
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "rd" },
+                    hasShape: false,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "sga" },
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 279, y: 165, width: 181, height: 70 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "sk-empty",
+              kind: "chart",
+              astPath: "pages[0].root.children[2].node",
+              rect: { x: 40, y: 300, width: 200, height: 80 },
+              detail: {
+                type: "chart",
+                preset: "sankey",
+                categories: [],
+                series: [],
+                marks: [],
+                sankeyStages: [
+                  { stageIndex: 0, label: "A", nodeIds: ["a1", "a2"] },
+                  { stageIndex: 1, label: "B", nodeIds: ["b1", "b2"] },
+                ],
+                targets: [
+                  {
+                    target: { kind: "sankeyNode", nodeId: "a1" },
+                    label: "A1",
+                    hasShape: false,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "b1" },
+                    label: "B1",
+                    hasShape: false,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "a1", targetId: "b1" },
+                    hasShape: false,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "a2" },
+                    label: "A2",
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 50, y: 310, width: 0, height: 20 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "b2" },
+                    label: "B2",
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 120, y: 310, width: 10, height: 0 },
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "a2", targetId: "b2" },
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 50, y: 310, width: 0, height: 0 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "tm",
+              kind: "chart",
+              astPath: "pages[0].root.children[3].node",
+              rect: { x: 260, y: 300, width: 240, height: 180 },
+              detail: {
+                type: "chart",
+                preset: "groupedTreemap",
+                categories: [],
+                series: ["Software", "Services"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "treemapGroup", groupIndex: 0 },
+                    label: "Software",
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                    rect: { x: 264, y: 304, width: 150, height: 172 },
+                  },
+                  {
+                    target: { kind: "tile", groupIndex: 0, itemIndex: 0 },
+                    label: "Core",
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                    rect: { x: 268, y: 320, width: 142, height: 152 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "bars",
+              kind: "chart",
+              astPath: "pages[0].root.children[4].node",
+              rect: { x: 540, y: 300, width: 360, height: 180 },
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1", "Q2", "Q3"],
+                series: [],
+                marks: [{ markIndex: 0, kind: "referenceLine", label: "Target" }],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 580, y: 340, width: 44, height: 110 },
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    label: "Q2",
+                    hasShape: false,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 2 },
+                    label: "Q3",
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 740, y: 380, width: 0, height: 50 },
+                  },
+                  {
+                    target: { kind: "mark", markIndex: 0 },
+                    label: "Target",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 560, y: 360, width: 320, height: 12 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "pages[0].root.children[5].node",
+              rect: { x: 640, y: 180, width: 260, height: 100 },
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "a", rect: { x: 650, y: 200, width: 60, height: 30 } },
+                  { name: "b", rect: { x: 820, y: 200, width: 60, height: 30 } },
+                ],
+                connectors: [
+                  { kind: "edge", index: 0, fromAnchor: "a", toAnchor: "b", labels: [] },
+                  {
+                    kind: "bus",
+                    index: 1,
+                    fromAnchor: "a",
+                    labels: [],
+                    branches: [{ index: 0, toAnchor: "b", labels: [] }],
+                  },
+                ],
+              },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // Scenario 4: Single-target, sankeyPath (including zero-primitive link), multi-sankeyPath, and mixed zoom selections.
+    const validActions: readonly ActionSpec[] = [
+      { effect: "zoom", target: target.sankeyNode("sk", "rev") },
+      { effect: "zoom", target: target.sankeyStage("sk", "Mid") },
+      { effect: "zoom", target: target.sankeyLink("sk", { sourceId: "rev", targetId: "gp" }) },
+      { effect: "zoom", target: target.sankeyPath("sk", ["gp", "rd"]) },
+      { effect: "zoom", target: target.treemapGroup("tm", "Software") },
+      { effect: "zoom", target: target.bar("bars", "Q1") },
+      { effect: "zoom", target: target.mark("bars", { label: "Target" }) },
+      {
+        effect: "zoom",
+        targets: [target.sankeyPath("sk", ["rev", "gp"]), target.sankeyPath("sk", ["gp", "sga"])],
+      },
+      { effect: "zoom", targets: [target.sankeyNode("sk", "rev"), target.node("hero-card")] },
+    ];
+    const okRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: validActions.map((a) => ({ actions: [a] })),
+          }),
+        ],
+      }),
+      chartZoomTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(okRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    // Chart nodes referenced solely via zoom must not appear in unreferencedTargets.
+    expect(okRes.unreferencedTargets.some((u) => u.nodeId === "sk")).toBe(false);
+    expect(okRes.unreferencedTargets.some((u) => u.nodeId === "tm")).toBe(false);
+    expect(okRes.unreferencedTargets.some((u) => u.nodeId === "bars")).toBe(false);
+
+    // Check graceful sankeyPath union rect when link rect is omitted (union of gp + rd endpoints).
+    const gpRdAction = okRes.scenes[0]?.actions[3];
+    expect(gpRdAction?.resolvedTarget?.rect).toEqual({
+      x: 255,
+      y: 95,
+      width: 229,
+      height: 135,
+    });
+
+    // Scenario 5: Explicit part, chartRole, absent/zero-area chart rect, empty/zero-area sankeyPath, diagramConnector, diagramBusBranch.
+    const invalidCases: readonly { readonly action: ActionSpec; readonly pattern: RegExp }[] = [
+      {
+        action: { effect: "zoom", target: target.bar("bars", 0, "shape") },
+        pattern: /without explicit part/i,
+      },
+      {
+        // Even on a target whose ChartTargetEntry.rect is absent, explicit `part` must report part incompatibility first.
+        action: { effect: "zoom", target: target.bar("bars", 1, "label") },
+        pattern: /without explicit part/i,
+      },
+      {
+        action: { effect: "zoom", target: target.chartRole("bars", "data") },
+        pattern: /does not support "chartRole"/i,
+      },
+      {
+        action: { effect: "zoom", target: target.bar("bars", "Q2") },
+        pattern: /no bounding rect/i,
+      },
+      {
+        action: { effect: "zoom", target: target.bar("bars", "Q3") },
+        pattern: /zero area/i,
+      },
+      {
+        action: { effect: "zoom", target: target.sankeyPath("sk-empty", ["a1", "b1"]) },
+        pattern: /no bounding rect/i,
+      },
+      {
+        action: { effect: "zoom", target: target.sankeyPath("sk-empty", ["a2", "b2"]) },
+        pattern: /no bounding rect/i,
+      },
+      {
+        action: { effect: "zoom", target: target.diagramConnector("diag", 0) },
+        pattern: /does not support "diagramConnector"/i,
+      },
+      {
+        action: { effect: "zoom", target: target.diagramBusBranch("diag", 1, 0) },
+        pattern: /does not support "diagramBusBranch"/i,
+      },
+    ];
+    for (const tc of invalidCases) {
+      const res = resolveStoryboard(
+        storyboard({
+          scenes: [scene({ pageId: "p1", beats: [{ actions: [tc.action] }] })],
+        }),
+        chartZoomTargets,
+        VIDEO_PRESETS["1080p"],
+      );
+      const incompat = res.diagnostics.filter((d) => d.code === "INCOMPATIBLE_ACTION_TARGET");
+      expect(incompat, tc.pattern.source).toHaveLength(1);
+      expect(incompat[0]?.message, tc.pattern.source).toMatch(tc.pattern);
     }
   });
 });

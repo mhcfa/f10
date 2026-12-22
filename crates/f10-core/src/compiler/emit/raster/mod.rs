@@ -21,7 +21,6 @@ use tiny_skia::{
     Rect as SkiaRect, Shader, Transform,
 };
 
-use crate::charts::ChartRenderSpec;
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
 use crate::compiler::bind::{
@@ -39,8 +38,7 @@ use crate::compiler::emit::frame::{
     ValidatedTargetOverride, validate_frame_state,
 };
 use crate::compiler::emit::raster::chart::{
-    ChartEmphasisFilter, ChartRasterContext, PreShapedChartText, ensure_chart_preshaped,
-    include_chart_bounds, paint_chart_scene, resolve_chart_emphasis_bbox,
+    ChartRasterContext, ensure_chart_preshaped, include_chart_bounds, paint_chart_scene,
 };
 use crate::compiler::emit::raster::paint::{
     MaskPool, OverrideScope, RasterImageDrawRequest, RenderTarget, arrow_extent_pad,
@@ -65,6 +63,9 @@ use crate::compiler::emit::{
     RasterSize,
 };
 use crate::compiler::ingest::ValidatedGridItems;
+use crate::compiler::inspect::chart::{
+    ChartEmphasisFilter, PreShapedChartText, resolve_chart_emphasis_bbox, sankey_node_stage_map,
+};
 use crate::compiler::inspect::{PageSelector, resolve_bound_span_paragraph, resolve_page_selector};
 use crate::compiler::layout::table::{LaidOutTable, LaidOutTableRow};
 use crate::compiler::layout::{
@@ -3376,17 +3377,13 @@ impl<'a> RasterContext<'a> {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
 
-        let mut sankey_map = IndexMap::new();
-        if let Some(bound_node) = self.inner.doc.node(node_id)
+        let sankey_map = if let Some(bound_node) = self.inner.doc.node(node_id)
             && let BoundNode::Chart(chart) = &bound_node.kind
-            && let ChartRenderSpec::Sankey(sankey) = &chart.spec
         {
-            for (stage_idx, stage) in sankey.stages.iter().enumerate() {
-                for n in &stage.nodes {
-                    sankey_map.insert(n.id.clone(), stage_idx);
-                }
-            }
-        }
+            sankey_node_stage_map(&chart.spec)
+        } else {
+            IndexMap::new()
+        };
 
         resolve_chart_emphasis_bbox(
             laid_out.rect.x().get(),

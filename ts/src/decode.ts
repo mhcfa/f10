@@ -773,6 +773,7 @@ function decodeChartDetail(raw: object, context: string): TargetNodeDetail {
     const hasShape = getOwnProperty(entry, "hasShape");
     const hasLabel = getOwnProperty(entry, "hasLabel");
     const rawLayoutOrder = getOwnProperty(entry, "layoutOrder");
+    const rawRect = getOwnProperty(entry, "rect");
     if (
       (label !== undefined && typeof label !== "string") ||
       typeof hasShape !== "boolean" ||
@@ -789,6 +790,7 @@ function decodeChartDetail(raw: object, context: string): TargetNodeDetail {
       hasShape: boolean;
       hasLabel: boolean;
       layoutOrder?: number;
+      rect?: Rect;
     } = { target, hasShape, hasLabel };
     if (label !== undefined) {
       decoded.label = label;
@@ -803,6 +805,9 @@ function decodeChartDetail(raw: object, context: string): TargetNodeDetail {
         "INVALID_JSON",
         `unexpected ChartTargetEntry.layoutOrder for preset "${preset}" target "${target.kind}" at ${entryCtx}`,
       );
+    }
+    if (rawRect !== undefined) {
+      decoded.rect = decodeRect(rawRect, `${entryCtx}.rect`);
     }
     return Object.freeze(decoded);
   });

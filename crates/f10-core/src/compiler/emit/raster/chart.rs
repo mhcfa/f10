@@ -1,14 +1,14 @@
 //! Pass 4 `ChartScene -> tiny-skia` rasterizer with per-`NodeId` `PreShapedChartText` caching,
-//! 5-tier chart override specificity lattice, left-to-right `WipeReveal`, progressive
-//! multi-primitive `StrokeReveal`, and `EmphasisBox` chart target bounds resolution.
+//! 5-tier chart override specificity lattice, left-to-right `WipeReveal`, and progressive
+//! multi-primitive `StrokeReveal`.
 
 use indexmap::IndexMap;
 use tiny_skia::{FillRule, Path, PathBuilder, Stroke, Transform};
 
 use crate::charts::tag::ChartGeometryAnchor;
 use crate::charts::{
-    ChartPart, ChartPrimitive, ChartRole, ChartScene, ChartStroke, ChartTag, ChartTarget,
-    ChartText, ChartTextAnchor, PathCommand, resolve_baseline_y,
+    ChartPart, ChartPrimitive, ChartScene, ChartStroke, ChartTag, ChartTarget, ChartText,
+    PathCommand,
 };
 use crate::compiler::bind::BoundStrokeSide;
 use crate::compiler::emit::common::stroke_dash_pattern;
@@ -24,26 +24,17 @@ use crate::compiler::emit::raster::stroke::{
     project_point_onto_subpaths,
 };
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, draw_shaped_glyph_run};
+use crate::compiler::inspect::chart::{
+    BboxAccum, PreShapedChartText, compute_primitives_bbox, container_targets_for,
+    count_chart_texts, include_chart_text_fallback_bounds, preshape_chart_scene,
+};
 use crate::error::{EmitTarget, F10Error};
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect};
 use crate::id::NodeId;
-use crate::spec::{Rgba, TextAlign};
-use crate::text::{
-    FontMeasurer as _, ParagraphSpec, ShapedParagraph, ShapingRun, ShapingRunStyle,
-    TextMeasureStyle, TextShaper, TextWidthConstraint,
-};
+use crate::spec::Rgba;
 
 const STUB_EPS_PT: f64 = 1e-6;
-
-/// Cached shaped paragraph and baseline alignment metrics for a single `ChartPrimitive::Text`.
-#[derive(Debug)]
-pub(super) struct PreShapedChartText {
-    pub shaped: ShapedParagraph,
-    pub local_baseline_y: f64,
-    pub start_x_offset: f64,
-    pub first_baseline: f64,
-}
 
 #[derive(Clone, Copy)]
 struct ChartOrigin {
@@ -151,123 +142,6 @@ pub(super) fn paint_chart_scene(
     };
 
     paint_primitives(target, &mut state, &scene.primitives, None)
-}
-
-fn preshape_chart_scene(scene: &ChartScene, fonts: &FontSet) -> Vec<Option<PreShapedChartText>> {
-    let total_texts = count_chart_texts(&scene.primitives);
-    if total_texts == 0 {
-        return Vec::new();
-    }
-    let families: Vec<&str> = scene.font_families.iter().map(String::as_str).collect();
-    let shaper = TextShaper::new(fonts);
-    let mut out = Vec::with_capacity(total_texts);
-    collect_preshaped_texts(&shaper, &families, &scene.primitives, &mut out);
-    out
-}
-
-fn collect_preshaped_texts(
-    shaper: &TextShaper<'_>,
-    families: &[&str],
-    primitives: &[ChartPrimitive],
-    out: &mut Vec<Option<PreShapedChartText>>,
-) {
-    for primitive in primitives {
-        match primitive {
-            ChartPrimitive::Rect { .. }
-            | ChartPrimitive::Line { .. }
-            | ChartPrimitive::Path { .. }
-            | ChartPrimitive::Polygon { .. }
-            | ChartPrimitive::Circle { .. } => {}
-            ChartPrimitive::ClipRect { children, .. } | ChartPrimitive::Tagged { children, .. } => {
-                collect_preshaped_texts(shaper, families, children, out);
-            }
-            ChartPrimitive::Text(chart_text) => {
-                out.push(preshape_single_chart_text(shaper, families, chart_text));
-            }
-        }
-    }
-}
-
-fn preshape_single_chart_text(
-    shaper: &TextShaper<'_>,
-    families: &[&str],
-    chart_text: &ChartText,
-) -> Option<PreShapedChartText> {
-    if chart_text.content.is_empty() || !chart_text.size.is_positive() {
-        return None;
-    }
-
-    let measure_style = TextMeasureStyle {
-        families,
-        size: chart_text.size,
-        weight: chart_text.weight,
-        italic: chart_text.italic,
-        letter_spacing: Pt::ZERO,
-        tnum: chart_text.tnum,
-    };
-    let cap_h = shaper.cap_height_pt(&measure_style);
-    let local_baseline_y =
-        f64::from(resolve_baseline_y(chart_text.position.y, cap_h, chart_text.baseline).get());
-
-    let run_style = ShapingRunStyle {
-        families,
-        size: chart_text.size,
-        weight: chart_text.weight,
-        italic: chart_text.italic,
-        letter_spacing: Pt::ZERO,
-        tnum: chart_text.tnum,
-        superscript: false,
-    };
-    let runs = [ShapingRun {
-        text: chart_text.content.as_str(),
-        style: run_style,
-        run_index: 0,
-        link_index: None,
-    }];
-    let spec = ParagraphSpec {
-        base_style: run_style,
-        leading: chart_text.size,
-        align: TextAlign::Start,
-        runs: &runs,
-    };
-    let shaped = shaper.shape_paragraph(&spec, TextWidthConstraint::Unbounded);
-    let text_w_f64 = f64::from(shaped.width.get());
-    let pos_x = f64::from(chart_text.position.x.get());
-    let start_x_offset = match chart_text.anchor {
-        ChartTextAnchor::Start => pos_x,
-        ChartTextAnchor::Middle => pos_x - 0.5 * text_w_f64,
-        ChartTextAnchor::End => pos_x - text_w_f64,
-    };
-    let first_baseline = shaped
-        .first_baseline()
-        .map_or(0.0_f64, |b| f64::from(b.get()));
-
-    Some(PreShapedChartText {
-        shaped,
-        local_baseline_y,
-        start_x_offset,
-        first_baseline,
-    })
-}
-
-fn count_chart_texts(primitives: &[ChartPrimitive]) -> usize {
-    let mut count = 0_usize;
-    for primitive in primitives {
-        match primitive {
-            ChartPrimitive::Rect { .. }
-            | ChartPrimitive::Line { .. }
-            | ChartPrimitive::Path { .. }
-            | ChartPrimitive::Polygon { .. }
-            | ChartPrimitive::Circle { .. } => {}
-            ChartPrimitive::ClipRect { children, .. } | ChartPrimitive::Tagged { children, .. } => {
-                count += count_chart_texts(children);
-            }
-            ChartPrimitive::Text(_) => {
-                count += 1;
-            }
-        }
-    }
-    count
 }
 
 fn count_stroke_prims(primitives: &[ChartPrimitive]) -> usize {
@@ -395,57 +269,6 @@ impl ResolvedChartTagOverride {
         if let Some(sr) = ov.stroke_reveal {
             self.stroke_reveal = Some(sr);
         }
-    }
-}
-
-/// Returns ordered container ancestor `ChartTarget`s for `target` in exact tie-break order:
-/// `Series` < `StackCategory` < `TreemapGroup` < `SankeyStage`.
-fn container_targets_for(
-    target: &ChartTarget,
-    sankey_node_stage: &IndexMap<String, usize>,
-) -> Vec<ChartTarget> {
-    match target {
-        ChartTarget::GroupedBar { series_index, .. }
-        | ChartTarget::XyPoint { series_index, .. } => {
-            vec![ChartTarget::Series {
-                series_index: *series_index,
-            }]
-        }
-        ChartTarget::StackedSegment {
-            category_index,
-            series_index,
-        } => vec![
-            ChartTarget::Series {
-                series_index: *series_index,
-            },
-            ChartTarget::StackCategory {
-                category_index: *category_index,
-            },
-        ],
-        ChartTarget::Tile {
-            group_index: Some(group_index),
-            ..
-        } => vec![ChartTarget::TreemapGroup {
-            group_index: *group_index,
-        }],
-        ChartTarget::SankeyNode { node_id } => sankey_node_stage
-            .get(node_id)
-            .map(|&stage_index| vec![ChartTarget::SankeyStage { stage_index }])
-            .unwrap_or_default(),
-        ChartTarget::Bar { .. }
-        | ChartTarget::StackCategory { .. }
-        | ChartTarget::BridgeStep { .. }
-        | ChartTarget::Series { .. }
-        | ChartTarget::Range { .. }
-        | ChartTarget::Slice { .. }
-        | ChartTarget::DonutCenter {}
-        | ChartTarget::Tile {
-            group_index: None, ..
-        }
-        | ChartTarget::TreemapGroup { .. }
-        | ChartTarget::SankeyStage { .. }
-        | ChartTarget::SankeyLink { .. }
-        | ChartTarget::Mark { .. } => Vec::new(),
     }
 }
 
@@ -1363,7 +1186,7 @@ fn translate_point(origin: ChartOrigin, point: Point, label: &str) -> Result<(f3
 }
 
 // ============================================================================
-// Tight bounds & EmphasisBox chart target bounds resolution
+// Tight bounds & chart-tier transform composition
 // ============================================================================
 
 /// Composes ordered chart-tier `Transform2D` overrides around their resolved resting-bbox anchors.
@@ -1411,295 +1234,6 @@ pub(super) fn include_chart_bounds(
         Transform::identity(),
         include_rect,
     );
-}
-
-#[derive(Clone, Copy)]
-struct BboxAccum {
-    min_x: f32,
-    min_y: f32,
-    max_x: f32,
-    max_y: f32,
-    any: bool,
-}
-
-impl BboxAccum {
-    const fn new() -> Self {
-        Self {
-            min_x: f32::INFINITY,
-            min_y: f32::INFINITY,
-            max_x: f32::NEG_INFINITY,
-            max_y: f32::NEG_INFINITY,
-            any: false,
-        }
-    }
-
-    fn include_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
-            return;
-        }
-        let x2 = x + w.max(0.0);
-        let y2 = y + h.max(0.0);
-        if !x2.is_finite() || !y2.is_finite() {
-            return;
-        }
-        self.min_x = self.min_x.min(x);
-        self.min_y = self.min_y.min(y);
-        self.max_x = self.max_x.max(x2);
-        self.max_y = self.max_y.max(y2);
-        self.any = true;
-    }
-
-    const fn finish(self) -> Option<[f32; 4]> {
-        if self.any {
-            Some([self.min_x, self.min_y, self.max_x, self.max_y])
-        } else {
-            None
-        }
-    }
-}
-
-fn compute_primitives_bbox(
-    ox: f32,
-    oy: f32,
-    primitives: &[ChartPrimitive],
-    pre_shaped: &[Option<PreShapedChartText>],
-    text_cursor: &mut usize,
-) -> Option<[f32; 4]> {
-    let mut acc = BboxAccum::new();
-    include_primitives_precise(ox, oy, primitives, pre_shaped, text_cursor, &mut acc);
-    acc.finish()
-}
-
-fn include_primitives_precise(
-    ox: f32,
-    oy: f32,
-    primitives: &[ChartPrimitive],
-    pre_shaped: &[Option<PreShapedChartText>],
-    text_cursor: &mut usize,
-    acc: &mut BboxAccum,
-) {
-    for primitive in primitives {
-        match primitive {
-            ChartPrimitive::Rect { rect, stroke, .. } => {
-                let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
-                acc.include_rect(
-                    ox + rect.x().get() - pad,
-                    oy + rect.y().get() - pad,
-                    rect.width().get() + pad * 2.0,
-                    rect.height().get() + pad * 2.0,
-                );
-            }
-            ChartPrimitive::Line { start, end, stroke } => {
-                let pad = stroke.width.get() * 0.5;
-                let x0 = ox + start.x.get().min(end.x.get()) - pad;
-                let y0 = oy + start.y.get().min(end.y.get()) - pad;
-                let x1 = ox + start.x.get().max(end.x.get()) + pad;
-                let y1 = oy + start.y.get().max(end.y.get()) + pad;
-                acc.include_rect(x0, y0, x1 - x0, y1 - y0);
-            }
-            ChartPrimitive::Path {
-                commands, stroke, ..
-            } => {
-                let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
-                for cmd in commands {
-                    match *cmd {
-                        PathCommand::MoveTo(pt) | PathCommand::LineTo(pt) => {
-                            acc.include_rect(
-                                ox + pt.x.get() - pad,
-                                oy + pt.y.get() - pad,
-                                pad * 2.0,
-                                pad * 2.0,
-                            );
-                        }
-                        PathCommand::CubicTo { ctrl1, ctrl2, to } => {
-                            for pt in [ctrl1, ctrl2, to] {
-                                acc.include_rect(
-                                    ox + pt.x.get() - pad,
-                                    oy + pt.y.get() - pad,
-                                    pad * 2.0,
-                                    pad * 2.0,
-                                );
-                            }
-                        }
-                        PathCommand::Close => {}
-                    }
-                }
-            }
-            ChartPrimitive::Polygon { points, stroke, .. } => {
-                let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
-                for pt in points {
-                    acc.include_rect(
-                        ox + pt.x.get() - pad,
-                        oy + pt.y.get() - pad,
-                        pad * 2.0,
-                        pad * 2.0,
-                    );
-                }
-            }
-            ChartPrimitive::Circle {
-                center,
-                radius,
-                stroke,
-                ..
-            } => {
-                let r = radius.get() + stroke.map_or(0.0, |s| s.width.get() * 0.5);
-                acc.include_rect(
-                    ox + center.x.get() - r,
-                    oy + center.y.get() - r,
-                    r * 2.0,
-                    r * 2.0,
-                );
-            }
-            ChartPrimitive::ClipRect { children, .. } | ChartPrimitive::Tagged { children, .. } => {
-                include_primitives_precise(ox, oy, children, pre_shaped, text_cursor, acc);
-            }
-            ChartPrimitive::Text(chart_text) => {
-                let slot_idx = *text_cursor;
-                *text_cursor += 1;
-                if let Some(pre) = pre_shaped.get(slot_idx).and_then(Option::as_ref) {
-                    let start_x = ox + (pre.start_x_offset as f32);
-                    let baseline_y = oy + (pre.local_baseline_y as f32);
-                    let sz = chart_text.size.get().max(1.0);
-                    let w = pre.shaped.width.get().max(0.0);
-                    acc.include_rect(start_x, baseline_y - sz * 0.9, w, sz * 1.2);
-                } else {
-                    include_chart_text_fallback_bounds(ox, oy, chart_text, &mut |x, y, w, h| {
-                        acc.include_rect(x, y, w, h);
-                    });
-                }
-            }
-        }
-    }
-}
-
-/// Selector for `resolve_chart_emphasis_bbox`.
-pub(super) enum ChartEmphasisFilter<'a> {
-    Role(ChartRole),
-    Target {
-        target: &'a ChartTarget,
-        part: Option<ChartPart>,
-    },
-}
-
-struct ChartEmphasisWalk<'a> {
-    ox: f32,
-    oy: f32,
-    pre_shaped: &'a [Option<PreShapedChartText>],
-    sankey_node_stage: &'a IndexMap<String, usize>,
-    filter: &'a ChartEmphasisFilter<'a>,
-}
-
-/// Resolves the resting page-space union bbox of all primitives matching `filter` inside `scene`.
-///
-/// Returns `None` cleanly when the target emitted zero primitives.
-pub(super) fn resolve_chart_emphasis_bbox(
-    ox: f32,
-    oy: f32,
-    scene: &ChartScene,
-    pre_shaped: &[Option<PreShapedChartText>],
-    sankey_node_stage: &IndexMap<String, usize>,
-    filter: &ChartEmphasisFilter<'_>,
-) -> Option<[f32; 4]> {
-    let mut acc = BboxAccum::new();
-    let mut text_cursor = 0_usize;
-    let walk = ChartEmphasisWalk {
-        ox,
-        oy,
-        pre_shaped,
-        sankey_node_stage,
-        filter,
-    };
-    collect_matching_chart_bbox(&walk, &scene.primitives, &mut text_cursor, &mut acc);
-    acc.finish()
-}
-
-fn tag_matches_emphasis(
-    tag: &ChartTag,
-    sankey_node_stage: &IndexMap<String, usize>,
-    filter: &ChartEmphasisFilter<'_>,
-) -> bool {
-    match filter {
-        ChartEmphasisFilter::Role(role) => tag.role() == *role,
-        ChartEmphasisFilter::Target {
-            target: want_target,
-            part: want_part,
-        } => {
-            let ChartTag::Target {
-                target: tag_target,
-                part: tag_part,
-                ..
-            } = tag
-            else {
-                return false;
-            };
-            if let Some(wp) = want_part
-                && wp != tag_part
-            {
-                return false;
-            }
-            if tag_target == *want_target {
-                return true;
-            }
-            container_targets_for(tag_target, sankey_node_stage)
-                .iter()
-                .any(|c| c == *want_target)
-        }
-    }
-}
-
-fn collect_matching_chart_bbox(
-    walk: &ChartEmphasisWalk<'_>,
-    primitives: &[ChartPrimitive],
-    text_cursor: &mut usize,
-    acc: &mut BboxAccum,
-) {
-    for prim in primitives {
-        match prim {
-            ChartPrimitive::ClipRect { children, .. } => {
-                collect_matching_chart_bbox(walk, children, text_cursor, acc);
-            }
-            ChartPrimitive::Tagged { tag, children } => {
-                if tag_matches_emphasis(tag, walk.sankey_node_stage, walk.filter) {
-                    include_primitives_precise(
-                        walk.ox,
-                        walk.oy,
-                        children,
-                        walk.pre_shaped,
-                        text_cursor,
-                        acc,
-                    );
-                } else {
-                    collect_matching_chart_bbox(walk, children, text_cursor, acc);
-                }
-            }
-            ChartPrimitive::Text(_) => {
-                *text_cursor += 1;
-            }
-            ChartPrimitive::Rect { .. }
-            | ChartPrimitive::Line { .. }
-            | ChartPrimitive::Path { .. }
-            | ChartPrimitive::Polygon { .. }
-            | ChartPrimitive::Circle { .. } => {}
-        }
-    }
-}
-
-fn include_chart_text_fallback_bounds(
-    ox: f32,
-    oy: f32,
-    chart_text: &ChartText,
-    include_rect: &mut impl FnMut(f32, f32, f32, f32),
-) {
-    let sz = chart_text.size.get().max(1.0);
-    let est_w = (chart_text.content.chars().count() as f32) * sz * 0.8 + sz;
-    let px = ox + chart_text.position.x.get();
-    let py = oy + chart_text.position.y.get();
-    let left = match chart_text.anchor {
-        ChartTextAnchor::Start => px - sz * 0.5,
-        ChartTextAnchor::Middle => px - est_w * 0.5,
-        ChartTextAnchor::End => px - est_w,
-    };
-    include_rect(left, py - sz * 1.5, est_w + sz, sz * 3.0);
 }
 
 fn emit_transformed_rect(

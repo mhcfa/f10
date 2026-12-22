@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type {
   ChartTarget,
+  ChartTargetEntry,
   DebugPdfOptions,
   DocumentSummary,
   DocumentTargets,
@@ -19,6 +20,7 @@ import type {
 import type { FrameState, PixelSize, SpotlightSpec, TransitionSpec } from "../src/video/runtime.js";
 import { assetBytes, assetFile, builtDocument, fontDir, isBuiltDocument } from "../src/built.js";
 import type { DocumentInput, FontSource } from "../src/built.js";
+import { decodeDocumentTargets } from "../src/decode.js";
 import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
 import type { Diagnostic } from "../src/diagnostics.js";
 import {
@@ -409,6 +411,13 @@ describe("diagnostics & audit wire contracts", () => {
       pages: [pageSummary],
     };
     const chartTarget: ChartTarget = { kind: "bar", categoryIndex: 0 };
+    const chartTargetEntry: ChartTargetEntry = {
+      target: chartTarget,
+      label: "Q1",
+      hasShape: true,
+      hasLabel: true,
+      rect: { x: 24, y: 18, width: 60, height: 140 },
+    };
     const docTargets: DocumentTargets = {
       pages: [
         {
@@ -427,7 +436,7 @@ describe("diagnostics & audit wire contracts", () => {
                 categories: ["Q1"],
                 series: [],
                 marks: [],
-                targets: [{ target: chartTarget, label: "Q1", hasShape: true, hasLabel: true }],
+                targets: [chartTargetEntry],
               },
             },
           ],
@@ -449,6 +458,52 @@ describe("diagnostics & audit wire contracts", () => {
     expect(pixelSize).toEqual({ width: 1920, height: 1080 });
     expect(rasterFrame.data.byteLength).toBe(4);
     expect(docSummary.canEmitPdf).toBe(true);
+  });
+
+  it("decodes optional ChartTargetEntry.rect with -0.0 normalization and rejects malformed rect payloads (Scenario 3)", () => {
+    const validRaw = `{"pages":[{"page":1,"pageId":"p1","size":{"width":960,"height":540},"nodes":[{"id":"rev","kind":"chart","astPath":"pages[0].root","rect":{"x":0,"y":0,"width":400,"height":200},"detail":{"type":"chart","preset":"timelineBars","categories":["Q1","Q2"],"series":[],"marks":[],"targets":[{"target":{"kind":"bar","categoryIndex":0},"label":"Q1","hasShape":true,"hasLabel":true,"rect":{"x":-0.0,"y":-0.0,"width":48.5,"height":120.25}},{"target":{"kind":"bar","categoryIndex":1},"label":"Q2","hasShape":false,"hasLabel":false}]}}],"spans":[]}]}`;
+    const decoded = decodeDocumentTargets(validRaw);
+    const chartDetail = decoded.pages[0]?.nodes[0]?.detail;
+    expect(chartDetail?.type).toBe("chart");
+    if (chartDetail?.type === "chart") {
+      const e0 = chartDetail.targets[0];
+      const e1 = chartDetail.targets[1];
+      expect(e0?.rect).toEqual({ x: 0, y: 0, width: 48.5, height: 120.25 });
+      expect(Object.isFrozen(e0?.rect)).toBe(true);
+      expect(Object.is(e0?.rect?.x, 0)).toBe(true);
+      expect(Object.is(e0?.rect?.y, 0)).toBe(true);
+      expect(e1).toBeDefined();
+      expect(Object.hasOwn(e1 ?? {}, "rect")).toBe(false);
+    }
+
+    const malformedRectLiterals: readonly string[] = [
+      "null",
+      "[]",
+      '"bad"',
+      "42",
+      "true",
+      '{"x":0,"y":0,"width":-1,"height":10}',
+      '{"x":0,"y":0,"width":10,"height":-0.25}',
+      '{"x":1e309,"y":0,"width":10,"height":10}',
+      '{"x":0,"y":-1e309,"width":10,"height":10}',
+      '{"x":0,"y":0,"width":1e309,"height":10}',
+      '{"x":0,"y":0,"width":10,"height":1e309}',
+      '{"x":"NaN","y":0,"width":10,"height":10}',
+      '{"x":0,"y":0,"width":10}',
+    ];
+    for (const rectLiteral of malformedRectLiterals) {
+      const payload = `{"pages":[{"page":1,"size":{"width":960,"height":540},"nodes":[{"id":"rev","kind":"chart","astPath":"pages[0].root","rect":{"x":0,"y":0,"width":400,"height":200},"detail":{"type":"chart","preset":"timelineBars","categories":["Q1"],"series":[],"marks":[],"targets":[{"target":{"kind":"bar","categoryIndex":0},"label":"Q1","hasShape":true,"hasLabel":true,"rect":${rectLiteral}}]}}],"spans":[]}]}`;
+      let caught: unknown;
+      try {
+        decodeDocumentTargets(payload);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught, rectLiteral).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code, rectLiteral).toBe("INVALID_JSON");
+      }
+    }
   });
 });
 

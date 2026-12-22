@@ -2139,3 +2139,539 @@ fn scenario_1_targets_indexes_svg_elements_clip_bounds_nested_image_and_duplicat
     assert_eq!(clean_json["svgElements"].as_array().unwrap().len(), 1);
     assert!(clean_json.get("duplicateSvgIds").is_none());
 }
+
+fn assert_rect_encloses(outer: crate::Rect, inner: crate::Rect, context: &str) {
+    let eps = 1e-4_f32;
+    let outer_x0 = outer.x().get();
+    let outer_y0 = outer.y().get();
+    let outer_x1 = outer.right().unwrap().get();
+    let outer_y1 = outer.bottom().unwrap().get();
+    let inner_x0 = inner.x().get();
+    let inner_y0 = inner.y().get();
+    let inner_x1 = inner.right().unwrap().get();
+    let inner_y1 = inner.bottom().unwrap().get();
+    assert!(
+        outer_x0 <= inner_x0 + eps
+            && outer_y0 <= inner_y0 + eps
+            && outer_x1 + eps >= inner_x1
+            && outer_y1 + eps >= inner_y1,
+        "{context}: outer [{outer_x0}, {outer_y0}, {outer_x1}, {outer_y1}] must enclose inner [{inner_x0}, {inner_y0}, {inner_x1}, {inner_y1}]"
+    );
+}
+
+#[test]
+fn scenario_1_and_2_chart_target_rects_families_containers_parity_and_omission() {
+    use crate::compiler::bind::BoundNode;
+    use crate::compiler::inspect::chart::{
+        ChartEmphasisFilter, bbox_to_positive_rect, collect_chart_target_bboxes,
+        preshape_chart_scene, resolve_chart_emphasis_bbox, sankey_node_stage_map,
+    };
+    use crate::compiler::inspect::laid_out_chart_scene;
+
+    let images = ImageAssets::new();
+    let timeline_chart = json!({
+        "type": "chart",
+        "id": "c-timeline",
+        "spec": {
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2", "Q3"],
+            "values": [120.0, 0.0, 180.0],
+            "showValues": true,
+            "marks": [
+                { "type": "referenceLine", "value": 150.0, "label": "Target" }
+            ]
+        }
+    });
+    let grouped_chart = json!({
+        "type": "chart",
+        "id": "c-grouped",
+        "spec": {
+            "type": "groupedBars",
+            "categories": ["FY24", "FY25"],
+            "series": [
+                { "name": "Actual", "values": [80.0, 110.0] },
+                { "name": "Plan", "values": [90.0, 105.0] }
+            ],
+            "showValues": true
+        }
+    });
+    let stacked_chart = json!({
+        "type": "chart",
+        "id": "c-stacked",
+        "spec": {
+            "type": "stackedTimelineBars",
+            "categories": ["2024", "2025"],
+            "series": [
+                { "name": "Core", "values": [60.0, 75.0] },
+                { "name": "Cloud", "values": [40.0, 65.0] }
+            ],
+            "showTotals": true
+        }
+    });
+    let lines_chart = json!({
+        "type": "chart",
+        "id": "c-lines",
+        "spec": {
+            "type": "multiScenarioLines",
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [
+                { "name": "Base", "values": [10.0, 14.0, 18.0] },
+                { "name": "Upside", "values": [10.0, 17.0, 24.0] }
+            ],
+            "marks": [
+                { "type": "band", "span": { "type": "value", "start": 12.0, "end": 20.0 }, "label": "Range" },
+                { "type": "referenceLine", "value": 15.0, "label": "Mid" }
+            ]
+        }
+    });
+    let donut_chart = json!({
+        "type": "chart",
+        "id": "c-donut",
+        "spec": {
+            "type": "donut",
+            "slices": [
+                { "label": "North", "value": 60.0 },
+                { "label": "South", "value": 40.0 }
+            ],
+            "centerValue": "$100M",
+            "centerLabel": "Total"
+        }
+    });
+    let treemap_chart = json!({
+        "type": "chart",
+        "id": "c-treemap",
+        "spec": {
+            "type": "groupedTreemap",
+            "groups": [
+                {
+                    "label": "Software",
+                    "items": [
+                        { "label": "Core", "value": 50.0 },
+                        { "label": "AI", "value": 30.0 }
+                    ]
+                },
+                {
+                    "label": "Services",
+                    "items": [
+                        { "label": "Support", "value": 20.0 }
+                    ]
+                }
+            ]
+        }
+    });
+    let sankey_chart = json!({
+        "type": "chart",
+        "id": "c-sankey",
+        "spec": {
+            "type": "sankey",
+            "stages": [
+                {
+                    "label": "Inflow",
+                    "nodes": [{ "id": "rev", "label": "Revenue" }]
+                },
+                {
+                    "label": "Margin",
+                    "nodes": [
+                        { "id": "gp", "label": "Gross Profit" },
+                        { "id": "cogs", "label": "COGS" }
+                    ]
+                },
+                {
+                    "label": "Net",
+                    "nodes": [{ "id": "ebitda", "label": "EBITDA" }]
+                }
+            ],
+            "links": [
+                { "source": "rev", "target": "gp", "value": 70.0 },
+                { "source": "rev", "target": "cogs", "value": 30.0 },
+                { "source": "gp", "target": "ebitda", "value": 50.0 }
+            ]
+        }
+    });
+    let edge_charts_stack = json!({
+        "type": "stack",
+        "gap": 8.0,
+        "children": [
+            item(json!({
+                "type": "box",
+                "height": 150.0,
+                "child": {
+                    "type": "chart",
+                    "id": "c-empty-zero-bar",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["NonZero", "EmptyZero"],
+                        "values": [100.0, 0.0],
+                        "showValues": false
+                    }
+                }
+            })),
+            item(json!({
+                "type": "box",
+                "width": 40.0,
+                "height": 20.0,
+                "child": {
+                    "type": "chart",
+                    "id": "c-too-small",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["A", "B"],
+                        "values": [10.0, 20.0]
+                    }
+                }
+            }))
+        ]
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 960.0, "height": 540.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "child": {
+                        "type": "grid",
+                        "columns": [{ "type": "fr", "weight": 1.0 }, { "type": "fr", "weight": 1.0 }],
+                        "rows": [{ "type": "fr", "weight": 1.0 }, { "type": "fr", "weight": 1.0 }],
+                        "colGap": 16.0,
+                        "rowGap": 16.0,
+                        "children": [
+                            { "col": 0, "row": 0, "node": timeline_chart },
+                            { "col": 1, "row": 0, "node": grouped_chart },
+                            { "col": 0, "row": 1, "node": stacked_chart },
+                            { "col": 1, "row": 1, "node": lines_chart }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                    "child": {
+                        "type": "grid",
+                        "columns": [{ "type": "fr", "weight": 1.0 }, { "type": "fr", "weight": 1.0 }],
+                        "rows": [{ "type": "fr", "weight": 1.0 }, { "type": "fr", "weight": 1.0 }],
+                        "colGap": 16.0,
+                        "rowGap": 16.0,
+                        "children": [
+                            { "col": 0, "row": 0, "node": donut_chart },
+                            { "col": 1, "row": 0, "node": treemap_chart },
+                            { "col": 0, "row": 1, "node": sankey_chart },
+                            { "col": 1, "row": 1, "node": edge_charts_stack }
+                        ]
+                    }
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    // Only `c-too-small` should emit CHART_TOO_SMALL.
+    assert_eq!(doc.diagnostics().len(), 1, "{:?}", doc.diagnostics());
+    assert_eq!(doc.diagnostics()[0].code, DiagnosticCode::ChartTooSmall);
+
+    let targets = doc.targets();
+    let json_val = serde_json::to_value(&targets).unwrap();
+
+    // Helper to look up a named node + its JSON counterpart across pages.
+    let mut chart_nodes = Vec::new();
+    for (p_idx, page) in targets.pages.iter().enumerate() {
+        for (n_idx, node) in page.nodes.iter().enumerate() {
+            if let Some(TargetNodeDetail::Chart(ct)) = &node.detail {
+                chart_nodes.push((p_idx, n_idx, node, ct));
+            }
+        }
+    }
+    assert_eq!(chart_nodes.len(), 9);
+
+    // Scenario 2: Verify exact bit-for-bit [f32; 4] and Rect parity against
+    // `resolve_chart_emphasis_bbox(..., part: None)` across every single chart and entry.
+    let bound_doc = doc.doc();
+    let layout = doc.layout();
+    let fonts = doc.fonts();
+    for &(p_idx, _n_idx, node, ct) in &chart_nodes {
+        let page = &bound_doc.pages[p_idx];
+        let node_id = *page
+            .node_by_element_id
+            .values()
+            .find(|&&nid| {
+                bound_doc
+                    .node(nid)
+                    .and_then(|n| n.element_id.as_ref())
+                    .is_some_and(|id| id.as_str() == node.id)
+            })
+            .unwrap();
+        let BoundNode::Chart(bound_chart) = &bound_doc.node(node_id).unwrap().kind else {
+            panic!("expected BoundNode::Chart for {}", node.id);
+        };
+        let laid_out = layout.node(node_id).unwrap();
+        let scene = laid_out_chart_scene(&laid_out.kind).unwrap();
+        if scene.primitives.is_empty() {
+            for entry in &ct.targets {
+                assert!(
+                    entry.rect.is_none(),
+                    "failed chart {} target {:?} must omit rect",
+                    node.id,
+                    entry.target
+                );
+            }
+            continue;
+        }
+
+        let ox = laid_out.rect.x().get();
+        let oy = laid_out.rect.y().get();
+        let pre_shaped = preshape_chart_scene(scene, fonts);
+        let sankey_map = sankey_node_stage_map(&bound_chart.spec);
+        let collected = collect_chart_target_bboxes(ox, oy, scene, &pre_shaped, &sankey_map);
+
+        for entry in &ct.targets {
+            let expected_bbox = resolve_chart_emphasis_bbox(
+                ox,
+                oy,
+                scene,
+                &pre_shaped,
+                &sankey_map,
+                &ChartEmphasisFilter::Target {
+                    target: &entry.target,
+                    part: None,
+                },
+            );
+            assert_eq!(
+                collected.get(&entry.target).map(|b| b.map(f32::to_bits)),
+                expected_bbox.map(|b| b.map(f32::to_bits)),
+                "bit-for-bit [f32; 4] mismatch on {} target {:?}",
+                node.id,
+                entry.target
+            );
+            assert_eq!(
+                entry.rect,
+                expected_bbox.and_then(bbox_to_positive_rect),
+                "bit-for-bit Rect mismatch on {} target {:?}",
+                node.id,
+                entry.target
+            );
+        }
+    }
+
+    let find_chart = |id: &str| {
+        chart_nodes
+            .iter()
+            .find(|&&(_, _, n, _)| n.id == id)
+            .copied()
+            .unwrap()
+    };
+
+    // Scenario 1: All 7 rendered charts carry positive-area rects aligned with their chart nodes.
+    for id in [
+        "c-timeline",
+        "c-grouped",
+        "c-stacked",
+        "c-lines",
+        "c-donut",
+        "c-treemap",
+        "c-sankey",
+    ] {
+        let (_, _, node, ct) = find_chart(id);
+        let node_x0 = node.rect.x().get();
+        let node_y0 = node.rect.y().get();
+        let node_x1 = node.rect.right().unwrap().get();
+        let node_y1 = node.rect.bottom().unwrap().get();
+        for entry in &ct.targets {
+            let r = entry.rect.unwrap_or_else(|| {
+                panic!("{id} target {:?} must have positive rect", entry.target)
+            });
+            assert!(r.width().is_positive() && r.height().is_positive());
+            // Page-space rect must intersect / lie within a small text-metric margin of the chart node.
+            assert!(
+                r.x().get() >= node_x0 - 20.0
+                    && r.y().get() >= node_y0 - 20.0
+                    && r.right().unwrap().get() <= node_x1 + 20.0
+                    && r.bottom().unwrap().get() <= node_y1 + 20.0,
+                "{id} target {:?} rect {r:?} out of alignment with chart node {:?}",
+                entry.target,
+                node.rect
+            );
+        }
+    }
+
+    // Scenario 1: Container target enclosure checks (`Series`, `StackCategory`, `TreemapGroup`, `SankeyStage`).
+    // 1a. groupedBars Series encloses its GroupedBars
+    let (_, _, _, grouped) = find_chart("c-grouped");
+    for s in 0..2 {
+        let s_rect = grouped
+            .targets
+            .iter()
+            .find(|e| e.target == ChartTarget::Series { series_index: s })
+            .unwrap()
+            .rect
+            .unwrap();
+        for c in 0..2 {
+            let b_rect = grouped
+                .targets
+                .iter()
+                .find(|e| {
+                    e.target
+                        == ChartTarget::GroupedBar {
+                            category_index: c,
+                            series_index: s,
+                        }
+                })
+                .unwrap()
+                .rect
+                .unwrap();
+            assert_rect_encloses(s_rect, b_rect, "groupedBars Series -> GroupedBar");
+        }
+    }
+
+    // 1b. stackedTimelineBars Series & StackCategory enclose their StackedSegments
+    let (_, _, _, stacked) = find_chart("c-stacked");
+    for s in 0..2 {
+        let s_rect = stacked
+            .targets
+            .iter()
+            .find(|e| e.target == ChartTarget::Series { series_index: s })
+            .unwrap()
+            .rect
+            .unwrap();
+        for c in 0..2 {
+            let seg_rect = stacked
+                .targets
+                .iter()
+                .find(|e| {
+                    e.target
+                        == ChartTarget::StackedSegment {
+                            category_index: c,
+                            series_index: s,
+                        }
+                })
+                .unwrap()
+                .rect
+                .unwrap();
+            assert_rect_encloses(s_rect, seg_rect, "stacked Series -> StackedSegment");
+        }
+    }
+    for c in 0..2 {
+        let cat_rect = stacked
+            .targets
+            .iter()
+            .find(|e| e.target == ChartTarget::StackCategory { category_index: c })
+            .unwrap()
+            .rect
+            .unwrap();
+        for s in 0..2 {
+            let seg_rect = stacked
+                .targets
+                .iter()
+                .find(|e| {
+                    e.target
+                        == ChartTarget::StackedSegment {
+                            category_index: c,
+                            series_index: s,
+                        }
+                })
+                .unwrap()
+                .rect
+                .unwrap();
+            assert_rect_encloses(
+                cat_rect,
+                seg_rect,
+                "stacked StackCategory -> StackedSegment",
+            );
+        }
+    }
+
+    // 1c. groupedTreemap TreemapGroup encloses its Tiles
+    let (_, _, _, treemap) = find_chart("c-treemap");
+    for (g, item_count) in [(0_usize, 2_usize), (1_usize, 1_usize)] {
+        let g_rect = treemap
+            .targets
+            .iter()
+            .find(|e| e.target == ChartTarget::TreemapGroup { group_index: g })
+            .unwrap()
+            .rect
+            .unwrap();
+        for item_index in 0..item_count {
+            let tile_rect = treemap
+                .targets
+                .iter()
+                .find(|e| {
+                    e.target
+                        == ChartTarget::Tile {
+                            group_index: Some(g),
+                            item_index,
+                        }
+                })
+                .unwrap()
+                .rect
+                .unwrap();
+            assert_rect_encloses(g_rect, tile_rect, "groupedTreemap TreemapGroup -> Tile");
+        }
+    }
+
+    // 1d. sankey SankeyStage encloses its SankeyNodes
+    let (_, _, _, sankey) = find_chart("c-sankey");
+    for (stage_index, node_ids) in [
+        (0_usize, &["rev"][..]),
+        (1, &["gp", "cogs"]),
+        (2, &["ebitda"]),
+    ] {
+        let st_rect = sankey
+            .targets
+            .iter()
+            .find(|e| e.target == ChartTarget::SankeyStage { stage_index })
+            .unwrap()
+            .rect
+            .unwrap();
+        for &nid in node_ids {
+            let n_rect = sankey
+                .targets
+                .iter()
+                .find(|e| {
+                    e.target
+                        == ChartTarget::SankeyNode {
+                            node_id: nid.to_owned(),
+                        }
+                })
+                .unwrap()
+                .rect
+                .unwrap();
+            assert_rect_encloses(st_rect, n_rect, "sankey SankeyStage -> SankeyNode");
+        }
+    }
+
+    // Scenario 2: Labeled 0-value bar (`c-timeline` Q2) carries label rect;
+    // empty 0-value bar (`c-empty-zero-bar` EmptyZero) and failed `c-too-small` omit `rect` in Rust & JSON.
+    let (_, _, _, timeline) = find_chart("c-timeline");
+    let zero_labeled = &timeline.targets[1];
+    assert!(!zero_labeled.has_shape && zero_labeled.has_label);
+    assert!(zero_labeled.rect.is_some());
+
+    let (ez_p, ez_n, _, empty_zero) = find_chart("c-empty-zero-bar");
+    assert!(empty_zero.targets[0].has_shape && empty_zero.targets[0].rect.is_some());
+    assert!(!empty_zero.targets[1].has_shape && !empty_zero.targets[1].has_label);
+    assert!(empty_zero.targets[1].rect.is_none());
+    let ez_targets_json = &json_val["pages"][ez_p]["nodes"][ez_n]["detail"]["targets"];
+    assert!(ez_targets_json[0].get("rect").is_some());
+    assert!(
+        ez_targets_json[1].get("rect").is_none(),
+        "empty 0-value bar must omit `rect` in JSON"
+    );
+
+    let (ts_p, ts_n, _, too_small) = find_chart("c-too-small");
+    assert_eq!(too_small.targets.len(), 2);
+    let ts_targets_json = &json_val["pages"][ts_p]["nodes"][ts_n]["detail"]["targets"];
+    for (idx, entry) in too_small.targets.iter().enumerate() {
+        assert!(!entry.has_shape && !entry.has_label && entry.rect.is_none());
+        assert!(
+            ts_targets_json[idx].get("rect").is_none(),
+            "CHART_TOO_SMALL target must omit `rect` in JSON"
+        );
+    }
+}

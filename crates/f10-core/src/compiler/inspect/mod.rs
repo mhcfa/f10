@@ -1,8 +1,10 @@
 //! Shared Pass 4 inspection helpers (`PageSelector`, `WrapperDisplay`, `DebugPdfOptions`,
-//! wrapper collapsing, slack/overflow deltas, and canonical formatting).
+//! wrapper collapsing, slack/overflow deltas, canonical formatting, and chart geometry bounds).
 //!
 //! Sits upstream of both `emit` and `compiled` (`ingest` -> `bind` -> `layout` -> `inspect` -> `emit` -> `compiled`)
-//! so `to_markdown("layout")` and `emit_debug_pdf()` share one source of truth.
+//! so `to_markdown("layout")`, `targets()`, `emit_debug_pdf()`, and raster emitters share one source of truth.
+
+pub(crate) mod chart;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;

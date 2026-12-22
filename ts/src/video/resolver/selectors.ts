@@ -6,6 +6,7 @@ import type {
   DiagramConnectorTargetInfo,
   DiagramTargets,
   NodeTargetInfo,
+  Rect,
   SpanTargetInfo,
 } from "../../audit.js";
 import { normalizeZero } from "../easing.js";
@@ -25,6 +26,7 @@ import {
   STACKED_BAR_PRESETS,
   XY_PRESETS,
   assertExhaustive,
+  chartTargetKey,
   computeRectsUnion,
 } from "./types.js";
 import type {
@@ -131,6 +133,11 @@ function collectSankeyNodes(
   return nodes;
 }
 
+function findChartTargetRect(chart: ChartTargets, target: ChartTarget): Rect | undefined {
+  const wantKey = chartTargetKey(target);
+  return chart.targets.find((entry) => chartTargetKey(entry.target) === wantKey)?.rect;
+}
+
 function resolveChartSelector(
   ownerNode: NodeTargetInfo,
   chart: ChartTargets,
@@ -141,14 +148,18 @@ function resolveChartSelector(
   const makeOk = (
     target: ChartTarget,
     chartMarkKind?: ChartMarkKind,
-  ): ResolvedSingleTargetResult => ({
-    ok: true,
-    frameTarget:
-      part !== undefined ? { type: "chart", id, target, part } : { type: "chart", id, target },
-    ownerNode,
-    selectorType: "chart",
-    ...(chartMarkKind !== undefined ? { chartMarkKind } : {}),
-  });
+  ): ResolvedSingleTargetResult => {
+    const rect = part === undefined ? findChartTargetRect(chart, target) : undefined;
+    return {
+      ok: true,
+      frameTarget:
+        part !== undefined ? { type: "chart", id, target, part } : { type: "chart", id, target },
+      ownerNode,
+      selectorType: "chart",
+      ...(chartMarkKind !== undefined ? { chartMarkKind } : {}),
+      ...(rect !== undefined ? { rect } : {}),
+    };
+  };
 
   switch (sel.kind) {
     case "bar": {
@@ -1128,25 +1139,31 @@ export function resolveTargetSelector(
         nodeIds.push(res.nodeId);
       }
       const pathTargets: Extract<FrameTarget, { readonly type: "chart" }>[] = [];
+      const memberRects: Rect[] = [];
       for (let i = 0; i < nodeIds.length; i += 1) {
         const nid = nodeIds[i];
         if (nid === undefined) {
           continue;
         }
+        const nodeTarget: ChartTarget = { kind: "sankeyNode", nodeId: nid };
         pathTargets.push({
           type: "chart",
           id: ownerNode.id,
-          target: { kind: "sankeyNode", nodeId: nid },
+          target: nodeTarget,
         });
+        const nodeRect = findChartTargetRect(chart, nodeTarget);
+        if (nodeRect !== undefined) {
+          memberRects.push(nodeRect);
+        }
         const nextId = nodeIds[i + 1];
         if (nextId !== undefined) {
-          const linkExists = chart.targets.some(
+          const linkEntry = chart.targets.find(
             (entry) =>
               entry.target.kind === "sankeyLink" &&
               entry.target.sourceId === nid &&
               entry.target.targetId === nextId,
           );
-          if (!linkExists) {
+          if (linkEntry === undefined) {
             return {
               ok: false,
               code: "UNKNOWN_TARGET",
@@ -1158,14 +1175,19 @@ export function resolveTargetSelector(
             id: ownerNode.id,
             target: { kind: "sankeyLink", sourceId: nid, targetId: nextId },
           });
+          if (linkEntry.rect !== undefined) {
+            memberRects.push(linkEntry.rect);
+          }
         }
       }
+      const rect = computeRectsUnion(memberRects);
       return {
         ok: true,
         selectorType: "sankeyPath",
         ownerNode,
         nodeIds,
         pathTargets,
+        ...(rect !== undefined ? { rect } : {}),
       };
     }
     default:

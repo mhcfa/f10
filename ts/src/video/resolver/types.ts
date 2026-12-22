@@ -76,6 +76,8 @@ export const DRAW_STROKE_MARKS: ReadonlySet<ChartMarkKind> = new Set([
 export const ZOOMABLE_SELECTOR_TYPES: ReadonlySet<TargetSelector["type"]> = new Set([
   "node",
   "span",
+  "chart",
+  "sankeyPath",
   "diagramAnchor",
   "tableHeaderRow",
   "tableBodyRow",
@@ -335,7 +337,7 @@ export interface ResolvedSingleTargetResult {
   readonly diagramBranchIndex?: number;
   /** Resolved diagram anchor name when targeting `diagramAnchor`. */
   readonly diagramAnchorName?: string;
-  /** Page-space bounding rect for targets that expose layout geometry (`node`, `span`, `diagramAnchor`, `table*`, `listItem`, `diagramConnectorLabel`, `svgElement`). */
+  /** Page-space bounding rect for targets that expose layout geometry (`node`, `span`, `chart` without explicit `part`, `diagramAnchor`, `table*`, `listItem`, `diagramConnectorLabel`, `svgElement`). */
   readonly rect?: Rect;
 }
 
@@ -345,6 +347,7 @@ export interface ResolvedSankeyPathTargetResult {
   readonly ownerNode: NodeTargetInfo;
   readonly nodeIds: readonly string[];
   readonly pathTargets: readonly Extract<FrameTarget, { readonly type: "chart" }>[];
+  readonly rect?: Rect;
 }
 
 export type ResolvedTargetResult = ResolvedSingleTargetResult | ResolvedSankeyPathTargetResult;

@@ -17,6 +17,9 @@ use crate::compiler::bind::{
 };
 use crate::compiler::compiled::CompiledDocument;
 use crate::compiler::ingest::ValidatedConnectorLabel;
+use crate::compiler::inspect::chart::{
+    bbox_to_positive_rect, collect_chart_target_bboxes, preshape_chart_scene, sankey_node_stage_map,
+};
 use crate::compiler::inspect::{
     laid_out_chart_scene, normalize_inline, resolve_bound_span_paragraph,
 };
@@ -24,6 +27,7 @@ use crate::compiler::layout::table::LaidOutTableRow;
 use crate::compiler::layout::{
     LaidOutDocument, LaidOutList, LaidOutListItem, LaidOutListMarker, LaidOutNode, LaidOutNodeKind,
 };
+use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::images::{DecodedImagePayload, ImageFormat};
@@ -181,7 +185,7 @@ pub struct SankeyStageTargetInfo {
     pub node_ids: Vec<String>,
 }
 
-/// Single addressable chart sub-target entry with emitted shape and label presence flags.
+/// Single addressable chart sub-target entry with emitted shape/label flags and optional page-space bounding rect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartTargetEntry {
@@ -192,6 +196,8 @@ pub struct ChartTargetEntry {
     pub has_label: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout_order: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rect: Option<Rect>,
 }
 
 /// Sub-target inventory for a named `chart` node.
@@ -353,6 +359,7 @@ impl TargetPresence {
 pub(super) fn extract_document_targets(compiled: &CompiledDocument) -> DocumentTargets {
     let doc = compiled.doc();
     let layout = compiled.layout();
+    let fonts = compiled.fonts();
 
     let pages = doc
         .pages
@@ -374,7 +381,12 @@ pub(super) fn extract_document_targets(compiled: &CompiledDocument) -> DocumentT
                 let detail = match &bound_node.kind {
                     BoundNode::Chart(chart) => {
                         let scene = laid_out.and_then(|node| laid_out_chart_scene(&node.kind));
-                        Some(TargetNodeDetail::Chart(extract_chart_targets(chart, scene)))
+                        Some(TargetNodeDetail::Chart(extract_chart_targets(
+                            chart,
+                            scene,
+                            rect.origin(),
+                            fonts,
+                        )))
                     }
                     BoundNode::Table(table) => Some(TargetNodeDetail::Table(
                         extract_table_targets(table, laid_out),
@@ -588,8 +600,9 @@ fn push_target_entry(
     target: ChartTarget,
     label: Option<String>,
     presence: TargetPresence,
+    bboxes: &IndexMap<ChartTarget, [f32; 4]>,
 ) {
-    push_target_entry_with_layout_order(targets, target, label, presence, None);
+    push_target_entry_with_layout_order(targets, target, label, presence, None, bboxes);
 }
 
 fn push_target_entry_with_layout_order(
@@ -598,13 +611,16 @@ fn push_target_entry_with_layout_order(
     label: Option<String>,
     presence: TargetPresence,
     layout_order: Option<usize>,
+    bboxes: &IndexMap<ChartTarget, [f32; 4]>,
 ) {
+    let rect = bboxes.get(&target).copied().and_then(bbox_to_positive_rect);
     targets.push(ChartTargetEntry {
         target,
         label,
         has_shape: presence.has_shape,
         has_label: presence.has_label,
         layout_order,
+        rect,
     });
 }
 
@@ -612,21 +628,39 @@ fn append_mark_targets(
     targets: &mut Vec<ChartTargetEntry>,
     marks: &[ChartMarkTargetInfo],
     presence: &IndexMap<ChartTarget, TargetPresence>,
+    bboxes: &IndexMap<ChartTarget, [f32; 4]>,
 ) {
     for mark in marks {
         let target = ChartTarget::Mark {
             mark_index: mark.mark_index,
         };
         let p = direct_presence(presence, &target);
-        push_target_entry(targets, target, mark.label.clone(), p);
+        push_target_entry(targets, target, mark.label.clone(), p, bboxes);
     }
 }
 
-fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> ChartTargets {
+fn extract_chart_targets(
+    chart: &BoundChart,
+    scene: Option<&ChartScene>,
+    origin: Point,
+    fonts: &FontSet,
+) -> ChartTargets {
     let mut presence: IndexMap<ChartTarget, TargetPresence> = IndexMap::new();
-    if let Some(scene) = scene {
-        collect_scene_presence(&scene.primitives, &mut presence);
-    }
+    let bboxes = match scene {
+        Some(scene) if !scene.primitives.is_empty() => {
+            collect_scene_presence(&scene.primitives, &mut presence);
+            let pre_shaped = preshape_chart_scene(scene, fonts);
+            let sankey_node_stage = sankey_node_stage_map(&chart.spec);
+            collect_chart_target_bboxes(
+                origin.x.get(),
+                origin.y.get(),
+                scene,
+                &pre_shaped,
+                &sankey_node_stage,
+            )
+        }
+        Some(_) | None => IndexMap::new(),
+    };
 
     let preset = chart.spec.preset_name().to_owned();
     let mut categories: Vec<String> = Vec::new();
@@ -642,7 +676,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
             for (c, label) in spec.categories.iter().enumerate() {
                 let target = ChartTarget::Bar { category_index: c };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(label.clone()), p);
+                push_target_entry(&mut targets, target, Some(label.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::HorizontalBars(spec) => {
@@ -651,32 +685,44 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
             for (c, label) in spec.categories.iter().enumerate() {
                 let target = ChartTarget::Bar { category_index: c };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(label.clone()), p);
+                push_target_entry(&mut targets, target, Some(label.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::GroupedBars(spec) => {
             categories = spec.categories.clone();
             series = spec.series.iter().map(|s| s.name.clone()).collect();
             marks = extract_cartesian_marks(&spec.marks);
-            populate_grouped_bar_targets(&mut targets, spec.categories.len(), &series, &presence);
+            populate_grouped_bar_targets(
+                &mut targets,
+                spec.categories.len(),
+                &series,
+                &presence,
+                &bboxes,
+            );
         }
         ChartRenderSpec::GroupedHorizontalBars(spec) => {
             categories = spec.categories.clone();
             series = spec.series.iter().map(|s| s.name.clone()).collect();
             marks = extract_cartesian_marks(&spec.marks);
-            populate_grouped_bar_targets(&mut targets, spec.categories.len(), &series, &presence);
+            populate_grouped_bar_targets(
+                &mut targets,
+                spec.categories.len(),
+                &series,
+                &presence,
+                &bboxes,
+            );
         }
         ChartRenderSpec::StackedTimelineBars(spec) => {
             categories = spec.categories.clone();
             series = spec.series.iter().map(|s| s.name.clone()).collect();
             marks = extract_cartesian_marks(&spec.marks);
-            populate_stacked_bar_targets(&mut targets, &categories, &series, &presence);
+            populate_stacked_bar_targets(&mut targets, &categories, &series, &presence, &bboxes);
         }
         ChartRenderSpec::StackedHorizontalBars(spec) => {
             categories = spec.categories.clone();
             series = spec.series.iter().map(|s| s.name.clone()).collect();
             marks = extract_cartesian_marks(&spec.marks);
-            populate_stacked_bar_targets(&mut targets, &categories, &series, &presence);
+            populate_stacked_bar_targets(&mut targets, &categories, &series, &presence, &bboxes);
         }
         ChartRenderSpec::VarianceBridge(spec) => {
             categories = spec.steps.iter().map(|s| s.label.clone()).collect();
@@ -684,7 +730,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
             for (step_index, step) in spec.steps.iter().enumerate() {
                 let target = ChartTarget::BridgeStep { step_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(step.label.clone()), p);
+                push_target_entry(&mut targets, target, Some(step.label.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::MultiScenarioLines(spec) => {
@@ -694,7 +740,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
             for (series_index, name) in series.iter().enumerate() {
                 let target = ChartTarget::Series { series_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(name.clone()), p);
+                push_target_entry(&mut targets, target, Some(name.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::StackedArea(spec) => {
@@ -704,7 +750,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
             for (series_index, name) in series.iter().enumerate() {
                 let target = ChartTarget::Series { series_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(name.clone()), p);
+                push_target_entry(&mut targets, target, Some(name.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::FootballField(spec) => {
@@ -713,7 +759,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
             for (range_index, range) in spec.ranges.iter().enumerate() {
                 let target = ChartTarget::Range { range_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(range.label.clone()), p);
+                push_target_entry(&mut targets, target, Some(range.label.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::Scatter(spec) => {
@@ -724,7 +770,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                 .iter()
                 .map(|s| s.points.iter().map(|p| p.label.clone()).collect())
                 .collect();
-            populate_xy_targets(&mut targets, &series, &point_labels, &presence);
+            populate_xy_targets(&mut targets, &series, &point_labels, &presence, &bboxes);
         }
         ChartRenderSpec::Bubble(spec) => {
             series = spec.series.iter().map(|s| s.name.clone()).collect();
@@ -734,14 +780,14 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                 .iter()
                 .map(|s| s.points.iter().map(|p| p.label.clone()).collect())
                 .collect();
-            populate_xy_targets(&mut targets, &series, &point_labels, &presence);
+            populate_xy_targets(&mut targets, &series, &point_labels, &presence, &bboxes);
         }
         ChartRenderSpec::Pie(spec) => {
             categories = spec.slices.iter().map(|s| s.label.clone()).collect();
             for (slice_index, slice) in spec.slices.iter().enumerate() {
                 let target = ChartTarget::Slice { slice_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(slice.label.clone()), p);
+                push_target_entry(&mut targets, target, Some(slice.label.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::Donut(spec) => {
@@ -749,7 +795,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
             for (slice_index, slice) in spec.slices.iter().enumerate() {
                 let target = ChartTarget::Slice { slice_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(slice.label.clone()), p);
+                push_target_entry(&mut targets, target, Some(slice.label.clone()), p, &bboxes);
             }
             if spec.center_value.is_some() || spec.center_label.is_some() {
                 let target = ChartTarget::DonutCenter {};
@@ -758,7 +804,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                     .center_label
                     .clone()
                     .or_else(|| spec.center_value.clone());
-                push_target_entry(&mut targets, target, label, p);
+                push_target_entry(&mut targets, target, label, p, &bboxes);
             }
         }
         ChartRenderSpec::Treemap(spec) => {
@@ -777,6 +823,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                     Some(item.label.clone()),
                     p,
                     ranks.get(item_index).copied(),
+                    &bboxes,
                 );
             }
         }
@@ -806,6 +853,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                     Some(group.label.clone()),
                     agg,
                     group_ranks.get(group_index).copied(),
+                    &bboxes,
                 );
             }
             for (group_index, group) in spec.groups.iter().enumerate() {
@@ -823,6 +871,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                         Some(item.label.clone()),
                         p,
                         item_ranks.get(item_index).copied(),
+                        &bboxes,
                     );
                 }
             }
@@ -849,7 +898,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                         },
                     ));
                 }
-                push_target_entry(&mut targets, target, stage.label.clone(), agg);
+                push_target_entry(&mut targets, target, stage.label.clone(), agg, &bboxes);
             }
             for stage in &spec.stages {
                 for node in &stage.nodes {
@@ -857,7 +906,7 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                         node_id: node.id.clone(),
                     };
                     let p = direct_presence(&presence, &target);
-                    push_target_entry(&mut targets, target, Some(node.label.clone()), p);
+                    push_target_entry(&mut targets, target, Some(node.label.clone()), p, &bboxes);
                 }
             }
             for link in &spec.links {
@@ -866,13 +915,13 @@ fn extract_chart_targets(chart: &BoundChart, scene: Option<&ChartScene>) -> Char
                     target_id: link.target.clone(),
                 };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, None, p);
+                push_target_entry(&mut targets, target, None, p, &bboxes);
             }
             sankey_stages = Some(stages_info);
         }
     }
 
-    append_mark_targets(&mut targets, &marks, &presence);
+    append_mark_targets(&mut targets, &marks, &presence, &bboxes);
 
     ChartTargets {
         preset,
@@ -889,6 +938,7 @@ fn populate_grouped_bar_targets(
     category_count: usize,
     series: &[String],
     presence: &IndexMap<ChartTarget, TargetPresence>,
+    bboxes: &IndexMap<ChartTarget, [f32; 4]>,
 ) {
     for (series_index, name) in series.iter().enumerate() {
         let target = ChartTarget::Series { series_index };
@@ -902,7 +952,7 @@ fn populate_grouped_bar_targets(
                 },
             ));
         }
-        push_target_entry(targets, target, Some(name.clone()), agg);
+        push_target_entry(targets, target, Some(name.clone()), agg, bboxes);
     }
     for category_index in 0..category_count {
         for series_index in 0..series.len() {
@@ -911,7 +961,7 @@ fn populate_grouped_bar_targets(
                 series_index,
             };
             let p = direct_presence(presence, &target);
-            push_target_entry(targets, target, None, p);
+            push_target_entry(targets, target, None, p, bboxes);
         }
     }
 }
@@ -921,6 +971,7 @@ fn populate_stacked_bar_targets(
     categories: &[String],
     series: &[String],
     presence: &IndexMap<ChartTarget, TargetPresence>,
+    bboxes: &IndexMap<ChartTarget, [f32; 4]>,
 ) {
     for (series_index, name) in series.iter().enumerate() {
         let target = ChartTarget::Series { series_index };
@@ -934,7 +985,7 @@ fn populate_stacked_bar_targets(
                 },
             ));
         }
-        push_target_entry(targets, target, Some(name.clone()), agg);
+        push_target_entry(targets, target, Some(name.clone()), agg, bboxes);
     }
     for (category_index, label) in categories.iter().enumerate() {
         let target = ChartTarget::StackCategory { category_index };
@@ -948,7 +999,7 @@ fn populate_stacked_bar_targets(
                 },
             ));
         }
-        push_target_entry(targets, target, Some(label.clone()), agg);
+        push_target_entry(targets, target, Some(label.clone()), agg, bboxes);
     }
     for category_index in 0..categories.len() {
         for series_index in 0..series.len() {
@@ -957,7 +1008,7 @@ fn populate_stacked_bar_targets(
                 series_index,
             };
             let p = direct_presence(presence, &target);
-            push_target_entry(targets, target, None, p);
+            push_target_entry(targets, target, None, p, bboxes);
         }
     }
 }
@@ -967,6 +1018,7 @@ fn populate_xy_targets(
     series: &[String],
     point_labels: &[Vec<Option<String>>],
     presence: &IndexMap<ChartTarget, TargetPresence>,
+    bboxes: &IndexMap<ChartTarget, [f32; 4]>,
 ) {
     for (series_index, (name, labels)) in series.iter().zip(point_labels).enumerate() {
         let target = ChartTarget::Series { series_index };
@@ -980,7 +1032,7 @@ fn populate_xy_targets(
                 },
             ));
         }
-        push_target_entry(targets, target, Some(name.clone()), agg);
+        push_target_entry(targets, target, Some(name.clone()), agg, bboxes);
     }
     for (series_index, labels) in point_labels.iter().enumerate() {
         for (point_index, label) in labels.iter().enumerate() {
@@ -989,7 +1041,7 @@ fn populate_xy_targets(
                 point_index,
             };
             let p = direct_presence(presence, &target);
-            push_target_entry(targets, target, label.clone(), p);
+            push_target_entry(targets, target, label.clone(), p, bboxes);
         }
     }
 }

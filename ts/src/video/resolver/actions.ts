@@ -304,21 +304,34 @@ export function checkAndExpandAction(
         };
       }
       for (const item of resolvedList) {
-        if (item.selectorType === "sankeyPath" || !ZOOMABLE_SELECTOR_TYPES.has(item.selectorType)) {
-          const itemId =
-            item.selectorType === "sankeyPath"
-              ? item.ownerNode.id
-              : (item.ownerNode?.id ?? item.frameTarget.id);
+        const itemId =
+          item.selectorType === "sankeyPath"
+            ? item.ownerNode.id
+            : (item.ownerNode?.id ?? item.frameTarget.id);
+        if (!ZOOMABLE_SELECTOR_TYPES.has(item.selectorType)) {
           return {
             ok: false,
-            message: `zoom does not support "${item.selectorType}" target on "${itemId}" (supported: node, span, svgElement, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
+            message: `zoom does not support "${item.selectorType}" target on "${itemId}" (supported: node, span, chart, sankeyPath, svgElement, diagramAnchor, tableHeaderRow, tableBodyRow, tableColumn, tableCell, listItem, diagramConnectorLabel, or explicit rect)`,
+          };
+        }
+        if (
+          item.selectorType === "chart" &&
+          item.frameTarget.type === "chart" &&
+          item.frameTarget.part !== undefined
+        ) {
+          return {
+            ok: false,
+            message: `zoom requires a chart target without explicit part on "${itemId}" (got "${item.frameTarget.part}")`,
           };
         }
         const r = item.rect;
         if (!isPositiveFiniteRect(r)) {
           return {
             ok: false,
-            message: `zoom target "${item.ownerNode?.id ?? item.frameTarget.id}" (${item.selectorType}) has zero area (${r?.width ?? 0}x${r?.height ?? 0}pt)`,
+            message:
+              r === undefined
+                ? `zoom target "${itemId}" (${item.selectorType}) has no bounding rect`
+                : `zoom target "${itemId}" (${item.selectorType}) has zero area (${r.width}x${r.height}pt)`,
           };
         }
       }

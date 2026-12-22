@@ -2536,6 +2536,371 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
       expect(uRest.state).toEqual({});
     }
   });
+
+  it("Scenario 4: solves camera framing for single chart sub-targets, sankeyPath, multi-sankeyPath, and mixed targets[], and emits ATTENTION_BEFORE_ENTRANCE", () => {
+    const chartCamTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "kpi-note",
+              kind: "box",
+              astPath: "pages[0].root.children[0].node",
+              rect: { x: 620, y: 60, width: 220, height: 80 },
+            },
+            {
+              id: "sk",
+              kind: "chart",
+              astPath: "pages[0].root.children[1].node",
+              rect: { x: 40, y: 60, width: 520, height: 220 },
+              detail: {
+                type: "chart",
+                preset: "sankey",
+                categories: [],
+                series: [],
+                marks: [],
+                sankeyStages: [
+                  { stageIndex: 0, label: "In", nodeIds: ["rev"] },
+                  { stageIndex: 1, label: "Mid", nodeIds: ["gp"] },
+                  { stageIndex: 2, label: "Out", nodeIds: ["rd", "sga"] },
+                ],
+                targets: [
+                  {
+                    target: { kind: "sankeyStage", stageIndex: 0 },
+                    label: "In",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 50, y: 70, width: 60, height: 190 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rev" },
+                    label: "Revenue",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 60, y: 90, width: 30, height: 140 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "gp" },
+                    label: "Gross Profit",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 240, y: 100, width: 30, height: 120 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rd" },
+                    label: "R&D",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 440, y: 90, width: 30, height: 70 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "sga" },
+                    label: "SG&A",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 440, y: 180, width: 30, height: 60 },
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 90, y: 95, width: 150, height: 125 },
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "rd" },
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 270, y: 95, width: 170, height: 65 },
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "gp", targetId: "sga" },
+                    hasShape: true,
+                    hasLabel: false,
+                    rect: { x: 270, y: 165, width: 170, height: 70 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "tm",
+              kind: "chart",
+              astPath: "pages[0].root.children[2].node",
+              rect: { x: 40, y: 310, width: 300, height: 180 },
+              detail: {
+                type: "chart",
+                preset: "groupedTreemap",
+                categories: [],
+                series: ["Software"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "treemapGroup", groupIndex: 0 },
+                    label: "Software",
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                    rect: { x: 60, y: 330, width: 180, height: 140 },
+                  },
+                  {
+                    target: { kind: "tile", groupIndex: 0, itemIndex: 0 },
+                    label: "Core",
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                    rect: { x: 64, y: 344, width: 172, height: 122 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "bars",
+              kind: "chart",
+              astPath: "pages[0].root.children[3].node",
+              rect: { x: 400, y: 310, width: 460, height: 180 },
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1", "Q2"],
+                series: [],
+                marks: [{ markIndex: 0, kind: "referenceLine", label: "Target" }],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 460, y: 340, width: 60, height: 120 },
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    label: "Q2",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 600, y: 320, width: 60, height: 140 },
+                  },
+                  {
+                    target: { kind: "mark", markIndex: 0 },
+                    label: "Target",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 440, y: 360, width: 380, height: 14 },
+                  },
+                ],
+              },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const video = { widthPx: 960, heightPx: 540, fps: 10 } as const;
+
+    // 1. Verify exact settled CameraSpec.rect for single, sankeyPath, multi-sankeyPath, and mixed zooms.
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-node",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.sankeyNode("sk", "rev"),
+                  paddingPt: 10,
+                  maxZoom: 3.0,
+                  durationSec: 0,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b-path",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.sankeyPath("sk", ["rev", "gp", "rd"]),
+                  paddingPt: 20,
+                  maxZoom: 3.0,
+                  durationSec: 0,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b-multi-path",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  targets: [
+                    target.sankeyPath("sk", ["gp", "rd"]),
+                    target.sankeyPath("sk", ["gp", "sga"]),
+                  ],
+                  paddingPt: 10,
+                  maxZoom: 3.0,
+                  durationSec: 0,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b-mixed",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  targets: [target.sankeyNode("sk", "rev"), target.node("kpi-note")],
+                  paddingPt: 0,
+                  maxZoom: 3.0,
+                  durationSec: 0,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b-bar-mark-tm",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  targets: [
+                    target.treemapGroup("tm", "Software"),
+                    target.bar("bars", "Q1"),
+                    target.mark("bars", { label: "Target" }),
+                  ],
+                  paddingPt: 0,
+                  maxZoom: 3.0,
+                  durationSec: 0,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const audit = auditVideoTimeline({ storyboard: sb, targets: chartCamTargets, video });
+    expect(audit.hasErrors).toBe(false);
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets: chartCamTargets, video });
+
+    // Beat 0: rev rect [60, 90, 30x140] padded by 10 -> [50, 80, 50x160], zoom = min(3.0, min(960/50, 540/160)) = 3.0
+    // vw = 320, vh = 180, centered at (75, 160) -> x clamped to 0, y = 160 - 90 = 70.
+    const u0 = tl.stateAt(0);
+    expect(u0.type).toBe("frame");
+    if (u0.type === "frame") {
+      expect(u0.state.camera?.rect.x).toBeCloseTo(0, 4);
+      expect(u0.state.camera?.rect.y).toBeCloseTo(70, 4);
+      expect(u0.state.camera?.rect.width).toBeCloseTo(320, 4);
+      expect(u0.state.camera?.rect.height).toBeCloseTo(180, 4);
+    }
+
+    // Beat 1: sankeyPath(rev->gp->rd) union = [60, 90]..[470, 230] (410x140), padded by 20 -> [40, 70, 450x180]
+    // zoom = min(3.0, min(960/450, 540/180)) = 960/450 = 2.1333..., vw = 450, vh = 253.125
+    // center = (265, 160) -> x = 265 - 225 = 40, y = 160 - 126.5625 = 33.4375.
+    const u1 = tl.stateAt(10);
+    expect(u1.type).toBe("frame");
+    if (u1.type === "frame") {
+      expect(u1.state.camera?.rect.x).toBeCloseTo(40, 4);
+      expect(u1.state.camera?.rect.y).toBeCloseTo(33.4375, 4);
+      expect(u1.state.camera?.rect.width).toBeCloseTo(450, 4);
+      expect(u1.state.camera?.rect.height).toBeCloseTo(253.125, 4);
+    }
+
+    // Beat 2: [gp->rd, gp->sga] union = [240, 90]..[470, 240] (230x150), padded by 10 -> [230, 80, 250x170]
+    // zoom = min(3.0, min(960/250, 540/170)) = 3.0 -> vw = 320, vh = 180
+    // center = (355, 165) -> x = 355 - 160 = 195, y = 165 - 90 = 75.
+    const u2 = tl.stateAt(20);
+    expect(u2.type).toBe("frame");
+    if (u2.type === "frame") {
+      expect(u2.state.camera?.rect.x).toBeCloseTo(195, 4);
+      expect(u2.state.camera?.rect.y).toBeCloseTo(75, 4);
+      expect(u2.state.camera?.rect.width).toBeCloseTo(320, 4);
+      expect(u2.state.camera?.rect.height).toBeCloseTo(180, 4);
+    }
+
+    // Beat 3: mixed [rev (60..90, 90..230), kpi-note (620..840, 60..140)] -> union [60, 60]..[840, 230] (780x170)
+    // zoom = min(3.0, min(960/780, 540/170)) = 960/780 -> vw = 780, vh = 438.75
+    // center = (450, 145) -> x = 450 - 390 = 60, y clamped to 0.
+    const u3 = tl.stateAt(30);
+    expect(u3.type).toBe("frame");
+    if (u3.type === "frame") {
+      expect(u3.state.camera?.rect.x).toBeCloseTo(60, 4);
+      expect(u3.state.camera?.rect.y).toBeCloseTo(0, 4);
+      expect(u3.state.camera?.rect.width).toBeCloseTo(780, 4);
+      expect(u3.state.camera?.rect.height).toBeCloseTo(438.75, 4);
+    }
+
+    // Beat 4: [treemapGroup, bar, mark] union = [60, 330]..[820, 470] (760x140) -> vw = 760, vh = 427.5.
+    const u4 = tl.stateAt(40);
+    expect(u4.type).toBe("frame");
+    if (u4.type === "frame") {
+      expect(u4.state.camera?.rect.width).toBeCloseTo(760, 4);
+      expect(u4.state.camera?.rect.height).toBeCloseTo(427.5, 4);
+    }
+
+    // 2. ATTENTION_BEFORE_ENTRANCE triggers when zoom starts before chart sub-target or sankeyPath entrance.
+    const earlyZoomSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-early-zoom",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  target: target.sankeyPath("sk", ["rev", "gp"]),
+                  at: 0,
+                  untilAt: 0.5,
+                },
+                {
+                  effect: "zoom",
+                  target: target.bar("bars", "Q1"),
+                  at: 0.5,
+                  untilAt: 1.0,
+                },
+              ],
+            },
+            {
+              id: "b-late-enter",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                { effect: "revealChart", target: target.sankeyPath("sk", ["rev", "gp"]) },
+                { effect: "revealChart", target: target.bar("bars", "Q1") },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const earlyAudit = auditVideoTimeline({
+      storyboard: earlyZoomSb,
+      targets: chartCamTargets,
+      video,
+    });
+    expect(earlyAudit.hasErrors).toBe(false);
+    const earlyWarnings = earlyAudit.diagnostics.filter(
+      (d) => d.code === "ATTENTION_BEFORE_ENTRANCE",
+    );
+    expect(earlyWarnings).toHaveLength(2);
+  });
 });
 
 interface CameraScreenSample {

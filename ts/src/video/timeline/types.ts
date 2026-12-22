@@ -265,9 +265,6 @@ export function computeUnionRect(resolvedList: readonly ResolvedTargetResult[]):
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const rt of resolvedList) {
-    if (rt.selectorType === "sankeyPath") {
-      return undefined;
-    }
     const r = rt.rect;
     if (r === undefined) {
       return undefined;

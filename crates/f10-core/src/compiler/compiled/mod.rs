@@ -192,6 +192,10 @@ impl CompiledDocument {
         &self.inner.layout
     }
 
+    pub(super) fn fonts(&self) -> &FontSet {
+        &self.inner.fonts
+    }
+
     /// Returns deterministically sorted Pass 3 diagnostics collected across all pages.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.inner.diagnostics

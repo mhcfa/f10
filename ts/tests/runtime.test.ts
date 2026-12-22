@@ -3080,7 +3080,14 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
         for (const entry of barsNode.detail.targets) {
           expect(Object.hasOwn(entry, "layoutOrder")).toBe(false);
         }
-        expect(barsNode.detail.targets).toEqual([
+        expect(
+          barsNode.detail.targets.map(({ target, label, hasShape, hasLabel }) => ({
+            target,
+            label,
+            hasShape,
+            hasLabel,
+          })),
+        ).toEqual([
           {
             target: { kind: "bar", categoryIndex: 0 },
             label: "Q1",
@@ -3100,6 +3107,12 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
             hasLabel: true,
           },
         ]);
+        for (const entry of barsNode.detail.targets) {
+          expect(entry.rect).toBeDefined();
+          expect(Object.isFrozen(entry.rect)).toBe(true);
+          expect(entry.rect?.width).toBeGreaterThan(0);
+          expect(entry.rect?.height).toBeGreaterThan(0);
+        }
       }
 
       // Sankey targets expose sankeyStages and stage/node/link targets.

@@ -15,6 +15,8 @@ use crate::compiler::bind::table::BoundTableRowKind;
 #[cfg(any(feature = "raster", test))]
 use crate::compiler::bind::{BoundConnector, BoundDocument, BoundListItem, BoundNode};
 #[cfg(any(feature = "raster", test))]
+use crate::compiler::inspect::chart::sankey_node_stage_map;
+#[cfg(any(feature = "raster", test))]
 use crate::error::F10Error;
 #[cfg(any(feature = "raster", test))]
 use crate::id::NodeId;
@@ -442,7 +444,7 @@ mod validated {
         ChartTarget, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle, F10Error,
         FrameState, FrameTarget, IndexMap, MAX_CAMERA_ZOOM, NodeId, Rgba, SpotlightCutout,
         SpotlightSpec, StrokeReveal, TableSection, TargetOverride, Transform2D, WipeReveal,
-        parse_hex_rgba,
+        parse_hex_rgba, sankey_node_stage_map,
     };
     #[cfg(feature = "svg")]
     use super::{DecodedImagePayload, IndexSet, index_svg_elements};
@@ -724,13 +726,8 @@ mod validated {
                     if entry.sankey_node_stage.is_empty()
                         && let Some(bound_node) = doc.node(node_id)
                         && let BoundNode::Chart(chart) = &bound_node.kind
-                        && let ChartRenderSpec::Sankey(sankey) = &chart.spec
                     {
-                        for (stage_idx, stage) in sankey.stages.iter().enumerate() {
-                            for node in &stage.nodes {
-                                entry.sankey_node_stage.insert(node.id.clone(), stage_idx);
-                            }
-                        }
+                        entry.sankey_node_stage = sankey_node_stage_map(&chart.spec);
                     }
                     entry.target_overrides.insert(key, validated_ov);
                     if is_active {
