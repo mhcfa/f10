@@ -8896,3 +8896,288 @@ fn regression_diagonal_zero_area_lines_skip_fill_phase_while_bowtie_and_curves_f
         "single-cubic open lens path must still trace under TraceThenFill"
     );
 }
+
+#[cfg(feature = "raster")]
+#[test]
+fn diagram_bus_branch_stroke_reveal_progressively_sweeps_trunk_and_crossbar_arms() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Horizontal bus (conn 0, solid `#2563eb`, weight 4, startArrow + endArrow):
+    //   `hub` bottom center (160, 40), offset bend 60 => y_bar = 100 (trunk ~48pt).
+    //   Branch 0 -> `b0` top center (60, 150)  [delta = -100]
+    //   Branch 1 -> `b1` top center (210, 150) [delta = +50]
+    //   Branch 2 -> `b2` top center (290, 150) [delta = +130]
+    // Vertical bus (conn 1, dashed `#dc2626`, weight 4, endArrow):
+    //   `vhub` right center (340, 110), offset bend 40 => x_bar = 380 (trunk 40pt).
+    //   Branch 0 -> `v0` left center (440, 30)  [delta = -80]
+    //   Branch 1 -> `v1` left center (440, 190) [delta = +80]
+    let spec = json!({
+        "defaultPageSize": { "width": 500.0, "height": 230.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "diagram",
+                "id": "diag",
+                "child": {
+                    "type": "box",
+                    "width": 500.0,
+                    "height": 230.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            { "inset": { "top": 10.0, "left": 130.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "hub", "width": 60.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 150.0, "left": 40.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "b0", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 150.0, "left": 190.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "b1", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 150.0, "left": 270.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "b2", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 95.0, "left": 310.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "vhub", "width": 30.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 15.0, "left": 440.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "v0", "width": 30.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } },
+                            { "inset": { "top": 175.0, "left": 440.0, "right": 0.0, "bottom": 0.0 }, "node": { "type": "box", "anchor": "v1", "width": 30.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } } }
+                        ]
+                    }
+                },
+                "connectors": [
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "hub", "side": "bottom" },
+                        "bend": { "type": "offset", "value": 60.0 },
+                        "stroke": { "weight": 4.0, "color": "#2563eb", "style": "solid" },
+                        "startArrow": "triangle",
+                        "endArrow": "triangle",
+                        "branches": [
+                            { "to": { "anchor": "b0", "side": "top" } },
+                            { "to": { "anchor": "b1", "side": "top" } },
+                            { "to": { "anchor": "b2", "side": "top" } }
+                        ]
+                    },
+                    {
+                        "type": "bus",
+                        "from": { "anchor": "vhub", "side": "right" },
+                        "bend": { "type": "offset", "value": 40.0 },
+                        "stroke": { "weight": 4.0, "color": "#dc2626", "style": "dashed" },
+                        "endArrow": "triangle",
+                        "branches": [
+                            { "to": { "anchor": "v0", "side": "left" } },
+                            { "to": { "anchor": "v1", "side": "left" } }
+                        ]
+                    }
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let resting = session.render_frame(&p1(), None).unwrap();
+
+    let is_blue = |p: [u8; 4]| u16::from(p[2]) > u16::from(p[0]) + 40;
+    let is_full_blue = |p: [u8; 4]| p[0] < 70 && p[1] < 130 && p[2] > 210;
+    let is_dim25_blue = |p: [u8; 4]| {
+        p[0] > 180 && p[0] < 225 && p[2] > 235 && u16::from(p[2]) > u16::from(p[0]) + 25
+    };
+    let is_red = |p: [u8; 4]| u16::from(p[0]) > u16::from(p[2]) + 40;
+
+    let branch_ov =
+        |conn: usize, br: usize, opacity: Option<f32>, sr: Option<f32>| TargetOverride {
+            opacity,
+            stroke_reveal: sr.map(stroke_rev),
+            ..ov(FrameTarget::DiagramBusBranch {
+                id: "diag".to_owned(),
+                connector_index: conn,
+                branch_index: br,
+            })
+        };
+
+    // 1. progress = 0.0 on branch 0 with branches 1 & 2 hidden => ZERO blue ink (no floating start arrow or trunk pop).
+    let f_zero = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    branch_ov(0, 0, None, Some(0.0)),
+                    branch_ov(0, 1, Some(0.0), None),
+                    branch_ov(0, 2, Some(0.0), None),
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        count_color_in_rect(&f_zero, 45, 40, 305, 150, is_blue),
+        0,
+        "branch 0 stroke_reveal=0.0 with sibling branches hidden must emit zero blue ink"
+    );
+
+    // 2. Early branch 0 (`progress = 0.14`): trunk sweeps partially from hub; lower trunk, crossbar, and drop stay uninked.
+    let f_trunk = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    branch_ov(0, 0, None, Some(0.14)),
+                    branch_ov(0, 1, Some(0.0), None),
+                    branch_ov(0, 2, Some(0.0), None),
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&f_trunk, 154, 42, 166, 72, is_blue) > 0,
+        "early branch 0 draw must sweep upper trunk"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_trunk, 154, 86, 166, 98, is_blue),
+        0,
+        "early branch 0 draw must NOT pop full trunk down to junction"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_trunk, 55, 96, 152, 104, is_blue),
+        0,
+        "early branch 0 draw must NOT pop left crossbar before trunk completes"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_trunk, 54, 105, 66, 148, is_blue),
+        0,
+        "early branch 0 draw must NOT draw drop before crossbar completes"
+    );
+
+    // 3. Mid branch 0 (`progress = 0.55`): trunk complete, left crossbar sweeps partway from junction toward b0, drop uninked.
+    let f_left_arm = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    branch_ov(0, 0, None, Some(0.55)),
+                    branch_ov(0, 1, Some(0.0), None),
+                    branch_ov(0, 2, Some(0.0), None),
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&f_left_arm, 154, 82, 166, 98, is_blue) > 0,
+        "mid branch 0 draw must have completed trunk down to junction"
+    );
+    assert!(
+        count_color_in_rect(&f_left_arm, 118, 96, 154, 104, is_blue) > 0,
+        "mid branch 0 draw must sweep inner left crossbar from junction"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_left_arm, 60, 96, 92, 104, is_blue),
+        0,
+        "mid branch 0 draw must NOT pop outer left crossbar out to b0"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_left_arm, 54, 105, 66, 148, is_blue),
+        0,
+        "mid branch 0 draw must keep drop 0 hidden until crossbar reaches b0"
+    );
+
+    // 4. Branch 0 settled (resting), branch 1 hidden, branch 2 mid-sweep (`progress = 0.50`):
+    //    trunk + full left arm + drop 0 stay solid; right arm sweeps partway from junction toward b2.
+    let f_right_arm = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    branch_ov(0, 1, Some(0.0), None),
+                    branch_ov(0, 2, None, Some(0.50)),
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&f_right_arm, 60, 96, 154, 104, is_full_blue) > 100
+            && count_color_in_rect(&f_right_arm, 54, 106, 66, 146, is_full_blue) > 60,
+        "settled branch 0 must keep full left arm and drop 0 solid while branch 2 draws"
+    );
+    assert!(
+        count_color_in_rect(&f_right_arm, 166, 96, 205, 104, is_full_blue) > 0,
+        "mid branch 2 draw must sweep inner right crossbar outward from junction"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_right_arm, 245, 96, 290, 104, is_blue),
+        0,
+        "mid branch 2 draw must NOT pop outer right crossbar out to b2"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_right_arm, 284, 106, 296, 148, is_blue),
+        0,
+        "mid branch 2 draw must keep drop 2 hidden until crossbar reaches b2"
+    );
+
+    // 5. Same-side dimmed inner branch 1 (`opacity = 0.25`, resting) + outer branch 2 still on trunk (`progress = 0.14`):
+    //    inner right arm `[160, 210]` stays smoothly at dimmed 0.25 (must NOT pop to 1.0 before branch 2 reaches crossbar).
+    let f_dim_inner = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    branch_ov(0, 0, Some(0.0), None),
+                    branch_ov(0, 1, Some(0.25), None),
+                    branch_ov(0, 2, None, Some(0.14)),
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&f_dim_inner, 170, 98, 204, 102, is_dim25_blue) > 30,
+        "inner dimmed branch 1 crossbar must stay visible at 0.25 while outer branch 2 is still on trunk"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_dim_inner, 170, 98, 204, 102, is_full_blue),
+        0,
+        "outer branch 2 must NOT pop inner dimmed branch 1 crossbar to full 1.0 before reaching the crossbar"
+    );
+
+    // 6. Vertical dashed bus (conn 1): v0 resting, v1 mid-sweep (`progress = 0.50`):
+    //    lower dashed arm sweeps smoothly from y=110 toward y=190 with 0 px dash drift vs resting.
+    let f_vert = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![branch_ov(1, 1, None, Some(0.50))],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&f_vert, 376, 114, 384, 145, is_red) > 0,
+        "vertical dashed bus branch 1 mid-sweep must paint inner lower arm"
+    );
+    assert_eq!(
+        count_color_in_rect(&f_vert, 376, 168, 384, 188, is_red),
+        0,
+        "vertical dashed bus branch 1 mid-sweep must NOT pop outer lower arm"
+    );
+    let px = |frame: &RasterFrame, x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * frame.width.get() + x) * 4) as usize;
+        [
+            frame.pixels[i],
+            frame.pixels[i + 1],
+            frame.pixels[i + 2],
+            frame.pixels[i + 3],
+        ]
+    };
+    for y in 114..145 {
+        let p_rev = px(&f_vert, 380, y);
+        if is_red(p_rev) {
+            assert_eq!(
+                p_rev,
+                px(&resting, 380, y),
+                "vertical dashed bus crossbar must have 0 px dash drift at y={y}"
+            );
+        }
+    }
+}

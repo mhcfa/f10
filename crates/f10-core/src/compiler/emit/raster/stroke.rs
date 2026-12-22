@@ -1111,12 +1111,15 @@ pub(super) struct BusConnectorDrawArgs<'a> {
     pub connector_index: usize,
 }
 
-/// Effective relative opacity (`0.0..=1.0`) for one bus branch (`0.0` when transform is singular).
+/// Effective relative opacity (`0.0..=1.0`) for one bus branch (`0.0` when transform is singular
+/// or `stroke_reveal.progress <= 0.0`).
 pub(super) fn bus_branch_effective_opacity(ov: Option<&ValidatedTargetOverride>) -> f32 {
     let Some(ov) = ov else {
         return 1.0;
     };
-    if ov.transform.is_some_and(|t| t.is_singular()) {
+    if ov.transform.is_some_and(|t| t.is_singular())
+        || ov.stroke_reveal.is_some_and(|sr| sr.progress <= 0.0)
+    {
         return 0.0;
     }
     ov.opacity.unwrap_or(1.0).clamp(0.0, 1.0)
@@ -1270,7 +1273,7 @@ struct BusTrunkDrawArgs {
 
 struct BusRevealPlan {
     trunk_reveal_d: Option<f64>,
-    crossbar_window: Option<(f64, f64)>,
+    reached_coords: Vec<f64>,
     full_resting_bar: bool,
     drop_reveals: Vec<Option<(StrokeReveal, f32)>>,
 }
@@ -1304,7 +1307,7 @@ fn draw_bus_trunk(
     let Some(tr) = trimmed_trunk else {
         return Ok(());
     };
-    if let Some((s, e)) = tr.shaft
+    let drew_shaft = if let Some((s, e)) = tr.shaft
         && l_trunk > 0.0
         && trunk_d > STUB_EPS_PT
     {
@@ -1325,8 +1328,13 @@ fn draw_bus_trunk(
                 },
             )?;
         }
-    }
-    if let Some(head) = tr.start_head {
+        true
+    } else {
+        false
+    };
+    if (drew_shaft || tr.shaft.is_none())
+        && let Some(head) = tr.start_head
+    {
         draw_triangle_vertices(target, head, stroke.color);
     }
     Ok(())
@@ -1470,109 +1478,104 @@ pub(super) fn paint_bus_connector_animated(
 
     let trunk_op = bus_trunk_opacity(branch_count, args.connector_index, args.branch_overrides);
 
-    // Resolve per-part reveal budgets uniformly for both active `connector_reveal` and non-reveal.
-    let reveal_plan = if let Some(sr) = active_reveal {
-        let mut branch_budgets = Vec::with_capacity(branch_count);
+    let branch_reveals: Vec<Option<StrokeReveal>> = (0..branch_count)
+        .map(|b_idx| {
+            args.branch_overrides
+                .get(&(args.connector_index, b_idx))
+                .and_then(|ov| ov.stroke_reveal)
+                .filter(|sr| !sr.is_resting_identity())
+        })
+        .collect();
+    let has_branch_reveal =
+        (0..branch_count).any(|b_idx| branch_ops[b_idx] > 0.0 && branch_reveals[b_idx].is_some());
+    let has_any_reveal = active_reveal.is_some() || has_branch_reveal;
+
+    // Resolve per-part reveal budgets uniformly across whole-bus `connector_reveal` and per-branch
+    // `DiagramBusBranch` `stroke_reveal` (`eff_p = conn_p * branch_p`), progressively sweeping the
+    // unrevealed trunk and each active branch's crossbar arm into its drop.
+    let reveal_plan = if has_any_reveal {
+        let conn_p = active_reveal.map_or(1.0_f64, |sr| f64::from(sr.progress));
         let mut max_d_b = 0.0_f64;
-        for (b_idx, &l_b) in branch_total_lens.iter().enumerate() {
-            let d_b = f64::from(sr.progress) * l_b;
+        let mut reached_coords = Vec::with_capacity(branch_count);
+        let mut drop_reveals = Vec::with_capacity(branch_count);
+
+        for b_idx in 0..branch_count {
+            let branch_p = branch_reveals[b_idx].map_or(1.0_f64, |sr| f64::from(sr.progress));
+            let eff_p = conn_p * branch_p;
+            let d_b = eff_p * branch_total_lens[b_idx];
+            let delta = branch_deltas[b_idx];
+            let dist = delta.abs();
+
             if branch_ops[b_idx] > 0.0 {
                 max_d_b = max_d_b.max(d_b);
-            }
-            branch_budgets.push(d_b);
-        }
-        if branch_budgets.is_empty() {
-            max_d_b = f64::from(sr.progress) * l_trunk;
-        }
-
-        let mut arm_min_reach = 0.0_f64;
-        let mut arm_max_reach = 0.0_f64;
-        for (b_idx, &delta) in branch_deltas.iter().enumerate() {
-            if branch_ops[b_idx] <= 0.0 {
-                continue;
-            }
-            let dist = delta.abs();
-            let reach = (branch_budgets[b_idx] - l_trunk).clamp(0.0, dist);
-            if delta < 0.0 {
-                arm_min_reach = arm_min_reach.max(reach);
-            } else if delta > 0.0 {
-                arm_max_reach = arm_max_reach.max(reach);
-            }
-        }
-
-        let mut drop_reveals = Vec::with_capacity(branch_count);
-        for b_idx in 0..branch_count {
-            let dist = branch_deltas[b_idx].abs();
-            let l_drop = branch_drop_lens[b_idx];
-            let drop_d = (branch_budgets[b_idx] - l_trunk - dist).clamp(0.0, l_drop);
-            let branch_p = if branch_total_lens[b_idx] > 0.0 {
-                (branch_budgets[b_idx] / branch_total_lens[b_idx]).clamp(0.0, 1.0) as f32
+                let reach = (d_b - l_trunk).clamp(0.0, dist);
+                let reached = if delta < 0.0 {
+                    j_coord - reach
+                } else if delta > 0.0 {
+                    j_coord + reach
+                } else {
+                    j_coord
+                };
+                reached_coords.push(reached);
             } else {
-                sr.progress
-            };
-            let drop_p = if l_drop > 0.0 {
-                (drop_d / l_drop).clamp(0.0, 1.0) as f32
-            } else if branch_budgets[b_idx] >= l_trunk + dist - STUB_EPS_PT {
-                1.0
-            } else {
-                0.0
-            };
+                reached_coords.push(j_coord);
+            }
 
-            let branch_ov = args.branch_overrides.get(&(args.connector_index, b_idx));
-            let effective_sr = match branch_ov.and_then(|ov| ov.stroke_reveal) {
-                Some(b_sr) => StrokeReveal {
-                    progress: drop_p * b_sr.progress,
-                    fill_mode: None,
-                    order: None,
-                },
-                None => StrokeReveal {
-                    progress: drop_p,
-                    fill_mode: None,
-                    order: None,
-                },
-            };
-            let head_progress = match branch_ov.and_then(|ov| ov.stroke_reveal) {
-                Some(b_sr) => branch_p * b_sr.progress,
-                None => branch_p,
-            };
-            drop_reveals.push(Some((effective_sr, head_progress)));
+            if eff_p >= 1.0 {
+                drop_reveals.push(None);
+            } else {
+                let l_drop = branch_drop_lens[b_idx];
+                let drop_d = (d_b - l_trunk - dist).clamp(0.0, l_drop);
+                let drop_p = if l_drop > 0.0 {
+                    (drop_d / l_drop).clamp(0.0, 1.0) as f32
+                } else if d_b >= l_trunk + dist - STUB_EPS_PT {
+                    1.0
+                } else {
+                    0.0
+                };
+                let head_progress = eff_p.clamp(0.0, 1.0) as f32;
+                drop_reveals.push(Some((
+                    StrokeReveal {
+                        progress: drop_p,
+                        fill_mode: None,
+                        order: None,
+                    },
+                    head_progress,
+                )));
+            }
+        }
+        if branch_count == 0 {
+            max_d_b = conn_p * l_trunk;
         }
 
-        let crossbar_window = (arm_min_reach > STUB_EPS_PT || arm_max_reach > STUB_EPS_PT)
-            .then_some((j_coord - arm_min_reach, j_coord + arm_max_reach));
+        let trunk_reveal_d = if l_trunk > 0.0 && max_d_b >= l_trunk - STUB_EPS_PT {
+            None
+        } else {
+            Some(max_d_b.min(l_trunk))
+        };
         BusRevealPlan {
-            trunk_reveal_d: Some(max_d_b.min(l_trunk)),
-            crossbar_window,
-            full_resting_bar: sr.progress >= 1.0,
+            trunk_reveal_d,
+            reached_coords,
+            full_resting_bar: false,
             drop_reveals,
         }
     } else {
-        let drop_reveals = (0..branch_count)
-            .map(|b_idx| {
-                args.branch_overrides
-                    .get(&(args.connector_index, b_idx))
-                    .and_then(|ov| ov.stroke_reveal)
-                    .filter(|sr| !sr.is_resting_identity())
-                    .map(|sr| (sr, sr.progress))
-            })
-            .collect();
         BusRevealPlan {
             trunk_reveal_d: None,
-            crossbar_window: None,
+            reached_coords: branch_coords,
             full_resting_bar: true,
-            drop_reveals,
+            drop_reveals: vec![None; branch_count],
         }
     };
     let BusRevealPlan {
         trunk_reveal_d,
-        crossbar_window,
+        reached_coords,
         full_resting_bar,
         drop_reveals,
     } = reveal_plan;
 
-    // Build crossbar sub-spans dimmed by max opacity of the branches they feed, clipped to any reveal window.
-    let mut crossbar_spans: Vec<CrossbarSpan> = Vec::new();
-    if let Some((c0, c1)) = args.crossbar {
+    // Build crossbar sub-spans dimmed by max opacity of the branches whose reached arms cover them.
+    let crossbar_spans: Vec<CrossbarSpan> = if let Some((c0, c1)) = args.crossbar {
         let (raw_a, raw_b) = if horizontal_crossbar {
             (f64::from(c0.x.get()), f64::from(c1.x.get()))
         } else {
@@ -1580,26 +1583,10 @@ pub(super) fn paint_bus_connector_animated(
         };
         let bar_min = raw_a.min(raw_b);
         let bar_max = raw_a.max(raw_b);
-        let raw_spans =
-            build_bus_crossbar_spans(j_coord, bar_min, bar_max, &branch_coords, &branch_ops);
-        for span in raw_spans {
-            if active_reveal.is_some() {
-                if let Some((w_min, w_max)) = crossbar_window {
-                    let lo = span.min.max(w_min);
-                    let hi = span.max.min(w_max);
-                    if hi > lo + STUB_EPS_PT {
-                        crossbar_spans.push(CrossbarSpan {
-                            min: lo,
-                            max: hi,
-                            opacity: span.opacity,
-                        });
-                    }
-                }
-            } else {
-                crossbar_spans.push(span);
-            }
-        }
-    }
+        build_bus_crossbar_spans(j_coord, bar_min, bar_max, &reached_coords, &branch_ops)
+    } else {
+        Vec::new()
+    };
 
     // Collect distinct active opacity levels in ascending order so lower-opacity segments paint
     // first (one shared opacity layer per dimmed level => zero T-junction double-paint dots) and
@@ -1813,7 +1800,7 @@ fn paint_single_bus_drop(
             }
         }
         // Only draw arrowhead once the drop itself has begun revealing (zero floating drops).
-        if sr.progress > 0.0 || (tr.shaft.is_none() && head_progress > 0.0) {
+        if sr.progress > 0.0 {
             draw_revealed_end_arrowhead(t, tr.end_head, stroke.color, head_progress);
         }
         Ok(())
