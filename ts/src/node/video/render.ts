@@ -512,7 +512,7 @@ export async function renderVideoInput(
       const blockedAudit = auditResolvedVideoTimeline({
         resolved: staticResolved,
         video: videoConfig,
-        estimateMissingDurations: true,
+        missingDurationPolicy: estimate ? "estimate" : "blocked-preflight",
         ...(thresholds !== undefined ? { thresholds } : {}),
       });
       const checkResult = assembleVideoCheckResult({
@@ -552,8 +552,8 @@ export async function renderVideoInput(
       resolved: staticResolved,
       video: videoConfig,
       ...(audio !== undefined
-        ? { beatDurations: audio.beatDurations }
-        : { estimateMissingDurations: true }),
+        ? { beatDurations: audio.beatDurations, missingDurationPolicy: "strict" as const }
+        : { missingDurationPolicy: "estimate" as const }),
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 

@@ -11,10 +11,12 @@ import {
 } from "../../src/node/video/errors.js";
 import {
   DEFAULT_TRIM_OPTIONS,
+  appendWavChunk,
   createSilenceWavPcm16,
   encodeWavPcm16,
   parseWav,
   parseWavHeader,
+  parseWavHeaderWithChunk,
   trimAndLevelWav,
   wrapPcm16AsWav,
 } from "../../src/node/video/wav.js";
@@ -754,5 +756,72 @@ describe("Scenario 2: Breath-preserving silence trimming, capped RMS leveling, a
     expect(emptyRes.durationSec).toBe(0);
     expect(emptyRes.appliedGainDb).toBe(0);
     expect(emptyRes.activeRmsDbfs).toBe(-120);
+  });
+
+  it("appends and extracts word-aligned custom RIFF chunks without altering PCM audio and rejects invalid or duplicate chunk IDs", () => {
+    const samples = generateSine(24_000, 0.1, 440, 0.25, 1);
+    const baseWav = encodeWavPcm16(samples, 24_000, 1);
+
+    // Even-length and odd-length payloads both round-trip byte-for-byte with even RIFF container alignment
+    for (const text of ['{"schemaVersion":1,"ok":true}', '{"schemaVersion":1,"ok":123}']) {
+      const payload = Buffer.from(text, "utf8");
+      const withChunk = appendWavChunk(baseWav, "f10m", payload);
+      expect(withChunk.byteLength % 2).toBe(0);
+
+      const parsed = parseWavHeaderWithChunk(withChunk, "f10m", { allowStreamingSentinel: false });
+      expect(parsed.header.frameCount).toBe(samples.length);
+      expect(parsed.chunk).toBeDefined();
+      expect(Buffer.from(parsed.chunk ?? new Uint8Array()).toString("utf8")).toBe(text);
+
+      // Standard parseWav ignores the custom chunk and decodes identical PCM samples
+      const decodedBase = parseWav(baseWav, { allowStreamingSentinel: false });
+      const decodedWithChunk = parseWav(withChunk, { allowStreamingSentinel: false });
+      expect(decodedWithChunk.frameCount).toBe(decodedBase.frameCount);
+      expect(decodedWithChunk.samples).toEqual(decodedBase.samples);
+
+      // Appending the same chunkId a second time fails fast
+      expect(() => appendWavChunk(withChunk, "f10m", payload)).toThrow(F10Error);
+    }
+
+    // Missing chunk returns chunk: undefined cleanly
+    const noChunk = parseWavHeaderWithChunk(baseWav, "f10m", { allowStreamingSentinel: false });
+    expect(noChunk.chunk).toBeUndefined();
+
+    // Appending onto a WAV whose trailing odd chunk omitted its pad byte inserts the required alignment byte
+    const oddTrailingWav = makeRiff([
+      makeChunk(
+        "fmt ",
+        makeFmtPayload({ formatTag: 1, channels: 1, sampleRate: 24_000, bitsPerSample: 16 }),
+      ),
+      makeChunk("data", new Uint8Array(4)),
+      makeChunk("JUNK", new Uint8Array([0x41, 0x42, 0x43]), true),
+    ]);
+    expect(oddTrailingWav.byteLength % 2).toBe(1);
+    const aligned = appendWavChunk(oddTrailingWav, "f10m", Buffer.from("{}", "utf8"));
+    expect(aligned.byteLength % 2).toBe(0);
+    const alignedParsed = parseWavHeaderWithChunk(aligned, "f10m", {
+      allowStreamingSentinel: false,
+    });
+    expect(Buffer.from(alignedParsed.chunk ?? new Uint8Array()).toString("utf8")).toBe("{}");
+
+    // Duplicate custom chunk in raw WAV fails with INVALID_WAV
+    const dupChunkWav = makeRiff([
+      makeChunk(
+        "fmt ",
+        makeFmtPayload({ formatTag: 1, channels: 1, sampleRate: 24_000, bitsPerSample: 16 }),
+      ),
+      makeChunk("data", new Uint8Array(4)),
+      makeChunk("f10m", Buffer.from("{}", "utf8")),
+      makeChunk("f10m", Buffer.from("{}", "utf8")),
+    ]);
+    expect(() =>
+      parseWavHeaderWithChunk(dupChunkWav, "f10m", { allowStreamingSentinel: false }),
+    ).toThrow(VideoError);
+
+    // Reserved or malformed chunk IDs reject with F10Error
+    for (const badId of ["RIFF", "WAVE", "fmt ", "data", "abc", "abcde", "f1\x00m"]) {
+      expect(() => appendWavChunk(baseWav, badId, new Uint8Array(2))).toThrow(F10Error);
+      expect(() => parseWavHeaderWithChunk(baseWav, badId)).toThrow(F10Error);
+    }
   });
 });

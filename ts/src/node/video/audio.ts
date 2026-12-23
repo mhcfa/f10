@@ -299,6 +299,9 @@ function trimStderrSnippet(stderr: string): string {
   return `...${trimmed.slice(trimmed.length - MAX_STDERR_SNIPPET_CHARS)}`;
 }
 
+const MAX_AUDIO_STDERR_BUFFER_CHARS = 64 * 1024;
+const AUDIO_SIGKILL_FALLBACK_MS = 2_000;
+
 function runFfmpeg(
   ffmpegPath: string,
   args: readonly string[],
@@ -316,16 +319,37 @@ function runFfmpeg(
     const child = spawn(ffmpegPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
     let settled = false;
+    let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
 
     const cleanupSignal = (): void => {
       signal?.removeEventListener("abort", onAbort);
+      if (sigkillTimer !== undefined) {
+        clearTimeout(sigkillTimer);
+        sigkillTimer = undefined;
+      }
     };
 
     const onAbort = (): void => {
       if (settled) {
         return;
       }
-      child.kill("SIGTERM");
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore if child already exited.
+      }
+      if (sigkillTimer === undefined) {
+        sigkillTimer = setTimeout(() => {
+          if (!settled) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Ignore if child already exited.
+            }
+          }
+        }, AUDIO_SIGKILL_FALLBACK_MS);
+        sigkillTimer.unref();
+      }
     };
 
     if (signal !== undefined) {
@@ -337,6 +361,9 @@ function runFfmpeg(
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
+      if (stderr.length > MAX_AUDIO_STDERR_BUFFER_CHARS) {
+        stderr = stderr.slice(stderr.length - MAX_AUDIO_STDERR_BUFFER_CHARS);
+      }
     });
 
     child.once("error", (err: Error) => {
@@ -783,7 +810,7 @@ async function runBusTwoPassLoudnorm(params: {
   const pass1Filter = `${params.monoPrefix}loudnorm=I=${params.targetLufs}:TP=${params.targetTruePeakDbtp}:LRA=${params.targetLraLu}:print_format=json`;
   const pass1 = await runFfmpeg(
     params.ffmpegPath,
-    ["-hide_banner", "-i", params.inputPath, "-af", pass1Filter, "-f", "null", "-"],
+    ["-hide_banner", "-nostats", "-i", params.inputPath, "-af", pass1Filter, "-f", "null", "-"],
     params.signal,
   );
   const measured = parseLoudnormJsonFromStderr(pass1.stderr, `${params.passPrefix}pass 1`);
@@ -809,6 +836,7 @@ async function runBusTwoPassLoudnorm(params: {
       [
         "-y",
         "-hide_banner",
+        "-nostats",
         "-i",
         params.inputPath,
         "-af",
@@ -842,6 +870,7 @@ async function runBusTwoPassLoudnorm(params: {
       [
         "-y",
         "-hide_banner",
+        "-nostats",
         "-i",
         params.inputPath,
         "-af",
@@ -1065,6 +1094,7 @@ export async function masterNarrationAudio(
             [
               "-y",
               "-hide_banner",
+              "-nostats",
               "-i",
               inPath,
               "-af",
@@ -1115,6 +1145,7 @@ export async function masterNarrationAudio(
         [
           "-y",
           "-hide_banner",
+          "-nostats",
           "-i",
           music.filePath,
           "-map",
@@ -1333,6 +1364,7 @@ export async function masterNarrationAudio(
         [
           "-y",
           "-hide_banner",
+          "-nostats",
           "-i",
           mixFloatPath,
           "-af",
@@ -1357,6 +1389,7 @@ export async function masterNarrationAudio(
         ffmpegPath,
         [
           "-hide_banner",
+          "-nostats",
           "-i",
           masteredPath,
           "-af",

@@ -279,12 +279,10 @@ export function evaluateAttentionWeight(
     return rampIn;
   }
   let release: number;
-  if (t <= relStart) {
+  if (t >= relEnd) {
+    release = 0;
+  } else if (t <= relStart) {
     release = 1;
-  } else if (relEnd <= relStart) {
-    release = 0;
-  } else if (t >= relEnd) {
-    release = 0;
   } else {
     release = normalizeZero(1 - easeInOutCubic((t - relStart) / (relEnd - relStart)));
   }
@@ -308,10 +306,12 @@ export function evaluateEmphasisKinematics(
       : normalizeZero(easeOutCubic(clamp01((t - tStart) / drawDurationSec)));
 
   let opacity: number;
-  if (!Number.isFinite(relStart) || t <= relStart) {
+  if (!Number.isFinite(relStart)) {
     opacity = 1;
-  } else if (relEnd <= relStart || t >= relEnd) {
+  } else if (t >= relEnd) {
     opacity = 0;
+  } else if (t <= relStart) {
+    opacity = 1;
   } else {
     opacity = normalizeZero(1 - easeInOutCubic((t - relStart) / (relEnd - relStart)));
   }

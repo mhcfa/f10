@@ -15,6 +15,7 @@ import type {
   SvgElementTargetInfo,
 } from "../../audit.js";
 import { normalizeStoryboardSpec } from "../builders.js";
+import { beatKey } from "../pronunciation.js";
 import type { FrameTarget } from "../runtime.js";
 import type { ActionSpec, StoryboardSpec, VideoAuditDiagnostic, VideoConfig } from "../spec.js";
 import { checkAndExpandAction } from "./actions.js";
@@ -426,10 +427,10 @@ export function resolveNormalizedStoryboard(
     });
   }
 
-  // Track duplicate beat.id across entire storyboard
-  const seenBeatIds = new Map<
+  // Track duplicate beat.id and computed beatKey collisions across entire storyboard
+  const seenBeatKeys = new Map<
     string,
-    { readonly sceneIndex: number; readonly beatIndex: number }
+    { readonly sceneIndex: number; readonly beatIndex: number; readonly explicit: boolean }
   >();
 
   // Track referenced node IDs per referenced pageId
@@ -496,20 +497,24 @@ export function resolveNormalizedStoryboard(
         continue;
       }
 
-      if (beat.id !== undefined) {
-        const prev = seenBeatIds.get(beat.id);
-        if (prev !== undefined) {
-          diagnostics.push({
-            code: "INVALID_BEAT_TIMING",
-            severity: "error",
-            sceneIndex,
-            beatIndex,
-            pageId: scene.pageId,
-            message: `duplicate beat id ${JSON.stringify(beat.id)} (first seen at scene ${prev.sceneIndex} beat ${prev.beatIndex})`,
-          });
-        } else {
-          seenBeatIds.set(beat.id, { sceneIndex, beatIndex });
-        }
+      const computedBeatKey = beatKey(sceneIndex, beatIndex, beat.id);
+      const prevBeat = seenBeatKeys.get(computedBeatKey);
+      if (prevBeat !== undefined) {
+        const label = beat.id !== undefined && prevBeat.explicit ? "beat id" : "beat key";
+        diagnostics.push({
+          code: "INVALID_BEAT_TIMING",
+          severity: "error",
+          sceneIndex,
+          beatIndex,
+          pageId: scene.pageId,
+          message: `duplicate ${label} ${JSON.stringify(computedBeatKey)} (first seen at scene ${prevBeat.sceneIndex} beat ${prevBeat.beatIndex})`,
+        });
+      } else {
+        seenBeatKeys.set(computedBeatKey, {
+          sceneIndex,
+          beatIndex,
+          explicit: beat.id !== undefined,
+        });
       }
 
       const beatAttentionWindows = new Map<string, AttentionConflictWindow[]>();

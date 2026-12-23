@@ -154,6 +154,9 @@ export function normalizeHttpBaseUrl(
       `${label} must use http: or https: protocol (got "${parsed.protocol}")`,
     );
   }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new F10Error("INVALID_VALUE", `${label} must not include embedded credentials`);
+  }
   if (parsed.search.length > 0 || parsed.hash.length > 0) {
     throw new F10Error(
       "INVALID_VALUE",

@@ -2414,4 +2414,107 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       },
     );
   });
+
+  it("releases highlight, emphasisBox, and zoom symmetrically at zero-width untilAt: 1.0 on final beat abutting transitionStartSec", () => {
+    const twoPageTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "card-a",
+              kind: "box",
+              astPath: "pages[0].root.children[0].node",
+              rect: { x: 40, y: 40, width: 300, height: 180 },
+            },
+            {
+              id: "card-b",
+              kind: "box",
+              astPath: "pages[0].root.children[1].node",
+              rect: { x: 420, y: 40, width: 300, height: 180 },
+            },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "p2-box",
+              kind: "box",
+              astPath: "pages[1].root",
+              rect: { x: 40, y: 40, width: 300, height: 180 },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: { type: "fade", durationSec: 0.5 },
+          beats: [
+            {
+              id: "b0",
+              durationSec: 2.0,
+              pauseAfter: 0.5,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("card-a"),
+                  at: 0.0,
+                  untilAt: 1.0,
+                  dimOpacity: 0.25,
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.node("card-a"),
+                  at: 0.0,
+                  untilAt: 1.0,
+                },
+                {
+                  effect: "zoom",
+                  target: target.node("card-a"),
+                  at: 0.0,
+                  untilAt: 1.0,
+                },
+              ],
+            },
+          ],
+        }),
+        scene({
+          pageId: "p2",
+          beats: [{ id: "b1", durationSec: 1.0, pauseAfter: 0.0 }],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: twoPageTargets,
+      video: { widthPx: 1920, heightPx: 1080, fps: 30 },
+    });
+    let transFrame: ReturnType<typeof tl.stateAt> | undefined;
+    for (let i = 0; i < tl.totalFrames; i += 1) {
+      const f = tl.stateAt(i);
+      if (f.type === "transition") {
+        transFrame = f;
+        break;
+      }
+    }
+    expect(transFrame).toBeDefined();
+    if (transFrame?.type === "transition") {
+      // At transition start (t === relStart === relEnd === 2.0), all three attention actions must release symmetrically.
+      expect(transFrame.transition.fromState?.camera).toBeUndefined();
+      expect(transFrame.transition.fromState?.spotlight).toBeUndefined();
+      expect(transFrame.transition.fromState?.emphasisBoxes).toBeUndefined();
+    }
+  });
 });

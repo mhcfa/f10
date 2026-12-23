@@ -1,11 +1,12 @@
 /**
  * Deterministic SHA-256 content-hash audio cache (`.f10-cache/tts/`) and storyboard audio
- * resolver with atomic temp+rename commits, bounded concurrency, in-flight hash deduplication,
- * strict `--offline` fail-fast, and fresh disk loading for pre-recorded WAVs.
+ * resolver storing self-describing single-file `.wav` entries (with an embedded `f10m` RIFF
+ * metadata chunk) via lock-free atomic commits, bounded concurrency, in-flight hash
+ * deduplication, strict `--offline` fail-fast, and fresh disk loading for pre-recorded WAVs.
  */
 
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
@@ -22,7 +23,6 @@ import { normalizeZero } from "../../video/easing.js";
 import { beatKey, resolveBeatSpeech } from "../../video/pronunciation.js";
 import { DEFAULT_GEMINI_TTS_MODEL, DEFAULT_VOICE_SPEED } from "../../video/spec.js";
 import type { StoryboardSpec, VoiceSpec } from "../../video/spec.js";
-import { writeFileAtomic } from "./atomic.js";
 import { VideoError, getErrnoCode, isVideoError } from "./errors.js";
 import {
   DEFAULT_ELEVENLABS_TTS_MODEL,
@@ -36,17 +36,30 @@ import {
 import type { TtsSynthesizeOptions, TtsSynthesizer } from "./tts.js";
 import {
   DEFAULT_TRIM_OPTIONS,
+  appendWavChunk,
   encodeWavPcm16,
   measureClipRmsDbfs,
   parseWav,
-  parseWavHeader,
+  parseWavHeaderWithChunk,
   trimAndLevelWav,
 } from "./wav.js";
 
 const TTS_CACHE_SCHEMA_VERSION = 1 as const;
+export const TTS_CACHE_METADATA_CHUNK_ID = "f10m";
 export const DEFAULT_TTS_CACHE_SUBDIR = ".f10-cache/tts";
 const DEFAULT_TTS_CONCURRENCY = 4;
 const DEFAULT_GEMINI_TTS_CONCURRENCY = 2;
+
+const UTF8_STRICT_DECODER = new TextDecoder("utf-8", { fatal: true });
+const HARDLINK_FALLBACK_ERRNO_CODES: ReadonlySet<string> = new Set([
+  "EXDEV",
+  "EPERM",
+  "EACCES",
+  "ENOTSUP",
+  "ENOSYS",
+  "EOPNOTSUPP",
+  "EMLINK",
+]);
 
 export type SynthesisVoiceSpec = Exclude<VoiceSpec, { readonly provider: "prerecorded" }>;
 
@@ -326,7 +339,7 @@ function parseCacheMetadata(
   } catch (err: unknown) {
     throw new VideoError(
       "TTS_CACHE_CORRUPT",
-      `corrupt TTS cache sidecar JSON for ${expected.hash}: ${describeError(err)}`,
+      `corrupt TTS cache metadata JSON for ${expected.hash}: ${describeError(err)}`,
       {
         provider: expected.provider,
         beatKey: expected.beatKey,
@@ -338,7 +351,7 @@ function parseCacheMetadata(
   if (!isPlainRecord(parsed)) {
     throw new VideoError(
       "TTS_CACHE_CORRUPT",
-      `corrupt TTS cache sidecar for ${expected.hash}: expected JSON object`,
+      `corrupt TTS cache metadata for ${expected.hash}: expected JSON object`,
       {
         provider: expected.provider,
         beatKey: expected.beatKey,
@@ -351,7 +364,7 @@ function parseCacheMetadata(
     if (!CACHE_METADATA_KEYS.has(key)) {
       throw new VideoError(
         "TTS_CACHE_CORRUPT",
-        `corrupt TTS cache sidecar for ${expected.hash}: unexpected key "${key}"`,
+        `corrupt TTS cache metadata for ${expected.hash}: unexpected key "${key}"`,
         {
           provider: expected.provider,
           beatKey: expected.beatKey,
@@ -426,84 +439,54 @@ function parseCacheMetadata(
   };
 }
 
+interface ExpectedCacheEntry {
+  readonly hash: string;
+  readonly provider: SynthesisVoiceSpec["provider"];
+  readonly model: string;
+  readonly voiceId: string;
+  readonly beatKey: string;
+}
+
+function assertAudioNotAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) {
+    throw new VideoError("TTS_REQUEST_FAILED", "TTS audio resolution aborted by caller", {
+      cause: signal.reason,
+    });
+  }
+}
+
 async function readValidatedCacheEntry(
   cacheDir: string,
-  expected: {
-    readonly hash: string;
-    readonly provider: SynthesisVoiceSpec["provider"];
-    readonly model: string;
-    readonly voiceId: string;
-    readonly beatKey: string;
-  },
+  expected: ExpectedCacheEntry,
 ): Promise<CacheEntryData | undefined> {
   const wavPath = join(cacheDir, `${expected.hash}.wav`);
-  const jsonPath = join(cacheDir, `${expected.hash}.json`);
 
-  let wavBuf: Buffer | undefined;
-  let wavMissing = false;
-  let jsonStr: string | undefined;
-  let jsonMissing = false;
-
+  let wavBuf: Buffer;
   try {
     wavBuf = await readFile(wavPath);
   } catch (err: unknown) {
     if (getErrnoCode(err) === "ENOENT") {
-      wavMissing = true;
-    } else {
-      throw new VideoError(
-        "TTS_CACHE_CORRUPT",
-        `unreadable TTS cache WAV "${wavPath}": ${describeError(err)}`,
-        {
-          provider: expected.provider,
-          beatKey: expected.beatKey,
-          cacheHash: expected.hash,
-          cause: err,
-        },
-      );
+      return undefined;
     }
-  }
-
-  try {
-    jsonStr = await readFile(jsonPath, "utf8");
-  } catch (err: unknown) {
-    if (getErrnoCode(err) === "ENOENT") {
-      jsonMissing = true;
-    } else {
-      throw new VideoError(
-        "TTS_CACHE_CORRUPT",
-        `unreadable TTS cache sidecar "${jsonPath}": ${describeError(err)}`,
-        {
-          provider: expected.provider,
-          beatKey: expected.beatKey,
-          cacheHash: expected.hash,
-          cause: err,
-        },
-      );
-    }
-  }
-
-  if (wavMissing && jsonMissing) {
-    return undefined;
-  }
-
-  if (wavMissing || jsonMissing || wavBuf === undefined || jsonStr === undefined) {
     throw new VideoError(
       "TTS_CACHE_CORRUPT",
-      `orphaned TTS cache entry for ${expected.hash} (${wavMissing ? "missing .wav" : "missing .json"})`,
+      `unreadable TTS cache WAV "${wavPath}": ${describeError(err)}`,
       {
         provider: expected.provider,
         beatKey: expected.beatKey,
         cacheHash: expected.hash,
+        cause: err,
       },
     );
   }
 
-  const metadata = parseCacheMetadata(jsonStr, expected);
   const wavBytes = new Uint8Array(wavBuf.buffer, wavBuf.byteOffset, wavBuf.byteLength);
 
-  let header: ReturnType<typeof parseWavHeader>;
+  let parsed: ReturnType<typeof parseWavHeaderWithChunk>;
   try {
-    header = parseWavHeader(wavBytes, { allowStreamingSentinel: false });
+    parsed = parseWavHeaderWithChunk(wavBytes, TTS_CACHE_METADATA_CHUNK_ID, {
+      allowStreamingSentinel: false,
+    });
   } catch (err: unknown) {
     throw new VideoError(
       "TTS_CACHE_CORRUPT",
@@ -517,6 +500,37 @@ async function readValidatedCacheEntry(
     );
   }
 
+  if (parsed.chunk === undefined) {
+    throw new VideoError(
+      "TTS_CACHE_CORRUPT",
+      `cached WAV "${wavPath}" is missing required "${TTS_CACHE_METADATA_CHUNK_ID}" metadata chunk`,
+      {
+        provider: expected.provider,
+        beatKey: expected.beatKey,
+        cacheHash: expected.hash,
+      },
+    );
+  }
+
+  let rawJson: string;
+  try {
+    rawJson = UTF8_STRICT_DECODER.decode(parsed.chunk);
+  } catch (err: unknown) {
+    throw new VideoError(
+      "TTS_CACHE_CORRUPT",
+      `corrupt UTF-8 in TTS cache metadata chunk for ${expected.hash}: ${describeError(err)}`,
+      {
+        provider: expected.provider,
+        beatKey: expected.beatKey,
+        cacheHash: expected.hash,
+        cause: err,
+      },
+    );
+  }
+
+  const metadata = parseCacheMetadata(rawJson, expected);
+  const { header } = parsed;
+
   if (
     header.audioFormat !== "pcm" ||
     header.bitsPerSample !== 16 ||
@@ -527,7 +541,7 @@ async function readValidatedCacheEntry(
   ) {
     throw new VideoError(
       "TTS_CACHE_CORRUPT",
-      `cached WAV "${wavPath}" metadata disagrees with sidecar "${jsonPath}"`,
+      `cached WAV "${wavPath}" metadata disagrees with WAV header`,
       {
         provider: expected.provider,
         beatKey: expected.beatKey,
@@ -537,6 +551,55 @@ async function readValidatedCacheEntry(
   }
 
   return { wavPath, wavBytes, metadata };
+}
+
+/**
+ * Commits a self-describing single-file `.wav` (PCM16 + embedded `f10m` metadata chunk)
+ * atomically with zero lockfiles: uses hardlink `link(tmp, wavPath)` for lock-free write-once
+ * adoption on concurrent races, falling back to atomic single-file `rename()` on filesystems
+ * without hardlink support.
+ */
+async function commitCacheEntryOnce(
+  cacheDir: string,
+  expected: ExpectedCacheEntry,
+  wavBytes: Uint8Array,
+  metadata: TtsCacheMetadata,
+  signal: AbortSignal | undefined,
+): Promise<CacheEntryData> {
+  assertAudioNotAborted(signal);
+  const metaPayload = Buffer.from(JSON.stringify(metadata), "utf8");
+  const embeddedWav = appendWavChunk(wavBytes, TTS_CACHE_METADATA_CHUNK_ID, metaPayload);
+
+  await mkdir(cacheDir, { recursive: true });
+  const wavPath = join(cacheDir, `${expected.hash}.wav`);
+  const wavTmp = `${wavPath}.tmp-${process.pid}-${randomUUID()}`;
+
+  try {
+    await writeFile(wavTmp, embeddedWav);
+    assertAudioNotAborted(signal);
+
+    try {
+      await link(wavTmp, wavPath);
+      return { wavPath, wavBytes: embeddedWav, metadata };
+    } catch (err: unknown) {
+      const code = getErrnoCode(err);
+      if (code === "EEXIST") {
+        const existing = await readValidatedCacheEntry(cacheDir, expected);
+        if (existing !== undefined) {
+          return existing;
+        }
+        await rename(wavTmp, wavPath);
+        return { wavPath, wavBytes: embeddedWav, metadata };
+      }
+      if (code !== undefined && HARDLINK_FALLBACK_ERRNO_CODES.has(code)) {
+        await rename(wavTmp, wavPath);
+        return { wavPath, wavBytes: embeddedWav, metadata };
+      }
+      throw err;
+    }
+  } finally {
+    await rm(wavTmp, { force: true }).catch(() => undefined);
+  }
 }
 
 interface TtsBeatTask {
@@ -688,33 +751,58 @@ function resolveDefaultTtsConcurrency(voice: VoiceSpec | undefined): number {
   return voice?.provider === "gemini" ? DEFAULT_GEMINI_TTS_CONCURRENCY : DEFAULT_TTS_CONCURRENCY;
 }
 
-async function resolveNormalizedStoryboardAudioWithFields(
+interface TtsHashGroup {
+  readonly owner: TtsBeatTask;
+  readonly followers: TtsBeatTask[];
+}
+
+interface PlannedAudioWork {
+  readonly tasks: readonly AudioBeatTask[];
+  readonly ttsGroupsByHash: ReadonlyMap<string, TtsHashGroup>;
+  readonly totalBeats: number;
+  readonly silentBeats: number;
+  readonly totalAudioBeats: number;
+}
+
+interface ResolutionAccumulator {
+  readonly clipByBeatKey: Map<string, CachedBeatAudio>;
+  readonly totalAudioBeats: number;
+  readonly onProgress?: (event: TtsProgressEvent) => void;
+  completed: number;
+  cacheHits: number;
+  synthesized: number;
+  prerecorded: number;
+}
+
+function toCachedBeatAudio(
+  task: TtsBeatTask,
+  source: "cache" | "synthesized",
+  entry: CacheEntryData,
+): CachedBeatAudio {
+  return {
+    beatKey: task.beatKey,
+    sceneIndex: task.sceneIndex,
+    beatIndex: task.beatIndex,
+    source,
+    hash: task.hash,
+    wavPath: entry.wavPath,
+    wavBytes: entry.wavBytes,
+    durationSec: entry.metadata.durationSec,
+    rawDurationSec: entry.metadata.rawDurationSec,
+    sampleRate: entry.metadata.sampleRate,
+    channels: entry.metadata.channels,
+    frameCount: entry.metadata.frameCount,
+    rmsDb: entry.metadata.rmsDb,
+    appliedGainDb: entry.metadata.appliedGainDb,
+  };
+}
+
+function planAudioTasks(
   normalized: StoryboardSpec,
-  fields: ValidatedResolveAudioOptionFields,
-): Promise<ResolvedStoryboardAudio> {
-  const baseDirOpt = fields.baseDir;
-  const rawCacheDir = fields.cacheDir;
-  const offline = fields.offline ?? false;
-  const concurrency = fields.concurrency ?? resolveDefaultTtsConcurrency(normalized.voice);
-  const hasTrim = fields.hasTrim;
-  const trimEnabled = fields.trimEnabled;
-  const trimPrerecorded = fields.trimPrerecorded ?? false;
-  const rawSynthesizer = fields.synthesizer;
-  const validatedTtsOptions = fields.ttsOptions;
-  const rawOnProgress = fields.onProgress;
-  const rawSignal = fields.signal;
-
-  const combinedSignal =
-    rawSignal !== undefined && validatedTtsOptions.signal !== undefined
-      ? AbortSignal.any([rawSignal, validatedTtsOptions.signal])
-      : (rawSignal ?? validatedTtsOptions.signal);
-
-  const effectiveBaseDir = resolve(baseDirOpt ?? process.cwd());
-  const effectiveCacheDir =
-    rawCacheDir !== undefined
-      ? resolve(effectiveBaseDir, rawCacheDir)
-      : resolve(effectiveBaseDir, DEFAULT_TTS_CACHE_SUBDIR);
-
+  effectiveBaseDir: string,
+  hasTrim: boolean,
+  trimEnabled: boolean,
+): PlannedAudioWork {
   const seenBeatKeys = new Set<string>();
   const tasks: AudioBeatTask[] = [];
   let totalBeats = 0;
@@ -836,19 +924,7 @@ async function resolveNormalizedStoryboardAudioWithFields(
     }
   }
 
-  const totalAudioBeats = tasks.length;
-  let completed = 0;
-  let cacheHits = 0;
-  let synthesized = 0;
-  let prerecorded = 0;
-
-  const clipByBeatKey = new Map<string, CachedBeatAudio>();
-
-  // Group TTS beats by unique hash in deterministic storyboard order.
-  const ttsGroupsByHash = new Map<
-    string,
-    { readonly owner: TtsBeatTask; readonly followers: TtsBeatTask[] }
-  >();
+  const ttsGroupsByHash = new Map<string, TtsHashGroup>();
   for (const task of tasks) {
     if (task.kind !== "tts") {
       continue;
@@ -861,12 +937,30 @@ async function resolveNormalizedStoryboardAudioWithFields(
     }
   }
 
-  // Phase 1: Inspect disk cache for all unique TTS hashes.
+  return {
+    tasks,
+    ttsGroupsByHash,
+    totalBeats,
+    silentBeats,
+    totalAudioBeats: tasks.length,
+  };
+}
+
+async function inspectDiskCache(
+  ttsGroupsByHash: ReadonlyMap<string, TtsHashGroup>,
+  effectiveCacheDir: string,
+  offline: boolean,
+  signal: AbortSignal | undefined,
+): Promise<{
+  readonly warmByHash: ReadonlyMap<string, CacheEntryData>;
+  readonly coldGroups: readonly TtsHashGroup[];
+}> {
+  assertAudioNotAborted(signal);
   const warmByHash = new Map<string, CacheEntryData>();
-  const coldGroups: { readonly owner: TtsBeatTask; readonly followers: readonly TtsBeatTask[] }[] =
-    [];
+  const coldGroups: TtsHashGroup[] = [];
 
   for (const [hash, group] of ttsGroupsByHash) {
+    assertAudioNotAborted(signal);
     const cached = await readValidatedCacheEntry(effectiveCacheDir, {
       hash,
       provider: group.owner.voice.provider,
@@ -881,7 +975,8 @@ async function resolveNormalizedStoryboardAudioWithFields(
     }
   }
 
-  // Under offline mode, fail fast before reading/synthesizing anything if any TTS entry is cold.
+  assertAudioNotAborted(signal);
+
   if (offline && coldGroups.length > 0) {
     const firstMiss = coldGroups[0];
     if (firstMiss !== undefined) {
@@ -897,115 +992,115 @@ async function resolveNormalizedStoryboardAudioWithFields(
     }
   }
 
-  // Emit warm cache hits in storyboard order and read prerecorded WAVs fresh from disk.
+  return { warmByHash, coldGroups };
+}
+
+async function loadPrerecordedClip(
+  task: PrerecordedBeatTask,
+  trimPrerecorded: boolean,
+): Promise<CachedBeatAudio> {
+  let rawBuf: Buffer;
+  try {
+    rawBuf = await readFile(task.resolvedPath);
+  } catch (err: unknown) {
+    throw new VideoError(
+      "AUDIO_FILE_NOT_FOUND",
+      `pre-recorded audio file not found or unreadable at "${task.resolvedPath}": ${describeError(err)}`,
+      {
+        provider: task.provider,
+        beatKey: task.beatKey,
+        cause: err,
+      },
+    );
+  }
+
+  const rawBytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
+  let parsed: ReturnType<typeof parseWav>;
+  try {
+    parsed = parseWav(rawBytes, { allowStreamingSentinel: false });
+  } catch (err: unknown) {
+    if (isVideoError(err) && err.code === "INVALID_WAV") {
+      throw new VideoError(
+        "INVALID_WAV",
+        `invalid pre-recorded WAV "${task.resolvedPath}": ${err.message}`,
+        { provider: task.provider, beatKey: task.beatKey, cause: err },
+      );
+    }
+    throw err;
+  }
+
+  if (trimPrerecorded) {
+    const trimmed = trimAndLevelWav(parsed);
+    return {
+      beatKey: task.beatKey,
+      sceneIndex: task.sceneIndex,
+      beatIndex: task.beatIndex,
+      source: "prerecorded",
+      wavPath: task.resolvedPath,
+      wavBytes: trimmed.wavBytes,
+      durationSec: trimmed.durationSec,
+      rawDurationSec: trimmed.rawDurationSec,
+      sampleRate: parsed.sampleRate,
+      channels: parsed.channels,
+      frameCount: trimmed.audio.frameCount,
+      rmsDb: trimmed.activeRmsDbfs,
+      appliedGainDb: trimmed.appliedGainDb,
+    };
+  }
+
+  return {
+    beatKey: task.beatKey,
+    sceneIndex: task.sceneIndex,
+    beatIndex: task.beatIndex,
+    source: "prerecorded",
+    wavPath: task.resolvedPath,
+    wavBytes: encodeWavPcm16(parsed.samples, parsed.sampleRate, parsed.channels),
+    durationSec: parsed.durationSec,
+    rawDurationSec: parsed.durationSec,
+    sampleRate: parsed.sampleRate,
+    channels: parsed.channels,
+    frameCount: parsed.frameCount,
+    rmsDb: measureClipRmsDbfs(parsed.samples),
+    appliedGainDb: 0,
+  };
+}
+
+async function loadLocalBeats(
+  tasks: readonly AudioBeatTask[],
+  warmByHash: ReadonlyMap<string, CacheEntryData>,
+  trimPrerecorded: boolean,
+  signal: AbortSignal | undefined,
+  acc: ResolutionAccumulator,
+): Promise<void> {
   for (const task of tasks) {
+    assertAudioNotAborted(signal);
     if (task.kind === "prerecorded") {
-      let rawBuf: Buffer;
-      try {
-        rawBuf = await readFile(task.resolvedPath);
-      } catch (err: unknown) {
-        throw new VideoError(
-          "AUDIO_FILE_NOT_FOUND",
-          `pre-recorded audio file not found or unreadable at "${task.resolvedPath}": ${describeError(err)}`,
-          {
-            provider: task.provider,
-            beatKey: task.beatKey,
-            cause: err,
-          },
-        );
-      }
-      const rawBytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
-      let parsed: ReturnType<typeof parseWav>;
-      try {
-        parsed = parseWav(rawBytes, { allowStreamingSentinel: false });
-      } catch (err: unknown) {
-        if (isVideoError(err) && err.code === "INVALID_WAV") {
-          throw new VideoError(
-            "INVALID_WAV",
-            `invalid pre-recorded WAV "${task.resolvedPath}": ${err.message}`,
-            { provider: task.provider, beatKey: task.beatKey, cause: err },
-          );
-        }
-        throw err;
-      }
-
-      let wavBytes: Uint8Array;
-      let durationSec: number;
-      let rawDurationSec: number;
-      let frameCount: number;
-      let rmsDb: number;
-      let appliedGainDb: number;
-
-      if (trimPrerecorded) {
-        const trimmed = trimAndLevelWav(parsed);
-        wavBytes = trimmed.wavBytes;
-        durationSec = trimmed.durationSec;
-        rawDurationSec = trimmed.rawDurationSec;
-        frameCount = trimmed.audio.frameCount;
-        rmsDb = trimmed.activeRmsDbfs;
-        appliedGainDb = trimmed.appliedGainDb;
-      } else {
-        wavBytes = encodeWavPcm16(parsed.samples, parsed.sampleRate, parsed.channels);
-        durationSec = parsed.durationSec;
-        rawDurationSec = parsed.durationSec;
-        frameCount = parsed.frameCount;
-        rmsDb = measureClipRmsDbfs(parsed.samples);
-        appliedGainDb = 0;
-      }
-
-      clipByBeatKey.set(task.beatKey, {
+      const clip = await loadPrerecordedClip(task, trimPrerecorded);
+      assertAudioNotAborted(signal);
+      acc.clipByBeatKey.set(task.beatKey, clip);
+      acc.prerecorded += 1;
+      acc.completed += 1;
+      acc.onProgress?.({
         beatKey: task.beatKey,
         sceneIndex: task.sceneIndex,
         beatIndex: task.beatIndex,
-        source: "prerecorded",
-        wavPath: task.resolvedPath,
-        wavBytes,
-        durationSec,
-        rawDurationSec,
-        sampleRate: parsed.sampleRate,
-        channels: parsed.channels,
-        frameCount,
-        rmsDb,
-        appliedGainDb,
-      });
-      prerecorded += 1;
-      completed += 1;
-      rawOnProgress?.({
-        beatKey: task.beatKey,
-        sceneIndex: task.sceneIndex,
-        beatIndex: task.beatIndex,
-        completed,
-        total: totalAudioBeats,
+        completed: acc.completed,
+        total: acc.totalAudioBeats,
         status: "prerecorded",
-        durationSec,
+        durationSec: clip.durationSec,
       });
     } else {
       const warm = warmByHash.get(task.hash);
       if (warm !== undefined) {
-        clipByBeatKey.set(task.beatKey, {
+        acc.clipByBeatKey.set(task.beatKey, toCachedBeatAudio(task, "cache", warm));
+        acc.cacheHits += 1;
+        acc.completed += 1;
+        acc.onProgress?.({
           beatKey: task.beatKey,
           sceneIndex: task.sceneIndex,
           beatIndex: task.beatIndex,
-          source: "cache",
-          hash: task.hash,
-          wavPath: warm.wavPath,
-          wavBytes: warm.wavBytes,
-          durationSec: warm.metadata.durationSec,
-          rawDurationSec: warm.metadata.rawDurationSec,
-          sampleRate: warm.metadata.sampleRate,
-          channels: warm.metadata.channels,
-          frameCount: warm.metadata.frameCount,
-          rmsDb: warm.metadata.rmsDb,
-          appliedGainDb: warm.metadata.appliedGainDb,
-        });
-        cacheHits += 1;
-        completed += 1;
-        rawOnProgress?.({
-          beatKey: task.beatKey,
-          sceneIndex: task.sceneIndex,
-          beatIndex: task.beatIndex,
-          completed,
-          total: totalAudioBeats,
+          completed: acc.completed,
+          total: acc.totalAudioBeats,
           status: "cache-hit",
           durationSec: warm.metadata.durationSec,
           hash: task.hash,
@@ -1013,198 +1108,281 @@ async function resolveNormalizedStoryboardAudioWithFields(
       }
     }
   }
+  assertAudioNotAborted(signal);
+}
 
-  // Phase 2: Bounded-concurrency cold synthesis for unique cold hashes with in-flight deduplication.
-  if (coldGroups.length > 0) {
-    const synthesizer: TtsSynthesizer =
-      rawSynthesizer ?? createDefaultTtsSynthesizer(validatedTtsOptions);
+async function synthesizeColdGroups(params: {
+  readonly coldGroups: readonly TtsHashGroup[];
+  readonly effectiveBaseDir: string;
+  readonly effectiveCacheDir: string;
+  readonly concurrency: number;
+  readonly trimEnabled: boolean;
+  readonly rawSynthesizer: TtsSynthesizer | undefined;
+  readonly validatedTtsOptions: TtsSynthesizeOptions;
+  readonly combinedSignal: AbortSignal | undefined;
+  readonly acc: ResolutionAccumulator;
+}): Promise<void> {
+  const {
+    coldGroups,
+    effectiveBaseDir,
+    effectiveCacheDir,
+    concurrency,
+    trimEnabled,
+    rawSynthesizer,
+    validatedTtsOptions,
+    combinedSignal,
+    acc,
+  } = params;
 
-    const perCallTtsOptions: TtsSynthesizeOptions = {
-      ...validatedTtsOptions,
-      baseDir: effectiveBaseDir,
-      ...(combinedSignal !== undefined ? { signal: combinedSignal } : {}),
-    };
+  assertAudioNotAborted(combinedSignal);
+  const synthesizer: TtsSynthesizer =
+    rawSynthesizer ?? createDefaultTtsSynthesizer(validatedTtsOptions);
 
-    let nextIndex = 0;
-    let firstError: unknown;
-    let hasFailed = false;
+  const poolAbort = new AbortController();
+  const onCallerAbort = (): void => {
+    poolAbort.abort(combinedSignal?.reason);
+  };
+  if (combinedSignal !== undefined) {
+    if (combinedSignal.aborted) {
+      poolAbort.abort(combinedSignal.reason);
+    } else {
+      combinedSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
 
-    const runWorker = async (): Promise<void> => {
-      while (!hasFailed) {
-        const idx = nextIndex;
-        if (idx >= coldGroups.length) {
-          return;
-        }
-        nextIndex = idx + 1;
-        const group = coldGroups[idx];
-        if (group === undefined) {
-          return;
-        }
-        const { owner, followers } = group;
+  const perCallTtsOptions: TtsSynthesizeOptions = {
+    ...validatedTtsOptions,
+    baseDir: effectiveBaseDir,
+    signal: poolAbort.signal,
+  };
 
-        try {
-          rawOnProgress?.({
+  let nextIndex = 0;
+  let firstError: unknown;
+  let hasFailed = false;
+
+  const runWorker = async (): Promise<void> => {
+    while (!hasFailed) {
+      const idx = nextIndex;
+      if (idx >= coldGroups.length) {
+        return;
+      }
+      nextIndex = idx + 1;
+      const group = coldGroups[idx];
+      if (group === undefined) {
+        return;
+      }
+      const { owner, followers } = group;
+
+      try {
+        assertAudioNotAborted(poolAbort.signal);
+        acc.onProgress?.({
+          beatKey: owner.beatKey,
+          sceneIndex: owner.sceneIndex,
+          beatIndex: owner.beatIndex,
+          completed: acc.completed,
+          total: acc.totalAudioBeats,
+          status: "synthesizing",
+          hash: owner.hash,
+        });
+
+        const rawResult = await synthesizer.synthesize(
+          {
+            text: owner.spokenText,
+            voice: owner.voice,
             beatKey: owner.beatKey,
-            sceneIndex: owner.sceneIndex,
-            beatIndex: owner.beatIndex,
-            completed,
-            total: totalAudioBeats,
-            status: "synthesizing",
-            hash: owner.hash,
-          });
+            ...(owner.previousText !== undefined ? { previousText: owner.previousText } : {}),
+            ...(owner.nextText !== undefined ? { nextText: owner.nextText } : {}),
+          },
+          perCallTtsOptions,
+        );
+        assertAudioNotAborted(poolAbort.signal);
 
-          const rawResult = await synthesizer.synthesize(
-            {
-              text: owner.spokenText,
-              voice: owner.voice,
-              beatKey: owner.beatKey,
-              ...(owner.previousText !== undefined ? { previousText: owner.previousText } : {}),
-              ...(owner.nextText !== undefined ? { nextText: owner.nextText } : {}),
-            },
-            perCallTtsOptions,
-          );
+        const decoded = parseWav(rawResult.wavBytes, { allowStreamingSentinel: false });
+        let finalWavBytes: Uint8Array;
+        let durationSec: number;
+        let rawDurationSec: number;
+        let frameCount: number;
+        let rmsDb: number;
+        let appliedGainDb: number;
+        let trimmedLeadSec: number;
+        let trimmedTrailSec: number;
 
-          const decoded = parseWav(rawResult.wavBytes, { allowStreamingSentinel: false });
-          let finalWavBytes: Uint8Array;
-          let durationSec: number;
-          let rawDurationSec: number;
-          let frameCount: number;
-          let rmsDb: number;
-          let appliedGainDb: number;
-          let trimmedLeadSec: number;
-          let trimmedTrailSec: number;
+        if (trimEnabled) {
+          const trimmed = trimAndLevelWav(decoded);
+          finalWavBytes = trimmed.wavBytes;
+          durationSec = trimmed.durationSec;
+          rawDurationSec = trimmed.rawDurationSec;
+          frameCount = trimmed.audio.frameCount;
+          rmsDb = trimmed.activeRmsDbfs;
+          appliedGainDb = trimmed.appliedGainDb;
+          trimmedLeadSec = trimmed.trimmedLeadSec;
+          trimmedTrailSec = trimmed.trimmedTrailSec;
+        } else {
+          finalWavBytes = encodeWavPcm16(decoded.samples, decoded.sampleRate, decoded.channels);
+          durationSec = decoded.durationSec;
+          rawDurationSec = decoded.durationSec;
+          frameCount = decoded.frameCount;
+          rmsDb = measureClipRmsDbfs(decoded.samples);
+          appliedGainDb = 0;
+          trimmedLeadSec = 0;
+          trimmedTrailSec = 0;
+        }
 
-          if (trimEnabled) {
-            const trimmed = trimAndLevelWav(decoded);
-            finalWavBytes = trimmed.wavBytes;
-            durationSec = trimmed.durationSec;
-            rawDurationSec = trimmed.rawDurationSec;
-            frameCount = trimmed.audio.frameCount;
-            rmsDb = trimmed.activeRmsDbfs;
-            appliedGainDb = trimmed.appliedGainDb;
-            trimmedLeadSec = trimmed.trimmedLeadSec;
-            trimmedTrailSec = trimmed.trimmedTrailSec;
-          } else {
-            finalWavBytes = encodeWavPcm16(decoded.samples, decoded.sampleRate, decoded.channels);
-            durationSec = decoded.durationSec;
-            rawDurationSec = decoded.durationSec;
-            frameCount = decoded.frameCount;
-            rmsDb = measureClipRmsDbfs(decoded.samples);
-            appliedGainDb = 0;
-            trimmedLeadSec = 0;
-            trimmedTrailSec = 0;
-          }
+        const metadata: TtsCacheMetadata = {
+          schemaVersion: TTS_CACHE_SCHEMA_VERSION,
+          hash: owner.hash,
+          provider: owner.voice.provider,
+          model: owner.model,
+          voiceId: owner.voice.voiceId,
+          durationSec,
+          rawDurationSec,
+          sampleRate: decoded.sampleRate,
+          channels: decoded.channels,
+          frameCount,
+          rmsDb,
+          appliedGainDb,
+          trimmedLeadSec,
+          trimmedTrailSec,
+        };
 
-          const metadata: TtsCacheMetadata = {
-            schemaVersion: TTS_CACHE_SCHEMA_VERSION,
+        const committed = await commitCacheEntryOnce(
+          effectiveCacheDir,
+          {
             hash: owner.hash,
             provider: owner.voice.provider,
             model: owner.model,
             voiceId: owner.voice.voiceId,
-            durationSec,
-            rawDurationSec,
-            sampleRate: decoded.sampleRate,
-            channels: decoded.channels,
-            frameCount,
-            rmsDb,
-            appliedGainDb,
-            trimmedLeadSec,
-            trimmedTrailSec,
-          };
-
-          const wavPath = join(effectiveCacheDir, `${owner.hash}.wav`);
-          const jsonPath = join(effectiveCacheDir, `${owner.hash}.json`);
-
-          // Commit .wav strictly before .json using atomic temp-file + rename writes.
-          await writeFileAtomic(wavPath, finalWavBytes);
-          await writeFileAtomic(jsonPath, `${JSON.stringify(metadata, null, 2)}\n`);
-
-          clipByBeatKey.set(owner.beatKey, {
             beatKey: owner.beatKey,
-            sceneIndex: owner.sceneIndex,
-            beatIndex: owner.beatIndex,
-            source: "synthesized",
-            hash: owner.hash,
-            wavPath,
-            wavBytes: finalWavBytes,
-            durationSec,
-            rawDurationSec,
-            sampleRate: decoded.sampleRate,
-            channels: decoded.channels,
-            frameCount,
-            rmsDb,
-            appliedGainDb,
-          });
-          synthesized += 1;
-          completed += 1;
-          rawOnProgress?.({
-            beatKey: owner.beatKey,
-            sceneIndex: owner.sceneIndex,
-            beatIndex: owner.beatIndex,
-            completed,
-            total: totalAudioBeats,
-            status: "synthesized",
-            durationSec,
-            hash: owner.hash,
-          });
+          },
+          finalWavBytes,
+          metadata,
+          poolAbort.signal,
+        );
+        assertAudioNotAborted(poolAbort.signal);
 
-          for (const follower of followers) {
-            clipByBeatKey.set(follower.beatKey, {
-              beatKey: follower.beatKey,
-              sceneIndex: follower.sceneIndex,
-              beatIndex: follower.beatIndex,
-              source: "cache",
-              hash: follower.hash,
-              wavPath,
-              wavBytes: finalWavBytes,
-              durationSec,
-              rawDurationSec,
-              sampleRate: decoded.sampleRate,
-              channels: decoded.channels,
-              frameCount,
-              rmsDb,
-              appliedGainDb,
-            });
-            cacheHits += 1;
-            completed += 1;
-            rawOnProgress?.({
-              beatKey: follower.beatKey,
-              sceneIndex: follower.sceneIndex,
-              beatIndex: follower.beatIndex,
-              completed,
-              total: totalAudioBeats,
-              status: "cache-hit",
-              durationSec,
-              hash: follower.hash,
-            });
-          }
-        } catch (err: unknown) {
-          if (!hasFailed) {
-            hasFailed = true;
-            firstError = err;
-          }
-          return;
+        acc.clipByBeatKey.set(owner.beatKey, toCachedBeatAudio(owner, "synthesized", committed));
+        acc.synthesized += 1;
+        acc.completed += 1;
+        acc.onProgress?.({
+          beatKey: owner.beatKey,
+          sceneIndex: owner.sceneIndex,
+          beatIndex: owner.beatIndex,
+          completed: acc.completed,
+          total: acc.totalAudioBeats,
+          status: "synthesized",
+          durationSec: committed.metadata.durationSec,
+          hash: owner.hash,
+        });
+
+        for (const follower of followers) {
+          assertAudioNotAborted(poolAbort.signal);
+          acc.clipByBeatKey.set(follower.beatKey, toCachedBeatAudio(follower, "cache", committed));
+          acc.cacheHits += 1;
+          acc.completed += 1;
+          acc.onProgress?.({
+            beatKey: follower.beatKey,
+            sceneIndex: follower.sceneIndex,
+            beatIndex: follower.beatIndex,
+            completed: acc.completed,
+            total: acc.totalAudioBeats,
+            status: "cache-hit",
+            durationSec: committed.metadata.durationSec,
+            hash: follower.hash,
+          });
         }
+      } catch (err: unknown) {
+        if (!hasFailed) {
+          hasFailed = true;
+          firstError = err;
+          poolAbort.abort(err);
+        }
+        return;
       }
-    };
+    }
+  };
 
+  try {
     const workerCount = Math.min(concurrency, coldGroups.length);
     const workers: Promise<void>[] = [];
     for (let w = 0; w < workerCount; w += 1) {
       workers.push(runWorker());
     }
     await Promise.allSettled(workers);
-
-    if (hasFailed) {
-      throw firstError;
-    }
+  } finally {
+    combinedSignal?.removeEventListener("abort", onCallerAbort);
   }
+
+  if (hasFailed) {
+    throw firstError;
+  }
+}
+
+async function resolveNormalizedStoryboardAudioWithFields(
+  normalized: StoryboardSpec,
+  fields: ValidatedResolveAudioOptionFields,
+): Promise<ResolvedStoryboardAudio> {
+  const offline = fields.offline ?? false;
+  const concurrency = fields.concurrency ?? resolveDefaultTtsConcurrency(normalized.voice);
+  const trimPrerecorded = fields.trimPrerecorded ?? false;
+  const validatedTtsOptions = fields.ttsOptions;
+
+  const combinedSignal =
+    fields.signal !== undefined && validatedTtsOptions.signal !== undefined
+      ? AbortSignal.any([fields.signal, validatedTtsOptions.signal])
+      : (fields.signal ?? validatedTtsOptions.signal);
+
+  const effectiveBaseDir = resolve(fields.baseDir ?? process.cwd());
+  const effectiveCacheDir =
+    fields.cacheDir !== undefined
+      ? resolve(effectiveBaseDir, fields.cacheDir)
+      : resolve(effectiveBaseDir, DEFAULT_TTS_CACHE_SUBDIR);
+
+  // Stage 1: Plan beat tasks and group TTS beats by deterministic content hash.
+  const plan = planAudioTasks(normalized, effectiveBaseDir, fields.hasTrim, fields.trimEnabled);
+
+  // Stage 2: Inspect single-file `.wav` cache entries on disk (read-only).
+  const { warmByHash, coldGroups } = await inspectDiskCache(
+    plan.ttsGroupsByHash,
+    effectiveCacheDir,
+    offline,
+    combinedSignal,
+  );
+
+  const acc: ResolutionAccumulator = {
+    clipByBeatKey: new Map<string, CachedBeatAudio>(),
+    totalAudioBeats: plan.totalAudioBeats,
+    ...(fields.onProgress !== undefined ? { onProgress: fields.onProgress } : {}),
+    completed: 0,
+    cacheHits: 0,
+    synthesized: 0,
+    prerecorded: 0,
+  };
+
+  // Stage 3: Load pre-recorded WAVs fresh from disk and emit warm cache hits in storyboard order.
+  await loadLocalBeats(plan.tasks, warmByHash, trimPrerecorded, combinedSignal, acc);
+
+  // Stage 4: Bounded-concurrency cold synthesis with atomic lock-free commits.
+  if (coldGroups.length > 0) {
+    await synthesizeColdGroups({
+      coldGroups,
+      effectiveBaseDir,
+      effectiveCacheDir,
+      concurrency,
+      trimEnabled: fields.trimEnabled,
+      rawSynthesizer: fields.synthesizer,
+      validatedTtsOptions,
+      combinedSignal,
+      acc,
+    });
+  }
+
+  assertAudioNotAborted(combinedSignal);
 
   // Materialize clips & beatDurations maps in exact deterministic storyboard order.
   const clips = new Map<string, CachedBeatAudio>();
   const beatDurations = new Map<string, number>();
-  for (const task of tasks) {
-    const entry = clipByBeatKey.get(task.beatKey);
+  for (const task of plan.tasks) {
+    const entry = acc.clipByBeatKey.get(task.beatKey);
     if (entry !== undefined) {
       clips.set(task.beatKey, entry);
       beatDurations.set(task.beatKey, entry.durationSec);
@@ -1216,12 +1394,12 @@ async function resolveNormalizedStoryboardAudioWithFields(
     beatDurations,
     cacheDir: effectiveCacheDir,
     stats: {
-      totalBeats,
-      audioBeats: totalAudioBeats,
-      silentBeats,
-      cacheHits,
-      synthesized,
-      prerecorded,
+      totalBeats: plan.totalBeats,
+      audioBeats: plan.totalAudioBeats,
+      silentBeats: plan.silentBeats,
+      cacheHits: acc.cacheHits,
+      synthesized: acc.synthesized,
+      prerecorded: acc.prerecorded,
     },
   };
 }
@@ -1249,8 +1427,9 @@ export async function resolveNormalizedStoryboardAudio(
  * Resolves, caches, trims/levels, and loads audio for every voiced beat in a `StoryboardSpec`.
  *
  * - Pre-recorded beats (`beat.audioFile` / `provider: "prerecorded"`) read fresh from disk.
- * - Synthesized beats resolve via `.f10-cache/tts/<sha256>.{wav,json}` with atomic commits,
- *   bounded cold-fill concurrency, and in-flight deduplication across identical spoken beats.
+ * - Synthesized beats resolve via self-describing single-file `.f10-cache/tts/<sha256>.wav`
+ *   entries (PCM16 + embedded `f10m` metadata chunk) with lock-free atomic commits, bounded
+ *   cold-fill concurrency, and in-flight deduplication across identical spoken beats.
  * - Under `offline: true`, any uncached TTS beat fails fast with `VideoError("TTS_CACHE_MISS")`.
  */
 export async function resolveStoryboardAudio(

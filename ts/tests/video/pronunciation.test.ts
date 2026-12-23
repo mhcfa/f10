@@ -197,4 +197,13 @@ describe("pronunciation expansion and speech resolution (Scenario 2)", () => {
     expect(estimateSpeechDurationSec("一二三四五六七八九十", 1.0)).toBeCloseTo(2.4, 12);
     expect(estimateSpeechDurationSec("   ")).toBe(0);
   });
+
+  it("expands multi-word pronunciations across caption line breaks while preserving visual caption newlines", () => {
+    const res = resolveBeatSpeech(
+      { caption: "Margin +180\nbps YoY." },
+      { "+180 bps": "plus 180 basis points", YoY: "year over year" },
+    );
+    expect(res.captionText).toBe("Margin +180\nbps YoY.");
+    expect(res.spokenText).toBe("Margin plus 180 basis points year over year.");
+  });
 });

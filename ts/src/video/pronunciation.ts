@@ -124,8 +124,11 @@ export function resolveBeatSpeech(
   if (beat.say !== undefined) {
     spokenText = normalizeSpokenText(beat.say);
   } else if (captionText !== undefined) {
-    const expanded = expandPronunciations(captionText, pronunciations);
-    spokenText = normalizeSpokenText(expanded);
+    const collapsed = normalizeSpokenText(captionText);
+    if (collapsed !== undefined) {
+      const expanded = expandPronunciations(collapsed, pronunciations);
+      spokenText = normalizeSpokenText(expanded);
+    }
   }
 
   if (captionText !== undefined && spokenText !== undefined) {

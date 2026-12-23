@@ -114,20 +114,32 @@ export function buildFfmpegMuxArgs(options: FfmpegMuxOptions): readonly string[]
 
   let videoCodecArgs: readonly string[];
   switch (options.quality) {
-    case "final":
+    case "final": {
+      // H.264 Level 4.1 limits (ITU-T H.264 Table A-1 & Annex A.3.1): <= 256 MB per axis
+      // (4,096 px), <= 8,192 macroblocks/frame, and <= 245,760 MB/s. Pin `-level 4.1` within
+      // those limits for broad hardware compatibility, and omit it for higher dimensions or
+      // framerates (e.g. 1080p60, 4K30, 4200x300) so libx264 selects a compliant level.
+      const mbWidth = Math.ceil(options.widthPx / 16);
+      const mbHeight = Math.ceil(options.heightPx / 16);
+      const macroblocksPerFrame = mbWidth * mbHeight;
+      const fitsLevel41 =
+        mbWidth <= 256 &&
+        mbHeight <= 256 &&
+        macroblocksPerFrame <= 8_192 &&
+        macroblocksPerFrame * options.fps <= 245_760;
       videoCodecArgs = [
         "-c:v",
         "libx264",
         "-profile:v",
         "high",
-        "-level",
-        "4.1",
+        ...(fitsLevel41 ? ["-level", "4.1"] : []),
         "-crf",
         "18",
         "-preset",
         "medium",
       ];
       break;
+    }
     case "draft":
       videoCodecArgs = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23"];
       break;

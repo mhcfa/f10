@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -819,4 +827,54 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     });
     expect(allSilent.loudness.normalizationType).toBe("silent");
   }, 30_000);
+
+  it("escalates SIGTERM to SIGKILL on abort when ffmpeg ignores SIGTERM", async () => {
+    const dir = makeTempDir("f10-audio-sigkill-");
+    const fakeFfmpeg = join(dir, "ignore-sigterm.sh");
+    writeFileSync(
+      fakeFfmpeg,
+      `#!/bin/sh\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"\n`,
+      "utf8",
+    );
+    chmodSync(fakeFfmpeg, 0o755);
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "b1", caption: "First." }), beat({ id: "b2", caption: "Second." })],
+        }),
+      ],
+    });
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: MINIMAL_TARGETS,
+      video: VIDEO_PRESETS["1080p"],
+      beatDurations: new Map([
+        ["b1", 1.0],
+        ["b2", 1.0],
+      ]),
+    });
+    const clipA = makeSineWav(24_000, 1.0, 0.25, 1, 440);
+    const clips = new Map([
+      ["b1", clipA],
+      ["b2", clipA],
+    ]);
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("user cancel")), 50);
+
+    const started = performance.now();
+    await expect(
+      masterNarrationAudio(tl, clips, {
+        ffmpegPath: fakeFfmpeg,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "FFMPEG_FAILED",
+    });
+    const elapsedMs = performance.now() - started;
+    expect(elapsedMs).toBeLessThan(8_000);
+  }, 12_000);
 });

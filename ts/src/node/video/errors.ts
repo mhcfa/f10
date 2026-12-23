@@ -11,7 +11,7 @@ import { keysOf } from "../../validate.js";
 import type { VoiceSpec } from "../../video/spec.js";
 import type { VideoCheckResult } from "./check.js";
 
-export const VIDEO_ERROR_CODES = [
+export const VIDEO_ERROR_CODES = Object.freeze([
   "INVALID_WAV",
   "TTS_AUTH_MISSING",
   "TTS_REQUEST_FAILED",
@@ -24,7 +24,7 @@ export const VIDEO_ERROR_CODES = [
   "FFMPEG_FAILED",
   "WORKER_FAILED",
   "VIDEO_RENDER_BLOCKED",
-] as const;
+] as const);
 
 export type VideoErrorCode = (typeof VIDEO_ERROR_CODES)[number];
 

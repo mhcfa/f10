@@ -219,7 +219,7 @@ function wrapCueText(text: string, maxCols: number): readonly string[] {
 }
 
 function assertFiniteCueTimestamp(
-  value: number,
+  value: unknown,
   field: "startSec" | "endSec",
   cueIdx: number,
 ): number {
@@ -296,6 +296,47 @@ export function extractCaptionCues(timeline: SolvedVideoTimeline): readonly Capt
   return cues;
 }
 
+function validateCaptionCue(
+  rawCue: unknown,
+  cueIndex: number,
+  cues: readonly CaptionCue[],
+): {
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly text: string;
+  readonly id?: string;
+} {
+  if (!Object.hasOwn(cues, cueIndex) || !isPlainRecord(rawCue)) {
+    throw new F10Error("INVALID_VALUE", `caption cue[${cueIndex}] must be a plain object`);
+  }
+  const startSec = assertFiniteCueTimestamp(
+    getOwnProperty(rawCue, "startSec"),
+    "startSec",
+    cueIndex,
+  );
+  const endSec = assertFiniteCueTimestamp(getOwnProperty(rawCue, "endSec"), "endSec", cueIndex);
+  const rawText = getOwnProperty(rawCue, "text");
+  if (typeof rawText !== "string") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `caption cue[${cueIndex}].text must be a string, got ${formatUnknownValue(rawText)}`,
+    );
+  }
+  const rawId = getOwnProperty(rawCue, "id");
+  if (rawId !== undefined && typeof rawId !== "string") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `caption cue[${cueIndex}].id must be a string, got ${formatUnknownValue(rawId)}`,
+    );
+  }
+  return {
+    startSec,
+    endSec,
+    text: rawText,
+    ...(rawId !== undefined ? { id: rawId } : {}),
+  };
+}
+
 /**
  * Formats an array of `CaptionCue` entries into deterministic SubRip (`.srt`) text.
  * Returns `""` when zero cues exist.
@@ -309,18 +350,13 @@ export function formatSrt(cues: readonly CaptionCue[], options?: SidecarFormatOp
   let seq = 1;
 
   for (let i = 0; i < cues.length; i += 1) {
-    const cue = cues[i];
-    if (cue === undefined) {
-      continue;
-    }
-    const startSec = assertFiniteCueTimestamp(cue.startSec, "startSec", i);
-    const endSec = assertFiniteCueTimestamp(cue.endSec, "endSec", i);
+    const cue = validateCaptionCue(cues[i], i, cues);
     const lines = wrapCueText(cue.text, maxCols);
     if (lines.length === 0) {
       continue;
     }
-    const rawStartMs = Math.max(0, Math.round(startSec * 1000));
-    const rawEndMs = Math.max(0, Math.round(endSec * 1000));
+    const rawStartMs = Math.max(0, Math.round(cue.startSec * 1000));
+    const rawEndMs = Math.max(0, Math.round(cue.endSec * 1000));
     const startMs = Math.max(rawStartMs, prevEndMs);
     const endMs = Math.max(rawEndMs, startMs + 1);
     prevEndMs = endMs;
@@ -349,18 +385,13 @@ export function formatVtt(cues: readonly CaptionCue[], options?: SidecarFormatOp
   let prevEndMs = 0;
 
   for (let i = 0; i < cues.length; i += 1) {
-    const cue = cues[i];
-    if (cue === undefined) {
-      continue;
-    }
-    const startSec = assertFiniteCueTimestamp(cue.startSec, "startSec", i);
-    const endSec = assertFiniteCueTimestamp(cue.endSec, "endSec", i);
+    const cue = validateCaptionCue(cues[i], i, cues);
     const lines = wrapCueText(cue.text, maxCols).map(escapeVttLine);
     if (lines.length === 0) {
       continue;
     }
-    const rawStartMs = Math.max(0, Math.round(startSec * 1000));
-    const rawEndMs = Math.max(0, Math.round(endSec * 1000));
+    const rawStartMs = Math.max(0, Math.round(cue.startSec * 1000));
+    const rawEndMs = Math.max(0, Math.round(cue.endSec * 1000));
     const startMs = Math.max(rawStartMs, prevEndMs);
     const endMs = Math.max(rawEndMs, startMs + 1);
     prevEndMs = endMs;

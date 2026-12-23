@@ -775,6 +775,55 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(ttsCalls).toBe(0);
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(dupBeatOutDir)).toBe(false);
+
+    // (h) audioFile-only beat (no caption/say/durationSec) paired with spatial OVERFLOW must NOT
+    // fabricate MISSING_BEAT_DURATION when audio loading was deferred by upstream errors, while
+    // explicit estimate: true STILL reports MISSING_BEAT_DURATION.
+    const audioOnlySb = storyboard({
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [beat({ id: "b-audio", audioFile: "local-only.wav" })],
+        }),
+      ],
+    });
+    const blockedAudioCheck = await checkVideo(makeSimpleDoc({ overflow: true }), audioOnlySb, {
+      baseDir: dir,
+    });
+    expect(blockedAudioCheck.hasErrors).toBe(true);
+    expect(blockedAudioCheck.durationSource).toBe("estimate");
+    expect(blockedAudioCheck.spatialDiagnostics.some((d) => d.code === "OVERFLOW")).toBe(true);
+    expect(
+      blockedAudioCheck.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
+    ).toBe(false);
+
+    const explicitEstimateCheck = await checkVideo(makeSimpleDoc({ overflow: true }), audioOnlySb, {
+      baseDir: dir,
+      estimate: true,
+    });
+    expect(
+      explicitEstimateCheck.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
+    ).toBe(true);
+
+    const blockedAudioOutDir = join(dir, "never-created-audio-only");
+    try {
+      await renderVideo(makeSimpleDoc({ overflow: true }), audioOnlySb, {
+        outputPath: join(blockedAudioOutDir, "out.mp4"),
+        baseDir: dir,
+        ffmpegPath: spyFfmpeg,
+      });
+      throw new Error("expected VIDEO_RENDER_BLOCKED");
+    } catch (err: unknown) {
+      expect(isVideoError(err)).toBe(true);
+      if (isVideoError(err)) {
+        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(
+          err.checkResult?.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
+        ).toBe(false);
+      }
+    }
+    expect(existsSync(ffmpegMarker)).toBe(false);
+    expect(existsSync(blockedAudioOutDir)).toBe(false);
   });
 
   it("renders valid CFR silent-audio MP4s for both estimate: true and all-silent visual-only storyboards", async () => {

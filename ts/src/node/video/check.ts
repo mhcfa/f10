@@ -12,9 +12,9 @@ import type { DocumentSummary } from "../../audit.js";
 import type { DocumentInput } from "../../built.js";
 import type { Diagnostic } from "../../diagnostics.js";
 import { F10Error } from "../../errors.js";
-import { CompiledDocument, compileWithFileResolver } from "../../runtime.js";
-import type { CompileOptions, FontSet, ImageAssets } from "../../runtime.js";
-import { assertPlainOptions, keysOf } from "../../validate.js";
+import { CompiledDocument, FontSet, ImageAssets, compileWithFileResolver } from "../../runtime.js";
+import type { CompileOptions } from "../../runtime.js";
+import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
 import { auditResolvedVideoTimeline } from "../../video/audit.js";
 import { normalizeStoryboardSpec } from "../../video/builders.js";
 import { resolveNormalizedStoryboard } from "../../video/resolver/index.js";
@@ -30,6 +30,7 @@ import { initNode } from "../wasm.js";
 import { resolveNormalizedStoryboardAudio } from "./cache.js";
 import type { ResolvedStoryboardAudio, TtsProgressEvent } from "./cache.js";
 import { materializeMusicConfig, resolveDerivedVideoConfig } from "./config.js";
+import { VideoError, isSignalAborted } from "./errors.js";
 import { assertMusicFileReadable } from "./music.js";
 import {
   assembleVideoCheckResult,
@@ -104,21 +105,31 @@ export async function checkVideo(
   const baseDir = audioFields.baseDir;
   const rawSignal = audioFields.signal;
 
-  const hasFontsOpt =
-    validatedOpts !== undefined &&
-    Object.hasOwn(validatedOpts, "fonts") &&
-    options?.fonts !== undefined;
-  const hasImagesOpt =
-    validatedOpts !== undefined &&
-    Object.hasOwn(validatedOpts, "images") &&
-    options?.images !== undefined;
+  const rawFonts = validatedOpts !== undefined ? getOwnProperty(validatedOpts, "fonts") : undefined;
+  if (rawFonts !== undefined && !(rawFonts instanceof FontSet)) {
+    throw new F10Error("INVALID_VALUE", "checkVideo options.fonts must be a FontSet instance");
+  }
+  const rawImages =
+    validatedOpts !== undefined ? getOwnProperty(validatedOpts, "images") : undefined;
+  if (rawImages !== undefined && !(rawImages instanceof ImageAssets)) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "checkVideo options.images must be an ImageAssets instance",
+    );
+  }
 
   const callerOwnedCompiled = documentInput instanceof CompiledDocument;
-  if (callerOwnedCompiled && (hasFontsOpt || hasImagesOpt)) {
+  if (callerOwnedCompiled && (rawFonts !== undefined || rawImages !== undefined)) {
     throw new F10Error(
       "INVALID_VALUE",
       "checkVideo cannot accept fonts or images options when documentInput is already a CompiledDocument",
     );
+  }
+
+  if (isSignalAborted(rawSignal)) {
+    throw new VideoError("TTS_REQUEST_FAILED", "video check aborted by caller", {
+      cause: rawSignal?.reason,
+    });
   }
 
   let compiled: CompiledDocument;
@@ -127,13 +138,13 @@ export async function checkVideo(
   } else {
     initNode();
     let compileOpts: CompileOptions | undefined;
-    if (hasFontsOpt || hasImagesOpt) {
+    if (rawFonts !== undefined || rawImages !== undefined) {
       const stripped: { fonts?: FontSet; images?: ImageAssets } = {};
-      if (hasFontsOpt && options?.fonts !== undefined) {
-        stripped.fonts = options.fonts;
+      if (rawFonts !== undefined) {
+        stripped.fonts = rawFonts;
       }
-      if (hasImagesOpt && options?.images !== undefined) {
-        stripped.images = options.images;
+      if (rawImages !== undefined) {
+        stripped.images = rawImages;
       }
       compileOpts = stripped;
     }
@@ -150,7 +161,9 @@ export async function checkVideo(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Normalize once upfront BEFORE audio resolution so malformed storyboards fail fast without TTS calls.
+    // Normalize and statically resolve once upfront BEFORE any TTS call so malformed storyboards,
+    // missing music beds, spatial errors, static storyboard errors, or invalid video config fail
+    // fast with zero TTS calls (matching renderVideo's pre-TTS gate).
     const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
       allowDuplicateBeatIds: true,
     });
@@ -159,23 +172,35 @@ export async function checkVideo(
     if (effectiveMusic !== undefined) {
       await assertMusicFileReadable(effectiveMusic.filePath);
     }
+    if (isSignalAborted(rawSignal)) {
+      throw new VideoError("TTS_REQUEST_FAILED", "video check aborted by caller", {
+        cause: rawSignal?.reason,
+      });
+    }
     const videoConfig = resolveDerivedVideoConfig(targets, normalizedStoryboard, "final");
+    const resolved = resolveNormalizedStoryboard(normalizedStoryboard, targets, videoConfig);
+    const hasStaticErrors = resolved.diagnostics.some((diag) => diag.severity === "error");
 
-    const durationSource: "audio" | "estimate" = estimate ? "estimate" : "audio";
+    const blockedBeforeAudio = !estimate && (compiled.hasErrors() || hasStaticErrors);
+    const skipAudio = estimate || blockedBeforeAudio;
+    const durationSource: "audio" | "estimate" = skipAudio ? "estimate" : "audio";
     let audio: ResolvedStoryboardAudio | undefined;
 
-    if (!estimate) {
+    if (!skipAudio) {
       const audioOpts = buildAudioResolveOptions(audioFields, rawSignal);
       audio = await resolveNormalizedStoryboardAudio(normalizedStoryboard, audioOpts);
     }
 
-    const resolved = resolveNormalizedStoryboard(normalizedStoryboard, targets, videoConfig);
     const audited = auditResolvedVideoTimeline({
       resolved,
       video: videoConfig,
       ...(audio !== undefined
-        ? { beatDurations: audio.beatDurations }
-        : { estimateMissingDurations: true }),
+        ? { beatDurations: audio.beatDurations, missingDurationPolicy: "strict" as const }
+        : {
+            missingDurationPolicy: blockedBeforeAudio
+              ? ("blocked-preflight" as const)
+              : ("estimate" as const),
+          }),
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 

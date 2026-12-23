@@ -1,30 +1,52 @@
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type * as FsPromisesModule from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const fsHooks = vi.hoisted(() => ({
+  beforeLink: undefined as (() => void | Promise<void>) | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromisesModule>();
+  return {
+    ...actual,
+    link: async (...args: Parameters<typeof actual.link>): ReturnType<typeof actual.link> => {
+      if (fsHooks.beforeLink !== undefined) {
+        await fsHooks.beforeLink();
+      }
+      return await actual.link(...args);
+    },
+  };
+});
 
 import { F10Error } from "../../src/errors.js";
 import {
   DEFAULT_TTS_CACHE_SUBDIR,
+  TTS_CACHE_METADATA_CHUNK_ID,
   computeTtsCacheKey,
   resolveStoryboardAudio,
 } from "../../src/node/video/cache.js";
 import type { TtsProgressEvent } from "../../src/node/video/cache.js";
-import { isVideoError } from "../../src/node/video/errors.js";
+import { VideoError, isVideoError } from "../../src/node/video/errors.js";
 import { DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_TTS_MODEL } from "../../src/node/video/tts.js";
-import type { FetchLike } from "../../src/node/video/tts.js";
-import { encodeWavPcm16 } from "../../src/node/video/wav.js";
+import type { FetchLike, TtsSynthesizer } from "../../src/node/video/tts.js";
+import {
+  appendWavChunk,
+  encodeWavPcm16,
+  parseWavHeaderWithChunk,
+} from "../../src/node/video/wav.js";
 import { beat, scene, storyboard } from "../../src/video/builders.js";
 import { DEFAULT_GEMINI_TTS_MODEL } from "../../src/video/spec.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const DIST_CACHE_URL = pathToFileURL(resolve(REPO_ROOT, "dist/node/video/cache.js")).href;
+const DIST_WAV_URL = pathToFileURL(resolve(REPO_ROOT, "dist/node/video/wav.js")).href;
+const DIST_VIDEO_URL = pathToFileURL(resolve(REPO_ROOT, "dist/video/index.js")).href;
 
 const tempDirs: string[] = [];
 
@@ -35,6 +57,7 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  fsHooks.beforeLink = undefined;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir !== undefined) {
@@ -241,12 +264,21 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
     expect(progressCold.some((e) => e.beatKey === "b1" && e.status === "synthesized")).toBe(true);
     expect(progressCold.some((e) => e.beatKey === "b3" && e.status === "cache-hit")).toBe(true);
 
-    // Verify no leftover temp files and zero API key leaks in sidecars
+    // Verify cache contains only self-describing `.wav` files (zero `.tmp-`, `.json`, `.lock`, `.reap`)
+    // and zero API key leaks inside embedded `f10m` metadata chunks.
     const cacheFiles = readdirSync(cold.cacheDir);
-    expect(cacheFiles.some((f) => f.includes(".tmp-"))).toBe(false);
-    for (const file of cacheFiles.filter((f) => f.endsWith(".json"))) {
-      const content = readFileSync(join(cold.cacheDir, file), "utf8");
-      expect(content).not.toContain(secretKey);
+    expect(cacheFiles.length).toBe(4);
+    expect(cacheFiles.every((f) => f.endsWith(".wav"))).toBe(true);
+    for (const file of cacheFiles) {
+      const rawBuf = readFileSync(join(cold.cacheDir, file));
+      const parsed = parseWavHeaderWithChunk(
+        new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength),
+        TTS_CACHE_METADATA_CHUNK_ID,
+        { allowStreamingSentinel: false },
+      );
+      expect(parsed.chunk).toBeDefined();
+      const metaText = Buffer.from(parsed.chunk ?? new Uint8Array()).toString("utf8");
+      expect(metaText).not.toContain(secretKey);
     }
 
     // Warm run performs 0 fetch calls and returns identical post-trim beatDurations
@@ -326,7 +358,7 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
     expect(offlineCalls).toBe(0);
   });
 
-  it("throws TTS_CACHE_CORRUPT on orphaned files, invalid sidecar JSON, or WAV/sidecar metadata mismatch", async () => {
+  it("throws TTS_CACHE_CORRUPT on missing f10m chunk, invalid metadata JSON/UTF-8, duplicate chunk, header mismatch, or corrupt WAV", async () => {
     const workDir = makeTempDir("f10-cache-corrupt-");
     const sb = storyboard({
       voice: { provider: "openai", voiceId: "alloy" },
@@ -350,22 +382,65 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
     expect(hash).toBeDefined();
     if (hash === undefined) return;
 
-    const jsonPath = join(first.cacheDir, `${hash}.json`);
     const wavPath = join(first.cacheDir, `${hash}.wav`);
-    const origJson = readFileSync(jsonPath, "utf8");
+    const origBuf = readFileSync(wavPath);
+    const origBytes = new Uint8Array(origBuf.buffer, origBuf.byteOffset, origBuf.byteLength);
+    const origParsed = parseWavHeaderWithChunk(origBytes, TTS_CACHE_METADATA_CHUNK_ID, {
+      allowStreamingSentinel: false,
+    });
+    expect(origParsed.chunk).toBeDefined();
+    const origMetaJson = Buffer.from(origParsed.chunk ?? new Uint8Array()).toString("utf8");
+    const baseWav = makePaddedSpeechWav(24_000, 0.2, 0);
 
-    // 1. Corrupt JSON
-    writeFileSync(jsonPath, "{not-json", "utf8");
+    // Cached single-file `.wav` with embedded `f10m` chunk decodes cleanly in real FFmpeg
+    const ffCheck = spawnSync(
+      "ffmpeg",
+      ["-hide_banner", "-nostats", "-loglevel", "error", "-i", wavPath, "-f", "null", "-"],
+      { encoding: "utf8" },
+    );
+    expect(ffCheck.status, ffCheck.stderr).toBe(0);
+
+    // 1. Plain WAV missing `f10m` metadata chunk
+    writeFileSync(wavPath, baseWav);
     await expect(resolveStoryboardAudio(sb, { baseDir: workDir })).rejects.toMatchObject({
       name: "VideoError",
       code: "TTS_CACHE_CORRUPT",
       cacheHash: hash,
     });
 
-    // 2. Metadata frameCount mismatch against WAV
-    const parsed: unknown = JSON.parse(origJson);
-    if (typeof parsed === "object" && parsed !== null) {
-      writeFileSync(jsonPath, JSON.stringify({ ...parsed, frameCount: 999_999 }), "utf8");
+    // 2. Corrupt JSON inside `f10m` chunk
+    writeFileSync(
+      wavPath,
+      appendWavChunk(baseWav, TTS_CACHE_METADATA_CHUNK_ID, Buffer.from("{not-json", "utf8")),
+    );
+    await expect(resolveStoryboardAudio(sb, { baseDir: workDir })).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_CACHE_CORRUPT",
+      cacheHash: hash,
+    });
+
+    // 3. Invalid UTF-8 bytes inside `f10m` chunk
+    writeFileSync(
+      wavPath,
+      appendWavChunk(baseWav, TTS_CACHE_METADATA_CHUNK_ID, new Uint8Array([0xff, 0xfe, 0x80])),
+    );
+    await expect(resolveStoryboardAudio(sb, { baseDir: workDir })).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_CACHE_CORRUPT",
+      cacheHash: hash,
+    });
+
+    // 4. Metadata frameCount mismatch against WAV header
+    const parsedMeta: unknown = JSON.parse(origMetaJson);
+    if (typeof parsedMeta === "object" && parsedMeta !== null) {
+      writeFileSync(
+        wavPath,
+        appendWavChunk(
+          baseWav,
+          TTS_CACHE_METADATA_CHUNK_ID,
+          Buffer.from(JSON.stringify({ ...parsedMeta, frameCount: 999_999 }), "utf8"),
+        ),
+      );
     }
     await expect(resolveStoryboardAudio(sb, { baseDir: workDir })).rejects.toMatchObject({
       name: "VideoError",
@@ -373,24 +448,25 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
       cacheHash: hash,
     });
 
-    // 3. Orphaned WAV (missing .json)
-    unlinkSync(jsonPath);
+    // 5. Duplicate `f10m` chunk inside raw RIFF container
+    const metaBuf = Buffer.from(origMetaJson, "utf8");
+    const pad = metaBuf.byteLength % 2;
+    const extraChunk = new Uint8Array(8 + metaBuf.byteLength + pad);
+    extraChunk.set(Buffer.from(TTS_CACHE_METADATA_CHUNK_ID, "ascii"), 0);
+    new DataView(extraChunk.buffer).setUint32(4, metaBuf.byteLength, true);
+    extraChunk.set(metaBuf, 8);
+    const dupWav = new Uint8Array(origBytes.byteLength + extraChunk.byteLength);
+    dupWav.set(origBytes, 0);
+    dupWav.set(extraChunk, origBytes.byteLength);
+    new DataView(dupWav.buffer).setUint32(4, dupWav.byteLength - 8, true);
+    writeFileSync(wavPath, dupWav);
     await expect(resolveStoryboardAudio(sb, { baseDir: workDir })).rejects.toMatchObject({
       name: "VideoError",
       code: "TTS_CACHE_CORRUPT",
       cacheHash: hash,
     });
 
-    // 4. Orphaned JSON (missing .wav)
-    writeFileSync(jsonPath, origJson, "utf8");
-    unlinkSync(wavPath);
-    await expect(resolveStoryboardAudio(sb, { baseDir: workDir })).rejects.toMatchObject({
-      name: "VideoError",
-      code: "TTS_CACHE_CORRUPT",
-      cacheHash: hash,
-    });
-
-    // 5. Corrupt WAV file also triggers TTS_CACHE_CORRUPT
+    // 6. Corrupt/truncated WAV file
     writeFileSync(wavPath, new Uint8Array([1, 2, 3, 4]));
     await expect(resolveStoryboardAudio(sb, { baseDir: workDir })).rejects.toMatchObject({
       name: "VideoError",
@@ -455,17 +531,18 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
       resolveStoryboardAudio(silentSb, { baseDir: workDir, concurrency: 0 }),
     ).rejects.toBeInstanceOf(F10Error);
 
-    const dupKeySb = storyboard({
+    // Raw un-normalized StoryboardSpec with computed beatKey collision still rejects in resolveStoryboardAudio
+    const dupKeySb = {
       scenes: [
-        scene({
+        {
           pageId: "p1",
           beats: [
-            beat({ id: "scene-0.beat-1", caption: "First", durationSec: 1 }),
-            beat({ caption: "Second", durationSec: 1 }),
+            { id: "scene-0.beat-1", caption: "First", durationSec: 1 },
+            { caption: "Second", durationSec: 1 },
           ],
-        }),
+        },
       ],
-    });
+    };
     await expect(resolveStoryboardAudio(dupKeySb, { baseDir: workDir })).rejects.toBeInstanceOf(
       F10Error,
     );
@@ -674,5 +751,486 @@ describe("Scenario 5: Content-hash cache determinism, atomic writes, bounded con
     expect(hit429Count).toBeGreaterThanOrEqual(1);
     expect(fullRun.stats.synthesized).toBe(13);
     expect(fullRun.clips.size).toBe(13);
+  });
+
+  it("commits concurrent non-deterministic writes to the same cache hash without tearing or TTS_CACHE_CORRUPT", async () => {
+    const workDir = makeTempDir("f10-cache-race-");
+    const cacheDir = join(workDir, "shared-cache");
+
+    for (let iter = 0; iter < 8; iter += 1) {
+      const sb = storyboard({
+        voice: { provider: "openai", voiceId: "alloy" },
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [beat({ id: "b1", caption: `Concurrent cache iteration ${iter}.` })],
+          }),
+        ],
+      });
+
+      const wavA = makePaddedSpeechWav(24_000, 0.25, 0);
+      const wavB = makePaddedSpeechWav(24_000, 0.4, 0);
+
+      let started = 0;
+      let releaseBoth!: () => void;
+      const barrier = new Promise<void>((resolveBarrier) => {
+        releaseBoth = resolveBarrier;
+      });
+
+      const makeRacySynth = (wavBytes: Uint8Array, delayMs: number): TtsSynthesizer => ({
+        async synthesize() {
+          started += 1;
+          if (started === 2) {
+            releaseBoth();
+          }
+          await barrier;
+          if (delayMs > 0) {
+            await new Promise((r) => setTimeout(r, delayMs));
+          }
+          const durationSec = wavBytes === wavA ? 0.25 : 0.4;
+          return {
+            wavBytes,
+            sampleRate: 24_000,
+            channels: 1,
+            frameCount: Math.round(24_000 * durationSec),
+            durationSec,
+          };
+        },
+      });
+
+      const [resA, resB] = await Promise.all([
+        resolveStoryboardAudio(sb, {
+          baseDir: workDir,
+          cacheDir,
+          trim: false,
+          synthesizer: makeRacySynth(wavA, 0),
+        }),
+        resolveStoryboardAudio(sb, {
+          baseDir: workDir,
+          cacheDir,
+          trim: false,
+          synthesizer: makeRacySynth(wavB, 0),
+        }),
+      ]);
+
+      const clipA = resA.clips.get("b1");
+      const clipB = resB.clips.get("b1");
+      expect(clipA).toBeDefined();
+      expect(clipB).toBeDefined();
+
+      // Offline warm read must validate cleanly against disk without TTS_CACHE_CORRUPT,
+      // and both concurrent callers must agree with the committed disk entry.
+      const warm = await resolveStoryboardAudio(sb, {
+        baseDir: workDir,
+        cacheDir,
+        trim: false,
+        offline: true,
+      });
+      const warmClip = warm.clips.get("b1");
+      expect(warmClip).toBeDefined();
+      if (clipA === undefined || clipB === undefined || warmClip === undefined) {
+        throw new Error("expected concurrent cache clips to be defined");
+      }
+      expect(clipA.durationSec).toBe(warmClip.durationSec);
+      expect(clipB.durationSec).toBe(warmClip.durationSec);
+      expect(Buffer.compare(Buffer.from(clipA.wavBytes), Buffer.from(warmClip.wavBytes))).toBe(0);
+      expect(Buffer.compare(Buffer.from(clipB.wavBytes), Buffer.from(warmClip.wavBytes))).toBe(0);
+    }
+
+    const finalFiles = readdirSync(cacheDir);
+    expect(finalFiles.length).toBe(8);
+    expect(finalFiles.every((f) => f.endsWith(".wav"))).toBe(true);
+  });
+
+  it("aborts sibling in-flight TTS requests on first worker failure and honors pre-aborted signal on warm cache", async () => {
+    const workDir = makeTempDir("f10-cache-abort-");
+    const cacheDir = join(workDir, "cache");
+    const sb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({ id: "fail-fast", caption: "First beat fails immediately." }),
+            beat({ id: "slow-sibling", caption: "Second beat waits for cancellation." }),
+          ],
+        }),
+      ],
+    });
+
+    let siblingAborted = false;
+    let siblingStarted!: () => void;
+    const siblingStartedPromise = new Promise<void>((r) => {
+      siblingStarted = r;
+    });
+
+    const synth: TtsSynthesizer = {
+      async synthesize(req, opts) {
+        if (req.beatKey === "fail-fast") {
+          await siblingStartedPromise;
+          throw new VideoError("TTS_REQUEST_FAILED", "HTTP 401 unauthorized", {
+            provider: "openai",
+            beatKey: req.beatKey,
+            status: 401,
+          });
+        }
+        siblingStarted();
+        return await new Promise((_resolve, reject) => {
+          const onAbort = (): void => {
+            siblingAborted = true;
+            reject(new VideoError("TTS_REQUEST_FAILED", "aborted", { beatKey: req.beatKey }));
+          };
+          if (opts?.signal?.aborted === true) {
+            onAbort();
+            return;
+          }
+          opts?.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      },
+    };
+
+    await expect(
+      resolveStoryboardAudio(sb, {
+        baseDir: workDir,
+        cacheDir,
+        concurrency: 2,
+        synthesizer: synth,
+      }),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+      beatKey: "fail-fast",
+      status: 401,
+    });
+    expect(siblingAborted).toBe(true);
+
+    // Pre-aborted signal on a warm cached storyboard must reject instead of succeeding.
+    const singleSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [scene({ pageId: "p1", beats: [beat({ id: "warm1", caption: "Warm clip." })] })],
+    });
+    const warmWav = makePaddedSpeechWav(24_000, 0.3, 0);
+    await resolveStoryboardAudio(singleSb, {
+      baseDir: workDir,
+      cacheDir,
+      synthesizer: {
+        synthesize: () =>
+          Promise.resolve({
+            wavBytes: warmWav,
+            sampleRate: 24_000,
+            channels: 1,
+            frameCount: 7_200,
+            durationSec: 0.3,
+          }),
+      },
+    });
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("caller already cancelled"));
+    await expect(
+      resolveStoryboardAudio(singleSb, {
+        baseDir: workDir,
+        cacheDir,
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+    });
+  });
+
+  it("avoids reader/writer tearing across concurrent processes with zero lockfiles or sidecars", async () => {
+    const workDir = makeTempDir("f10-cache-mp-");
+    const raceCacheDir = join(workDir, "mp-race-cache");
+    const writerScript = `
+      import { resolveStoryboardAudio } from ${JSON.stringify(DIST_CACHE_URL)};
+      import { encodeWavPcm16 } from ${JSON.stringify(DIST_WAV_URL)};
+      import { storyboard, scene, beat } from ${JSON.stringify(DIST_VIDEO_URL)};
+      const wav = encodeWavPcm16(new Float32Array(2400).fill(0.1), 24000, 1);
+      const synth = {
+        async synthesize() {
+          return { wavBytes: wav, sampleRate: 24000, channels: 1, frameCount: 2400, durationSec: 0.1 };
+        },
+      };
+      for (let i = 0; i < 40; i += 1) {
+        const sb = storyboard({
+          voice: { provider: "openai", voiceId: "alloy" },
+          scenes: [scene({ pageId: "p1", beats: [beat({ id: "b1", caption: "MP race " + i })] })],
+        });
+        await resolveStoryboardAudio(sb, {
+          baseDir: ${JSON.stringify(workDir)},
+          cacheDir: ${JSON.stringify(raceCacheDir)},
+          trim: false,
+          synthesizer: synth,
+        });
+      }
+    `;
+    const readerScript = `
+      import { resolveStoryboardAudio } from ${JSON.stringify(DIST_CACHE_URL)};
+      import { storyboard, scene, beat } from ${JSON.stringify(DIST_VIDEO_URL)};
+      let corrupt = 0;
+      let firstMsg = "";
+      for (let i = 0; i < 40; i += 1) {
+        const sb = storyboard({
+          voice: { provider: "openai", voiceId: "alloy" },
+          scenes: [scene({ pageId: "p1", beats: [beat({ id: "b1", caption: "MP race " + i })] })],
+        });
+        const deadline = Date.now() + 500;
+        while (Date.now() < deadline) {
+          try {
+            await resolveStoryboardAudio(sb, {
+              baseDir: ${JSON.stringify(workDir)},
+              cacheDir: ${JSON.stringify(raceCacheDir)},
+              trim: false,
+              offline: true,
+            });
+            break;
+          } catch (err) {
+            if (err?.code === "TTS_CACHE_CORRUPT") {
+              corrupt += 1;
+              if (!firstMsg) firstMsg = err.message;
+              break;
+            }
+            if (err?.code !== "TTS_CACHE_MISS") throw err;
+          }
+        }
+        if (corrupt > 0) break;
+      }
+      console.log(JSON.stringify({ corrupt, firstMsg }));
+    `;
+    const writer = spawn(process.execPath, ["--input-type=module", "-e", writerScript], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const reader = spawn(process.execPath, ["--input-type=module", "-e", readerScript], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let readerOut = "";
+    let readerErr = "";
+    let writerErr = "";
+    reader.stdout.setEncoding("utf8");
+    reader.stderr.setEncoding("utf8");
+    writer.stderr.setEncoding("utf8");
+    reader.stdout.on("data", (d: string) => {
+      readerOut += d;
+    });
+    reader.stderr.on("data", (d: string) => {
+      readerErr += d;
+    });
+    writer.stderr.on("data", (d: string) => {
+      writerErr += d;
+    });
+
+    const [writerExit, readerExit] = await Promise.all([
+      new Promise<number | null>((resolveExit) => writer.once("exit", (code) => resolveExit(code))),
+      new Promise<number | null>((resolveExit) => reader.once("exit", (code) => resolveExit(code))),
+    ]);
+    expect(writerExit, writerErr).toBe(0);
+    expect(readerExit, readerErr).toBe(0);
+    expect(JSON.parse(readerOut.trim())).toEqual({ corrupt: 0, firstMsg: "" });
+    const raceFiles = readdirSync(raceCacheDir);
+    expect(raceFiles.length).toBe(40);
+    expect(raceFiles.every((f) => f.endsWith(".wav"))).toBe(true);
+  }, 20_000);
+
+  it("honors abort across prerecorded, warm cache-hit, and cold synthesis stages without spurious progress", async () => {
+    const workDir = makeTempDir("f10-cache-abort-stages-");
+    const wavBytes = makePaddedSpeechWav(24_000, 0.2, 0);
+    writeFileSync(join(workDir, "clip1.wav"), wavBytes);
+
+    // 1. Abort triggered during prerecorded beat stops before Stage 4 cold synthesis
+    const mixedColdSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({ id: "pre1", audioFile: "clip1.wav" }),
+            beat({ id: "tts1", caption: "Should never start synthesizing after abort." }),
+          ],
+        }),
+      ],
+    });
+    const abortColdCtrl = new AbortController();
+    const coldEvents: TtsProgressEvent[] = [];
+    let synthCalls = 0;
+    await expect(
+      resolveStoryboardAudio(mixedColdSb, {
+        baseDir: workDir,
+        cacheDir: join(workDir, "mixed-abort-cache"),
+        signal: abortColdCtrl.signal,
+        onProgress: (ev) => {
+          coldEvents.push(ev);
+          if (ev.status === "prerecorded") {
+            abortColdCtrl.abort(new Error("abort right after prerecorded"));
+          }
+        },
+        synthesizer: {
+          synthesize() {
+            synthCalls += 1;
+            return Promise.reject(new Error("should not be called"));
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+    });
+    expect(synthCalls).toBe(0);
+    expect(coldEvents.some((e) => e.status === "synthesizing")).toBe(false);
+
+    // Pre-warm a cache entry for all-warm / mixed-warm abort checks (coldGroups.length === 0)
+    const warmCacheDir = join(workDir, "warm-abort-cache");
+    const warmSeedSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [scene({ pageId: "p1", beats: [beat({ id: "seed", caption: "Warm beat." })] })],
+    });
+    await resolveStoryboardAudio(warmSeedSb, {
+      baseDir: workDir,
+      cacheDir: warmCacheDir,
+      trim: false,
+      synthesizer: {
+        synthesize: () =>
+          Promise.resolve({
+            wavBytes,
+            sampleRate: 24_000,
+            channels: 1,
+            frameCount: 4_800,
+            durationSec: 0.2,
+          }),
+      },
+    });
+
+    // 2. Abort on prerecorded followed by warm cache-hit (zero cold groups) rejects without emitting cache-hit
+    const mixedWarmSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({ id: "pre1", audioFile: "clip1.wav" }),
+            beat({ id: "w1", caption: "Warm beat." }),
+          ],
+        }),
+      ],
+    });
+    const abortMixedWarm = new AbortController();
+    const mixedWarmEvents: TtsProgressEvent[] = [];
+    await expect(
+      resolveStoryboardAudio(mixedWarmSb, {
+        baseDir: workDir,
+        cacheDir: warmCacheDir,
+        trim: false,
+        signal: abortMixedWarm.signal,
+        onProgress: (ev) => {
+          mixedWarmEvents.push(ev);
+          if (ev.status === "prerecorded") {
+            abortMixedWarm.abort(new Error("abort before warm cache-hit"));
+          }
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+    });
+    expect(mixedWarmEvents.map((e) => e.status)).toEqual(["prerecorded"]);
+
+    // 3. Abort on first warm cache-hit stops second warm cache-hit and rejects even with zero cold groups
+    const twoWarmSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({ id: "w1", caption: "Warm beat." }),
+            beat({ id: "w2", caption: "Warm beat." }),
+          ],
+        }),
+      ],
+    });
+    const abortTwoWarm = new AbortController();
+    const twoWarmEvents: TtsProgressEvent[] = [];
+    await expect(
+      resolveStoryboardAudio(twoWarmSb, {
+        baseDir: workDir,
+        cacheDir: warmCacheDir,
+        trim: false,
+        signal: abortTwoWarm.signal,
+        onProgress: (ev) => {
+          twoWarmEvents.push(ev);
+          if (ev.beatKey === "w1") {
+            abortTwoWarm.abort(new Error("abort on w1"));
+          }
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+    });
+    expect(twoWarmEvents.map((e) => e.beatKey)).toEqual(["w1"]);
+
+    // 4. Abort on the final warm beat's onProgress still rejects rather than returning success
+    const abortFinalWarm = new AbortController();
+    await expect(
+      resolveStoryboardAudio(warmSeedSb, {
+        baseDir: workDir,
+        cacheDir: warmCacheDir,
+        trim: false,
+        signal: abortFinalWarm.signal,
+        onProgress: () => {
+          abortFinalWarm.abort(new Error("abort on final beat"));
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "VideoError",
+      code: "TTS_REQUEST_FAILED",
+    });
+
+    // 5. Abort arriving while commitCacheEntryOnce is linking on disk must NOT emit a
+    // post-abort "synthesized" (or follower "cache-hit") progress event before rejecting.
+    const commitAbortSb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            beat({ id: "c1", caption: "Mid-commit abort beat." }),
+            beat({ id: "c1-dup", caption: "Mid-commit abort beat." }),
+          ],
+        }),
+      ],
+    });
+    const abortDuringCommit = new AbortController();
+    const commitAbortEvents: TtsProgressEvent[] = [];
+    fsHooks.beforeLink = () => {
+      abortDuringCommit.abort(new Error("abort during link"));
+    };
+    try {
+      await expect(
+        resolveStoryboardAudio(commitAbortSb, {
+          baseDir: workDir,
+          cacheDir: join(workDir, "commit-abort-cache"),
+          trim: false,
+          signal: abortDuringCommit.signal,
+          onProgress: (ev) => {
+            commitAbortEvents.push(ev);
+          },
+          synthesizer: {
+            synthesize: () =>
+              Promise.resolve({
+                wavBytes,
+                sampleRate: 24_000,
+                channels: 1,
+                frameCount: 4_800,
+                durationSec: 0.2,
+              }),
+          },
+        }),
+      ).rejects.toMatchObject({
+        name: "VideoError",
+        code: "TTS_REQUEST_FAILED",
+      });
+    } finally {
+      fsHooks.beforeLink = undefined;
+    }
+    expect(commitAbortEvents.map((e) => e.status)).toEqual(["synthesizing"]);
   });
 });

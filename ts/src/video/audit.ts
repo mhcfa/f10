@@ -25,6 +25,7 @@ import type {
   VideoConfig,
 } from "./spec.js";
 import { analyzeResolvedVideoTimeline } from "./timeline/index.js";
+import type { MissingDurationPolicy } from "./timeline/index.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, isVideoAuditDiagnosticCode };
 
@@ -32,7 +33,7 @@ export interface AuditResolvedVideoTimelineInput {
   readonly resolved: ResolvedStoryboardResult;
   readonly video: VideoConfig;
   readonly beatDurations?: BeatDurationInput;
-  readonly estimateMissingDurations?: boolean;
+  readonly missingDurationPolicy?: MissingDurationPolicy;
   readonly thresholds?: VideoAuditThresholds;
 }
 
@@ -61,8 +62,8 @@ export function auditResolvedVideoTimeline(
     resolved: input.resolved,
     video: input.video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
-    ...(input.estimateMissingDurations !== undefined
-      ? { estimateMissingDurations: input.estimateMissingDurations }
+    ...(input.missingDurationPolicy !== undefined
+      ? { missingDurationPolicy: input.missingDurationPolicy }
       : {}),
   });
   const storyboard = analyzed.resolved.storyboard;
@@ -268,9 +269,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     resolved,
     video: input.video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
-    ...(input.estimateMissingDurations !== undefined
-      ? { estimateMissingDurations: input.estimateMissingDurations }
-      : {}),
+    missingDurationPolicy: input.estimateMissingDurations === true ? "estimate" : "strict",
     ...(input.thresholds !== undefined ? { thresholds: input.thresholds } : {}),
   }).report;
 }

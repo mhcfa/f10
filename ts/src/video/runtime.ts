@@ -13,8 +13,12 @@ import type { RasterSession as WasmRasterSession } from "#f10-wasm";
 import type { ChartTarget, PageSelector, RasterFrame, RasterOptions } from "../audit.js";
 import { isPositiveU32, parseJson } from "../decode.js";
 import { F10Error, isF10Error } from "../errors.js";
-import { callWasm, serializeOptionsJson, unwrapCompiledDocument } from "../runtime.js";
-import type { CompiledDocument } from "../runtime.js";
+import {
+  CompiledDocument,
+  callWasm,
+  serializeOptionsJson,
+  unwrapCompiledDocument,
+} from "../runtime.js";
 import { getOwnProperty, isPlainRecord } from "../validate.js";
 
 // ---------------------------------------------------------------------------
@@ -385,6 +389,9 @@ export function openRasterSession(
   compiled: CompiledDocument,
   options?: RasterOptions,
 ): RasterSession {
+  if (!(compiled instanceof CompiledDocument)) {
+    throw new F10Error("INVALID_VALUE", "openRasterSession requires a CompiledDocument instance");
+  }
   const raw = unwrapCompiledDocument(compiled);
   const optionsJson =
     options !== undefined ? serializeOptionsJson(options, "raster options") : undefined;

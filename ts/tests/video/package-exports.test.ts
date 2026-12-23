@@ -20,6 +20,7 @@ import {
 } from "../../src/index.js";
 import { compile } from "../../src/node/index.js";
 import { checkVideo } from "../../src/node/video/check.js";
+import { VIDEO_ERROR_CODES } from "../../src/node/video/errors.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { formatSrt, formatVtt } from "../../src/video/sidecar.js";
 
@@ -697,5 +698,26 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     } finally {
       rmSync(musicDir, { recursive: true, force: true });
     }
+
+    // Non-instance fonts/images on checkVideo and non-CompiledDocument on openRasterSession throw F10Error
+    const { openRasterSession } = await import("../../src/video/runtime.js");
+    expect(() => {
+      Reflect.apply(openRasterSession, undefined, [{}]);
+    }).toThrow(F10Error);
+    await expect(
+      Reflect.apply(checkVideo, undefined, [doc, sb, { fonts: {}, estimate: true }]),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    await expect(
+      Reflect.apply(checkVideo, undefined, [doc, sb, { images: {}, estimate: true }]),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+
+    // Pre-aborted signal on checkVideo rejects even under estimate: true
+    const aborted = new AbortController();
+    aborted.abort(new Error("cancelled"));
+    await expect(
+      checkVideo(doc, sb, { estimate: true, signal: aborted.signal }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "TTS_REQUEST_FAILED" });
+
+    expect(Object.isFrozen(VIDEO_ERROR_CODES)).toBe(true);
   });
 });

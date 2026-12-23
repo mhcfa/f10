@@ -99,11 +99,25 @@ function pushToPool(
 // Shared analysis pipeline (Single source of truth for solve + audit)
 // ---------------------------------------------------------------------------
 
+/**
+ * Controls how `analyzeResolvedVideoTimeline` handles beats without an external `beatDurations`
+ * entry or explicit `beat.durationSec`:
+ * - `"strict"`: emit `MISSING_BEAT_DURATION` for any non-silent beat without duration.
+ * - `"estimate"`: estimate spoken beats via WPM/CPM; emit `MISSING_BEAT_DURATION` for
+ *   `audioFile`-only beats lacking spoken text and explicit duration.
+ * - `"blocked-preflight"`: audio loading was deferred by upstream spatial/static errors — estimate
+ *   spoken beats and defer unloaded `audioFile`-only beats without fabricating
+ *   `MISSING_BEAT_DURATION` (keeping `timeline` omitted because exact durations are unknown).
+ *
+ * @internal
+ */
+export type MissingDurationPolicy = "strict" | "estimate" | "blocked-preflight";
+
 export interface AnalyzeResolvedVideoTimelineInput {
   readonly resolved: ResolvedStoryboardResult;
   readonly video: VideoConfig;
   readonly beatDurations?: BeatDurationInput;
-  readonly estimateMissingDurations?: boolean;
+  readonly missingDurationPolicy?: MissingDurationPolicy;
 }
 
 export interface AnalyzedVideoTimeline {
@@ -122,7 +136,7 @@ export function analyzeResolvedVideoTimeline(
   input: AnalyzeResolvedVideoTimelineInput,
 ): AnalyzedVideoTimeline {
   const { resolved, video, beatDurations } = input;
-  const estimateMissing = input.estimateMissingDurations === true;
+  const missingDurationPolicy: MissingDurationPolicy = input.missingDurationPolicy ?? "strict";
 
   const storyboard = resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...resolved.diagnostics];
@@ -181,8 +195,13 @@ export function analyzeResolvedVideoTimeline(
         speechDurationSec = beat.durationSec;
       } else if (speech.spokenText === undefined && beat.audioFile === undefined) {
         speechDurationSec = 0;
-      } else if (estimateMissing && speech.spokenText !== undefined) {
+      } else if (missingDurationPolicy !== "strict" && speech.spokenText !== undefined) {
         speechDurationSec = estimateSpeechDurationSec(speech.spokenText, voiceSpeed);
+      } else if (missingDurationPolicy === "blocked-preflight" && beat.audioFile !== undefined) {
+        // Audio resolution was deferred due to upstream spatial/static errors; omit timeline
+        // without fabricating a false MISSING_BEAT_DURATION for an unloaded local audioFile beat.
+        hasTimingError = true;
+        continue;
       } else {
         diagnostics.push({
           code: "MISSING_BEAT_DURATION",
@@ -1282,9 +1301,7 @@ export function solveVideoTimeline(input: SolveVideoTimelineInput): SolvedVideoT
     resolved,
     video: input.video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
-    ...(input.estimateMissingDurations !== undefined
-      ? { estimateMissingDurations: input.estimateMissingDurations }
-      : {}),
+    missingDurationPolicy: input.estimateMissingDurations === true ? "estimate" : "strict",
   });
   const errors = analyzed.diagnostics.filter((d) => d.severity === "error");
   if (errors.length > 0 || analyzed.timeline === undefined) {

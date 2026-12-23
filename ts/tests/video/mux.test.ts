@@ -360,4 +360,78 @@ describe("Scenario 4: FFmpeg BT.709 H.264/AAC CFR muxing, final vs draft, and EP
       expect(finishExit42Err.message).toContain("delayed fatal mux error");
     }
   });
+
+  it("emits H.264 -level 4.1 only within Level 4.1 macroblock/rate limits (omits for 1080p60 and 4K)", () => {
+    const args1080p30 = buildFfmpegMuxArgs({
+      widthPx: 1920,
+      heightPx: 1080,
+      fps: 30,
+      audioWavPath: "/tmp/a.wav",
+      outputMp4Path: "/tmp/out.mp4",
+      quality: "final",
+      ffmpegPath: "ffmpeg",
+    });
+    const levelIdx = args1080p30.indexOf("-level");
+    expect(levelIdx).toBeGreaterThanOrEqual(0);
+    expect(args1080p30[levelIdx + 1]).toBe("4.1");
+
+    const args1080p60 = buildFfmpegMuxArgs({
+      widthPx: 1920,
+      heightPx: 1080,
+      fps: 60,
+      audioWavPath: "/tmp/a.wav",
+      outputMp4Path: "/tmp/out.mp4",
+      quality: "final",
+      ffmpegPath: "ffmpeg",
+    });
+    expect(args1080p60).not.toContain("-level");
+
+    const args4k30 = buildFfmpegMuxArgs({
+      widthPx: 3840,
+      heightPx: 2160,
+      fps: 30,
+      audioWavPath: "/tmp/a.wav",
+      outputMp4Path: "/tmp/out.mp4",
+      quality: "final",
+      ffmpegPath: "ffmpeg",
+    });
+    expect(args4k30).not.toContain("-level");
+
+    // Exact per-axis Level 4.1 boundary: 4096x512 @ 30fps = 256x32 MB (8,192 MB/frame, 245,760 MB/s) fits.
+    const argsExactBoundary = buildFfmpegMuxArgs({
+      widthPx: 4096,
+      heightPx: 512,
+      fps: 30,
+      audioWavPath: "/tmp/a.wav",
+      outputMp4Path: "/tmp/out.mp4",
+      quality: "final",
+      ffmpegPath: "ffmpeg",
+    });
+    const boundaryLevelIdx = argsExactBoundary.indexOf("-level");
+    expect(boundaryLevelIdx).toBeGreaterThanOrEqual(0);
+    expect(argsExactBoundary[boundaryLevelIdx + 1]).toBe("4.1");
+
+    // Ultra-wide / ultra-tall canvases exceeding 256 MB (4,096 px) per axis must omit -level 4.1.
+    const argsUltraWide = buildFfmpegMuxArgs({
+      widthPx: 4200,
+      heightPx: 300,
+      fps: 30,
+      audioWavPath: "/tmp/a.wav",
+      outputMp4Path: "/tmp/out.mp4",
+      quality: "final",
+      ffmpegPath: "ffmpeg",
+    });
+    expect(argsUltraWide).not.toContain("-level");
+
+    const argsUltraTall = buildFfmpegMuxArgs({
+      widthPx: 300,
+      heightPx: 4200,
+      fps: 30,
+      audioWavPath: "/tmp/a.wav",
+      outputMp4Path: "/tmp/out.mp4",
+      quality: "final",
+      ffmpegPath: "ffmpeg",
+    });
+    expect(argsUltraTall).not.toContain("-level");
+  });
 });

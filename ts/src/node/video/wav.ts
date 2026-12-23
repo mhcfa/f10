@@ -79,10 +79,33 @@ const PARSE_WAV_OPTION_KEYS = keysOf<ParseWavOptions>({
   allowStreamingSentinel: true,
 });
 
+export interface WavHeaderWithChunk {
+  readonly header: WavHeaderInfo;
+  readonly chunk?: Uint8Array;
+}
+
+const RESERVED_RIFF_CHUNK_IDS = new Set(["RIFF", "WAVE", "fmt ", "data"]);
+
+function assertValidCustomChunkId(chunkId: string, context: string): void {
+  if (
+    typeof chunkId !== "string" ||
+    chunkId.length !== 4 ||
+    !/^[\x20-\x7e]{4}$/.test(chunkId) ||
+    RESERVED_RIFF_CHUNK_IDS.has(chunkId)
+  ) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `${context} chunkId must be a 4-character printable ASCII FourCC (not RIFF/WAVE/fmt /data), got ${formatUnknownValue(chunkId)}`,
+    );
+  }
+}
+
 interface ParsedWavLayout {
   readonly header: WavHeaderInfo;
   readonly dataOffset: number;
   readonly blockAlign: number;
+  readonly riffEnd: number;
+  readonly chunk?: Uint8Array;
 }
 
 function readFourCc(bytes: Uint8Array, offset: number): string {
@@ -150,7 +173,11 @@ function parseAllowStreamingSentinel(options: unknown): boolean {
   return raw;
 }
 
-function parseWavLayout(bytes: Uint8Array, allowStreamingSentinel: boolean): ParsedWavLayout {
+function parseWavLayout(
+  bytes: Uint8Array,
+  allowStreamingSentinel: boolean,
+  extractChunkId?: string,
+): ParsedWavLayout {
   if (!(bytes instanceof Uint8Array)) {
     throw new F10Error("INVALID_VALUE", "WAV input must be a Uint8Array");
   }
@@ -196,6 +223,7 @@ function parseWavLayout(bytes: Uint8Array, allowStreamingSentinel: boolean): Par
   let dataOffset: number | undefined;
   let dataBytes: number | undefined;
   let hasData = false;
+  let extractedChunk: Uint8Array | undefined;
 
   let offset = 12;
   while (offset < riffEnd) {
@@ -370,6 +398,11 @@ function parseWavLayout(bytes: Uint8Array, allowStreamingSentinel: boolean): Par
       dataOffset = chunkDataStart;
       dataBytes = effectiveChunkSize;
       hasData = true;
+    } else if (extractChunkId !== undefined && chunkId === extractChunkId) {
+      if (extractedChunk !== undefined) {
+        throw new VideoError("INVALID_WAV", `duplicate "${extractChunkId}" chunk in WAV`);
+      }
+      extractedChunk = bytes.subarray(chunkDataStart, chunkDataStart + effectiveChunkSize);
     }
 
     offset = nextOffset;
@@ -412,6 +445,8 @@ function parseWavLayout(bytes: Uint8Array, allowStreamingSentinel: boolean): Par
     },
     dataOffset,
     blockAlign: fmtBlockAlign,
+    riffEnd,
+    ...(extractedChunk !== undefined ? { chunk: extractedChunk } : {}),
   };
 }
 
@@ -421,6 +456,68 @@ function parseWavLayout(bytes: Uint8Array, allowStreamingSentinel: boolean): Par
 export function parseWavHeader(bytes: Uint8Array, options?: ParseWavOptions): WavHeaderInfo {
   const allowStreamingSentinel = parseAllowStreamingSentinel(options);
   return parseWavLayout(bytes, allowStreamingSentinel).header;
+}
+
+/**
+ * Parses and strictly validates RIFF/WAVE header metadata while extracting a single optional
+ * custom RIFF chunk (`chunkId`) in one pass. Rejects duplicate occurrences of `chunkId`.
+ *
+ * @internal
+ */
+export function parseWavHeaderWithChunk(
+  bytes: Uint8Array,
+  chunkId: string,
+  options?: ParseWavOptions,
+): WavHeaderWithChunk {
+  assertValidCustomChunkId(chunkId, "parseWavHeaderWithChunk");
+  const allowStreamingSentinel = parseAllowStreamingSentinel(options);
+  const layout = parseWavLayout(bytes, allowStreamingSentinel, chunkId);
+  return {
+    header: layout.header,
+    ...(layout.chunk !== undefined ? { chunk: layout.chunk } : {}),
+  };
+}
+
+/**
+ * Appends a single word-aligned custom RIFF chunk (`chunkId`) to a validated non-streaming
+ * RIFF/WAVE buffer, updating the container RIFF size header. Rejects duplicate `chunkId`.
+ *
+ * @internal
+ */
+export function appendWavChunk(
+  wavBytes: Uint8Array,
+  chunkId: string,
+  payload: Uint8Array,
+): Uint8Array {
+  assertValidCustomChunkId(chunkId, "appendWavChunk");
+  if (!(payload instanceof Uint8Array)) {
+    throw new F10Error("INVALID_VALUE", "appendWavChunk payload must be a Uint8Array");
+  }
+  const layout = parseWavLayout(wavBytes, false, chunkId);
+  if (layout.chunk !== undefined) {
+    throw new F10Error("INVALID_VALUE", `WAV already contains a "${chunkId}" chunk`);
+  }
+
+  const baseLen = layout.riffEnd;
+  const basePad = baseLen % 2;
+  const payloadLen = payload.byteLength;
+  const payloadPad = payloadLen % 2;
+  const totalBytes = baseLen + basePad + 8 + payloadLen + payloadPad;
+  const newRiffSize = totalBytes - 8;
+  if (newRiffSize > MAX_RIFF_SIZE) {
+    throw new F10Error("INVALID_VALUE", "appendWavChunk result exceeds 4 GiB RIFF limit");
+  }
+
+  const out = new Uint8Array(totalBytes);
+  out.set(wavBytes.subarray(0, baseLen), 0);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  view.setUint32(4, newRiffSize, true);
+
+  const chunkOffset = baseLen + basePad;
+  writeFourCc(out, chunkOffset, chunkId);
+  view.setUint32(chunkOffset + 4, payloadLen, true);
+  out.set(payload, chunkOffset + 8);
+  return out;
 }
 
 /**

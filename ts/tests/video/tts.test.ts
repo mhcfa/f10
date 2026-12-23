@@ -930,4 +930,38 @@ describe("Scenario 4: TTS timeout, transient retry, and secret redaction", () =>
     });
     expect(headerAttempts).toBe(1);
   });
+
+  it("rejects baseUrl with embedded credentials upfront without leaking secrets or retrying", async () => {
+    let fetchCalls = 0;
+    const spyFetch: FetchLike = () => {
+      fetchCalls += 1;
+      return Promise.resolve(new Response("unexpected", { status: 500 }));
+    };
+
+    let caught: unknown;
+    try {
+      await synthesizeBeat(
+        {
+          text: "Credential test",
+          beatKey: "cred-url",
+          voice: {
+            provider: "openai",
+            voiceId: "alloy",
+            baseUrl: "https://alice:super-secret-pass@example.com/v1",
+          },
+        },
+        { fetch: spyFetch, apiKey: "sk-key", maxRetries: 2, retryBaseDelayMs: 1 },
+      );
+    } catch (err: unknown) {
+      caught = err;
+    }
+
+    expect(caught).toMatchObject({
+      name: "F10Error",
+      code: "INVALID_VALUE",
+    });
+    expect(String(caught)).not.toContain("super-secret-pass");
+    expect(String(caught)).not.toContain("alice");
+    expect(fetchCalls).toBe(0);
+  });
 });

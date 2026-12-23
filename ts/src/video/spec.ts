@@ -186,12 +186,12 @@ export interface VideoConfig {
   readonly fps: number;
 }
 
-export const VIDEO_PRESETS = {
-  "1080p": { widthPx: 1920, heightPx: 1080, fps: 30 },
-  vertical1080p: { widthPx: 1080, heightPx: 1920, fps: 30 },
-  square1080p: { widthPx: 1080, heightPx: 1080, fps: 30 },
-  portrait4x5: { widthPx: 1080, heightPx: 1350, fps: 30 },
-} as const satisfies Readonly<Record<string, VideoConfig>>;
+export const VIDEO_PRESETS = Object.freeze({
+  "1080p": Object.freeze({ widthPx: 1920, heightPx: 1080, fps: 30 }),
+  vertical1080p: Object.freeze({ widthPx: 1080, heightPx: 1920, fps: 30 }),
+  square1080p: Object.freeze({ widthPx: 1080, heightPx: 1080, fps: 30 }),
+  portrait4x5: Object.freeze({ widthPx: 1080, heightPx: 1350, fps: 30 }),
+} as const satisfies Readonly<Record<string, VideoConfig>>);
 
 // ---------------------------------------------------------------------------
 // Canonical target selectors (14 FrameTarget-backed + pure-TS composite sankeyPath; 16 ChartTarget kinds)
@@ -517,7 +517,7 @@ export interface SidecarFormatOptions {
   readonly maxCharsPerLine?: number;
 }
 
-export const VIDEO_AUDIT_DIAGNOSTIC_CODES = [
+export const VIDEO_AUDIT_DIAGNOSTIC_CODES = Object.freeze([
   // Hard errors
   "EMPTY_STORYBOARD",
   "EMPTY_SCENE",
@@ -538,7 +538,7 @@ export const VIDEO_AUDIT_DIAGNOSTIC_CODES = [
   "DURATION_BUDGET_EXCEEDED",
   "ACTION_EXCEEDS_BEAT",
   "ATTENTION_BEFORE_ENTRANCE",
-] as const;
+] as const);
 
 export type VideoAuditDiagnosticCode = (typeof VIDEO_AUDIT_DIAGNOSTIC_CODES)[number];
 

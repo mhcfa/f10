@@ -23,6 +23,7 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
+import { beatKey } from "./pronunciation.js";
 import type {
   ChartPart,
   ChartRole,
@@ -2150,17 +2151,26 @@ export function normalizeStoryboardSpec(
 
     const scenes: SceneSpec[] = [];
     const seenBeatIds = new Set<string>();
+    const seenBeatKeys = new Set<string>();
     for (let s = 0; s < rawScenes.length; s += 1) {
       const normalizedScene = normalizeSceneSpec(rawScenes[s], `scenes[${s}]`, seen);
       if (options?.allowDuplicateBeatIds !== true) {
         for (let b = 0; b < normalizedScene.beats.length; b += 1) {
           const id = normalizedScene.beats[b]?.id;
+          const key = beatKey(s, b, id);
+          if (id !== undefined && seenBeatIds.has(id)) {
+            fail(`duplicate beat id "${id}"`, `scenes[${s}].beats[${b}].id`);
+          }
+          if (seenBeatKeys.has(key)) {
+            fail(
+              `duplicate beat key "${key}"`,
+              id !== undefined ? `scenes[${s}].beats[${b}].id` : `scenes[${s}].beats[${b}]`,
+            );
+          }
           if (id !== undefined) {
-            if (seenBeatIds.has(id)) {
-              fail(`duplicate beat id "${id}"`, `scenes[${s}].beats[${b}].id`);
-            }
             seenBeatIds.add(id);
           }
+          seenBeatKeys.add(key);
         }
       }
       scenes.push(normalizedScene);

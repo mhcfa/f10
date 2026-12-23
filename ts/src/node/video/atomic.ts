@@ -1,5 +1,5 @@
 /**
- * Internal atomic file-commit helper shared by `cache.ts` and `audio.ts`.
+ * Internal atomic file-commit helper used by `audio.ts`.
  *
  * Writes `<targetPath>.tmp-<pid>-<uuid>` then renames atomically into place, creating parent
  * directories lazily and removing temporary files on failure.

@@ -3795,4 +3795,55 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       expect(incompat[0]?.message, tc.pattern.source).toMatch(tc.pattern);
     }
   });
+
+  it("rejects computed beatKey collisions between implicit and explicit beat IDs in storyboard() and resolveStoryboard()", () => {
+    expect(() =>
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { caption: "First", durationSec: 1.0 },
+              { id: "scene-0.beat-0", caption: "Second", durationSec: 1.0 },
+            ],
+          }),
+        ],
+      }),
+    ).toThrow(/duplicate beat key "scene-0\.beat-0"/);
+
+    // Reverse order (explicit first, implicit second) must also be caught.
+    expect(() =>
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              { id: "scene-0.beat-1", caption: "First", durationSec: 1.0 },
+              { caption: "Second", durationSec: 1.0 },
+            ],
+          }),
+        ],
+      }),
+    ).toThrow(/duplicate beat key "scene-0\.beat-1"/);
+
+    // Raw un-normalized storyboard passed to resolveStoryboard emits INVALID_BEAT_TIMING.
+    const rawResolved = resolveStoryboard(
+      {
+        scenes: [
+          {
+            pageId: "p1",
+            beats: [
+              { caption: "First", durationSec: 1.0 },
+              { id: "scene-0.beat-0", caption: "Second", durationSec: 1.0 },
+            ],
+          },
+        ],
+      },
+      {
+        pages: [{ page: 1, pageId: "p1", size: { width: 960, height: 540 }, nodes: [], spans: [] }],
+      },
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(rawResolved.diagnostics.some((d) => d.code === "INVALID_BEAT_TIMING")).toBe(true);
+  });
 });

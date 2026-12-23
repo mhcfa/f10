@@ -5,6 +5,7 @@ import { F10Error, isF10Error } from "../../src/errors.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import {
   VIDEO_AUDIT_DIAGNOSTIC_CODES,
+  VIDEO_PRESETS,
   formatSrt,
   formatVideoAuditText,
   formatVtt,
@@ -778,5 +779,29 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
     expect(text).toContain('beat "silent-timed" (duration 2.60s + pad ');
     expect(text).toContain('beat "silent-pause" (duration 0.00s + pad 0.50s)');
     expect(text).toContain('beat "spoken-beat" (speech 1.50s + pad 0.30s)');
+  });
+
+  it("validates CaptionCue elements in formatSrt/formatVtt with F10Error and freezes VIDEO_PRESETS/VIDEO_AUDIT_DIAGNOSTIC_CODES", () => {
+    const sparseCues: unknown[] = [];
+    sparseCues.length = 1;
+    const badInputs: readonly unknown[] = [
+      [null],
+      [{ index: 1, sceneIndex: 0, beatIndex: 0, startSec: 0, endSec: 1, text: 42 }],
+      [{ index: 1, sceneIndex: 0, beatIndex: 0, startSec: 0, endSec: 1, text: "hello", id: 123 }],
+      sparseCues,
+    ];
+
+    for (const bad of badInputs) {
+      expect(() => {
+        Reflect.apply(formatSrt, undefined, [bad]);
+      }).toThrow(F10Error);
+      expect(() => {
+        Reflect.apply(formatVtt, undefined, [bad]);
+      }).toThrow(F10Error);
+    }
+
+    expect(Object.isFrozen(VIDEO_PRESETS)).toBe(true);
+    expect(Object.isFrozen(VIDEO_PRESETS["1080p"])).toBe(true);
+    expect(Object.isFrozen(VIDEO_AUDIT_DIAGNOSTIC_CODES)).toBe(true);
   });
 });
