@@ -49,6 +49,7 @@ export interface CliIo {
   readonly stderrIsTty?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly fetch?: FetchLike;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -58,7 +59,10 @@ export class CliIoError extends Error {
   override readonly name = "CliIoError";
 }
 
-function readDefaultStdin(): Promise<string> {
+function readDefaultStdin(signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted === true) {
+    return Promise.reject(new Error("stdin read aborted", { cause: signal.reason }));
+  }
   return new Promise<string>((resolveRead, rejectRead) => {
     const chunks: Uint8Array[] = [];
 
@@ -66,6 +70,7 @@ function readDefaultStdin(): Promise<string> {
       process.stdin.off("data", onData);
       process.stdin.off("end", onEnd);
       process.stdin.off("error", onError);
+      signal?.removeEventListener("abort", onAbort);
     };
 
     const onData = (chunk: unknown): void => {
@@ -86,9 +91,16 @@ function readDefaultStdin(): Promise<string> {
       rejectRead(err);
     };
 
+    const onAbort = (): void => {
+      cleanup();
+      process.stdin.pause();
+      rejectRead(new Error("stdin read aborted", { cause: signal?.reason }));
+    };
+
     process.stdin.on("data", onData);
     process.stdin.once("end", onEnd);
     process.stdin.once("error", onError);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -193,7 +205,7 @@ function writeStreamChunk(
 /**
  * Creates the default Node process-backed `CliIo` adapter with backpressure-aware stream writes.
  */
-export function createDefaultCliIo(): CliIo {
+export function createDefaultCliIo(signal?: AbortSignal): CliIo {
   return {
     get cwd(): string {
       return process.cwd();
@@ -202,11 +214,12 @@ export function createDefaultCliIo(): CliIo {
       const isTty: unknown = process.stderr.isTTY;
       return isTty === true;
     },
-    readStdin: readDefaultStdin,
+    readStdin: (): Promise<string> => readDefaultStdin(signal),
     writeStdout: (text: string): Promise<void> => writeStreamChunk(process.stdout, text, "reject"),
     writeStdoutBytes: (bytes: Uint8Array): Promise<void> =>
       writeStreamChunk(process.stdout, bytes, "reject"),
     writeStderr: (text: string): Promise<void> => writeStreamChunk(process.stderr, text, "absorb"),
+    ...(signal !== undefined ? { signal } : {}),
   };
 }
 

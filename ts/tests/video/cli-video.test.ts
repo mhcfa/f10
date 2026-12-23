@@ -79,6 +79,7 @@ async function captureCli(
     readonly stderrIsTty?: boolean;
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly fetch?: FetchLike;
+    readonly signal?: AbortSignal;
   },
 ): Promise<CaptureResult> {
   let stdout = "";
@@ -96,6 +97,7 @@ async function captureCli(
     ...(opts.stderrIsTty !== undefined ? { stderrIsTty: opts.stderrIsTty } : {}),
     ...(opts.env !== undefined ? { env: opts.env } : {}),
     ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
+    ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
   };
   const exitCode = await runCli(argv, io);
   return { exitCode, stdout, stderr };
@@ -2333,4 +2335,211 @@ export default storyboard({
     expect(renderNoMusic.exitCode, renderNoMusic.stderr).toBe(0);
     expect(renderNoMusic.stdout).not.toContain("music=");
   }, 60_000);
+
+  it("gates TTS in f10 video check before audio resolution on broken slides, broken targets, and duplicate beat.id", async () => {
+    const dir = makeTempDir("f10-cli-check-gate-");
+    const baseTheme = theme({
+      colors: { bg: "#ffffff", ink: "#111827" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: { body: { fontRole: "sans", size: 12, weight: 400, leading: 16, color: "ink" } },
+    });
+
+    const cleanDoc = document({
+      defaultPageSize: { width: 400, height: 225 },
+      defaultTheme: "t",
+      themes: { t: baseTheme },
+      pages: [
+        page({
+          id: "p1",
+          root: box({
+            padding: 16,
+            child: text("body", "Clean slide", { id: "title" }),
+          }),
+        }),
+      ],
+    });
+    const overflowDoc = document({
+      defaultPageSize: { width: 400, height: 225 },
+      defaultTheme: "t",
+      themes: { t: baseTheme },
+      pages: [
+        page({
+          id: "p1",
+          root: box({
+            width: 30,
+            height: 8,
+            child: text("body", "This long line definitely overflows the tiny box.", {
+              id: "title",
+            }),
+          }),
+        }),
+      ],
+    });
+
+    writeFileSync(join(dir, "clean-slides.json"), JSON.stringify(cleanDoc), "utf8");
+    writeFileSync(join(dir, "overflow-slides.json"), JSON.stringify(overflowDoc), "utf8");
+
+    // 1. Raw JSON storyboard with duplicate beat.id (without --estimate)
+    writeFileSync(
+      join(dir, "dup-beats.json"),
+      JSON.stringify({
+        voice: { provider: "openai", voiceId: "alloy" },
+        scenes: [
+          {
+            pageId: "p1",
+            beats: [
+              { id: "dup", caption: "First beat." },
+              { id: "dup", caption: "Second beat." },
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    // 2. Storyboard referencing an unknown target (without --estimate)
+    writeFileSync(
+      join(dir, "bad-target.json"),
+      JSON.stringify({
+        voice: { provider: "openai", voiceId: "alloy" },
+        scenes: [
+          {
+            pageId: "p1",
+            beats: [
+              {
+                id: "b1",
+                caption: "Targeting nonexistent node.",
+                actions: [{ effect: "reveal", target: target.node("does-not-exist") }],
+              },
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    // 3. Valid storyboard paired with overflowing slides (without --estimate)
+    writeFileSync(
+      join(dir, "valid-sb.json"),
+      JSON.stringify({
+        voice: { provider: "openai", voiceId: "alloy" },
+        scenes: [
+          {
+            pageId: "p1",
+            beats: [{ id: "b1", caption: "Valid beat on overflowing slide." }],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    let fetchCalls = 0;
+    const spyFetch: FetchLike = () => {
+      fetchCalls += 1;
+      return Promise.resolve(new Response("should not be called", { status: 500 }));
+    };
+    const env = { OPENAI_API_KEY: "sk-test-gate" };
+
+    const dupRes = await captureCli(
+      ["video", "check", "clean-slides.json", "dup-beats.json", "-f", "json"],
+      { cwd: dir, env, fetch: spyFetch },
+    );
+    expect(dupRes.exitCode, dupRes.stderr).toBe(1);
+    expect(
+      parseJsonOutput(dupRes.stdout).video.diagnostics.some(
+        (d) => d.code === "INVALID_BEAT_TIMING",
+      ),
+    ).toBe(true);
+
+    const badTargetRes = await captureCli(
+      ["video", "check", "clean-slides.json", "bad-target.json", "-f", "json"],
+      { cwd: dir, env, fetch: spyFetch },
+    );
+    expect(badTargetRes.exitCode, badTargetRes.stderr).toBe(1);
+    expect(
+      parseJsonOutput(badTargetRes.stdout).video.diagnostics.some(
+        (d) => d.code === "UNKNOWN_TARGET",
+      ),
+    ).toBe(true);
+
+    const overflowRes = await captureCli(
+      ["video", "check", "overflow-slides.json", "valid-sb.json", "-f", "json"],
+      { cwd: dir, env, fetch: spyFetch },
+    );
+    expect(overflowRes.exitCode, overflowRes.stderr).toBe(1);
+    expect(
+      parseJsonOutput(overflowRes.stdout).spatial.diagnostics.some((d) => d.code === "OVERFLOW"),
+    ).toBe(true);
+
+    expect(fetchCalls).toBe(0);
+  });
+
+  it("forwards CliIo.signal to video check/render and exits 143 on single SIGTERM while reading stdin", async () => {
+    const dir = makeTempDir("f10-cli-signal-");
+    const baseTheme = theme({
+      colors: { bg: "#ffffff", ink: "#111827" },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: { body: { fontRole: "sans", size: 12, weight: 400, leading: 16, color: "ink" } },
+    });
+    const cleanDoc = document({
+      defaultPageSize: { width: 400, height: 225 },
+      defaultTheme: "t",
+      themes: { t: baseTheme },
+      pages: [page({ id: "p1", root: text("body", "Hello", { id: "t1" }) })],
+    });
+    const sb = storyboard({
+      voice: { provider: "openai", voiceId: "alloy" },
+      scenes: [scene({ pageId: "p1", beats: [beat({ id: "b1", caption: "Signal test." })] })],
+    });
+    writeFileSync(join(dir, "slides.json"), JSON.stringify(cleanDoc), "utf8");
+    writeFileSync(join(dir, "sb.json"), JSON.stringify(sb), "utf8");
+
+    let fetchCalls = 0;
+    const spyFetch: FetchLike = () => {
+      fetchCalls += 1;
+      return Promise.resolve(new Response("unexpected", { status: 500 }));
+    };
+
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("user cancelled"));
+
+    const checkAborted = await captureCli(
+      ["video", "check", "slides.json", "sb.json", "--estimate"],
+      { cwd: dir, fetch: spyFetch, signal: preAborted.signal },
+    );
+    expect(checkAborted.exitCode).toBe(2);
+    expect(checkAborted.stderr).toContain("error[TTS_REQUEST_FAILED]:");
+
+    const renderAborted = await captureCli(
+      ["video", "render", "slides.json", "sb.json", "--estimate", "-o", "out.mp4"],
+      { cwd: dir, fetch: spyFetch, signal: preAborted.signal },
+    );
+    expect(renderAborted.exitCode).toBe(2);
+    expect(renderAborted.stderr).toContain("error[WORKER_FAILED]:");
+    expect(fetchCalls).toBe(0);
+
+    // Real bin.js subprocess reading stdin (`f10 check -`) must exit 143 promptly on a single SIGTERM.
+    const child = spawn(process.execPath, [DIST_BIN_PATH, "check", "-"], {
+      cwd: dir,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    await new Promise<void>((resolveWait) => setTimeout(resolveWait, 250));
+    child.kill("SIGTERM");
+
+    const result = await Promise.race([
+      new Promise<{ readonly exited: true; readonly code: number | null }>((resolveExit) => {
+        child.once("exit", (code) => resolveExit({ exited: true, code }));
+      }),
+      new Promise<{ readonly exited: false }>((resolveTimeout) => {
+        setTimeout(() => resolveTimeout({ exited: false }), 4_000);
+      }),
+    ]);
+    if (!result.exited) {
+      child.kill("SIGKILL");
+      await new Promise<void>((resolveExit) => {
+        child.once("exit", () => resolveExit());
+      });
+    }
+    expect(result).toEqual({ exited: true, code: 143 });
+  }, 15_000);
 });

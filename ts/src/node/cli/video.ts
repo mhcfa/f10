@@ -91,6 +91,7 @@ export interface VideoCliIo extends CliInputSourceIo {
   readonly stderrIsTty?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly fetch?: FetchLike;
+  readonly signal?: AbortSignal;
 }
 
 export interface PreparedCliDocument {
@@ -544,6 +545,7 @@ async function runVideoCheck(
         offline: cmd.offline,
         estimate: cmd.estimate,
         ...(ttsOptions !== undefined ? { ttsOptions } : {}),
+        ...(io.signal !== undefined ? { signal: io.signal } : {}),
         onProgress,
       });
     } finally {
@@ -669,6 +671,7 @@ async function runVideoRender(
         offline: cmd.offline,
         estimate: cmd.estimate,
         ...(ttsOptions !== undefined ? { ttsOptions } : {}),
+        ...(io.signal !== undefined ? { signal: io.signal } : {}),
         onProgress,
         onRenderProgress,
       });

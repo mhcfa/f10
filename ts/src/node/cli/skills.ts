@@ -54,7 +54,7 @@ export const GUIDE_REFERENCE_TOPICS: readonly GuideReferenceTopicEntry[] = [
   {
     name: "diagnostics",
     relativePath: "references/diagnostics-and-cli.md",
-    summary: "Audit facade, Markdown maps, PDF/PPTX export, errors, and CLI",
+    summary: "Audit facade, Markdown maps, PDF/PPTX/PNG export, errors, and CLI",
   },
   {
     name: "video",
