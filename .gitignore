@@ -11,9 +11,8 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# Example rendered outputs & TTS cache
+# Example rendered outputs
 examples/*/out/
-.f10-cache/
 
 # Logs
 *.log

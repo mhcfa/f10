@@ -1081,7 +1081,7 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
     }
   });
 
-  it("Intra-beat Zoom Scenario 3: 3-stop abutting pan (A -> B -> C) scales with speechDurationSec, preserves equal-zoom horizontal motion with zero bounce, is order-independent, and avoids LONG_STATIC_HOLD", () => {
+  it("Intra-beat Zoom Scenario 3: 3-stop abutting pan (A -> B -> C) scales with activeDurationSec, preserves equal-zoom horizontal motion with zero bounce, is order-independent, and avoids LONG_STATIC_HOLD", () => {
     const pageW = 612;
     const pageH = 792;
     const targets: DocumentTargets = {

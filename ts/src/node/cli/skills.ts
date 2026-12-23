@@ -59,7 +59,7 @@ export const GUIDE_REFERENCE_TOPICS: readonly GuideReferenceTopicEntry[] = [
   {
     name: "video",
     relativePath: "references/video-and-storyboards.md",
-    summary: "Storyboards, target builders, motion actions, TTS, captions, and video CLI",
+    summary: "Storyboards, target builders, motion actions, beat audio, captions, and video CLI",
   },
 ];
 

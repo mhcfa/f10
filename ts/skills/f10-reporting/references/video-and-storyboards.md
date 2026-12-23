@@ -22,9 +22,9 @@ Author audio-driven narrated MP4 videos and `.srt`/`.vtt` sidecars from `f10` do
 
 Builders `storyboard(input)`, `scene(input)`, and `beat(input)` validate plain objects, allowed own keys, and finite numbers upfront, throwing `F10Error("INVALID_VALUE", ..., { astPath? })` and returning deep-frozen specs.
 
-- **Scene & beat fields:** `scene` accepts `{ id?, pageId, transition?, beats }`; `beat` accepts `{ id?, caption?, say?, durationSec?, pauseAfter?, audioFile?, actions? }`. `SceneTransitionInput` accepts `"cut"`, `"fade"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, or `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`.
-- **Beat duration precedence:** Resolved audio duration > `beat.durationSec` > silent `0s` (when resolved spoken text and `audioFile` are absent) > `--estimate` (`estimate: true`) > `MISSING_BEAT_DURATION`. Total beat duration (`speechDurationSec + pauseAfterSec`) must be `> 0` (`INVALID_BEAT_TIMING`). Silent timed beats (`voice` omitted + `beat.durationSec > 0`, no `caption`/`say`/`audioFile`) drive `speechDurationSec` keyless and offline without `--estimate`.
-- **Duplicate `beat.id` & `beatKey`:** Duplicate `beat.id` and implicit-vs-explicit computed `beatKey` collisions (`scene-<si>.beat-<bi>`) throw `F10Error("INVALID_VALUE")` in `storyboard()` and emit `INVALID_BEAT_TIMING` on raw unbuilt specs in `checkVideo()` and `renderVideo()` (before TTS).
+- **Scene & beat fields:** `scene` accepts `{ id?, pageId, transition?, beats }`; `beat` accepts `{ id?, caption?, audioFile?, durationSec?, pauseAfter?, actions? }`. `audioFile` and `durationSec` are mutually exclusive (`F10Error("INVALID_VALUE")` upfront in both `beat()` and raw specs). `SceneTransitionInput` accepts `"cut"`, `"fade"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, or `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`.
+- **Beat timing & `activeDurationSec`:** Each beat's active window (`activeDurationSec`) comes from either its local `.wav` duration (`beat.audioFile`, resolved relative to `baseDir`) or explicit `beat.durationSec` (silent/music-backed beats). A pure pause beat (no `audioFile`, no `durationSec`, no non-empty `caption`, `pauseAfter > 0`) resolves to `activeDurationSec: 0`; a beat with non-empty `caption` lacking both `audioFile` and `durationSec` emits `MISSING_BEAT_DURATION`. Total beat duration (`activeDurationSec + pauseAfterSec`) must be `> 0` (`INVALID_BEAT_TIMING`).
+- **Duplicate `beat.id` & `beatKey`:** Duplicate `beat.id` and implicit-vs-explicit computed `beatKey` collisions (`scene-<si>.beat-<bi>`) throw `F10Error("INVALID_VALUE")` in `storyboard()` and emit `INVALID_BEAT_TIMING` on raw unbuilt specs in `checkVideo()` and `renderVideo()` before external audio I/O.
 - **Whole-video budget:** Optional `targetDurationSec` emits advisory `DURATION_BUDGET_EXCEEDED` when total duration exceeds it.
 
 ### `StoryboardDefaultsSpec` Defaults
@@ -44,7 +44,7 @@ Builders `storyboard(input)`, `scene(input)`, and `beat(input)` validate plain o
 - **`StoryboardInput.video` vs `StoryboardSpec.video`:** `storyboard()` accepts a `VIDEO_PRESETS` key or `{ widthPx, heightPx, fps }` (`VideoConfig`) and canonicalizes it to `VideoConfig` on `StoryboardSpec.video`.
 - **Domain bounds:** Even `widthPx`/`heightPx` in `[2, 16384]`, frame bytes `<= 256 MiB`, and integer `fps` in `[1, 120]` (`INVALID_VIDEO_CONFIG` otherwise).
 - **Omitted `storyboard.video`:** Derives canvas dimensions from the first referenced scene's page aspect ratio at `1080px` short edge @ `30fps` for final (`720px` @ `15fps` for draft), rounded to positive even integers and clamped to `16_384px` / `256 MiB` (e.g., `960x540pt -> 1920x1080`, Letter -> `1080x1398`).
-- **Draft downscaling (`quality: "draft"` / `--draft`):** Automatically downscales any valid `storyboard.video` to aspect-preserved `<= 720px` short edge and `<= 15fps`. Invalid dimensions pass through unchanged so `INVALID_VIDEO_CONFIG` blocks before TTS.
+- **Draft downscaling (`quality: "draft"` / `--draft`):** Automatically downscales any valid `storyboard.video` to aspect-preserved `<= 720px` short edge and `<= 15fps`. Invalid dimensions pass through unchanged so `INVALID_VIDEO_CONFIG` blocks before external audio I/O.
 
 | Preset          | Resolution  | FPS  |
 | :-------------- | :---------- | :--- |
@@ -73,8 +73,6 @@ Configured solely in `StoryboardSpec.music` (no CLI override). `file` resolves r
 import { beat, scene, storyboard, target } from "f10-engine/video";
 
 export default storyboard({
-  voice: { provider: "gemini", model: "gemini-3.8-flash-tts", voiceId: "Kore" },
-  pronunciations: { ARR: "annual recurring revenue", YoY: "year over year" },
   targetDurationSec: 30,
   scenes: [
     scene({
@@ -84,12 +82,13 @@ export default storyboard({
         beat({
           id: "rev-grow",
           caption: "FY26E ARR rises 28% YoY to $420M.",
+          audioFile: "audio/rev-grow.wav",
           actions: [{ effect: "revealChart", target: target.node("rev-chart") }],
         }),
         beat({
           id: "rev-focus",
           caption: "FY26E adds $92M on enterprise deals.",
-          say: "Fiscal year twenty-six adds ninety-two million dollars from enterprise deals.",
+          audioFile: "audio/rev-focus.wav",
           actions: [
             { effect: "zoom", target: target.node("rev-card"), until: "sceneEnd" },
             {
@@ -141,7 +140,7 @@ Call `compiled.targets()` (`references/diagnostics-and-cli.md`) to inspect exact
   - Same-beat node reuse, partial-`part` overlap, direct `sankeyNode`/`sankeyStage` re-entry, or zero unentered items emit `DUPLICATE_ENTRANCE`.
 - **Target exclusivity:** Passing `0` or `2+` of `target`, `targets`, or `rect` throws `F10Error("INVALID_VALUE")` for both built and raw specs. Empty `targets: []` is accepted by builders and emits `INCOMPATIBLE_ACTION_TARGET` in the resolver for both built and raw specs.
 - **`until` & release:** On `highlight`, `emphasisBox`, and `zoom`, `until: "nextBeat"` (default) releases over `defaults.releaseDurationSec` (`0.25s`) at the next beat start; `until: "sceneEnd"` holds until scene end.
-- **Fractional `at` / `untilAt`:** Supported on `highlight`, `emphasisBox`, and `zoom` (`at` in `[0, 1)`, `untilAt` in `(0, 1]`, `at < untilAt`), anchored to active beat duration (`speechDurationSec`—either voice audio duration or voiceless `beat.durationSec > 0`). Rejects `0s` active duration (`INVALID_BEAT_TIMING`), and forbids combining `at`/`untilAt` with `delaySec`, or `untilAt` with `until` (`INVALID_VALUE`).
+- **Fractional `at` / `untilAt`:** Supported on `highlight`, `emphasisBox`, and `zoom` (`at` in `[0, 1)`, `untilAt` in `(0, 1]`, `at < untilAt`), anchored to active beat duration (`activeDurationSec`—either `beat.audioFile` WAV duration or explicit `beat.durationSec > 0`). Rejects `0s` active duration (`INVALID_BEAT_TIMING`), and forbids combining `at`/`untilAt` with `delaySec`, or `untilAt` with `until` (`INVALID_VALUE`).
 - **Conflicts & advisory timing warnings:** Same-beat `CONFLICTING_ACTION` is window-overlap-aware, allowing disjoint fractional windows (`A -> B -> A`). Attention starting before its target's entrance emits advisory `ATTENTION_BEFORE_ENTRANCE`; actions running past beat end or transition start emit advisory `ACTION_EXCEEDS_BEAT`.
 
 ### Entrances (4)
@@ -201,34 +200,27 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 - `fade` and `slide` consume the final beat's `pauseAfter`; `pauseAfter < transitionDurationSec` fails with `INVALID_TRANSITION_DURATION`.
 - The final scene always resolves to `cut`. `until: "sceneEnd"` states (`zoom`, `highlight`, `emphasisBox`) persist across outgoing `fade`/`slide` transitions, while `until: "nextBeat"` and `untilAt` releases finish before transition start.
 
-## 5. Voice-Over, TTS Providers, Cache & Audio Mastering
+## 5. Beat Audio, External WAV Prep & Mastering
 
-- **`caption`, `pronunciations` & `say`:** `beat.caption` supplies both sidecar cues and default TTS text after single-pass longest-first `pronunciations` expansion (ASCII word boundaries on word-character edges). Setting `beat.say` supplies verbatim whitespace-normalized TTS text and skips `pronunciations`.
+`f10-engine/video` performs zero network I/O, TTS synthesis, or disk caching. Acquire or synthesize per-beat `.wav` narration clips outside `f10` (matching the explicit asset boundary of `assetFile` and `storyboard.music`) and reference them via `beat.audioFile`, or author silent/music-backed beats with `beat.durationSec`.
 
-### `VoiceSpec` Providers (4)
-
-| Provider      | Default model            | Env API key          | Key notes                                                                  |
-| :------------ | :----------------------- | :------------------- | :------------------------------------------------------------------------- |
-| `gemini`      | `gemini-3.8-flash-tts`   | `GEMINI_API_KEY`     | `voiceId` (prebuilt, `voice_...`, `voicekey_...`), `style`, `languageCode` |
-| `elevenlabs`  | `eleven_multilingual_v2` | `ELEVENLABS_API_KEY` | `voiceId`, `speed`, `continuity`                                           |
-| `openai`      | `gpt-4o-mini-tts`        | `OPENAI_API_KEY`     | `voiceId`, `speed`, `baseUrl`, `instructions`                              |
-| `prerecorded` | none                     | none                 | Loads `.wav` from disk on every run                                        |
-
-- **`voice.speed` (`[0.25, 4.0]`, default `1.0`):** Scales `--estimate` durations, is included in TTS cache keys across providers, and transmits to `elevenlabs` and `openai`; `gemini` omits `speed` from API requests.
-- **`openai` custom `baseUrl`:** Rejects embedded URL credentials (`INVALID_VALUE`) and never auto-forwards `OPENAI_API_KEY` to loopback or plaintext `http:` hosts; pass explicit `ttsOptions.apiKey` when local servers require auth.
-- **Per-beat `.wav` & `prerecorded`:** `beat.audioFile` overrides TTS on any provider (resolved from `baseDir`). `prerecorded` falls back to `<baseDir>/<voice.baseDir ?? ".">/<beatKey>.wav` (`beatKey` = `beat.id` or `scene-<si>.beat-<bi>`; `beat.id` cannot contain `/`, `\`, or `\0`, and cannot equal `.` or `..`).
-- **Concurrency & retries:**
-  - Cold TTS defaults to `concurrency = 2` for `gemini` and `4` for `elevenlabs`/`openai` (override via `options.concurrency`).
-  - `ttsOptions` defaults to `timeoutMs: 120_000`, `maxRetries: 2`, and `retryBaseDelayMs: 1_500`, retrying HTTP `408`/`429`/`5xx` and network errors while honoring `Retry-After` and Gemini `RetryInfo` delays (failing fast if server delay exceeds `timeoutMs`).
-- **Cache & offline/estimate modes:**
-  - Synthesized audio commits atomically to `<baseDir>/.f10-cache/tts/` (override via `options.cacheDir` relative to `baseDir`, or CLI `F10_TTS_CACHE_DIR` relative to `cwd`), keyed by SHA-256 of provider, model, voice settings, spoken/continuity text, and trim profile.
-  - `--offline` (`offline: true`) fails on uncached beats (`TTS_CACHE_MISS`) with zero network calls; `--estimate` (`estimate: true`) estimates `150` WPM / `250` CJK CPM and renders silent narration. Use at most one of `--offline` or `--estimate`; never combine both.
-- **Trimming & narration mastering:**
-  - `trim` (default `true`; non-boolean throws `INVALID_VALUE`) trims silence (`-42 dBFS`, `35ms`/`50ms` pads) and levels RMS to `-20 dBFS` (`±4 dB` clamp, `-1 dBFS` peak ceiling, `-50 dBFS` gate). Enable trimming for `prerecorded` and `beat.audioFile` clips via `trimPrerecorded: true`.
-  - Narration masters to 48 kHz stereo WAV at `-16 LUFS` (`-1.5 dBTP`, `11 LU`); voiceless timelines without music emit silent stereo with `normalizationType: "silent"`.
+- **Per-beat `.wav` loading (`beat.audioFile`):**
+  - Paths resolve relative to `baseDir` (`dirname(storyboard)` in CLI, `process.cwd()` for stdin/default). Missing paths, directories, and non-regular files throw `VideoError("AUDIO_FILE_NOT_FOUND")` carrying `beatKey`.
+  - Validated strictly via pure-TS RIFF/WAVE parsing (PCM 16/24/32-bit or IEEE float32, 1 or 2 channels, `8_000..=192_000 Hz`; rejects corrupt headers, streaming sentinels, and non-finite float32 samples with `VideoError("INVALID_WAV")` carrying `beatKey`). Repeated `audioFile` paths within one storyboard deduplicate disk reads and parses deterministically.
+  - Beat WAV bytes pass through WYSIWYG without silence trimming, per-clip RMS leveling, or intermediate PCM16 re-encoding.
+- **Preparing external TTS or recorded clips:**
+  - Convert `.mp3`/`.m4a` or wrap raw headerless PCM (such as Gemini `24 kHz` mono `s16le`) into `.wav` before passing to `beat.audioFile`, and optionally trim dead air if your external TTS provider pads leading/trailing silence:
+  ```bash
+  # Convert MP3/M4A to WAV (add silenceremove if your TTS pads silence)
+  ffmpeg -y -i raw.mp3 -af "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_silence=0.08:start_threshold=-45dB,areverse" audio/beat-01.wav
+  # Wrap raw 24 kHz mono signed 16-bit PCM into WAV
+  ffmpeg -y -f s16le -ar 24000 -ac 1 -i raw.pcm audio/beat-01.wav
+  ```
+- **Narration mastering:**
+  - Assembles beat clips onto the solved CFR frame grid (`0.000 ms` drift), keeping internal pre-resampled and assembled voice scratch files in IEEE float32 (`pcm_f32le`) into 2-pass `-16 LUFS` (`-1.5 dBTP`, `11 LU`) mastering and quantizing once to 48 kHz 16-bit stereo WAV. Voiceless timelines without music emit silent stereo with `normalizationType: "silent"`.
 - **Music mixing (`storyboard.music`):**
-  - FFmpeg decodes `.wav`/`.mp3`/`.flac`/`.m4a`, slices `startOffsetSec`, loops with a `50ms` crossfade (`loop: false` trims), and levels voice and music buses independently to `-16 LUFS` (`-1.5 dBTP` cap).
-  - Inter-beat pauses merge via `duckHoldSec` while silent timed beats stay unducked; under `--estimate` or voiceless timelines, active music renders unducked at `~ -16 + volumeDb` LUFS (`-22 LUFS` default).
+  - FFmpeg decodes `.wav`/`.mp3`/`.flac`/`.m4a`, slices `startOffsetSec`, loops with a `50ms` crossfade (`loop: false` trims), and levels voice and music buses independently to `-16 LUFS` (`-1.5 dBTP` cap via 4x-oversampled `alimiter`).
+  - Inter-beat pauses merge via `duckHoldSec` while silent `beat.durationSec` beats stay unducked; on voiceless timelines, active music renders unducked at `~ -16 + volumeDb` LUFS (`-22 LUFS` default).
 
 ## 6. Sidecar Captions (`.srt` / `.vtt`)
 
@@ -240,15 +232,15 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 
 ### Node API & CLI Contracts
 
-- **Shared `BuiltDocument` & music gates:**
+- **Shared `BuiltDocument` & symmetric preflight gating:**
   - Both `checkVideo()` and `renderVideo()` hydrate `BuiltDocument` (`assets`, `fonts`, `bundledLatin`) relative to `baseDir ?? process.cwd()`, rejecting non-empty `assets` + `options.images` or non-empty `fonts`/explicit `bundledLatin` + `options.fonts` (`INVALID_VALUE`).
-  - Both validate `storyboard.music` readability FFmpeg-free before TTS (`AUDIO_FILE_NOT_FOUND`).
-- **`checkVideo(docOrCompiled, storyboard, options?)`:** Runs FFmpeg-free spatial, audio/estimate, and CFR timeline audits. Accepts `DocumentInput | CompiledDocument` (reusing caller-owned `CompiledDocument` without disposing; rejects `fonts`/`images` options with it), skips TTS when spatial or static storyboard errors are present (falling back to estimate durations, matching `renderVideo()`), and returns `captionCues`, optional `musicPath`, and `videoReport` (`formatVideoAuditText()`).
+  - Both run spatial and static storyboard validation before any external audio file I/O (`storyboard.music` readability and `beat.audioFile` loading). When spatial or static errors exist, external audio I/O is skipped, both `audio` and `musicPath` are omitted from `VideoCheckResult`, and unloaded `audioFile` beats never emit false `MISSING_BEAT_DURATION`.
+- **`checkVideo(docOrCompiled, storyboard, options?)`:** Runs FFmpeg-free, network-free spatial, beat-WAV/music readability, and CFR timeline audits. Accepts `DocumentInput | CompiledDocument` (reusing caller-owned `CompiledDocument` without disposing; rejects `fonts`/`images` options with it) and returns `captionCues`, optional `audio` (`clips`, `beatDurations`, `stats`), optional `musicPath`, and `videoReport` (`formatVideoAuditText()`, labeling audio beats as `audio` and timed beats as `duration`).
 - **`renderVideo(documentInput, storyboard, options)`:**
-  - Requires raw `DocumentSpec` or `BuiltDocument` (rejects `CompiledDocument` with `INVALID_VALUE`), rejects colliding or directory `outputPath`/`srtPath`/`vttPath`, and throws `VideoError("VIDEO_RENDER_BLOCKED")` before TTS on spatial or static storyboard errors and before FFmpeg on timing errors.
+  - Requires raw `DocumentSpec` or `BuiltDocument` (rejects `CompiledDocument` with `INVALID_VALUE`), rejects colliding or directory `outputPath`/`srtPath`/`vttPath`, and throws `VideoError("VIDEO_RENDER_BLOCKED")` before external audio I/O on spatial or static storyboard errors and before FFmpeg on timing errors.
   - Rasterizes across worker threads (`workers: 4`, `maxInFlight: 8`) and emits BT.709 H.264/AAC CFR `.mp4` (`+faststart`; `quality: "draft"` uses ultrafast CRF 23).
 - **`f10 video check` & `f10 video render` CLI:**
-  - Accept `.json`, `-` (stdin on at most one input), or `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` modules; repeatable `--font <path>` composes additively after `BuiltDocument.fonts`; both resolve `F10_TTS_CACHE_DIR` from `cwd` (default `<storyboardDir>/.f10-cache/tts`).
+  - Accept `.json`, `-` (stdin on at most one input), or `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` modules; repeatable `--font <path>` composes additively after `BuiltDocument.fonts`.
   - `render` rejects `-` on `-o`/`--srt`/`--vtt` and colliding output paths, resolves `F10_FFMPEG_PATH` from `cwd` when containing `/` or `\` (else `PATH`), and writes status to `stdout` with throttled progress (`200ms` TTY / `2000ms` non-TTY) to `stderr`.
 
 ### 18 `VIDEO_AUDIT_DIAGNOSTIC_CODES` (`isVideoAuditDiagnosticCode`)
@@ -259,13 +251,12 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
   - Timing: `INVALID_TRANSITION_DURATION`, `INVALID_BEAT_TIMING`, `MISSING_BEAT_DURATION`.
 - **Advisory warnings (6, non-blocking, CLI exit `0`):**
   - `UNREFERENCED_TARGET` (opt-in via `thresholds: { warnUnreferencedTargets: true }`; `report.unreferencedTargets` is always populated).
-  - `HIGH_SPEECH_PACE` (default `> 190` WPM / `> 320` CJK CPM), `LONG_STATIC_HOLD` (default `> 8.0s`), `DURATION_BUDGET_EXCEEDED`, `ACTION_EXCEEDS_BEAT`, `ATTENTION_BEFORE_ENTRANCE`.
+  - `HIGH_SPEECH_PACE` (measures `captionText` against `activeDurationSec`; default `> 190` WPM / `> 320` CJK CPM), `LONG_STATIC_HOLD` (default `> 8.0s`), `DURATION_BUDGET_EXCEEDED`, `ACTION_EXCEEDS_BEAT`, `ATTENTION_BEFORE_ENTRANCE`.
 
-### 12 `VIDEO_ERROR_CODES` (`VideoError`, `isVideoError`, `isVideoErrorCode`)
+### 7 `VIDEO_ERROR_CODES` (`VideoError`, `isVideoError`, `isVideoErrorCode`)
 
-Node video operational failures throw `VideoError` with optional context (`provider`, `beatKey`, `status`, `cacheHash`, `exitCode`, `workerId`, `checkResult`), separate from core `ERROR_CODES` (`47`, `references/diagnostics-and-cli.md`):
+Node video operational failures throw `VideoError` with optional context (`beatKey`, `exitCode`, `workerId`, `checkResult`), separate from core `ERROR_CODES` (`47`, `references/diagnostics-and-cli.md`):
 
-- Audio & TTS (exit `2`): `INVALID_WAV`, `TTS_AUTH_MISSING`, `TTS_REQUEST_FAILED`, `TTS_TIMEOUT`, `TTS_INVALID_RESPONSE`, `AUDIO_FILE_NOT_FOUND`.
-- Cache (exit `2`): `TTS_CACHE_MISS`, `TTS_CACHE_CORRUPT`.
-- FFmpeg & worker pool (exit `2`): `FFMPEG_NOT_FOUND`, `FFMPEG_FAILED`, `WORKER_FAILED`.
+- Audio files & WAV (exit `2`): `INVALID_WAV`, `AUDIO_FILE_NOT_FOUND`.
+- FFmpeg, worker pool & cancellation (exit `2`): `FFMPEG_NOT_FOUND`, `FFMPEG_FAILED`, `WORKER_FAILED`, `VIDEO_ABORTED` (unified across all caller `AbortSignal` cancellations; `renderVideo()` preserves `caller VIDEO_ABORTED > FFMPEG_FAILED > WORKER_FAILED` precedence).
 - Blocked render (exit `1`): `VIDEO_RENDER_BLOCKED` (attaches `checkResult`).

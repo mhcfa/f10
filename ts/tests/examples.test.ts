@@ -71,17 +71,6 @@ function runCli(
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-function envWithoutTtsKeys(): Readonly<Record<string, string | undefined>> {
-  const filtered: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key === "GEMINI_API_KEY" || key === "OPENAI_API_KEY" || key === "ELEVENLABS_API_KEY") {
-      continue;
-    }
-    filtered[key] = value;
-  }
-  return filtered;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -1626,11 +1615,11 @@ describe("examples/orbital-keynote E2E showcase", () => {
     }
 
     const checkResult = await checkVideo(compiled, storyboard, {
-      estimate: true,
       thresholds: { warnUnreferencedTargets: true },
     });
     expect(checkResult.hasErrors).toBe(false);
-    expect(checkResult.durationSource).toBe("estimate");
+    expect(Object.hasOwn(checkResult, "durationSource")).toBe(false);
+    expect(checkResult.audio?.stats).toEqual({ totalBeats: 13, audioBeats: 0, silentBeats: 13 });
     expect(checkResult.spatialDiagnostics).toEqual([]);
     expect(checkResult.videoReport.errorCount).toBe(0);
     expect(checkResult.videoReport.warningCount).toBe(0);
@@ -1646,21 +1635,11 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(formatSrt(cues)).toContain("12.8 Tbps");
     expect(formatVtt(cues).startsWith("WEBVTT\n\n")).toBe(true);
 
-    // Pronunciations expansion vs verbatim `say` escape hatch (`econ-bridge`).
-    const coverKpis = checkResult.videoReport.scenes[0]?.beats[1];
-    expect(coverKpis?.beatId).toBe("cover-kpis");
-    expect(coverKpis?.spokenText).toContain("terabits per second");
-    expect(coverKpis?.spokenText).toContain("picojoules per bit");
-    const econBridge = checkResult.videoReport.scenes[3]?.beats[0];
-    expect(econBridge?.beatId).toBe("econ-bridge");
-    expect(econBridge?.spokenText).toBe(storyboard.scenes[3]?.beats[0]?.say);
-
     // Timeline invariants: equal-zoom horizontal Sankey pan + mid-beat release, and fade/slide transitions.
     const tl = solveVideoTimeline({
       storyboard,
       targets,
       video: checkResult.videoReport.video,
-      estimateMissingDurations: true,
     });
     expect(tl.scenes).toHaveLength(6);
 
@@ -1745,8 +1724,8 @@ describe("examples/orbital-keynote E2E showcase", () => {
     const flowPanBeat = scene2?.beats[1];
     expect(flowPanBeat?.beatId).toBe("flow-pan");
     if (scene2 !== undefined && flowPanBeat !== undefined) {
-      const tMid1 = flowPanBeat.startSec + 0.25 * flowPanBeat.speechDurationSec;
-      const tMid2 = flowPanBeat.startSec + 0.62 * flowPanBeat.speechDurationSec;
+      const tMid1 = flowPanBeat.startSec + 0.25 * flowPanBeat.activeDurationSec;
+      const tMid2 = flowPanBeat.startSec + 0.62 * flowPanBeat.activeDurationSec;
       const u1 = tl.stateAt(Math.round(tMid1 * 30));
       const u2 = tl.stateAt(Math.round(tMid2 * 30));
       const u3 = tl.stateAt(scene2.transitionStartFrame - 2);
@@ -1767,12 +1746,9 @@ describe("examples/orbital-keynote E2E showcase", () => {
     }
 
     // FFmpeg-free CLI `video check` passes cleanly with PATH="".
-    const cliCheck = runCli(
-      ["video", "check", slidesPath, storyboardPath, "--estimate", "-f", "json"],
-      {
-        PATH: "",
-      },
-    );
+    const cliCheck = runCli(["video", "check", slidesPath, storyboardPath, "-f", "json"], {
+      PATH: "",
+    });
     expect(cliCheck.status, cliCheck.stderr).toBe(0);
     expect(cliCheck.stderr).toBe("");
     const cliCheckJson = expectRecord(JSON.parse(cliCheck.stdout), "orbital video check JSON");
@@ -1787,23 +1763,19 @@ describe("examples/orbital-keynote E2E showcase", () => {
     const mp4Path = join(outDir, "orbital-keynote.mp4");
     const srtPath = join(outDir, "orbital-keynote.srt");
     const vttPath = join(outDir, "orbital-keynote.vtt");
-    const cliRender = runCli(
-      [
-        "video",
-        "render",
-        slidesPath,
-        storyboardPath,
-        "--draft",
-        "--estimate",
-        "-o",
-        mp4Path,
-        "--srt",
-        srtPath,
-        "--vtt",
-        vttPath,
-      ],
-      envWithoutTtsKeys(),
-    );
+    const cliRender = runCli([
+      "video",
+      "render",
+      slidesPath,
+      storyboardPath,
+      "--draft",
+      "-o",
+      mp4Path,
+      "--srt",
+      srtPath,
+      "--vtt",
+      vttPath,
+    ]);
     expect(cliRender.status, cliRender.stderr).toBe(0);
     expect(cliRender.stdout).toContain(`Rendered ${mp4Path}`);
     expect(cliRender.stdout).toContain("1280x720 @ 15fps, draft");
@@ -1873,10 +1845,9 @@ describe("examples/orbital-keynote E2E showcase", () => {
     );
 
     // FFmpeg-free video check validates storyboard.music readability and reports resolved musicPath
-    const cliCheck = runCli(
-      ["video", "check", slidesPath, musicStoryboardPath, "--estimate", "-f", "json"],
-      { PATH: "" },
-    );
+    const cliCheck = runCli(["video", "check", slidesPath, musicStoryboardPath, "-f", "json"], {
+      PATH: "",
+    });
     expect(cliCheck.status, cliCheck.stderr).toBe(0);
     expect(cliCheck.stderr).toBe("");
     const checkJson = expectRecord(JSON.parse(cliCheck.stdout), "orbital music check JSON");
@@ -1886,12 +1857,17 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(checkVideoReport.errorCount).toBe(0);
     expect(checkVideoReport.warningCount).toBe(0);
 
-    // Draft MP4 render with looping storyboard.music bed under --estimate produces non-silent music audio
+    // Draft MP4 render with looping storyboard.music bed produces non-silent music audio
     const mp4Path = join(outDir, "orbital-keynote-music.mp4");
-    const cliRender = runCli(
-      ["video", "render", slidesPath, musicStoryboardPath, "--draft", "--estimate", "-o", mp4Path],
-      envWithoutTtsKeys(),
-    );
+    const cliRender = runCli([
+      "video",
+      "render",
+      slidesPath,
+      musicStoryboardPath,
+      "--draft",
+      "-o",
+      mp4Path,
+    ]);
     expect(cliRender.status, cliRender.stderr).toBe(0);
     expect(cliRender.stdout).toContain(`Rendered ${mp4Path}`);
     expect(cliRender.stdout).toContain("640x360 @ 15fps, draft");
@@ -1914,7 +1890,7 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(probe.audio.channels).toBe(2);
   }, 60_000);
 
-  it("compiles and audits silent motion-showcase example cleanly without TTS or --estimate", async () => {
+  it("compiles, audits FFmpeg-free, and renders silent motion-showcase example cleanly", async () => {
     const slidesPath = resolve(EXAMPLE_MOTION_DIR, "slides.ts");
     const storyboardPath = resolve(EXAMPLE_MOTION_DIR, "storyboard.ts");
     const { document: doc, baseDir } = await loadDocumentInput(slidesPath, {
@@ -1931,7 +1907,6 @@ describe("examples/orbital-keynote E2E showcase", () => {
       return;
     }
 
-    expect(storyboard.voice).toBeUndefined();
     expect(storyboard.scenes).toHaveLength(7);
 
     using compiled = compile(doc, { baseDir });
@@ -1942,7 +1917,7 @@ describe("examples/orbital-keynote E2E showcase", () => {
       thresholds: { warnUnreferencedTargets: true },
     });
     expect(checkResult.hasErrors).toBe(false);
-    expect(checkResult.durationSource).toBe("audio");
+    expect(Object.hasOwn(checkResult, "durationSource")).toBe(false);
     expect(checkResult.spatialDiagnostics).toEqual([]);
     expect(checkResult.videoReport.errorCount).toBe(0);
     expect(checkResult.videoReport.warningCount).toBe(0);
@@ -1950,10 +1925,10 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(checkResult.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
     expect(checkResult.captionCues).toEqual([]);
 
-    // Silent beats must report `duration` rather than `speech` in human-readable audit output.
+    // Silent beats must report `duration` rather than `audio` in human-readable audit output.
     const auditText = formatVideoAuditText(checkResult.videoReport);
     expect(auditText).toContain("(duration 2.60s + pad ");
-    expect(auditText).not.toContain("(speech ");
+    expect(auditText).not.toContain("(audio ");
 
     // Verify Scene 0 (`sankeyPath` union zoom + pan), Scene 3 (pre-framed camera), and
     // Scene 5 (mixed `[treemapGroup, span]` zoom) solve cleanly and render via WASM RasterSession.
@@ -1977,9 +1952,9 @@ describe("examples/orbital-keynote E2E showcase", () => {
       expect(highlightBeat).toBeDefined();
       if (highlightBeat !== undefined) {
         const z1Frame =
-          highlightBeat.startFrame + Math.round(0.32 * 30 * highlightBeat.speechDurationSec);
+          highlightBeat.startFrame + Math.round(0.32 * 30 * highlightBeat.activeDurationSec);
         const z2Frame =
-          highlightBeat.startFrame + Math.round(0.8 * 30 * highlightBeat.speechDurationSec);
+          highlightBeat.startFrame + Math.round(0.8 * 30 * highlightBeat.activeDurationSec);
         const u1 = tl.stateAt(z1Frame);
         const u2 = tl.stateAt(z2Frame);
         expect(u1.type).toBe("frame");
@@ -2006,7 +1981,7 @@ describe("examples/orbital-keynote E2E showcase", () => {
       const mixedBeat = scene5.beats[1];
       expect(mixedBeat).toBeDefined();
       if (mixedBeat !== undefined) {
-        const zFrame = mixedBeat.startFrame + Math.round(0.9 * 30 * mixedBeat.speechDurationSec);
+        const zFrame = mixedBeat.startFrame + Math.round(0.9 * 30 * mixedBeat.activeDurationSec);
         const u = tl.stateAt(zFrame);
         expect(u.type).toBe("frame");
         if (u.type === "frame") {
@@ -2017,5 +1992,47 @@ describe("examples/orbital-keynote E2E showcase", () => {
         }
       }
     }
-  });
+
+    // Scenario 9: FFmpeg-free CLI `video check` (PATH="") and `video render --draft` pass with 0 errors and 0 warnings
+    const cliCheck = runCli(["video", "check", slidesPath, storyboardPath, "-f", "json"], {
+      PATH: "",
+    });
+    expect(cliCheck.status, cliCheck.stderr).toBe(0);
+    expect(cliCheck.stderr).toBe("");
+    const cliCheckJson = expectRecord(JSON.parse(cliCheck.stdout), "motion video check JSON");
+    const cliVideo = expectRecord(cliCheckJson.video, "motion video check report");
+    expect(cliCheckJson.hasErrors).toBe(false);
+    expect(cliVideo.errorCount).toBe(0);
+    expect(cliVideo.warningCount).toBe(0);
+
+    const outDir = makeTempDir();
+    const mp4Path = join(outDir, "motion-showcase.mp4");
+    const cliRender = runCli([
+      "video",
+      "render",
+      slidesPath,
+      storyboardPath,
+      "--draft",
+      "-o",
+      mp4Path,
+    ]);
+    expect(cliRender.status, cliRender.stderr).toBe(0);
+    expect(cliRender.stdout).toContain(`Rendered ${mp4Path}`);
+    expect(cliRender.stdout).toContain("1280x720 @ 15fps, draft");
+    expect(cliRender.stdout).toContain("warnings=0");
+
+    assertFaststartMoovBeforeMdat(mp4Path);
+    const probe = await probeMp4(mp4Path);
+    expect(probe.video.codecName).toBe("h264");
+    expect(probe.video.pixFmt).toBe("yuv420p");
+    expect(probe.video.width).toBe(1280);
+    expect(probe.video.height).toBe(720);
+    expect(probe.video.rFrameRate).toBe("15/1");
+    expect(probe.video.colorPrimaries).toBe("bt709");
+    expect(probe.video.colorTransfer).toBe("bt709");
+    expect(probe.video.colorSpace).toBe("bt709");
+    expect(probe.audio.codecName).toBe("aac");
+    expect(probe.audio.sampleRate).toBe(48_000);
+    expect(probe.audio.channels).toBe(2);
+  }, 60_000);
 });

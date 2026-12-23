@@ -8,7 +8,6 @@
 import type { ChartPreset } from "../../audit.js";
 import { F10Error } from "../../errors.js";
 import { easeInOutCubic, normalizeZero } from "../easing.js";
-import { beatKey, estimateSpeechDurationSec, resolveBeatSpeech } from "../pronunciation.js";
 import {
   actionResolvedTargets,
   frameTargetKey,
@@ -57,6 +56,7 @@ import type {
   VideoAuditDiagnostic,
   VideoConfig,
 } from "../spec.js";
+import { beatKey, normalizeCaptionText } from "../text.js";
 import {
   computeReleaseWindow,
   coupleConsecutiveSpotlights,
@@ -70,7 +70,6 @@ import {
   createWholeSankeyTiming,
   isAutoChartMarkOwned,
   lookupBeatDuration,
-  resolveVoiceSpeed,
   spotlightCutoutKey,
 } from "./types.js";
 import type {
@@ -102,16 +101,15 @@ function pushToPool(
 /**
  * Controls how `analyzeResolvedVideoTimeline` handles beats without an external `beatDurations`
  * entry or explicit `beat.durationSec`:
- * - `"strict"`: emit `MISSING_BEAT_DURATION` for any non-silent beat without duration.
- * - `"estimate"`: estimate spoken beats via WPM/CPM; emit `MISSING_BEAT_DURATION` for
- *   `audioFile`-only beats lacking spoken text and explicit duration.
- * - `"blocked-preflight"`: audio loading was deferred by upstream spatial/static errors — estimate
- *   spoken beats and defer unloaded `audioFile`-only beats without fabricating
- *   `MISSING_BEAT_DURATION` (keeping `timeline` omitted because exact durations are unknown).
+ * - `"strict"`: emit `MISSING_BEAT_DURATION` for any beat requiring a duration (`beat.audioFile`
+ *   or non-empty `captionText`) without `beatDurations` or explicit `beat.durationSec`.
+ * - `"blocked-preflight"`: audio loading was skipped due to upstream spatial/static errors —
+ *   defer unloaded `audioFile` beats without fabricating false `MISSING_BEAT_DURATION`
+ *   (keeping `timeline` omitted because exact durations are unknown).
  *
  * @internal
  */
-export type MissingDurationPolicy = "strict" | "estimate" | "blocked-preflight";
+export type MissingDurationPolicy = "strict" | "blocked-preflight";
 
 export interface AnalyzeResolvedVideoTimelineInput {
   readonly resolved: ResolvedStoryboardResult;
@@ -141,7 +139,6 @@ export function analyzeResolvedVideoTimeline(
   const storyboard = resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...resolved.diagnostics];
 
-  const voiceSpeed = resolveVoiceSpeed(storyboard);
   const defaultBeatPause = storyboard.defaults?.beatPauseSec ?? DEFAULT_BEAT_PAUSE_SEC;
   const defaultSceneEndPause = storyboard.defaults?.sceneEndPauseSec ?? DEFAULT_SCENE_END_PAUSE_SEC;
   const defaultTransitionDur =
@@ -184,21 +181,22 @@ export function analyzeResolvedVideoTimeline(
       }
       const isFinalBeat = b === scene.beats.length - 1;
       const key = beatKey(s, b, beat.id);
-      const speech = resolveBeatSpeech(beat, storyboard.pronunciations);
+      const captionText =
+        beat.caption !== undefined ? normalizeCaptionText(beat.caption) : undefined;
 
-      // Duration precedence: (1) beatDurations, (2) beat.durationSec, (3) silent -> 0, (4) estimate -> estimateSpeechDurationSec, else MISSING_BEAT_DURATION
+      // Duration precedence: (1) beatDurations, (2) beat.durationSec, (3) pure pause beat -> 0,
+      // (4) blocked-preflight unloaded audioFile -> defer without false MISSING_BEAT_DURATION,
+      // else MISSING_BEAT_DURATION.
       const externalDur = lookupBeatDuration(beatDurations, s, b, key);
-      let speechDurationSec: number | undefined;
+      let activeDurationSec: number | undefined;
       if (externalDur !== undefined) {
-        speechDurationSec = externalDur;
+        activeDurationSec = externalDur;
       } else if (beat.durationSec !== undefined) {
-        speechDurationSec = beat.durationSec;
-      } else if (speech.spokenText === undefined && beat.audioFile === undefined) {
-        speechDurationSec = 0;
-      } else if (missingDurationPolicy !== "strict" && speech.spokenText !== undefined) {
-        speechDurationSec = estimateSpeechDurationSec(speech.spokenText, voiceSpeed);
+        activeDurationSec = beat.durationSec;
+      } else if (beat.audioFile === undefined && captionText === undefined) {
+        activeDurationSec = 0;
       } else if (missingDurationPolicy === "blocked-preflight" && beat.audioFile !== undefined) {
-        // Audio resolution was deferred due to upstream spatial/static errors; omit timeline
+        // Audio loading was skipped due to upstream spatial/static errors; omit timeline
         // without fabricating a false MISSING_BEAT_DURATION for an unloaded local audioFile beat.
         hasTimingError = true;
         continue;
@@ -209,20 +207,20 @@ export function analyzeResolvedVideoTimeline(
           sceneIndex: s,
           beatIndex: b,
           pageId: scene.pageId,
-          message: `missing speech duration for beat "${key}" (supply beatDurations, beat.durationSec, or estimateMissingDurations: true)`,
+          message: `missing duration for beat "${key}" (supply beat.audioFile, beat.durationSec, or beatDurations)`,
         });
         hasTimingError = true;
         continue;
       }
 
-      if (!Number.isFinite(speechDurationSec) || speechDurationSec < 0) {
+      if (!Number.isFinite(activeDurationSec) || activeDurationSec < 0) {
         diagnostics.push({
           code: "INVALID_BEAT_TIMING",
           severity: "error",
           sceneIndex: s,
           beatIndex: b,
           pageId: scene.pageId,
-          message: `beat "${key}" speechDurationSec (${String(speechDurationSec)}) must be finite and >= 0`,
+          message: `beat "${key}" activeDurationSec (${String(activeDurationSec)}) must be finite and >= 0`,
         });
         hasTimingError = true;
         continue;
@@ -243,14 +241,14 @@ export function analyzeResolvedVideoTimeline(
         continue;
       }
 
-      if (speechDurationSec + pauseAfterSec <= 0) {
+      if (activeDurationSec + pauseAfterSec <= 0) {
         diagnostics.push({
           code: "INVALID_BEAT_TIMING",
           severity: "error",
           sceneIndex: s,
           beatIndex: b,
           pageId: scene.pageId,
-          message: `beat "${key}" total duration (speechDurationSec + pauseAfterSec = 0) must be > 0`,
+          message: `beat "${key}" total duration (activeDurationSec + pauseAfterSec = 0) must be > 0`,
         });
         hasTimingError = true;
         continue;
@@ -270,38 +268,38 @@ export function analyzeResolvedVideoTimeline(
         }
       }
 
-      const speechFrames =
-        speechDurationSec === 0 ? 0 : Math.max(1, Math.ceil(speechDurationSec * fps - 1e-9));
-      const targetFrames = Math.max(1, Math.round((speechDurationSec + pauseAfterSec) * fps));
+      const activeFrames =
+        activeDurationSec === 0 ? 0 : Math.max(1, Math.ceil(activeDurationSec * fps - 1e-9));
+      const targetFrames = Math.max(1, Math.round((activeDurationSec + pauseAfterSec) * fps));
       const minEndFrames =
         isFinalBeat && activeTransition.type !== "cut" && transitionFrames > 0
-          ? speechFrames + transitionFrames
-          : speechFrames;
+          ? activeFrames + transitionFrames
+          : activeFrames;
       const beatFrames = Math.max(minEndFrames, targetFrames);
 
       const startFrame = cursorFrame;
-      const speechEndFrame = startFrame + speechFrames;
+      const activeEndFrame = startFrame + activeFrames;
       const endFrame = startFrame + beatFrames;
       cursorFrame = endFrame;
 
-      const exactSilencePadSec = Math.max(0, normalizeZero(beatFrames / fps - speechDurationSec));
+      const exactSilencePadSec = Math.max(0, normalizeZero(beatFrames / fps - activeDurationSec));
 
       solvedBeats.push({
         sceneIndex: s,
         beatIndex: b,
         beatKey: key,
         ...(beat.id !== undefined ? { beatId: beat.id } : {}),
+        ...(beat.audioFile !== undefined ? { audioFile: beat.audioFile } : {}),
         startFrame,
-        speechEndFrame,
+        activeEndFrame,
         endFrame,
         startSec: normalizeZero(startFrame / fps),
-        speechEndSec: normalizeZero(speechEndFrame / fps),
+        activeEndSec: normalizeZero(activeEndFrame / fps),
         endSec: normalizeZero(endFrame / fps),
-        speechDurationSec: normalizeZero(speechDurationSec),
+        activeDurationSec: normalizeZero(activeDurationSec),
         pauseAfterSec: normalizeZero(pauseAfterSec),
         exactSilencePadSec,
-        ...(speech.captionText !== undefined ? { captionText: speech.captionText } : {}),
-        ...(speech.spokenText !== undefined ? { spokenText: speech.spokenText } : {}),
+        ...(captionText !== undefined ? { captionText } : {}),
       });
     }
 
@@ -688,7 +686,7 @@ export function analyzeResolvedVideoTimeline(
     ):
       | { readonly tStart: number; readonly relStart: number; readonly relEnd: number }
       | undefined => {
-      if ((at !== undefined || untilAt !== undefined) && solvedBeat.speechDurationSec <= 0) {
+      if ((at !== undefined || untilAt !== undefined) && solvedBeat.activeDurationSec <= 0) {
         diagnostics.push({
           code: "INVALID_BEAT_TIMING",
           severity: "error",
@@ -696,18 +694,18 @@ export function analyzeResolvedVideoTimeline(
           beatIndex: entry.beatIndex,
           pageId: solvedScene.pageId,
           target: entry.targetDescription,
-          message: `${entry.action.effect} fractional timing (at/untilAt) requires speechDurationSec > 0 on beat "${solvedBeat.beatKey}"`,
+          message: `${entry.action.effect} fractional timing (at/untilAt) requires activeDurationSec > 0 on beat "${solvedBeat.beatKey}"`,
         });
         hasTimingError = true;
         return undefined;
       }
       const tStart =
         at !== undefined
-          ? normalizeZero(solvedBeat.startSec + at * solvedBeat.speechDurationSec)
+          ? normalizeZero(solvedBeat.startSec + at * solvedBeat.activeDurationSec)
           : normalizeZero(solvedBeat.startSec + (delaySec ?? 0));
       if (untilAt !== undefined) {
         const relStart = normalizeZero(
-          solvedBeat.startSec + untilAt * solvedBeat.speechDurationSec,
+          solvedBeat.startSec + untilAt * solvedBeat.activeDurationSec,
         );
         const relEnd = normalizeZero(
           Math.min(relStart + releaseDurationSec, solvedScene.transitionStartSec),
@@ -1301,7 +1299,7 @@ export function solveVideoTimeline(input: SolveVideoTimelineInput): SolvedVideoT
     resolved,
     video: input.video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
-    missingDurationPolicy: input.estimateMissingDurations === true ? "estimate" : "strict",
+    missingDurationPolicy: "strict",
   });
   const errors = analyzed.diagnostics.filter((d) => d.severity === "error");
   if (errors.length > 0 || analyzed.timeline === undefined) {

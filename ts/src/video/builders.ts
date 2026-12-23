@@ -13,8 +13,6 @@ import {
   assertArrayInput,
   assertObjectInput,
   assertObjectWithKeys,
-  defineDataProperty,
-  formatMapKey,
   getOwnProperty,
   joinAstPath,
   keysOf,
@@ -23,7 +21,6 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
-import { beatKey } from "./pronunciation.js";
 import type {
   ChartPart,
   ChartRole,
@@ -38,10 +35,8 @@ import {
   MAX_CAMERA_ZOOM,
   MAX_MUSIC_DUCK_DB,
   MAX_MUSIC_VOLUME_DB,
-  MAX_VOICE_SPEED,
   MIN_MUSIC_DUCK_DB,
   MIN_MUSIC_VOLUME_DB,
-  MIN_VOICE_SPEED,
   VIDEO_PRESETS,
 } from "./spec.js";
 import type {
@@ -63,8 +58,8 @@ import type {
   StoryboardSpec,
   TargetSelector,
   VideoConfig,
-  VoiceSpec,
 } from "./spec.js";
+import { beatKey } from "./text.js";
 
 // ---------------------------------------------------------------------------
 // Public builder input types
@@ -83,9 +78,7 @@ export interface SceneInput {
 
 export interface StoryboardInput {
   readonly video?: VideoConfig | keyof typeof VIDEO_PRESETS;
-  readonly voice?: VoiceSpec;
   readonly music?: StoryboardMusicSpec;
-  readonly pronunciations?: Readonly<Record<string, string>>;
   readonly defaults?: StoryboardDefaultsSpec;
   readonly targetDurationSec?: number;
   readonly scenes: readonly SceneInput[];
@@ -140,9 +133,7 @@ const CHART_MARK_KINDS: ReadonlySet<ChartMarkKind> = new Set([
 
 const STORYBOARD_KEYS = keysOf<StoryboardSpec>({
   video: true,
-  voice: true,
   music: true,
-  pronunciations: true,
   defaults: true,
   targetDurationSec: true,
   scenes: true,
@@ -179,7 +170,6 @@ const SCENE_KEYS = keysOf<SceneSpec>({
 const BEAT_KEYS = keysOf<BeatSpec>({
   id: true,
   caption: true,
-  say: true,
   audioFile: true,
   durationSec: true,
   pauseAfter: true,
@@ -194,34 +184,6 @@ const STORYBOARD_DEFAULTS_KEYS = keysOf<StoryboardDefaultsSpec>({
   releaseDurationSec: true,
   emphasisColor: true,
   emphasisWashColor: true,
-});
-
-const VOICE_GEMINI_KEYS = keysOf<Extract<VoiceSpec, { provider: "gemini" }>>({
-  provider: true,
-  model: true,
-  voiceId: true,
-  speed: true,
-  style: true,
-  languageCode: true,
-});
-const VOICE_ELEVENLABS_KEYS = keysOf<Extract<VoiceSpec, { provider: "elevenlabs" }>>({
-  provider: true,
-  model: true,
-  voiceId: true,
-  speed: true,
-  continuity: true,
-});
-const VOICE_OPENAI_KEYS = keysOf<Extract<VoiceSpec, { provider: "openai" }>>({
-  provider: true,
-  model: true,
-  voiceId: true,
-  speed: true,
-  baseUrl: true,
-  instructions: true,
-});
-const VOICE_PRERECORDED_KEYS = keysOf<Extract<VoiceSpec, { provider: "prerecorded" }>>({
-  provider: true,
-  baseDir: true,
 });
 
 const TRANSITION_CUT_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "cut" }>>({
@@ -597,25 +559,6 @@ function assertNonEmptyString(
   }
   if (hasForbiddenControlChar(value, options?.allowNewline === true ? "allowNewline" : "strict")) {
     fail("contains forbidden control character", astPath);
-  }
-  return value;
-}
-
-function assertSpokenString(value: unknown, astPath: string): string {
-  if (typeof value !== "string") {
-    fail(`expected string, got ${formatUnknownValue(value)}`, astPath);
-  }
-  for (const ch of value) {
-    const cp = ch.codePointAt(0);
-    if (cp === undefined) {
-      continue;
-    }
-    if (cp === 0x09 || cp === 0x0a || cp === 0x0d) {
-      continue;
-    }
-    if (isControlCodePoint(cp)) {
-      fail("contains forbidden control character", astPath);
-    }
   }
   return value;
 }
@@ -1225,153 +1168,8 @@ function normalizeTargetSelector(
 }
 
 // ---------------------------------------------------------------------------
-// Normalizers for Voice, Defaults, Transition, Action, Beat, Scene, Storyboard
+// Normalizers for Video, Music, Defaults, Transition, Action, Beat, Scene, Storyboard
 // ---------------------------------------------------------------------------
-
-/**
- * Normalizes and validates a `VoiceSpec` object (strict own-key checks, finite f32 speed bounds,
- * cycle protection, and control-character hygiene).
- *
- * Shared internally by `normalizeStoryboardSpec` and host voice adapters. Not re-exported from
- * public barrels.
- *
- * @internal
- */
-export function normalizeVoiceSpec(
-  raw: unknown,
-  astPath = "voice",
-  seen: Set<object> = new Set(),
-): VoiceSpec {
-  assertObjectInput(raw, astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const provider = getOwnProperty(raw, "provider");
-    switch (provider) {
-      case "gemini": {
-        assertAllowedKeys(raw, VOICE_GEMINI_KEYS, "VoiceSpec", astPath);
-        const voiceId = assertNonEmptyString(
-          getOwnProperty(raw, "voiceId"),
-          joinAstPath(astPath, "voiceId"),
-        );
-        const rawModel = getOwnProperty(raw, "model");
-        const rawSpeed = getOwnProperty(raw, "speed");
-        const rawStyle = getOwnProperty(raw, "style");
-        const rawLang = getOwnProperty(raw, "languageCode");
-        return {
-          provider: "gemini",
-          voiceId,
-          ...(rawModel !== undefined
-            ? { model: assertNonEmptyString(rawModel, joinAstPath(astPath, "model")) }
-            : {}),
-          ...(rawSpeed !== undefined
-            ? {
-                speed: assertRangeF32(
-                  rawSpeed,
-                  MIN_VOICE_SPEED,
-                  MAX_VOICE_SPEED,
-                  {},
-                  joinAstPath(astPath, "speed"),
-                ),
-              }
-            : {}),
-          ...(rawStyle !== undefined
-            ? { style: assertSpokenString(rawStyle, joinAstPath(astPath, "style")) }
-            : {}),
-          ...(rawLang !== undefined
-            ? {
-                languageCode: assertNonEmptyString(rawLang, joinAstPath(astPath, "languageCode")),
-              }
-            : {}),
-        };
-      }
-      case "elevenlabs": {
-        assertAllowedKeys(raw, VOICE_ELEVENLABS_KEYS, "VoiceSpec", astPath);
-        const voiceId = assertNonEmptyString(
-          getOwnProperty(raw, "voiceId"),
-          joinAstPath(astPath, "voiceId"),
-        );
-        const rawModel = getOwnProperty(raw, "model");
-        const rawSpeed = getOwnProperty(raw, "speed");
-        const rawContinuity = getOwnProperty(raw, "continuity");
-        return {
-          provider: "elevenlabs",
-          voiceId,
-          ...(rawModel !== undefined
-            ? { model: assertNonEmptyString(rawModel, joinAstPath(astPath, "model")) }
-            : {}),
-          ...(rawSpeed !== undefined
-            ? {
-                speed: assertRangeF32(
-                  rawSpeed,
-                  MIN_VOICE_SPEED,
-                  MAX_VOICE_SPEED,
-                  {},
-                  joinAstPath(astPath, "speed"),
-                ),
-              }
-            : {}),
-          ...(rawContinuity !== undefined
-            ? { continuity: assertBoolean(rawContinuity, joinAstPath(astPath, "continuity")) }
-            : {}),
-        };
-      }
-      case "openai": {
-        assertAllowedKeys(raw, VOICE_OPENAI_KEYS, "VoiceSpec", astPath);
-        const voiceId = assertNonEmptyString(
-          getOwnProperty(raw, "voiceId"),
-          joinAstPath(astPath, "voiceId"),
-        );
-        const rawModel = getOwnProperty(raw, "model");
-        const rawSpeed = getOwnProperty(raw, "speed");
-        const rawBaseUrl = getOwnProperty(raw, "baseUrl");
-        const rawInstructions = getOwnProperty(raw, "instructions");
-        return {
-          provider: "openai",
-          voiceId,
-          ...(rawModel !== undefined
-            ? { model: assertNonEmptyString(rawModel, joinAstPath(astPath, "model")) }
-            : {}),
-          ...(rawSpeed !== undefined
-            ? {
-                speed: assertRangeF32(
-                  rawSpeed,
-                  MIN_VOICE_SPEED,
-                  MAX_VOICE_SPEED,
-                  {},
-                  joinAstPath(astPath, "speed"),
-                ),
-              }
-            : {}),
-          ...(rawBaseUrl !== undefined
-            ? { baseUrl: assertNonEmptyString(rawBaseUrl, joinAstPath(astPath, "baseUrl")) }
-            : {}),
-          ...(rawInstructions !== undefined
-            ? {
-                instructions: assertSpokenString(
-                  rawInstructions,
-                  joinAstPath(astPath, "instructions"),
-                ),
-              }
-            : {}),
-        };
-      }
-      case "prerecorded": {
-        assertAllowedKeys(raw, VOICE_PRERECORDED_KEYS, "VoiceSpec", astPath);
-        const rawBaseDir = getOwnProperty(raw, "baseDir");
-        return {
-          provider: "prerecorded",
-          ...(rawBaseDir !== undefined
-            ? { baseDir: assertNonEmptyString(rawBaseDir, joinAstPath(astPath, "baseDir")) }
-            : {}),
-        };
-      }
-      default:
-        return fail(
-          `invalid VoiceSpec.provider ${formatUnknownValue(provider)}`,
-          joinAstPath(astPath, "provider"),
-        );
-    }
-  });
-}
 
 function assertFiniteF64(value: unknown, astPath: string): number {
   if (typeof value !== "number") {
@@ -1493,30 +1291,6 @@ function normalizeStoryboardMusicSpec(
         ? { duckHoldSec: assertNonNegativeF32(rawDuckHold, joinAstPath(astPath, "duckHoldSec")) }
         : {}),
     };
-  });
-}
-
-function normalizePronunciations(
-  raw: unknown,
-  astPath: string,
-  seen: Set<object>,
-): Readonly<Record<string, string>> {
-  assertObjectInput(raw, astPath);
-  return withCycleGuard(raw, astPath, seen, () => {
-    const out: Record<string, string> = {};
-    for (const key of Object.keys(raw)) {
-      const entryPath = formatMapKey(astPath, key);
-      if (key.length === 0) {
-        fail("pronunciations key must not be empty", entryPath);
-      }
-      const val = getOwnProperty(raw, key);
-      if (typeof val !== "string") {
-        fail(`expected string value, got ${formatUnknownValue(val)}`, entryPath);
-      }
-      assertSpokenString(val, entryPath);
-      defineDataProperty(out, key, val);
-    }
-    return out;
   });
 }
 
@@ -2050,11 +1824,14 @@ function normalizeBeatSpec(raw: unknown, astPath: string, seen: Set<object>): Be
   return withCycleGuard(raw, astPath, seen, () => {
     const rawId = getOwnProperty(raw, "id");
     const rawCaption = getOwnProperty(raw, "caption");
-    const rawSay = getOwnProperty(raw, "say");
     const rawAudioFile = getOwnProperty(raw, "audioFile");
     const rawDurationSec = getOwnProperty(raw, "durationSec");
     const rawPauseAfter = getOwnProperty(raw, "pauseAfter");
     const rawActions = getOwnProperty(raw, "actions");
+
+    if (rawAudioFile !== undefined && rawDurationSec !== undefined) {
+      fail("BeatSpec cannot specify both `audioFile` and `durationSec`", astPath);
+    }
 
     let actions: ActionSpec[] | undefined;
     if (rawActions !== undefined) {
@@ -2072,9 +1849,6 @@ function normalizeBeatSpec(raw: unknown, astPath: string, seen: Set<object>): Be
         : {}),
       ...(rawCaption !== undefined
         ? { caption: assertCaptionString(rawCaption, joinAstPath(astPath, "caption")) }
-        : {}),
-      ...(rawSay !== undefined
-        ? { say: assertSpokenString(rawSay, joinAstPath(astPath, "say")) }
         : {}),
       ...(rawAudioFile !== undefined
         ? { audioFile: assertNonEmptyString(rawAudioFile, joinAstPath(astPath, "audioFile")) }
@@ -2142,9 +1916,7 @@ export function normalizeStoryboardSpec(
   assertObjectWithKeys(raw, STORYBOARD_KEYS, "StoryboardSpec", "storyboard");
   return withCycleGuard(raw, "storyboard", seen, () => {
     const rawVideo = getOwnProperty(raw, "video");
-    const rawVoice = getOwnProperty(raw, "voice");
     const rawMusic = getOwnProperty(raw, "music");
-    const rawPronunciations = getOwnProperty(raw, "pronunciations");
     const rawDefaults = getOwnProperty(raw, "defaults");
     const rawTargetDuration = getOwnProperty(raw, "targetDurationSec");
     const rawScenes = assertDenseArray(getOwnProperty(raw, "scenes"), "scenes");
@@ -2180,12 +1952,8 @@ export function normalizeStoryboardSpec(
       ...(rawVideo !== undefined
         ? { video: normalizeStoryboardVideo(rawVideo, "video", seen) }
         : {}),
-      ...(rawVoice !== undefined ? { voice: normalizeVoiceSpec(rawVoice, "voice", seen) } : {}),
       ...(rawMusic !== undefined
         ? { music: normalizeStoryboardMusicSpec(rawMusic, "music", seen) }
-        : {}),
-      ...(rawPronunciations !== undefined
-        ? { pronunciations: normalizePronunciations(rawPronunciations, "pronunciations", seen) }
         : {}),
       ...(rawDefaults !== undefined
         ? { defaults: normalizeStoryboardDefaults(rawDefaults, "defaults", seen) }

@@ -41,8 +41,8 @@ import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
 import { masterNarrationAudio } from "./audio.js";
 import type { LoudnessStats, MasteredAudioResult } from "./audio.js";
-import { resolveNormalizedStoryboardAudio } from "./cache.js";
-import type { ResolvedStoryboardAudio } from "./cache.js";
+import { resolveNormalizedStoryboardBeatAudio } from "./beat-audio.js";
+import type { ResolvedStoryboardAudio } from "./beat-audio.js";
 import type { CheckVideoOptions, VideoCheckResult } from "./check.js";
 import {
   DEFAULT_MAX_IN_FLIGHT,
@@ -56,11 +56,7 @@ import { openFfmpegMuxSession } from "./mux.js";
 import type { FfmpegMuxSession, VideoQuality } from "./mux.js";
 import { renderUnitsWithPool } from "./pool.js";
 import type { RasterPoolStats } from "./pool.js";
-import {
-  assembleVideoCheckResult,
-  buildAudioResolveOptions,
-  validateSharedCheckRenderOptions,
-} from "./preflight.js";
+import { assembleVideoCheckResult, validateSharedCheckRenderOptions } from "./preflight.js";
 
 export type VideoRenderProgressEvent =
   | { readonly phase: "preflight"; readonly status: "started" | "completed" }
@@ -107,7 +103,6 @@ export interface RenderVideoResult {
   readonly transitionFrames: number;
   readonly workers: number;
   readonly maxInFlight: number;
-  readonly durationSource: "audio" | "estimate";
   readonly loudness: LoudnessStats;
   readonly checkResult: VideoCheckResult;
   readonly elapsedMs: number;
@@ -125,16 +120,7 @@ const RENDER_VIDEO_OPTION_KEYS = keysOf<RenderVideoOptions>({
   fonts: true,
   images: true,
   baseDir: true,
-  cacheDir: true,
-  offline: true,
-  estimate: true,
-  concurrency: true,
-  trim: true,
-  trimPrerecorded: true,
   thresholds: true,
-  synthesizer: true,
-  ttsOptions: true,
-  onProgress: true,
   onRenderProgress: true,
   signal: true,
 });
@@ -208,7 +194,7 @@ function buildRenderBlockedMessage(checkResult: VideoCheckResult): string {
 }
 
 function createCallerAbortError(signal: AbortSignal | undefined): VideoError {
-  return new VideoError("WORKER_FAILED", "video render aborted by caller", {
+  return new VideoError("VIDEO_ABORTED", "video render aborted by caller", {
     cause: signal?.reason,
   });
 }
@@ -325,11 +311,11 @@ export async function renderVideoInput(
   }
   const onRenderProgress = rawOnRenderProgress;
 
-  const { audioFields, estimate, thresholds } = validateSharedCheckRenderOptions(
-    options,
-    "renderVideo",
-  );
-  const baseDir = audioFields.baseDir;
+  const {
+    baseDir,
+    thresholds,
+    signal: callerSignal,
+  } = validateSharedCheckRenderOptions(options, "renderVideo");
 
   const rawFonts = getOwnProperty(options, "fonts");
   let fontsOpt: FontSet | undefined;
@@ -405,7 +391,6 @@ export async function renderVideoInput(
     await assertNotExistingDirectory(resolvedVttPath, "vttPath");
   }
 
-  const callerSignal = audioFields.signal;
   if (isSignalAborted(callerSignal)) {
     throw createCallerAbortError(callerSignal);
   }
@@ -494,16 +479,12 @@ export async function renderVideoInput(
     const spatialDiagnostics = compiled.diagnostics();
     const targets = compiled.targets();
 
-    // Normalize and statically resolve once upfront BEFORE any TTS call so malformed storyboards,
-    // missing music beds, spatial errors, static storyboard errors, or invalid video config fail
-    // fast with zero TTS calls.
+    // Normalize and statically resolve once upfront BEFORE any external audio I/O so spatial
+    // errors, static storyboard errors, or invalid video config short-circuit symmetrically
+    // without touching storyboard.music or beat.audioFile files on disk.
     const normalizedStoryboard = normalizeStoryboardSpec(storyboardInput, {
       allowDuplicateBeatIds: true,
     });
-    const effectiveMusic = materializeMusicConfig(normalizedStoryboard.music, effectiveBaseDir);
-    if (effectiveMusic !== undefined) {
-      await assertMusicFileReadable(effectiveMusic.filePath);
-    }
     const videoConfig = resolveDerivedVideoConfig(targets, normalizedStoryboard, quality);
     const staticResolved = resolveNormalizedStoryboard(normalizedStoryboard, targets, videoConfig);
     const hasStaticErrors = staticResolved.diagnostics.some((diag) => diag.severity === "error");
@@ -512,7 +493,7 @@ export async function renderVideoInput(
       const blockedAudit = auditResolvedVideoTimeline({
         resolved: staticResolved,
         video: videoConfig,
-        missingDurationPolicy: estimate ? "estimate" : "blocked-preflight",
+        missingDurationPolicy: "blocked-preflight",
         ...(thresholds !== undefined ? { thresholds } : {}),
       });
       const checkResult = assembleVideoCheckResult({
@@ -520,8 +501,6 @@ export async function renderVideoInput(
         spatialSummary,
         spatialDiagnostics,
         audited: blockedAudit,
-        durationSource: "estimate",
-        ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
       });
       throw new VideoError("VIDEO_RENDER_BLOCKED", buildRenderBlockedMessage(checkResult), {
         checkResult,
@@ -532,28 +511,32 @@ export async function renderVideoInput(
       throw createCallerAbortError(callerSignal);
     }
 
-    const durationSource: "audio" | "estimate" = estimate ? "estimate" : "audio";
-    let audio: ResolvedStoryboardAudio | undefined;
+    const effectiveMusic = materializeMusicConfig(normalizedStoryboard.music, effectiveBaseDir);
+    if (effectiveMusic !== undefined) {
+      await assertMusicFileReadable(effectiveMusic.filePath, callerSignal);
+    }
+    if (isSignalAborted(callerSignal)) {
+      throw createCallerAbortError(callerSignal);
+    }
 
-    if (!estimate) {
-      const audioOpts = buildAudioResolveOptions(audioFields, callerSignal);
-
-      try {
-        audio = await resolveNormalizedStoryboardAudio(normalizedStoryboard, audioOpts);
-      } catch (err: unknown) {
-        if (isSignalAborted(callerSignal)) {
-          throw createCallerAbortError(callerSignal);
-        }
-        throw err;
+    let audio: ResolvedStoryboardAudio;
+    try {
+      audio = await resolveNormalizedStoryboardBeatAudio(normalizedStoryboard, {
+        baseDir: effectiveBaseDir,
+        ...(callerSignal !== undefined ? { signal: callerSignal } : {}),
+      });
+    } catch (err: unknown) {
+      if (isSignalAborted(callerSignal)) {
+        throw createCallerAbortError(callerSignal);
       }
+      throw err;
     }
 
     const audited = auditResolvedVideoTimeline({
       resolved: staticResolved,
       video: videoConfig,
-      ...(audio !== undefined
-        ? { beatDurations: audio.beatDurations, missingDurationPolicy: "strict" as const }
-        : { missingDurationPolicy: "estimate" as const }),
+      beatDurations: audio.beatDurations,
+      missingDurationPolicy: "strict",
       ...(thresholds !== undefined ? { thresholds } : {}),
     });
 
@@ -563,8 +546,7 @@ export async function renderVideoInput(
       spatialSummary,
       spatialDiagnostics,
       audited,
-      durationSource,
-      ...(audio !== undefined ? { audio } : {}),
+      audio,
       ...(effectiveMusic !== undefined ? { musicPath: effectiveMusic.filePath } : {}),
     });
 
@@ -592,7 +574,7 @@ export async function renderVideoInput(
     onRenderProgress?.({ phase: "audio", status: "started" });
     let masteredAudio: MasteredAudioResult;
     try {
-      masteredAudio = await masterNarrationAudio(timeline, audio?.clips ?? new Map(), {
+      masteredAudio = await masterNarrationAudio(timeline, audio.clips, {
         outputPath: narrationWavPath,
         ffmpegPath,
         ...(effectiveMusic !== undefined ? { music: effectiveMusic } : {}),
@@ -769,7 +751,6 @@ export async function renderVideoInput(
       transitionFrames: timeline.transitionFrames,
       workers: poolStats.effectiveWorkers,
       maxInFlight: poolStats.maxInFlight,
-      durationSource,
       loudness: masteredAudio.loudness,
       checkResult,
       elapsedMs: Math.max(0, Math.round(performance.now() - startMs)),

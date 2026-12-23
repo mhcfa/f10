@@ -70,8 +70,8 @@ vi.mock("../../src/video/timeline/index.js", async (importOriginal) => {
 
 import { box, document, page, text, theme } from "../../src/index.js";
 import { renderVideo } from "../../src/node/video/render.js";
-import { encodeWavPcm16 } from "../../src/node/video/wav.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
+import { encodeWavPcm16 } from "./wav-helpers.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -152,18 +152,19 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
     expect(preflightSrc).not.toMatch(/\bsolveVideoTimeline\b/);
   });
 
-  it("runs normalizeStoryboardSpec, resolveNormalizedStoryboard, and analyzeResolvedVideoTimeline exactly once in estimate mode", async () => {
-    const dir = makeTempDir("f10-single-pass-est-");
+  it("runs normalizeStoryboardSpec, resolveNormalizedStoryboard, and analyzeResolvedVideoTimeline exactly once in silent durationSec mode", async () => {
+    const dir = makeTempDir("f10-single-pass-silent-");
     const sb = storyboard({
       video: { widthPx: 240, heightPx: 136, fps: 15 },
-      voice: { provider: "openai", voiceId: "alloy" },
       scenes: [
         scene({
           pageId: "slide1",
           beats: [
             beat({
               id: "b0",
-              caption: "Single pass estimate mode.",
+              caption: "Single pass durationSec mode.",
+              durationSec: 0.7,
+              pauseAfter: 0.2,
               actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.25 }],
             }),
           ],
@@ -173,14 +174,14 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
 
     resetCounts();
     const res = await renderVideo(makeDoc(), sb, {
-      outputPath: join(dir, "est.mp4"),
-      srtPath: join(dir, "est.srt"),
+      outputPath: join(dir, "silent.mp4"),
+      srtPath: join(dir, "silent.srt"),
       quality: "draft",
-      estimate: true,
       workers: 1,
     });
 
-    expect(res.durationSource).toBe("estimate");
+    expect(res.loudness.normalizationType).toBe("silent");
+    expect(res.checkResult.audio?.stats).toEqual({ totalBeats: 1, audioBeats: 0, silentBeats: 1 });
     expect(res.captionCueCount).toBe(1);
     expect(counts.normalizeStoryboardSpec).toBe(1);
     expect(counts.resolveNormalizedStoryboard).toBe(1);
@@ -189,7 +190,7 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
     expect(counts.solveVideoTimeline).toBe(0);
   }, 20_000);
 
-  it("runs normalizeStoryboardSpec, resolveNormalizedStoryboard, and analyzeResolvedVideoTimeline exactly once in audio mode", async () => {
+  it("runs normalizeStoryboardSpec, resolveNormalizedStoryboard, and analyzeResolvedVideoTimeline exactly once in audioFile mode", async () => {
     const dir = makeTempDir("f10-single-pass-audio-");
     writeFileSync(join(dir, "b0.wav"), makeToneWav(24_000, 0.7));
 
@@ -201,7 +202,7 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
           beats: [
             beat({
               id: "b0",
-              caption: "Single pass prerecorded audio mode.",
+              caption: "Single pass local WAV mode.",
               audioFile: "b0.wav",
               pauseAfter: 0.2,
               actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.25 }],
@@ -216,12 +217,11 @@ describe("Scenario 10: Single-pass normalization & timeline analysis in renderVi
       outputPath: join(dir, "audio.mp4"),
       srtPath: join(dir, "audio.srt"),
       baseDir: dir,
-      offline: true,
       quality: "draft",
       workers: 1,
     });
 
-    expect(res.durationSource).toBe("audio");
+    expect(res.checkResult.audio?.stats).toEqual({ totalBeats: 1, audioBeats: 1, silentBeats: 0 });
     expect(res.captionCueCount).toBe(1);
     expect(counts.normalizeStoryboardSpec).toBe(1);
     expect(counts.resolveNormalizedStoryboard).toBe(1);

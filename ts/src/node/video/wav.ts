@@ -1,19 +1,16 @@
 /**
- * Pure-TypeScript RIFF/WAVE PCM parser, canonical 44-byte PCM16 encoder, raw PCM16 wrapper,
- * breath-preserving sample-level silence trimmer, and capped fixed-target RMS leveler.
+ * Pure-TypeScript RIFF/WAVE parser (`parseWav`, `parseWavHeader`), canonical 44-byte IEEE
+ * float32 WAV encoder (`encodeWavFloat32`), and exact-length PCM16 silence generator
+ * (`createSilenceWavPcm16`).
  */
 
 import { F10Error, formatUnknownValue } from "../../errors.js";
-import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
 import { normalizeZero } from "../../video/easing.js";
 import { VideoError } from "./errors.js";
 
 const MIN_SAMPLE_RATE = 8_000;
 const MAX_SAMPLE_RATE = 192_000;
 const MAX_RIFF_SIZE = 0xffff_ffff;
-const STREAMING_SENTINEL_U32 = 0xffff_ffff;
-const STREAMING_SENTINEL_I32 = 0x7fff_ffff;
-const SILENCE_RMS_FLOOR_DBFS = -120;
 
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
@@ -25,20 +22,6 @@ const SUBFORMAT_GUID_PCM = new Uint8Array([
 const SUBFORMAT_GUID_IEEE_FLOAT = new Uint8Array([
   0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
 ]);
-
-export const DEFAULT_TRIM_OPTIONS = {
-  thresholdDbfs: -42,
-  windowMs: 10,
-  hopMs: 5,
-  padStartMs: 35,
-  padEndMs: 50,
-  fadeInMs: 10,
-  fadeOutMs: 15,
-  targetRmsDbfs: -20,
-  maxGainDb: 4,
-  minLevelRmsDbfs: -50,
-  peakCeilingDbfs: -1,
-} as const;
 
 export interface WavHeaderInfo {
   readonly sampleRate: number;
@@ -54,58 +37,14 @@ export interface WavHeaderInfo {
 export interface WavAudio {
   readonly sampleRate: number;
   readonly channels: 1 | 2;
-  readonly bitsPerSample: 16;
   readonly frameCount: number;
   readonly durationSec: number;
   readonly samples: Float32Array;
 }
 
-export interface ParseWavOptions {
-  readonly allowStreamingSentinel?: boolean;
-}
-
-export interface TrimAndLevelResult {
-  readonly audio: WavAudio;
-  readonly wavBytes: Uint8Array;
-  readonly rawDurationSec: number;
-  readonly durationSec: number;
-  readonly activeRmsDbfs: number;
-  readonly appliedGainDb: number;
-  readonly trimmedLeadSec: number;
-  readonly trimmedTrailSec: number;
-}
-
-const PARSE_WAV_OPTION_KEYS = keysOf<ParseWavOptions>({
-  allowStreamingSentinel: true,
-});
-
-export interface WavHeaderWithChunk {
-  readonly header: WavHeaderInfo;
-  readonly chunk?: Uint8Array;
-}
-
-const RESERVED_RIFF_CHUNK_IDS = new Set(["RIFF", "WAVE", "fmt ", "data"]);
-
-function assertValidCustomChunkId(chunkId: string, context: string): void {
-  if (
-    typeof chunkId !== "string" ||
-    chunkId.length !== 4 ||
-    !/^[\x20-\x7e]{4}$/.test(chunkId) ||
-    RESERVED_RIFF_CHUNK_IDS.has(chunkId)
-  ) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `${context} chunkId must be a 4-character printable ASCII FourCC (not RIFF/WAVE/fmt /data), got ${formatUnknownValue(chunkId)}`,
-    );
-  }
-}
-
 interface ParsedWavLayout {
   readonly header: WavHeaderInfo;
   readonly dataOffset: number;
-  readonly blockAlign: number;
-  readonly riffEnd: number;
-  readonly chunk?: Uint8Array;
 }
 
 function readFourCc(bytes: Uint8Array, offset: number): string {
@@ -158,26 +97,7 @@ function assertValidChannels(channels: unknown, context: string): 1 | 2 {
   return channels;
 }
 
-function parseAllowStreamingSentinel(options: unknown): boolean {
-  const validated = assertPlainOptions(options, "parseWav options", PARSE_WAV_OPTION_KEYS);
-  if (validated === undefined) {
-    return false;
-  }
-  const raw = getOwnProperty(validated, "allowStreamingSentinel");
-  if (raw === undefined) {
-    return false;
-  }
-  if (typeof raw !== "boolean") {
-    throw new F10Error("INVALID_VALUE", "parseWav allowStreamingSentinel option must be a boolean");
-  }
-  return raw;
-}
-
-function parseWavLayout(
-  bytes: Uint8Array,
-  allowStreamingSentinel: boolean,
-  extractChunkId?: string,
-): ParsedWavLayout {
+function parseWavLayout(bytes: Uint8Array): ParsedWavLayout {
   if (!(bytes instanceof Uint8Array)) {
     throw new F10Error("INVALID_VALUE", "WAV input must be a Uint8Array");
   }
@@ -191,25 +111,15 @@ function parseWavLayout(
   }
 
   const riffSize = view.getUint32(4, true);
-  let riffEnd: number;
-  const isRiffSentinel =
-    allowStreamingSentinel &&
-    (riffSize === STREAMING_SENTINEL_U32 || riffSize === STREAMING_SENTINEL_I32 || riffSize === 0);
-
-  if (isRiffSentinel) {
-    riffEnd = bytes.byteLength;
-  } else {
-    if (riffSize < 4) {
-      throw new VideoError("INVALID_WAV", `invalid RIFF chunk size (${riffSize})`);
-    }
-    const declaredEnd = 8 + riffSize;
-    if (declaredEnd > bytes.byteLength) {
-      throw new VideoError(
-        "INVALID_WAV",
-        `truncated RIFF payload: declared ${declaredEnd} bytes, got ${bytes.byteLength}`,
-      );
-    }
-    riffEnd = declaredEnd;
+  if (riffSize < 4) {
+    throw new VideoError("INVALID_WAV", `invalid RIFF chunk size (${riffSize})`);
+  }
+  const riffEnd = 8 + riffSize;
+  if (riffEnd > bytes.byteLength) {
+    throw new VideoError(
+      "INVALID_WAV",
+      `truncated RIFF payload: declared ${riffEnd} bytes, got ${bytes.byteLength}`,
+    );
   }
 
   let fmtSampleRate: number | undefined;
@@ -223,7 +133,6 @@ function parseWavLayout(
   let dataOffset: number | undefined;
   let dataBytes: number | undefined;
   let hasData = false;
-  let extractedChunk: Uint8Array | undefined;
 
   let offset = 12;
   while (offset < riffEnd) {
@@ -238,44 +147,25 @@ function parseWavLayout(
     const chunkSize = view.getUint32(offset + 4, true);
     const chunkDataStart = offset + 8;
 
-    let effectiveChunkSize = chunkSize;
-    let nextOffset: number;
-
-    const isStreamingDataSentinel =
-      chunkId === "data" &&
-      allowStreamingSentinel &&
-      (chunkSize === STREAMING_SENTINEL_U32 ||
-        chunkSize === STREAMING_SENTINEL_I32 ||
-        (chunkSize === 0 && chunkDataStart < riffEnd));
-
-    if (isStreamingDataSentinel) {
-      effectiveChunkSize = riffEnd - chunkDataStart;
-      nextOffset = riffEnd;
-    } else {
-      if (chunkDataStart + chunkSize > riffEnd) {
-        throw new VideoError(
-          "INVALID_WAV",
-          `truncated "${chunkId}" chunk at offset ${offset}: declared ${chunkSize} bytes, ${riffEnd - chunkDataStart} available`,
-        );
-      }
-      if (chunkSize % 2 === 1) {
-        // Tolerate omitted odd-byte pad only at exact RIFF container end.
-        nextOffset =
-          chunkDataStart + chunkSize === riffEnd ? riffEnd : chunkDataStart + chunkSize + 1;
-      } else {
-        nextOffset = chunkDataStart + chunkSize;
-      }
+    if (chunkDataStart + chunkSize > riffEnd) {
+      throw new VideoError(
+        "INVALID_WAV",
+        `truncated "${chunkId}" chunk at offset ${offset}: declared ${chunkSize} bytes, ${riffEnd - chunkDataStart} available`,
+      );
     }
+    const nextOffset =
+      chunkSize % 2 === 1
+        ? chunkDataStart + chunkSize === riffEnd
+          ? riffEnd
+          : chunkDataStart + chunkSize + 1
+        : chunkDataStart + chunkSize;
 
     if (chunkId === "fmt ") {
       if (hasFmt) {
         throw new VideoError("INVALID_WAV", 'duplicate "fmt " chunk in WAV');
       }
-      if (effectiveChunkSize < 16) {
-        throw new VideoError(
-          "INVALID_WAV",
-          `invalid "fmt " chunk size (${effectiveChunkSize} < 16)`,
-        );
+      if (chunkSize < 16) {
+        throw new VideoError("INVALID_WAV", `invalid "fmt " chunk size (${chunkSize} < 16)`);
       }
 
       const formatTag = view.getUint16(chunkDataStart, true);
@@ -320,10 +210,10 @@ function parseWavLayout(
         audioFormat = "float";
         bitsPerSample = 32;
       } else if (formatTag === WAVE_FORMAT_EXTENSIBLE) {
-        if (effectiveChunkSize < 40) {
+        if (chunkSize < 40) {
           throw new VideoError(
             "INVALID_WAV",
-            `WAVE_FORMAT_EXTENSIBLE "fmt " chunk too short (${effectiveChunkSize} < 40)`,
+            `WAVE_FORMAT_EXTENSIBLE "fmt " chunk too short (${chunkSize} < 40)`,
           );
         }
         const cbSize = view.getUint16(chunkDataStart + 16, true);
@@ -396,13 +286,8 @@ function parseWavLayout(
         throw new VideoError("INVALID_WAV", 'duplicate "data" chunk in WAV');
       }
       dataOffset = chunkDataStart;
-      dataBytes = effectiveChunkSize;
+      dataBytes = chunkSize;
       hasData = true;
-    } else if (extractChunkId !== undefined && chunkId === extractChunkId) {
-      if (extractedChunk !== undefined) {
-        throw new VideoError("INVALID_WAV", `duplicate "${extractChunkId}" chunk in WAV`);
-      }
-      extractedChunk = bytes.subarray(chunkDataStart, chunkDataStart + effectiveChunkSize);
     }
 
     offset = nextOffset;
@@ -444,89 +329,22 @@ function parseWavLayout(
       durationSec,
     },
     dataOffset,
-    blockAlign: fmtBlockAlign,
-    riffEnd,
-    ...(extractedChunk !== undefined ? { chunk: extractedChunk } : {}),
   };
 }
 
 /**
  * Parses and strictly validates RIFF/WAVE header metadata without decoding sample frames.
  */
-export function parseWavHeader(bytes: Uint8Array, options?: ParseWavOptions): WavHeaderInfo {
-  const allowStreamingSentinel = parseAllowStreamingSentinel(options);
-  return parseWavLayout(bytes, allowStreamingSentinel).header;
-}
-
-/**
- * Parses and strictly validates RIFF/WAVE header metadata while extracting a single optional
- * custom RIFF chunk (`chunkId`) in one pass. Rejects duplicate occurrences of `chunkId`.
- *
- * @internal
- */
-export function parseWavHeaderWithChunk(
-  bytes: Uint8Array,
-  chunkId: string,
-  options?: ParseWavOptions,
-): WavHeaderWithChunk {
-  assertValidCustomChunkId(chunkId, "parseWavHeaderWithChunk");
-  const allowStreamingSentinel = parseAllowStreamingSentinel(options);
-  const layout = parseWavLayout(bytes, allowStreamingSentinel, chunkId);
-  return {
-    header: layout.header,
-    ...(layout.chunk !== undefined ? { chunk: layout.chunk } : {}),
-  };
-}
-
-/**
- * Appends a single word-aligned custom RIFF chunk (`chunkId`) to a validated non-streaming
- * RIFF/WAVE buffer, updating the container RIFF size header. Rejects duplicate `chunkId`.
- *
- * @internal
- */
-export function appendWavChunk(
-  wavBytes: Uint8Array,
-  chunkId: string,
-  payload: Uint8Array,
-): Uint8Array {
-  assertValidCustomChunkId(chunkId, "appendWavChunk");
-  if (!(payload instanceof Uint8Array)) {
-    throw new F10Error("INVALID_VALUE", "appendWavChunk payload must be a Uint8Array");
-  }
-  const layout = parseWavLayout(wavBytes, false, chunkId);
-  if (layout.chunk !== undefined) {
-    throw new F10Error("INVALID_VALUE", `WAV already contains a "${chunkId}" chunk`);
-  }
-
-  const baseLen = layout.riffEnd;
-  const basePad = baseLen % 2;
-  const payloadLen = payload.byteLength;
-  const payloadPad = payloadLen % 2;
-  const totalBytes = baseLen + basePad + 8 + payloadLen + payloadPad;
-  const newRiffSize = totalBytes - 8;
-  if (newRiffSize > MAX_RIFF_SIZE) {
-    throw new F10Error("INVALID_VALUE", "appendWavChunk result exceeds 4 GiB RIFF limit");
-  }
-
-  const out = new Uint8Array(totalBytes);
-  out.set(wavBytes.subarray(0, baseLen), 0);
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  view.setUint32(4, newRiffSize, true);
-
-  const chunkOffset = baseLen + basePad;
-  writeFourCc(out, chunkOffset, chunkId);
-  view.setUint32(chunkOffset + 4, payloadLen, true);
-  out.set(payload, chunkOffset + 8);
-  return out;
+export function parseWavHeader(bytes: Uint8Array): WavHeaderInfo {
+  return parseWavLayout(bytes).header;
 }
 
 /**
  * Parses a RIFF/WAVE buffer (PCM16/24/32, IEEE float32, or `WAVE_FORMAT_EXTENSIBLE`) into
  * interleaved normalized `Float32Array` samples in `[-1, 1]`.
  */
-export function parseWav(bytes: Uint8Array, options?: ParseWavOptions): WavAudio {
-  const allowStreamingSentinel = parseAllowStreamingSentinel(options);
-  const { header, dataOffset } = parseWavLayout(bytes, allowStreamingSentinel);
+export function parseWav(bytes: Uint8Array): WavAudio {
+  const { header, dataOffset } = parseWavLayout(bytes);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const totalSamples = header.frameCount * header.channels;
   const samples = new Float32Array(totalSamples);
@@ -568,90 +386,16 @@ export function parseWav(bytes: Uint8Array, options?: ParseWavOptions): WavAudio
   return {
     sampleRate: header.sampleRate,
     channels: header.channels,
-    bitsPerSample: 16,
     frameCount: header.frameCount,
     durationSec: header.durationSec,
     samples,
   };
 }
 
-function writeCanonicalPcm16Header(
-  out: Uint8Array,
-  sampleRate: number,
-  channels: 1 | 2,
-  dataBytes: number,
-): void {
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  const blockAlign = channels * 2;
-  const byteRate = sampleRate * blockAlign;
-  writeFourCc(out, 0, "RIFF");
-  view.setUint32(4, 36 + dataBytes, true);
-  writeFourCc(out, 8, "WAVE");
-  writeFourCc(out, 12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, WAVE_FORMAT_PCM, true);
-  view.setUint16(22, channels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, 16, true);
-  writeFourCc(out, 36, "data");
-  view.setUint32(40, dataBytes, true);
-}
-
-/**
- * Encodes interleaved `Float32Array` samples (`[-1, 1]`) into a canonical 44-byte RIFF/WAVE
- * PCM16 buffer with exact 0-LSB round-trip parity against `parseWav()`.
- */
-export function encodeWavPcm16(
-  samples: Float32Array,
-  sampleRate: number,
-  channels: 1 | 2,
-): Uint8Array {
-  if (!(samples instanceof Float32Array)) {
-    throw new F10Error("INVALID_VALUE", "encodeWavPcm16 samples must be a Float32Array");
-  }
-  const validRate = assertValidSampleRate(sampleRate, "encodeWavPcm16");
-  const validChannels = assertValidChannels(channels, "encodeWavPcm16");
-  if (samples.length % validChannels !== 0) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `encodeWavPcm16 samples length (${samples.length}) must be divisible by channels (${validChannels})`,
-    );
-  }
-
-  const dataBytes = samples.length * 2;
-  if (36 + dataBytes > MAX_RIFF_SIZE) {
-    throw new F10Error("INVALID_VALUE", "encodeWavPcm16 payload exceeds 4 GiB RIFF limit");
-  }
-
-  const out = new Uint8Array(44 + dataBytes);
-  writeCanonicalPcm16Header(out, validRate, validChannels, dataBytes);
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-
-  for (let i = 0; i < samples.length; i += 1) {
-    const sample = samples[i] ?? 0;
-    if (!Number.isFinite(sample)) {
-      throw new F10Error(
-        "INVALID_VALUE",
-        `encodeWavPcm16 sample at index ${i} must be finite (got ${String(sample)})`,
-      );
-    }
-    const clamped = sample < -1 ? -1 : sample > 1 ? 1 : sample;
-    const int16 =
-      clamped < 0
-        ? Math.max(-32768, Math.round(clamped * 32768))
-        : Math.min(32767, Math.round(clamped * 32767));
-    view.setInt16(44 + i * 2, int16, true);
-  }
-
-  return out;
-}
-
 /**
  * Encodes interleaved `Float32Array` samples into a canonical 44-byte RIFF/WAVE IEEE float32
  * buffer (`audioFormat = 3`, `bitsPerSample = 32`) without clamping so unclipped float32 mixes
- * can feed directly into FFmpeg oversampled true-peak limiting.
+ * and high-bit-depth voice stems feed directly into FFmpeg mastering without PCM16 quantization.
  *
  * @internal
  */
@@ -710,36 +454,6 @@ export function encodeWavFloat32(
 }
 
 /**
- * Wraps headerless little-endian signed 16-bit PCM bytes into a canonical 44-byte RIFF/WAVE buffer.
- */
-export function wrapPcm16AsWav(
-  pcmBytes: Uint8Array,
-  sampleRate: number,
-  channels: 1 | 2 = 1,
-): Uint8Array {
-  if (!(pcmBytes instanceof Uint8Array)) {
-    throw new F10Error("INVALID_VALUE", "wrapPcm16AsWav pcmBytes must be a Uint8Array");
-  }
-  const validRate = assertValidSampleRate(sampleRate, "wrapPcm16AsWav");
-  const validChannels = assertValidChannels(channels, "wrapPcm16AsWav");
-  const blockAlign = validChannels * 2;
-  if (pcmBytes.byteLength % blockAlign !== 0) {
-    throw new VideoError(
-      "INVALID_WAV",
-      `raw PCM16 byte length (${pcmBytes.byteLength}) is not aligned to blockAlign (${blockAlign})`,
-    );
-  }
-  if (36 + pcmBytes.byteLength > MAX_RIFF_SIZE) {
-    throw new F10Error("INVALID_VALUE", "wrapPcm16AsWav payload exceeds 4 GiB RIFF limit");
-  }
-
-  const out = new Uint8Array(44 + pcmBytes.byteLength);
-  writeCanonicalPcm16Header(out, validRate, validChannels, pcmBytes.byteLength);
-  out.set(pcmBytes, 44);
-  return out;
-}
-
-/**
  * Generates an exact-length canonical 44-byte RIFF/WAVE PCM16 buffer of digital silence.
  */
 export function createSilenceWavPcm16(
@@ -761,238 +475,21 @@ export function createSilenceWavPcm16(
   }
 
   const out = new Uint8Array(44 + dataBytes);
-  writeCanonicalPcm16Header(out, validRate, validChannels, dataBytes);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  const blockAlign = validChannels * 2;
+  const byteRate = validRate * blockAlign;
+  writeFourCc(out, 0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeFourCc(out, 8, "WAVE");
+  writeFourCc(out, 12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, WAVE_FORMAT_PCM, true);
+  view.setUint16(22, validChannels, true);
+  view.setUint32(24, validRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeFourCc(out, 36, "data");
+  view.setUint32(40, dataBytes, true);
   return out;
-}
-
-/**
- * Internal helper computing finite whole-clip RMS in dBFS (floored at `-120 dBFS` for silence).
- *
- * @internal
- */
-export function measureClipRmsDbfs(samples: Float32Array): number {
-  if (samples.length === 0) {
-    return SILENCE_RMS_FLOOR_DBFS;
-  }
-  let sumSq = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    const s = samples[i] ?? 0;
-    sumSq += s * s;
-  }
-  const rms = Math.sqrt(sumSq / samples.length);
-  if (rms <= 0) {
-    return SILENCE_RMS_FLOOR_DBFS;
-  }
-  return normalizeZero(Math.max(SILENCE_RMS_FLOOR_DBFS, 20 * Math.log10(rms)));
-}
-
-/**
- * Performs breath-preserving silence trimming, raised-cosine micro-fades, and capped fixed-target
- * active RMS leveling on a decoded `WavAudio` clip using canonical `DEFAULT_TRIM_OPTIONS`,
- * re-encoding the result as canonical PCM16 WAV.
- */
-export function trimAndLevelWav(audio: WavAudio): TrimAndLevelResult {
-  if (typeof audio !== "object" || audio === null) {
-    throw new F10Error("INVALID_VALUE", "trimAndLevelWav audio must be a WavAudio object");
-  }
-  const sampleRate = assertValidSampleRate(audio.sampleRate, "trimAndLevelWav");
-  const channels = assertValidChannels(audio.channels, "trimAndLevelWav");
-  if (!(audio.samples instanceof Float32Array)) {
-    throw new F10Error("INVALID_VALUE", "trimAndLevelWav audio.samples must be a Float32Array");
-  }
-  if (
-    typeof audio.frameCount !== "number" ||
-    !Number.isSafeInteger(audio.frameCount) ||
-    audio.frameCount < 0 ||
-    audio.samples.length !== audio.frameCount * channels
-  ) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      "trimAndLevelWav audio.frameCount does not match audio.samples.length / channels",
-    );
-  }
-
-  const profile = DEFAULT_TRIM_OPTIONS;
-  const frameCount = audio.frameCount;
-  const rawDurationSec = normalizeZero(frameCount / sampleRate);
-
-  if (frameCount === 0) {
-    const emptySamples = new Float32Array(0);
-    const wavBytes = encodeWavPcm16(emptySamples, sampleRate, channels);
-    return {
-      audio: {
-        sampleRate,
-        channels,
-        bitsPerSample: 16,
-        frameCount: 0,
-        durationSec: 0,
-        samples: emptySamples,
-      },
-      wavBytes,
-      rawDurationSec: 0,
-      durationSec: 0,
-      activeRmsDbfs: SILENCE_RMS_FLOOR_DBFS,
-      appliedGainDb: 0,
-      trimmedLeadSec: 0,
-      trimmedTrailSec: 0,
-    };
-  }
-
-  const winFrames = Math.max(1, Math.round((profile.windowMs / 1000) * sampleRate));
-  const hopFrames = Math.max(1, Math.round((profile.hopMs / 1000) * sampleRate));
-
-  let firstActiveFrame = frameCount;
-  let lastActiveFrame = 0;
-  let activeEnergySum = 0;
-  let activeSampleCount = 0;
-  let activeWinCount = 0;
-
-  for (let start = 0; start < frameCount; start += hopFrames) {
-    const end = Math.min(frameCount, start + winFrames);
-    const sampleStart = start * channels;
-    const sampleEnd = end * channels;
-    let sumSq = 0;
-    for (let i = sampleStart; i < sampleEnd; i += 1) {
-      const s = audio.samples[i] ?? 0;
-      if (!Number.isFinite(s)) {
-        throw new F10Error(
-          "INVALID_VALUE",
-          `trimAndLevelWav sample at index ${i} must be finite (got ${String(s)})`,
-        );
-      }
-      sumSq += s * s;
-    }
-    const count = sampleEnd - sampleStart;
-    const rms = Math.sqrt(sumSq / count);
-    const rmsDbfs =
-      rms > 0 ? Math.max(SILENCE_RMS_FLOOR_DBFS, 20 * Math.log10(rms)) : SILENCE_RMS_FLOOR_DBFS;
-    if (rmsDbfs >= profile.thresholdDbfs) {
-      if (start < firstActiveFrame) {
-        firstActiveFrame = start;
-      }
-      if (end > lastActiveFrame) {
-        lastActiveFrame = end;
-      }
-      activeEnergySum += sumSq;
-      activeSampleCount += count;
-      activeWinCount += 1;
-    }
-  }
-
-  if (activeWinCount === 0) {
-    const preservedSamples = new Float32Array(audio.samples);
-    const wavBytes = encodeWavPcm16(preservedSamples, sampleRate, channels);
-    const wholeRmsDbfs = measureClipRmsDbfs(preservedSamples);
-    return {
-      audio: {
-        sampleRate,
-        channels,
-        bitsPerSample: 16,
-        frameCount,
-        durationSec: rawDurationSec,
-        samples: preservedSamples,
-      },
-      wavBytes,
-      rawDurationSec,
-      durationSec: rawDurationSec,
-      activeRmsDbfs: wholeRmsDbfs,
-      appliedGainDb: 0,
-      trimmedLeadSec: 0,
-      trimmedTrailSec: 0,
-    };
-  }
-
-  const activeRms = Math.sqrt(activeEnergySum / activeSampleCount);
-  const activeRmsDbfs =
-    activeRms > 0
-      ? normalizeZero(Math.max(SILENCE_RMS_FLOOR_DBFS, 20 * Math.log10(activeRms)))
-      : SILENCE_RMS_FLOOR_DBFS;
-
-  const padStartFrames = Math.round((profile.padStartMs / 1000) * sampleRate);
-  const padEndFrames = Math.round((profile.padEndMs / 1000) * sampleRate);
-  const trimStartFrame = Math.max(0, firstActiveFrame - padStartFrames);
-  const trimEndFrame = Math.min(frameCount, lastActiveFrame + padEndFrames);
-  const outFrames = trimEndFrame - trimStartFrame;
-
-  const outSamples = new Float32Array(outFrames * channels);
-  outSamples.set(audio.samples.subarray(trimStartFrame * channels, trimEndFrame * channels));
-
-  let peak = 0;
-  for (let i = 0; i < outSamples.length; i += 1) {
-    const abs = Math.abs(outSamples[i] ?? 0);
-    if (abs > peak) {
-      peak = abs;
-    }
-  }
-
-  let appliedGainDb = 0;
-  if (activeRmsDbfs >= profile.minLevelRmsDbfs && peak > 0) {
-    const rawDelta = profile.targetRmsDbfs - activeRmsDbfs;
-    const desiredGainDb = Math.max(-profile.maxGainDb, Math.min(profile.maxGainDb, rawDelta));
-    const peakDbfs = 20 * Math.log10(peak);
-    const maxPeakGainDb = profile.peakCeilingDbfs - peakDbfs;
-    appliedGainDb = normalizeZero(
-      Math.max(-profile.maxGainDb, Math.min(desiredGainDb, maxPeakGainDb)),
-    );
-  }
-
-  if (appliedGainDb !== 0) {
-    const gainLin = 10 ** (appliedGainDb / 20);
-    for (let i = 0; i < outSamples.length; i += 1) {
-      const scaled = (outSamples[i] ?? 0) * gainLin;
-      outSamples[i] = scaled < -1 ? -1 : scaled > 1 ? 1 : scaled;
-    }
-  }
-
-  let fadeInN = Math.round((profile.fadeInMs / 1000) * sampleRate);
-  let fadeOutN = Math.round((profile.fadeOutMs / 1000) * sampleRate);
-  if (fadeInN + fadeOutN > outFrames) {
-    const totalFade = fadeInN + fadeOutN;
-    if (outFrames >= 2 && fadeInN > 0 && fadeOutN > 0) {
-      fadeInN = Math.max(1, Math.min(outFrames - 1, Math.floor((fadeInN * outFrames) / totalFade)));
-      fadeOutN = outFrames - fadeInN;
-    } else {
-      fadeInN = Math.floor((fadeInN * outFrames) / totalFade);
-      fadeOutN = outFrames - fadeInN;
-    }
-  }
-
-  for (let i = 0; i < fadeInN; i += 1) {
-    const gain = 0.5 * (1 - Math.cos((Math.PI * i) / fadeInN));
-    const base = i * channels;
-    for (let ch = 0; ch < channels; ch += 1) {
-      outSamples[base + ch] = normalizeZero((outSamples[base + ch] ?? 0) * gain);
-    }
-  }
-
-  for (let k = 0; k < fadeOutN; k += 1) {
-    const gain = 0.5 * (1 - Math.cos((Math.PI * k) / fadeOutN));
-    const base = (outFrames - 1 - k) * channels;
-    for (let ch = 0; ch < channels; ch += 1) {
-      outSamples[base + ch] = normalizeZero((outSamples[base + ch] ?? 0) * gain);
-    }
-  }
-
-  const wavBytes = encodeWavPcm16(outSamples, sampleRate, channels);
-  const durationSec = normalizeZero(outFrames / sampleRate);
-  const trimmedLeadSec = normalizeZero(trimStartFrame / sampleRate);
-  const trimmedTrailSec = normalizeZero((frameCount - trimEndFrame) / sampleRate);
-
-  return {
-    audio: {
-      sampleRate,
-      channels,
-      bitsPerSample: 16,
-      frameCount: outFrames,
-      durationSec,
-      samples: outSamples,
-    },
-    wavBytes,
-    rawDurationSec,
-    durationSec,
-    activeRmsDbfs,
-    appliedGainDb,
-    trimmedLeadSec,
-    trimmedTrailSec,
-  };
 }

@@ -20,7 +20,7 @@ Inspect full TypeScript signatures in `node_modules/f10-engine/dist/*.d.ts` and 
 - **Single ownership:** Put sizing, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), `anchor`, and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never itself inside its parent.
 - **Hermetic assets:** Supply fonts and images as raw `Uint8Array` buffers or Node-hydrated file/directory paths (`FontSet`, `ImageAssets`, or `BuiltDocument`), never base64 in `DocumentSpec` JSON. WASM performs zero OS font discovery or filesystem I/O.
 - **Two-stage errors:**
-  - Fail-fast `F10Error` (47 `ErrorCode`s = 43 core + 4 runtime, optional 0-based `astPath`) throws on lifecycle, builder/input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures. Node video operational failures throw `VideoError` (`12` codes, `references/video-and-storyboards.md`).
+  - Fail-fast `F10Error` (47 `ErrorCode`s = 43 core + 4 runtime, optional 0-based `astPath`) throws on lifecycle, builder/input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures. Node video operational failures throw `VideoError` (`7` codes, `references/video-and-storyboards.md`).
   - Pass 3 collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()`, `emitPptx()`, `emitPng()`, and `emitFrame()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders.
 
 ## Workflow
@@ -41,8 +41,8 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 
 - `f10 check <input> [-f layout|summary|json] [-p <sel>...] [--font <path>...]`
 - `f10 render <input> -o <path|-> [-f pdf|pptx] [--font-map <from=to>...] [--debug [-p <sel>...]] [--font <path>...]`
-- `f10 video check <slides> <storyboard> [-f text|json] [--estimate | --offline] [--font <path>...]`
-- `f10 video render <slides> <storyboard> -o <path> [--draft] [--estimate | --offline] [--srt <path>] [--vtt <path>] [--font <path>...]`
+- `f10 video check <slides> <storyboard> [-f text|json] [--font <path>...]`
+- `f10 video render <slides> <storyboard> -o <path> [--draft] [--srt <path>] [--vtt <path>] [--font <path>...]`
 - `f10 guide [--list] [topic]` (`layout`, `charts`, `themes`, `diagnostics`, `video`, `all`) and `f10 agent init [--dest <dir>] [-f|--force]`
 - Exit codes: `0` clean, warning-only, `--debug`, help/guide/init; `1` Pass 3 or video hard errors (`EMIT_BLOCKED`, `VIDEO_RENDER_BLOCKED`); `2` fail-fast `F10Error`, operational `VideoError`, CLI, input, or I/O error.
 
@@ -65,4 +65,4 @@ Load only the references needed for the current task:
 - `references/tables-and-charts.md`: `table` styling and column solver, all 17 chart presets, categorical/XY marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled fonts, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder guards.
 - `references/diagnostics-and-cli.md`: `CompiledDocument` API (`targets()`, `emitPng()`, `emitFrame()`), layout maps, `DiagnosticCode`/`ErrorCode` catalogs, CLI flags, and PPTX export.
-- `references/video-and-storyboards.md`: `"f10-engine/video"` storyboards, canvas presets, `target` selectors, 7 motion actions, TTS/music mastering, `.srt`/`.vtt` sidecars, diagnostics, `VideoError`, and `f10 video` CLI.
+- `references/video-and-storyboards.md`: `"f10-engine/video"` storyboards, canvas presets, `target` selectors, 7 motion actions, local WAV audio/music mastering, `.srt`/`.vtt` sidecars, diagnostics, `VideoError`, and `f10 video` CLI.

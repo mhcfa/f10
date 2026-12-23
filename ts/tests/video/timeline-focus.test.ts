@@ -255,7 +255,7 @@ function makeFinalBeatTransitionStoryboard(
 describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells, nested diagram anchors, active emphasisBox, and multi-target zoom", () => {
   const fps20 = { widthPx: 960, heightPx: 540, fps: 20 } as const;
 
-  it("Scenario 1 & 2: cohort-keyed intra-beat fractional handoffs scale with beatDurations, stay zero-flash across midpoints, eliminate LONG_STATIC_HOLD, and reject speechDurationSec === 0", () => {
+  it("Scenario 1 & 2: cohort-keyed intra-beat fractional handoffs scale with beatDurations, stay zero-flash across midpoints, eliminate LONG_STATIC_HOLD, and reject activeDurationSec === 0", () => {
     const targets = makeTrack2Targets();
     const sb = storyboard({
       defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
@@ -293,7 +293,7 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       ],
     });
 
-    // Solve the same storyboard at 4.0s vs 8.0s beat duration -> handoff shifts strictly to 0.5 * speechDurationSec
+    // Solve the same storyboard at 4.0s vs 8.0s beat duration -> handoff shifts strictly to 0.5 * activeDurationSec
     for (const dur of [4.0, 8.0] as const) {
       const tl = solveVideoTimeline({
         storyboard: sb,
@@ -406,7 +406,7 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       ).toBeCloseTo(0.3, 6);
     }
 
-    // Scenario 2: Fractional timing on speechDurationSec === 0 beat emits INVALID_BEAT_TIMING
+    // Scenario 2: Fractional timing on activeDurationSec === 0 beat emits INVALID_BEAT_TIMING
     const zeroSpeechAudit = auditVideoTimeline({
       storyboard: storyboard({
         scenes: [

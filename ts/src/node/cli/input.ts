@@ -194,7 +194,7 @@ export async function loadDocumentInput(
 /**
  * Loads and validates a `StoryboardSpec` from stdin (`-`), a `.json` file, or a native Node
  * ESM/CJS/TS module (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`), resolving `baseDir` (`dirname(input)`
- * for files, `io.cwd` for stdin) for relative pre-recorded audio, music, and `.f10-cache/tts/`.
+ * for files, `io.cwd` for stdin) for relative beat audio and background music.
  */
 export async function loadStoryboardInput(
   input: string,

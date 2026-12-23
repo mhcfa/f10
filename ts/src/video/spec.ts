@@ -30,11 +30,6 @@ export const DEFAULT_VIDEO_MAX_CANVAS_BYTES = 256 * 1024 * 1024;
 export const DEFAULT_VIDEO_MIN_FPS = 1;
 export const DEFAULT_VIDEO_MAX_FPS = 120;
 
-export const DEFAULT_VOICE_SPEED = 1.0;
-export const MIN_VOICE_SPEED = 0.25;
-export const MAX_VOICE_SPEED = 4.0;
-export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts";
-
 export const DEFAULT_MUSIC_VOLUME_DB = -6;
 export const MIN_MUSIC_VOLUME_DB = -60;
 export const MAX_MUSIC_VOLUME_DB = 12;
@@ -111,46 +106,15 @@ export const CAMERA_BOUNDS_EPS_PT = 1e-3;
 export const DEFAULT_SIDECAR_MIN_CHARS_PER_LINE = 10;
 export const DEFAULT_SIDECAR_MAX_CHARS_PER_LINE = 42;
 
-export const ESTIMATE_LATIN_WPM = 150;
-export const ESTIMATE_CJK_CPM = 250;
 export const DEFAULT_MAX_WPM = 190;
 export const DEFAULT_MAX_CJK_CHARS_PER_MIN = 320;
 export const DEFAULT_MAX_STATIC_HOLD_SEC = 8.0;
 
 // ---------------------------------------------------------------------------
-// Core storyboard, voice & video configuration specs
+// Core storyboard & video configuration specs
 // ---------------------------------------------------------------------------
 
 export type IndexOrName = number | string;
-
-export type VoiceSpec =
-  | {
-      readonly provider: "gemini";
-      readonly model?: string;
-      readonly voiceId: string;
-      readonly speed?: number;
-      readonly style?: string;
-      readonly languageCode?: string;
-    }
-  | {
-      readonly provider: "elevenlabs";
-      readonly model?: string;
-      readonly voiceId: string;
-      readonly speed?: number;
-      readonly continuity?: boolean;
-    }
-  | {
-      readonly provider: "openai";
-      readonly model?: string;
-      readonly voiceId: string;
-      readonly speed?: number;
-      readonly baseUrl?: string;
-      readonly instructions?: string;
-    }
-  | {
-      readonly provider: "prerecorded";
-      readonly baseDir?: string;
-    };
 
 export interface StoryboardMusicSpec {
   readonly file: string;
@@ -380,7 +344,6 @@ export type ActionSpec =
 export interface BeatSpec {
   readonly id?: string;
   readonly caption?: string;
-  readonly say?: string;
   readonly audioFile?: string;
   readonly durationSec?: number;
   readonly pauseAfter?: number;
@@ -396,26 +359,15 @@ export interface SceneSpec {
 
 export interface StoryboardSpec {
   readonly video?: VideoConfig;
-  readonly voice?: VoiceSpec;
   readonly music?: StoryboardMusicSpec;
-  readonly pronunciations?: Readonly<Record<string, string>>;
   readonly defaults?: StoryboardDefaultsSpec;
   readonly targetDurationSec?: number;
   readonly scenes: readonly SceneSpec[];
 }
 
 // ---------------------------------------------------------------------------
-// Pronunciation, timeline, sidecar & audit DTOs
+// Timeline, sidecar & audit DTOs
 // ---------------------------------------------------------------------------
-
-export interface ResolvedBeatSpeech {
-  readonly sceneIndex: number;
-  readonly beatIndex: number;
-  readonly beatKey: string;
-  readonly beatId?: string;
-  readonly captionText?: string;
-  readonly spokenText?: string;
-}
 
 export type BeatDurationInput =
   | readonly (readonly number[])[]
@@ -427,7 +379,6 @@ export interface SolveVideoTimelineInput {
   readonly targets: DocumentTargets;
   readonly video: VideoConfig;
   readonly beatDurations?: BeatDurationInput;
-  readonly estimateMissingDurations?: boolean;
 }
 
 export type RenderUnit =
@@ -461,17 +412,17 @@ export interface SolvedBeat {
   readonly beatIndex: number;
   readonly beatKey: string;
   readonly beatId?: string;
+  readonly audioFile?: string;
   readonly startFrame: number;
-  readonly speechEndFrame: number;
+  readonly activeEndFrame: number;
   readonly endFrame: number;
   readonly startSec: number;
-  readonly speechEndSec: number;
+  readonly activeEndSec: number;
   readonly endSec: number;
-  readonly speechDurationSec: number;
+  readonly activeDurationSec: number;
   readonly pauseAfterSec: number;
   readonly exactSilencePadSec: number;
   readonly captionText?: string;
-  readonly spokenText?: string;
 }
 
 export interface SolvedScene {
@@ -575,14 +526,14 @@ export interface VideoAuditBeatEntry {
   readonly beatIndex: number;
   readonly beatKey: string;
   readonly beatId?: string;
+  readonly audioFile?: string;
   readonly startSec?: number;
-  readonly speechEndSec?: number;
+  readonly activeEndSec?: number;
   readonly endSec?: number;
-  readonly speechDurationSec?: number;
+  readonly activeDurationSec?: number;
   readonly pauseAfterSec?: number;
   readonly exactSilencePadSec?: number;
   readonly captionText?: string;
-  readonly spokenText?: string;
   readonly actions: readonly string[];
 }
 

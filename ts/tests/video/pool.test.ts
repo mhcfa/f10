@@ -363,7 +363,6 @@ describe("Scenario 2: Multi-worker pool parity, bounded in-flight window, and si
       storyboard: sb,
       targets: compiled.targets(),
       video,
-      estimateMissingDurations: true,
     });
     expect(timeline.renderPlan.length).toBeGreaterThan(5);
     expect(timeline.renderPlan.some((r) => r.unit.type === "transition")).toBe(true);
@@ -903,7 +902,7 @@ describe("Scenario 3: Worker crash, init failure, truncated frame, premature exi
     } catch (err: unknown) {
       expect(err).toBeInstanceOf(VideoError);
       if (isVideoError(err)) {
-        expect(err.code).toBe("WORKER_FAILED");
+        expect(err.code).toBe("VIDEO_ABORTED");
         expect(Object.hasOwn(err, "workerId")).toBe(false);
         expect(err.cause).toBe(customReason);
       }
@@ -952,7 +951,7 @@ describe("Scenario 3: Worker crash, init failure, truncated frame, premature exi
     } catch (err: unknown) {
       expect(isVideoError(err)).toBe(true);
       if (isVideoError(err)) {
-        expect(err.code).toBe("WORKER_FAILED");
+        expect(err.code).toBe("VIDEO_ABORTED");
         expect(Object.hasOwn(err, "workerId")).toBe(false);
       }
     }
@@ -969,7 +968,6 @@ describe("Scenario 3: Worker crash, init failure, truncated frame, premature exi
       storyboard: sb,
       targets: compiled.targets(),
       video: { widthPx: 160, heightPx: 90, fps: 15 },
-      estimateMissingDurations: true,
     });
     const inProcController = new AbortController();
     try {
@@ -992,7 +990,7 @@ describe("Scenario 3: Worker crash, init failure, truncated frame, premature exi
             }
           },
         }),
-      ).rejects.toMatchObject({ name: "VideoError", code: "WORKER_FAILED" });
+      ).rejects.toMatchObject({ name: "VideoError", code: "VIDEO_ABORTED" });
     } finally {
       compiled.dispose();
       images.dispose();

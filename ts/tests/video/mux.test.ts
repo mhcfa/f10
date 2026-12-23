@@ -215,10 +215,12 @@ describe("Scenario 4: FFmpeg BT.709 H.264/AAC CFR muxing, final vs draft, and EP
       expect(earlyErr.message).toContain("simulated mux failure on frame 1");
     }
 
-    // 3. Upfront AbortSignal rejection & mid-stream AbortSignal teardown
+    // 3. Upfront AbortSignal rejection & mid-stream AbortSignal teardown -> VIDEO_ABORTED,
+    // while internal muxSession.abort() teardown stays FFMPEG_FAILED (Scenario 7)
     const preAborted = new AbortController();
     preAborted.abort(new Error("cancel before spawn"));
-    expect(() =>
+    let preErr: unknown;
+    try {
       openFfmpegMuxSession({
         widthPx: 64,
         heightPx: 64,
@@ -228,8 +230,15 @@ describe("Scenario 4: FFmpeg BT.709 H.264/AAC CFR muxing, final vs draft, and EP
         quality: "draft",
         ffmpegPath: "ffmpeg",
         signal: preAborted.signal,
-      }),
-    ).toThrowError(/aborted by caller/);
+      });
+    } catch (err: unknown) {
+      preErr = err;
+    }
+    expect(isVideoError(preErr)).toBe(true);
+    if (isVideoError(preErr)) {
+      expect(preErr.code).toBe("VIDEO_ABORTED");
+      expect(preErr.message).toContain("aborted by caller");
+    }
 
     const slowFfmpegPath = join(dir, "slow-ffmpeg.sh");
     writeFileSync(slowFfmpegPath, `#!/bin/sh\nexec sleep 10\n`, "utf8");
@@ -258,10 +267,53 @@ describe("Scenario 4: FFmpeg BT.709 H.264/AAC CFR muxing, final vs draft, and EP
     }
     expect(isVideoError(midErr)).toBe(true);
     if (isVideoError(midErr)) {
-      expect(midErr.code).toBe("FFMPEG_FAILED");
+      expect(midErr.code).toBe("VIDEO_ABORTED");
       expect(midErr.message).toContain("aborted by caller");
     }
     expect(slowSession.abortSignal.aborted).toBe(true);
+
+    // Internal session.abort() without caller AbortSignal stays FFMPEG_FAILED
+    const internalAbortSession = openFfmpegMuxSession({
+      widthPx: 64,
+      heightPx: 64,
+      fps: 15,
+      audioWavPath: wavPath,
+      outputMp4Path: join(dir, "internal-abort.mp4"),
+      quality: "draft",
+      ffmpegPath: slowFfmpegPath,
+    });
+    await internalAbortSession.abort();
+    await expect(internalAbortSession.finish()).rejects.toMatchObject({
+      name: "VideoError",
+      code: "FFMPEG_FAILED",
+    });
+
+    // Caller abort racing with async spawn error (ENOENT) maps to VIDEO_ABORTED, not FFMPEG_NOT_FOUND
+    const spawnAbortController = new AbortController();
+    const spawnAbortReason = new Error("cancel during spawn");
+    const spawnAbortSession = openFfmpegMuxSession({
+      widthPx: 64,
+      heightPx: 64,
+      fps: 15,
+      audioWavPath: wavPath,
+      outputMp4Path: join(dir, "spawn-abort.mp4"),
+      quality: "draft",
+      ffmpegPath: join(dir, "nonexistent-ffmpeg-bin"),
+      signal: spawnAbortController.signal,
+    });
+    spawnAbortController.abort(spawnAbortReason);
+
+    let spawnAbortErr: unknown;
+    try {
+      await spawnAbortSession.finish();
+    } catch (err: unknown) {
+      spawnAbortErr = err;
+    }
+    expect(isVideoError(spawnAbortErr)).toBe(true);
+    if (isVideoError(spawnAbortErr)) {
+      expect(spawnAbortErr.code).toBe("VIDEO_ABORTED");
+      expect(spawnAbortErr.cause).toBe(spawnAbortReason);
+    }
   });
 
   it("rejects finish() with FFMPEG_FAILED when FFmpeg closes stdin prematurely and exits 0 after a delay (and preserves delayed non-zero exitCode + stderr)", async () => {

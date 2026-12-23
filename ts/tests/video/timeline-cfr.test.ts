@@ -77,7 +77,7 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
       }
       expect(sc0?.transitionFrames).toBe(Math.round(0.35 * 30));
       expect(sc1?.transitionFrames).toBe(0);
-      expect(sc0?.transitionStartFrame).toBeGreaterThanOrEqual(sc0?.beats[1]?.speechEndFrame ?? 0);
+      expect(sc0?.transitionStartFrame).toBeGreaterThanOrEqual(sc0?.beats[1]?.activeEndFrame ?? 0);
 
       // Resting captioned beat & silent beat & transitions have exact `{}` with zero TransitionSpec.caption
       const restCaptioned = tl.stateAt(sc0?.beats[1]?.startFrame ?? 0);
@@ -1233,13 +1233,13 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
     assertMonotonic(hdrEntryBodyCurve, 0.24, 0.32, "table header row entry body peer");
   });
 
-  it("fails fast with F10Error(INVALID_VALUE) when speech durations are missing without estimateMissingDurations", () => {
-    const sb = storyboard({
-      scenes: [scene({ pageId: "p1", beats: [{ caption: "Spoken line" }] })],
+  it("fails fast with MISSING_BEAT_DURATION on caption-only beats without timing while allowing pure pause beats (Scenario 5)", () => {
+    const captionOnlySb = storyboard({
+      scenes: [scene({ pageId: "p1", beats: [{ caption: "Caption without timing" }] })],
     });
     let caught: unknown;
     try {
-      solveVideoTimeline({ storyboard: sb, targets, video: VIDEO_PRESETS["1080p"] });
+      solveVideoTimeline({ storyboard: captionOnlySb, targets, video: VIDEO_PRESETS["1080p"] });
     } catch (err: unknown) {
       caught = err;
     }
@@ -1249,18 +1249,32 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
       expect(caught.message).toContain("MISSING_BEAT_DURATION");
     }
 
-    // Opt-in estimateMissingDurations succeeds deterministically
-    const estimated = solveVideoTimeline({
-      storyboard: sb,
+    // Pure pause beat (pauseAfter > 0, no caption, no audioFile, no durationSec) succeeds with activeDurationSec: 0
+    const pauseOnlySb = storyboard({
+      scenes: [scene({ pageId: "p1", beats: [{ id: "pause-only", pauseAfter: 0.75 }] })],
+    });
+    const pauseTl = solveVideoTimeline({
+      storyboard: pauseOnlySb,
       targets,
       video: VIDEO_PRESETS["1080p"],
-      estimateMissingDurations: true,
     });
-    expect(estimated.totalFrames).toBeGreaterThan(0);
+    expect(pauseTl.totalFrames).toBeGreaterThan(0);
+    expect(pauseTl.scenes[0]?.beats[0]?.activeDurationSec).toBe(0);
+    expect(pauseTl.scenes[0]?.beats[0]?.activeEndFrame).toBe(0);
+    expect(pauseTl.scenes[0]?.beats[0]?.pauseAfterSec).toBe(0.75);
+
+    // Supplying beatDurations satisfies caption-only beats deterministically
+    const withDurations = solveVideoTimeline({
+      storyboard: captionOnlySb,
+      targets,
+      video: VIDEO_PRESETS["1080p"],
+      beatDurations: { "scene-0.beat-0": 1.2 },
+    });
+    expect(withDurations.scenes[0]?.beats[0]?.activeDurationSec).toBe(1.2);
   });
 
   it("validates raw unbuilt StoryboardSpec inputs upfront while preserving collected audit errors", () => {
-    const invalidRawSpecs: readonly StoryboardSpec[] = [
+    const invalidRawSpecs: readonly unknown[] = [
       // Malformed emphasisBox strokeColor
       {
         scenes: [
@@ -1320,10 +1334,21 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
           },
         ],
       },
-      // Empty pronunciation key (even with no spoken/captioned beats)
+      // Mutually exclusive audioFile + durationSec on raw spec
       {
-        pronunciations: { "": "bad" },
+        scenes: [{ pageId: "p1", beats: [{ audioFile: "a.wav", durationSec: 1 }] }],
+      },
+      // Removed voice / pronunciations / say fields on raw specs
+      {
+        voice: { provider: "openai", voiceId: "alloy" },
         scenes: [{ pageId: "p1", beats: [{ pauseAfter: 1 }] }],
+      },
+      {
+        pronunciations: { FY26E: "twenty six" },
+        scenes: [{ pageId: "p1", beats: [{ pauseAfter: 1 }] }],
+      },
+      {
+        scenes: [{ pageId: "p1", beats: [{ say: "spoken", durationSec: 1 }] }],
       },
       // Negative highlight padding on raw spec
       {
@@ -1353,10 +1378,14 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
 
     for (const rawSpec of invalidRawSpecs) {
       expectInvalidValue(() =>
-        solveVideoTimeline({ storyboard: rawSpec, targets, video: VIDEO_PRESETS["1080p"] }),
+        Reflect.apply(solveVideoTimeline, undefined, [
+          { storyboard: rawSpec, targets, video: VIDEO_PRESETS["1080p"] },
+        ]),
       );
       expectInvalidValue(() =>
-        auditVideoTimeline({ storyboard: rawSpec, targets, video: VIDEO_PRESETS["1080p"] }),
+        Reflect.apply(auditVideoTimeline, undefined, [
+          { storyboard: rawSpec, targets, video: VIDEO_PRESETS["1080p"] },
+        ]),
       );
     }
 

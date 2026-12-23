@@ -82,7 +82,7 @@ function makeAuditTargets(): DocumentTargets {
 describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
   const targets = makeAuditTargets();
 
-  it("produces valid monotonic SubRip and WebVTT with Latin/CJK wrapping, escaping, and silent/say-only beat omission", () => {
+  it("produces valid monotonic SubRip and WebVTT with Latin/CJK wrapping, escaping, and silent/uncaptioned beat omission", () => {
     const sb = storyboard({
       scenes: [
         scene({
@@ -111,9 +111,8 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
           pageId: "p2",
           beats: [
             {
-              id: "b4-say-only",
-              say: "Spoken only without on-screen sidecar caption",
-              durationSec: 1.0,
+              id: "b4-uncaptioned-audio",
+              audioFile: "audio/b4.wav",
               pauseAfter: 0.5,
             },
           ],
@@ -125,6 +124,7 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
       storyboard: sb,
       targets,
       video: { widthPx: 1280, heightPx: 720, fps: 30 },
+      beatDurations: { "b4-uncaptioned-audio": 1.0 },
     });
 
     const cues = extractCaptionCues(timeline);
@@ -137,7 +137,6 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
     const srt = formatSrt(cues, { maxCharsPerLine: 26 });
     expect(srt).toContain("1\n00:00:00,000 --> 00:00:02,000\n");
     expect(srt).toContain("2\n00:00:02,500 --> 00:00:04,100\n");
-    expect(srt).not.toContain("Spoken only");
     // CJK line wrapping avoids starting a wrapped line with closing punctuation
     const srtLines = srt.split("\n");
     for (const line of srtLines) {
@@ -151,7 +150,6 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
     expect(vtt).toContain("--&gt;");
     expect(vtt).toContain("&amp;");
     expect(vtt).toContain("&lt;stronger&gt;");
-    expect(vtt).not.toContain("Spoken only");
 
     // Non-array inputs (including SolvedVideoTimeline) are rejected strictly with F10Error("INVALID_VALUE")
     for (const badInput of [timeline, null, undefined, {}, "not-cues"]) {
@@ -545,7 +543,7 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
               beatKey: "b0",
               startSec: 59.994,
               endSec: 59.996,
-              speechDurationSec: 0,
+              activeDurationSec: 0,
               pauseAfterSec: 0.002,
               exactSilencePadSec: 0.002,
               actions: [],
@@ -752,7 +750,7 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
     expect(formatted).not.toContain("(speech ");
   });
 
-  it("prints (duration ...) for silent beats and (speech ...) for voiced beats in formatVideoAuditText", () => {
+  it("prints (audio ...) for audioFile beats and (duration ...) for silent/timed beats in formatVideoAuditText, and reports MISSING_BEAT_DURATION for caption-only beats (Scenarios 3 & 5)", () => {
     const report = auditVideoTimeline({
       storyboard: storyboard({
         scenes: [
@@ -762,9 +760,15 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
               { id: "silent-timed", durationSec: 2.6, pauseAfter: 0.35 },
               { id: "silent-pause", pauseAfter: 0.5 },
               {
-                id: "spoken-beat",
-                caption: "Spoken narration.",
+                id: "captioned-timed",
+                caption: "Captioned timed beat.",
                 durationSec: 1.5,
+                pauseAfter: 0.3,
+              },
+              {
+                id: "audio-beat",
+                caption: "Audio backed narration.",
+                audioFile: "audio/beat.wav",
                 pauseAfter: 0.3,
               },
             ],
@@ -773,12 +777,34 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
       }),
       targets,
       video: { widthPx: 1280, heightPx: 720, fps: 30 },
+      beatDurations: { "audio-beat": 1.8 },
     });
     expect(report.hasErrors).toBe(false);
+    expect(report.scenes[0]?.beats[1]?.activeDurationSec).toBe(0);
+    expect(report.scenes[0]?.beats[3]?.audioFile).toBe("audio/beat.wav");
+    expect(report.scenes[0]?.beats[3]?.activeDurationSec).toBe(1.8);
     const text = formatVideoAuditText(report);
     expect(text).toContain('beat "silent-timed" (duration 2.60s + pad ');
     expect(text).toContain('beat "silent-pause" (duration 0.00s + pad 0.50s)');
-    expect(text).toContain('beat "spoken-beat" (speech 1.50s + pad 0.30s)');
+    expect(text).toContain('beat "captioned-timed" (duration 1.50s + pad 0.30s)');
+    expect(text).toContain('beat "audio-beat" (audio 1.80s + pad 0.30s)');
+    expect(text).not.toContain("(speech ");
+
+    // Caption-only beat without audioFile or durationSec emits MISSING_BEAT_DURATION (Scenario 5)
+    const missingReport = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [{ id: "cap-only", caption: "Needs timing." }],
+          }),
+        ],
+      }),
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+    expect(missingReport.hasErrors).toBe(true);
+    expect(missingReport.diagnostics.map((d) => d.code)).toContain("MISSING_BEAT_DURATION");
   });
 
   it("validates CaptionCue elements in formatSrt/formatVtt with F10Error and freezes VIDEO_PRESETS/VIDEO_AUDIT_DIAGNOSTIC_CODES", () => {

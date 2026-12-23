@@ -1,7 +1,11 @@
 import { beat, scene, storyboard, target } from "f10-engine/video";
 
 /**
- * Six-scene, 13-beat (~78s est / ~91s narrated) widescreen kinetic keynote storyboard for `slides.ts`.
+ * Six-scene, 13-beat (~69s) widescreen kinetic keynote storyboard for `slides.ts`.
+ *
+ * Uses explicit `beat.durationSec` so the showcase runs keyless and offline out of the box;
+ * swap `durationSec` for `audioFile: "audio/<beat>.wav"` to drive pacing from external TTS or
+ * recorded voiceover clips.
  *
  * Exercises all 7 `"f10-engine/video"` motion actions (`reveal`, `revealRows`, `revealChart`,
  * `draw`, `highlight`, `emphasisBox`, `zoom`), whole-SVG `draw` (`cover-mark`) and multi-layer
@@ -13,11 +17,6 @@ import { beat, scene, storyboard, target } from "f10-engine/video";
  * `fade` / `slide` / `cut` transitions.
  */
 export default storyboard({
-  voice: {
-    provider: "gemini",
-    model: "gemini-3.8-flash-tts",
-    voiceId: "Kore",
-  },
   defaults: {
     beatPauseSec: 0.35,
     sceneEndPauseSec: 0.7,
@@ -26,21 +25,6 @@ export default storyboard({
     releaseDurationSec: 0.28,
     emphasisColor: "#2DD4BF",
     emphasisWashColor: "#F59E0B4D",
-  },
-  pronunciations: {
-    Tbps: "terabits per second",
-    ms: "millisecond",
-    "pJ/bit": "picojoules per bit",
-    MW: "megawatt",
-    PUE: "P U E",
-    RF: "R F",
-    DC: "D C",
-    GPU: "G P U",
-    SLA: "S L A",
-    µs: "microsecond",
-    Q3: "third quarter",
-    Q4: "fourth quarter",
-    "2029E": "twenty twenty-nine",
   },
   targetDurationSec: 95,
   scenes: [
@@ -52,6 +36,7 @@ export default storyboard({
         beat({
           id: "cover-open",
           caption: "Vela Orbital builds the first photonic compute fabric in low Earth orbit.",
+          durationSec: 4.8,
           actions: [
             {
               effect: "draw",
@@ -147,6 +132,7 @@ export default storyboard({
         beat({
           id: "cover-kpis",
           caption: "12.8 Tbps rings, 14 ms latency, and 0.38 pJ/bit link energy.",
+          durationSec: 4.8,
           actions: [
             {
               effect: "reveal",
@@ -274,6 +260,7 @@ export default storyboard({
         beat({
           id: "traj-lines",
           caption: "Optical rings hit 12.8 Tbps by 2029E, 4.2x faster than RF.",
+          durationSec: 4.4,
           actions: [
             { effect: "reveal", target: target.node("traj-header"), from: "up", durationSec: 0.4 },
             {
@@ -301,6 +288,7 @@ export default storyboard({
         beat({
           id: "traj-power",
           caption: "Vacuum cooling yields 1.03 PUE, sending 81% of 42 MW to optics and compute.",
+          durationSec: 5.6,
           actions: [
             {
               effect: "zoom",
@@ -355,6 +343,7 @@ export default storyboard({
           id: "flow-sankey",
           caption:
             "Direct DC distribution bypasses terrestrial chillers across every 100 MW array.",
+          durationSec: 4.4,
           actions: [
             { effect: "reveal", target: target.node("flow-header"), from: "up", durationSec: 0.4 },
             {
@@ -377,6 +366,7 @@ export default storyboard({
           id: "flow-pan",
           caption:
             "Solar harvests feed GPU clusters and backhaul at 81% solar-to-workload efficiency.",
+          durationSec: 4.8,
           actions: [
             {
               effect: "zoom",
@@ -440,7 +430,7 @@ export default storyboard({
         beat({
           id: "econ-bridge",
           caption: "Orbital solar and zero cooling cut GPU cost 40% to $2.90/hr.",
-          say: "Orbital solar and zero cooling cut G P U cost forty percent to two dollars ninety per hour.",
+          durationSec: 4.8,
           actions: [
             { effect: "reveal", target: target.node("econ-header"), from: "up", durationSec: 0.4 },
             {
@@ -468,6 +458,7 @@ export default storyboard({
         beat({
           id: "econ-table",
           caption: "Cooling PUE drops to 1.03x with zero water and $2.90/hr compute.",
+          durationSec: 4.8,
           actions: [
             {
               effect: "revealRows",
@@ -539,6 +530,7 @@ export default storyboard({
         beat({
           id: "arch-draw",
           caption: "Three gateways feed our optical switch core and fan out to compute pods.",
+          durationSec: 5.2,
           actions: [
             { effect: "reveal", target: target.node("arch-header"), from: "up", durationSec: 0.38 },
             {
@@ -565,6 +557,7 @@ export default storyboard({
         beat({
           id: "arch-focus",
           caption: "Inference Pod B runs at 14 ms SLA with 250 µs telemetry feedback.",
+          durationSec: 5.2,
           actions: [
             {
               effect: "zoom",
@@ -642,6 +635,7 @@ export default storyboard({
         beat({
           id: "road-bench",
           caption: "All five global workloads stay far below the 67 ms subsea floor.",
+          durationSec: 4.8,
           actions: [
             { effect: "reveal", target: target.node("road-header"), from: "up", durationSec: 0.38 },
             {
@@ -669,6 +663,7 @@ export default storyboard({
         beat({
           id: "road-milestones",
           caption: "Ring Alpha launches Q3 2026, scaling to 48 nodes by Q4 2027.",
+          durationSec: 4.8,
           actions: [
             {
               effect: "revealRows",
@@ -696,6 +691,7 @@ export default storyboard({
         beat({
           id: "road-close",
           caption: "40% lower cost, 79% lower latency, and zero cooling water.",
+          durationSec: 4.2,
           actions: [
             {
               effect: "reveal",

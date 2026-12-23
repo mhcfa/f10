@@ -1,5 +1,13 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -305,14 +313,14 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
 
-    // Verify built .d.ts type export counts (39 browser / 56 Node) and removed types stay absent
+    // Verify built .d.ts type export counts (38 browser / 49 Node) and removed types stay absent (Scenario 8)
     const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
     const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
     const browserTypes = countExportedTypes(browserDts);
     const nodeTypes = countExportedTypes(nodeDts);
 
-    expect(browserTypes).toHaveLength(39);
-    expect(nodeTypes).toHaveLength(56);
+    expect(browserTypes).toHaveLength(38);
+    expect(nodeTypes).toHaveLength(49);
     for (const expectedType of [
       "RevealChartOrder",
       "TableSection",
@@ -325,7 +333,20 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       expect(browserTypes).toContain(expectedType);
       expect(nodeTypes).toContain(expectedType);
     }
+    for (const expectedNodeType of ["LoadedBeatAudio", "ResolvedStoryboardAudio"]) {
+      expect(browserTypes).not.toContain(expectedNodeType);
+      expect(nodeTypes).toContain(expectedNodeType);
+    }
     for (const removedType of [
+      "VoiceSpec",
+      "ResolvedBeatSpeech",
+      "FetchLike",
+      "TtsSynthesizeOptions",
+      "TtsSynthesizeRequest",
+      "TtsSynthesizeResult",
+      "TtsSynthesizer",
+      "CachedBeatAudio",
+      "TtsProgressEvent",
       "MusicOverrideOptions",
       "VideoMusicOption",
       "VideoConfigOverrides",
@@ -346,6 +367,16 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     for (const t of browserTypes) {
       expect(nodeTypes).toContain(t);
     }
+
+    expect(VIDEO_ERROR_CODES).toEqual([
+      "INVALID_WAV",
+      "AUDIO_FILE_NOT_FOUND",
+      "FFMPEG_NOT_FOUND",
+      "FFMPEG_FAILED",
+      "WORKER_FAILED",
+      "VIDEO_ABORTED",
+      "VIDEO_RENDER_BLOCKED",
+    ]);
   });
 
   it("resolves --conditions=browser 'f10-engine/video' to browser-safe dist/video/index.js with zero node:* leaks", async () => {
@@ -383,13 +414,18 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       expect(src).not.toMatch(/\brequire\s*\(/);
     }
 
-    // Verify dist/node/video/check.js and dist/node/bin.js stay 100% FFmpeg-free and worker-free
+    // Verify dist/node/video/check.js and dist/node/bin.js stay 100% FFmpeg-free, worker-free, and TTS/cache-free
+    expect(existsSync(resolve(DIST_DIR, "node/video/tts.js"))).toBe(false);
+    expect(existsSync(resolve(DIST_DIR, "node/video/cache.js"))).toBe(false);
+    expect(existsSync(resolve(DIST_DIR, "video/pronunciation.js"))).toBe(false);
     const forbiddenStaticBasenames = [
       "/audio.js",
       "/mux.js",
       "/pool.js",
       "/worker.js",
       "/render.js",
+      "/tts.js",
+      "/cache.js",
     ];
     const forbiddenBuiltins = ["node:child_process", "node:worker_threads"];
 
@@ -424,7 +460,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(ERROR_CODES).toHaveLength(47);
   });
 
-  it("validates checkVideo ownership, option conflicts, and runs caption check before TTS", async () => {
+  it("validates checkVideo ownership, option/DSL rejections, symmetric preflight gating, music readability, and VIDEO_ABORTED", async () => {
     const doc = document({
       defaultTheme: "base",
       defaultPageSize: { width: 960, height: 540 },
@@ -453,7 +489,6 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     });
 
     const sb = storyboard({
-      voice: { provider: "openai", voiceId: "alloy" },
       scenes: [
         scene({
           pageId: "slide1",
@@ -461,6 +496,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
             beat({
               id: "b0",
               caption: "Hello world.",
+              durationSec: 1.5,
               actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
@@ -468,35 +504,58 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       ],
     });
 
-    // offline + estimate rejected
-    await expect(checkVideo(doc, sb, { offline: true, estimate: true })).rejects.toBeInstanceOf(
-      F10Error,
-    );
-
-    // All CheckVideoOptions fields validated upfront even when estimate: true
+    // Removed CheckVideoOptions fields and invalid thresholds fail fast with F10Error("INVALID_VALUE")
     for (const badOpts of [
-      { estimate: true, cacheDir: "   " },
-      { estimate: true, concurrency: 0 },
-      { estimate: true, trim: "invalid" },
-      { estimate: true, trim: {} },
-      { estimate: true, trimPrerecorded: "yes" },
-      { estimate: true, synthesizer: {} },
-      { estimate: true, onProgress: 123 },
-      { estimate: true, thresholds: { warnUnreferencedTargets: "yes" } },
-      { estimate: true, thresholds: { warnUnreferencedTargets: 1 } },
-      // Removed options.video and options.music fail fast with INVALID_VALUE before compile/TTS
-      { estimate: true, video: "1080p" },
-      { estimate: true, video: { widthPx: 1920, heightPx: 1080, fps: 30 } },
-      { estimate: true, music: false },
-      { estimate: true, music: { file: "bed.mp3" } },
-      { estimate: true, music: { volumeDb: -18 } },
+      { cacheDir: ".cache" },
+      { offline: true },
+      { estimate: true },
+      { concurrency: 2 },
+      { trim: true },
+      { trimPrerecorded: false },
+      { synthesizer: {} },
+      { ttsOptions: {} },
+      { onProgress: () => undefined },
+      { thresholds: { warnUnreferencedTargets: "yes" } },
+      { thresholds: { warnUnreferencedTargets: 1 } },
+      { video: "1080p" },
+      { video: { widthPx: 1920, heightPx: 1080, fps: 30 } },
+      { music: false },
+      { music: { file: "bed.mp3" } },
+      { music: { volumeDb: -18 } },
     ]) {
       await expect(async () => {
         await Reflect.apply(checkVideo, undefined, [doc, sb, badOpts]);
       }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
     }
 
-    // Opt-in UNREFERENCED_TARGET policy on public checkVideo(..., { estimate: true })
+    // Scenario 1 & 2: removed DSL keys (`voice`, `pronunciations`, `say`, `captions`) and mutually exclusive `audioFile` + `durationSec` fail fast on checkVideo
+    for (const badRawSb of [
+      { voice: { provider: "openai", voiceId: "alloy" }, scenes: sb.scenes },
+      { pronunciations: { FY26E: "fiscal year twenty-six" }, scenes: sb.scenes },
+      { captions: { mode: "sidecar" }, scenes: sb.scenes },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            beats: [{ id: "b0", caption: "Hi", say: "Hi", durationSec: 1.0 }],
+          },
+        ],
+      },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            beats: [{ id: "b0", audioFile: "a.wav", durationSec: 1.0 }],
+          },
+        ],
+      },
+    ]) {
+      await expect(async () => {
+        await Reflect.apply(checkVideo, undefined, [doc, badRawSb]);
+      }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    }
+
+    // Opt-in UNREFERENCED_TARGET policy on public checkVideo
     const docWithUnused = document({
       defaultTheme: "base",
       defaultPageSize: { width: 960, height: 540 },
@@ -529,7 +588,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       ],
     });
 
-    const defaultUnrefRes = await checkVideo(docWithUnused, sb, { estimate: true });
+    const defaultUnrefRes = await checkVideo(docWithUnused, sb);
     expect(defaultUnrefRes.hasErrors).toBe(false);
     expect(defaultUnrefRes.videoReport.unreferencedTargets).toEqual([
       { pageId: "slide1", nodeId: "unused-note" },
@@ -540,7 +599,6 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     ).toBe(false);
 
     const optInUnrefRes = await checkVideo(docWithUnused, sb, {
-      estimate: true,
       thresholds: { warnUnreferencedTargets: true },
     });
     expect(optInUnrefRes.hasErrors).toBe(false);
@@ -580,11 +638,11 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         ...sb,
         video: "1080p",
       });
-      const res = await checkVideo(compiled, sbWithPreset, { estimate: true });
+      const res = await checkVideo(compiled, sbWithPreset);
       expect(res.hasErrors).toBe(false);
       expect(res.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
-      expect(res.durationSource).toBe("estimate");
-      expect(Object.hasOwn(res, "audio")).toBe(false);
+      expect(Object.hasOwn(res, "durationSource")).toBe(false);
+      expect(res.audio?.stats).toEqual({ totalBeats: 1, audioBeats: 0, silentBeats: 1 });
       expect(Object.hasOwn(res, "captionReport")).toBe(false);
       expect(res.captionCues).toHaveLength(1);
       expect(formatSrt(res.captionCues ?? [])).toContain("Hello world.");
@@ -597,38 +655,39 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       compiled.dispose();
     }
 
-    // Invalid/removed storyboard fields (like `captions`) fail BEFORE burning TTS calls.
-    let ttsCalled = false;
-    const rawInvalidSb: unknown = {
-      voice: { provider: "openai", voiceId: "alloy" },
-      captions: { mode: "sidecar" },
-      scenes: [scene({ pageId: "slide1", beats: [beat({ id: "b0", caption: "Hi" })] })],
-    };
-    await expect(
-      Reflect.apply(checkVideo, undefined, [
-        doc,
-        rawInvalidSb,
-        {
-          ttsOptions: {
-            apiKey: "sk-test",
-            fetch: () => {
-              ttsCalled = true;
-              return Promise.reject(new Error("TTS must not run when storyboard validation fails"));
-            },
-          },
-        },
-      ]),
-    ).rejects.toBeInstanceOf(F10Error);
-    expect(ttsCalled).toBe(false);
+    // Scenario 6: spatial/static errors skip BOTH missing music and missing beat audioFile, omitting audio & musicPath
+    const blockedSb = storyboard({
+      music: { file: "missing-bed.mp3" },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Blocked by unknown target.",
+              audioFile: "missing-clip.wav",
+              actions: [{ effect: "reveal", target: target.node("does-not-exist") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    const blockedRes = await checkVideo(doc, blockedSb);
+    expect(blockedRes.hasErrors).toBe(true);
+    expect(Object.hasOwn(blockedRes, "audio")).toBe(false);
+    expect(Object.hasOwn(blockedRes, "musicPath")).toBe(false);
+    expect(blockedRes.videoReport.diagnostics.some((d) => d.code === "UNKNOWN_TARGET")).toBe(true);
+    expect(blockedRes.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION")).toBe(
+      false,
+    );
 
-    // Scenario 2: storyboard.music pre-TTS AUDIO_FILE_NOT_FOUND and FFmpeg-free readability check
+    // storyboard.music AUDIO_FILE_NOT_FOUND and FFmpeg-free readability check
     const musicDir = mkdtempSync(join(tmpdir(), "f10-check-music-"));
     try {
       const dummyMp3 = join(musicDir, "bed.mp3");
       writeFileSync(dummyMp3, new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00]), undefined);
 
       const sbWithMissingMusic = storyboard({
-        voice: { provider: "openai", voiceId: "alloy" },
         music: { file: "missing.mp3", duckDb: -12 },
         scenes: [
           scene({
@@ -637,6 +696,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
               beat({
                 id: "b0",
                 caption: "Hello world.",
+                durationSec: 1.5,
                 actions: [{ effect: "reveal", target: target.node("hero") }],
               }),
             ],
@@ -644,57 +704,30 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         ],
       });
 
-      // Missing storyboard music fails with AUDIO_FILE_NOT_FOUND BEFORE any TTS call (0 TTS calls)
-      let ttsCalls = 0;
       await expect(
-        checkVideo(doc, sbWithMissingMusic, {
-          baseDir: musicDir,
-          synthesizer: {
-            synthesize: () => {
-              ttsCalls += 1;
-              return Promise.reject(new Error("TTS must not run when music file is missing"));
-            },
-          },
-        }),
+        checkVideo(doc, sbWithMissingMusic, { baseDir: musicDir }),
       ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
-      expect(ttsCalls).toBe(0);
 
       // Existing readable .mp3 passes FFmpeg-free checkVideo and populates musicPath
       const sbWithReadableMusic = storyboard({
-        voice: { provider: "openai", voiceId: "alloy" },
         music: { file: "bed.mp3", volumeDb: -18, duckDb: -12 },
-        scenes: [
-          scene({
-            pageId: "slide1",
-            beats: [
-              beat({
-                id: "b0",
-                caption: "Hello world.",
-                actions: [{ effect: "reveal", target: target.node("hero") }],
-              }),
-            ],
-          }),
-        ],
+        scenes: sbWithMissingMusic.scenes,
       });
       const okMusicRes = await checkVideo(doc, sbWithReadableMusic, {
         baseDir: musicDir,
-        estimate: true,
       });
       expect(okMusicRes.hasErrors).toBe(false);
       expect(okMusicRes.musicPath).toBe(dummyMp3);
 
       // Directory path in storyboard.music.file rejected as AUDIO_FILE_NOT_FOUND
       const sbWithDirMusic = storyboard({
-        voice: { provider: "openai", voiceId: "alloy" },
         music: { file: "." },
         scenes: sbWithReadableMusic.scenes,
       });
-      await expect(
-        checkVideo(doc, sbWithDirMusic, {
-          baseDir: musicDir,
-          estimate: true,
-        }),
-      ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
+      await expect(checkVideo(doc, sbWithDirMusic, { baseDir: musicDir })).rejects.toMatchObject({
+        name: "VideoError",
+        code: "AUDIO_FILE_NOT_FOUND",
+      });
     } finally {
       rmSync(musicDir, { recursive: true, force: true });
     }
@@ -705,18 +738,19 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       Reflect.apply(openRasterSession, undefined, [{}]);
     }).toThrow(F10Error);
     await expect(
-      Reflect.apply(checkVideo, undefined, [doc, sb, { fonts: {}, estimate: true }]),
+      Reflect.apply(checkVideo, undefined, [doc, sb, { fonts: {} }]),
     ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
     await expect(
-      Reflect.apply(checkVideo, undefined, [doc, sb, { images: {}, estimate: true }]),
+      Reflect.apply(checkVideo, undefined, [doc, sb, { images: {} }]),
     ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
 
-    // Pre-aborted signal on checkVideo rejects even under estimate: true
+    // Scenario 7: Pre-aborted signal on checkVideo rejects with VideoError("VIDEO_ABORTED")
     const aborted = new AbortController();
     aborted.abort(new Error("cancelled"));
-    await expect(
-      checkVideo(doc, sb, { estimate: true, signal: aborted.signal }),
-    ).rejects.toMatchObject({ name: "VideoError", code: "TTS_REQUEST_FAILED" });
+    await expect(checkVideo(doc, sb, { signal: aborted.signal })).rejects.toMatchObject({
+      name: "VideoError",
+      code: "VIDEO_ABORTED",
+    });
 
     expect(Object.isFrozen(VIDEO_ERROR_CODES)).toBe(true);
   });

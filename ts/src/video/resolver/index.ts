@@ -15,9 +15,9 @@ import type {
   SvgElementTargetInfo,
 } from "../../audit.js";
 import { normalizeStoryboardSpec } from "../builders.js";
-import { beatKey } from "../pronunciation.js";
 import type { FrameTarget } from "../runtime.js";
 import type { ActionSpec, StoryboardSpec, VideoAuditDiagnostic, VideoConfig } from "../spec.js";
+import { beatKey } from "../text.js";
 import { checkAndExpandAction } from "./actions.js";
 import { resolveTargetSelector } from "./selectors.js";
 import {

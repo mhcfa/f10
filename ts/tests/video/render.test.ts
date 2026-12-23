@@ -45,10 +45,12 @@ import {
 import { isVideoError } from "../../src/node/video/errors.js";
 import { renderVideo } from "../../src/node/video/render.js";
 import type { VideoRenderProgressEvent } from "../../src/node/video/render.js";
-import { encodeWavPcm16 } from "../../src/node/video/wav.js";
+import { encodeWavFloat32 } from "../../src/node/video/wav.js";
+import { formatVideoAuditText } from "../../src/video/audit.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { formatSrt, formatVtt } from "../../src/video/sidecar.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "../helpers/mp4.js";
+import { encodeWavPcm16 } from "./wav-helpers.js";
 
 const VALID_PNG_1X1 = new Uint8Array([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,
@@ -384,7 +386,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
             }),
             beat({
               id: "b3",
-              say: "",
               durationSec: 0.4,
               pauseAfter: 0.1,
               actions: [{ effect: "highlight", target: target.bar("revChart", 2) }],
@@ -402,7 +403,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
         srtPath: join(outDir, "subs", "deck.srt"),
         vttPath: join(outDir, "subs", "deck.vtt"),
         baseDir: workDir,
-        offline: true,
         quality: "final",
         workers: 2,
         maxInFlight: 4,
@@ -420,7 +420,15 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     expect(
       result.checkResult.spatialDiagnostics.some((d) => d.code === "CONNECTOR_COLLISION"),
     ).toBe(true);
-    expect(result.durationSource).toBe("audio");
+    expect(Object.hasOwn(result, "durationSource")).toBe(false);
+    expect(result.checkResult.audio?.stats).toEqual({
+      totalBeats: 3,
+      audioBeats: 2,
+      silentBeats: 1,
+    });
+    const auditText = formatVideoAuditText(result.checkResult.videoReport);
+    expect(auditText).toContain("(audio 1.00s + pad ");
+    expect(auditText).toContain("(duration 0.40s + pad ");
     expect(result.captionCueCount).toBe(2);
     expect(result.checkResult.captionCues).toHaveLength(2);
     expect(formatSrt(result.checkResult.captionCues ?? [])).toContain(
@@ -505,7 +513,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
     const draftRes = await renderVideo(doc, sb, {
       outputPath: join(dir, "draft-default.mp4"),
       quality: "draft",
-      estimate: true,
       workers: 2,
     });
     expect(draftRes.video).toEqual({ widthPx: 1280, heightPx: 720, fps: 15 });
@@ -526,7 +533,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
       const res = await renderVideo(doc, scaledSb, {
         outputPath: join(dir, `${label}-draft.mp4`),
         quality: "draft",
-        estimate: true,
         workers: 1,
       });
       expect(res.video).toEqual({ widthPx: 1280, heightPx: 720, fps: 15 });
@@ -545,7 +551,6 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
       const res = await renderVideo(doc, aspectSb, {
         outputPath: join(dir, `${label}.mp4`),
         quality: "draft",
-        estimate: true,
         workers: 1,
       });
       assertFaststartMoovBeforeMdat(res.outputPath);
@@ -557,17 +562,9 @@ describe("Scenario 5: End-to-end renderVideo() with WAV mastering, animations, t
   }, 30_000);
 });
 
-describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors, odd width), --estimate / all-silent render, page-aspect defaults, validation, and failure cleanup", () => {
-  it("blocks spatial OVERFLOW, odd widthPx, UNKNOWN_TARGET, and INCOMPATIBLE_ACTION_TARGET before creating output dirs or invoking TTS/FFmpeg", async () => {
+describe("Scenarios 4, 5, 6 & 7: Symmetric preflight gating, missing/corrupt WAV errors, caption-only MISSING_BEAT_DURATION, silent renders, validation, and VIDEO_ABORTED / FFMPEG_FAILED precedence", () => {
+  it("gates external music and beat WAV I/O symmetrically behind spatial/static preflight errors and reports Scenarios 4 & 5 accurately", async () => {
     const dir = makeTempDir("f10-render-gate-");
-    let ttsCalls = 0;
-    const forbiddenTtsOptions = {
-      apiKey: "sk-test",
-      fetch: () => {
-        ttsCalls += 1;
-        return Promise.reject(new Error("TTS must not be invoked when pre-TTS gate blocks"));
-      },
-    };
     const ffmpegMarker = join(dir, "ffmpeg-was-invoked.marker");
     const spyFfmpeg = join(dir, "spy-ffmpeg.sh");
     writeFileSync(spyFfmpeg, `#!/bin/sh\necho invoked > "${ffmpegMarker}"\nexit 1\n`, "utf8");
@@ -575,15 +572,16 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
 
     const slotDoc = makeSimpleDoc({ withCaptionSlot: true });
 
-    const cleanSb = storyboard({
-      voice: { provider: "openai", voiceId: "alloy" },
+    const missingAudioSb = storyboard({
+      music: { file: "missing-bed.mp3" },
       scenes: [
         scene({
           pageId: "slide1",
           beats: [
             beat({
               id: "b0",
-              caption: "Clean caption.",
+              caption: "Beat with missing local WAV.",
+              audioFile: "missing-beat.wav",
               actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
@@ -591,12 +589,24 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       ],
     });
 
-    // (a) Spatial OVERFLOW -> VIDEO_RENDER_BLOCKED, 0 TTS calls, 0 FFmpeg calls, output parent dir NOT created
+    // (a) Spatial OVERFLOW + missing music + missing audioFile -> skips BOTH external I/O checks,
+    // omits audio & musicPath, never fabricates MISSING_BEAT_DURATION, never creates output dirs or runs FFmpeg
+    const overflowCheck = await checkVideo(makeSimpleDoc({ overflow: true }), missingAudioSb, {
+      baseDir: dir,
+    });
+    expect(overflowCheck.hasErrors).toBe(true);
+    expect(Object.hasOwn(overflowCheck, "audio")).toBe(false);
+    expect(Object.hasOwn(overflowCheck, "musicPath")).toBe(false);
+    expect(overflowCheck.spatialDiagnostics.some((d) => d.code === "OVERFLOW")).toBe(true);
+    expect(
+      overflowCheck.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
+    ).toBe(false);
+
     const overflowOutDir = join(dir, "never-created-overflow");
     try {
-      await renderVideo(makeSimpleDoc({ overflow: true }), cleanSb, {
+      await renderVideo(makeSimpleDoc({ overflow: true }), missingAudioSb, {
         outputPath: join(overflowOutDir, "out.mp4"),
-        ttsOptions: forbiddenTtsOptions,
+        baseDir: dir,
         ffmpegPath: spyFfmpeg,
       });
       throw new Error("expected VIDEO_RENDER_BLOCKED");
@@ -605,34 +615,40 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       if (isVideoError(err)) {
         expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
         expect(err.checkResult?.hasErrors).toBe(true);
-        expect(err.checkResult?.durationSource).toBe("estimate");
         expect(Object.hasOwn(err.checkResult ?? {}, "audio")).toBe(false);
+        expect(Object.hasOwn(err.checkResult ?? {}, "musicPath")).toBe(false);
         expect(err.checkResult?.spatialDiagnostics.some((d) => d.code === "OVERFLOW")).toBe(true);
+        expect(
+          err.checkResult?.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
+        ).toBe(false);
       }
     }
-    expect(ttsCalls).toBe(0);
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(overflowOutDir)).toBe(false);
 
-    // (b) Semantically invalid storyboard.video (odd widthPx: 1921) -> INVALID_VIDEO_CONFIG & VIDEO_RENDER_BLOCKED
-    // even under quality: "draft" (must NOT silently round or run TTS/FFmpeg)
+    // (b) Semantically invalid storyboard.video (odd widthPx: 1921) + missing music/audioFile -> INVALID_VIDEO_CONFIG & VIDEO_RENDER_BLOCKED
     const oddSb = storyboard({
       video: { widthPx: 1921, heightPx: 1080, fps: 30 },
-      voice: { provider: "openai", voiceId: "alloy" },
-      scenes: cleanSb.scenes,
+      music: { file: "missing-bed.mp3" },
+      scenes: missingAudioSb.scenes,
     });
-    const oddCheck = await checkVideo(makeSimpleDoc(), oddSb, { estimate: true });
+    const oddCheck = await checkVideo(makeSimpleDoc(), oddSb, { baseDir: dir });
     expect(oddCheck.hasErrors).toBe(true);
+    expect(Object.hasOwn(oddCheck, "audio")).toBe(false);
+    expect(Object.hasOwn(oddCheck, "musicPath")).toBe(false);
     expect(oddCheck.videoReport.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG")).toBe(
       true,
+    );
+    expect(oddCheck.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION")).toBe(
+      false,
     );
 
     const oddOutDir = join(dir, "never-created-odd");
     try {
       await renderVideo(makeSimpleDoc(), oddSb, {
         outputPath: join(oddOutDir, "out.mp4"),
+        baseDir: dir,
         quality: "draft",
-        ttsOptions: forbiddenTtsOptions,
         ffmpegPath: spyFfmpeg,
       });
       throw new Error("expected VIDEO_RENDER_BLOCKED");
@@ -645,18 +661,19 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
           heightPx: 1080,
           fps: 30,
         });
+        expect(Object.hasOwn(err.checkResult ?? {}, "audio")).toBe(false);
+        expect(Object.hasOwn(err.checkResult ?? {}, "musicPath")).toBe(false);
         expect(
           err.checkResult?.videoReport.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG"),
         ).toBe(true);
       }
     }
-    expect(ttsCalls).toBe(0);
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(oddOutDir)).toBe(false);
 
-    // (c) Static UNKNOWN_TARGET -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg (WITHOUT estimate: true!)
+    // (c) Static UNKNOWN_TARGET + missing music + missing audioFile -> skips external audio I/O
     const badTargetSb = storyboard({
-      voice: { provider: "openai", voiceId: "alloy" },
+      music: { file: "missing-bed.mp3" },
       scenes: [
         scene({
           pageId: "slide1",
@@ -664,17 +681,26 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
             beat({
               id: "b0",
               caption: "Bad target.",
+              audioFile: "missing-beat.wav",
               actions: [{ effect: "reveal", target: target.node("doesNotExist") }],
             }),
           ],
         }),
       ],
     });
+    const badTargetCheck = await checkVideo(slotDoc, badTargetSb, { baseDir: dir });
+    expect(badTargetCheck.hasErrors).toBe(true);
+    expect(Object.hasOwn(badTargetCheck, "audio")).toBe(false);
+    expect(Object.hasOwn(badTargetCheck, "musicPath")).toBe(false);
+    expect(badTargetCheck.videoReport.diagnostics.some((d) => d.code === "UNKNOWN_TARGET")).toBe(
+      true,
+    );
+
     const temporalOutDir = join(dir, "never-created-temporal");
     try {
       await renderVideo(slotDoc, badTargetSb, {
         outputPath: join(temporalOutDir, "out.mp4"),
-        ttsOptions: forbiddenTtsOptions,
+        baseDir: dir,
         ffmpegPath: spyFfmpeg,
       });
       throw new Error("expected VIDEO_RENDER_BLOCKED");
@@ -682,18 +708,19 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       expect(isVideoError(err)).toBe(true);
       if (isVideoError(err)) {
         expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(Object.hasOwn(err.checkResult ?? {}, "audio")).toBe(false);
+        expect(Object.hasOwn(err.checkResult ?? {}, "musicPath")).toBe(false);
         expect(
           err.checkResult?.videoReport.diagnostics.some((d) => d.code === "UNKNOWN_TARGET"),
         ).toBe(true);
       }
     }
-    expect(ttsCalls).toBe(0);
     expect(existsSync(ffmpegMarker)).toBe(false);
     expect(existsSync(temporalOutDir)).toBe(false);
 
-    // (d) Static INCOMPATIBLE_ACTION_TARGET (`draw` on a box node) -> VIDEO_RENDER_BLOCKED before TTS/FFmpeg
+    // (d) Static INCOMPATIBLE_ACTION_TARGET (`draw` on a box node) + missing music/audioFile -> VIDEO_RENDER_BLOCKED
     const badActionSb = storyboard({
-      voice: { provider: "openai", voiceId: "alloy" },
+      music: { file: "missing-bed.mp3" },
       scenes: [
         scene({
           pageId: "slide1",
@@ -701,6 +728,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
             beat({
               id: "b0",
               caption: "Incompatible action target.",
+              audioFile: "missing-beat.wav",
               actions: [{ effect: "draw", target: target.node("bad-slot") }],
             }),
           ],
@@ -711,104 +739,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     try {
       await renderVideo(slotDoc, badActionSb, {
         outputPath: join(badActionOutDir, "out.mp4"),
-        ttsOptions: forbiddenTtsOptions,
-        ffmpegPath: spyFfmpeg,
-      });
-      throw new Error("expected VIDEO_RENDER_BLOCKED");
-    } catch (err: unknown) {
-      expect(isVideoError(err)).toBe(true);
-      if (isVideoError(err)) {
-        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
-        expect(
-          err.checkResult?.videoReport.diagnostics.some(
-            (d) => d.code === "INCOMPATIBLE_ACTION_TARGET" && d.target === "bad-slot",
-          ),
-        ).toBe(true);
-      }
-    }
-    expect(ttsCalls).toBe(0);
-    expect(existsSync(ffmpegMarker)).toBe(false);
-    expect(existsSync(badActionOutDir)).toBe(false);
-
-    // (g) Duplicate beat.id on raw JSON -> VIDEO_RENDER_BLOCKED (INVALID_BEAT_TIMING) before TTS/FFmpeg
-    const dupBeatOutDir = join(dir, "never-created-dup-beat");
-    try {
-      await renderVideo(
-        slotDoc,
-        {
-          voice: { provider: "openai", voiceId: "alloy" },
-          scenes: [
-            {
-              pageId: "slide1",
-              beats: [
-                {
-                  id: "dup-id",
-                  caption: "First beat.",
-                  actions: [{ effect: "reveal", target: target.node("hero") }],
-                },
-                {
-                  id: "dup-id",
-                  caption: "Second beat reusing id.",
-                },
-              ],
-            },
-          ],
-        },
-        {
-          outputPath: join(dupBeatOutDir, "out.mp4"),
-          ttsOptions: forbiddenTtsOptions,
-          ffmpegPath: spyFfmpeg,
-        },
-      );
-      throw new Error("expected VIDEO_RENDER_BLOCKED");
-    } catch (err: unknown) {
-      expect(isVideoError(err)).toBe(true);
-      if (isVideoError(err)) {
-        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
-        expect(
-          err.checkResult?.videoReport.diagnostics.some(
-            (d) => d.code === "INVALID_BEAT_TIMING" && d.severity === "error",
-          ),
-        ).toBe(true);
-      }
-    }
-    expect(ttsCalls).toBe(0);
-    expect(existsSync(ffmpegMarker)).toBe(false);
-    expect(existsSync(dupBeatOutDir)).toBe(false);
-
-    // (h) audioFile-only beat (no caption/say/durationSec) paired with spatial OVERFLOW must NOT
-    // fabricate MISSING_BEAT_DURATION when audio loading was deferred by upstream errors, while
-    // explicit estimate: true STILL reports MISSING_BEAT_DURATION.
-    const audioOnlySb = storyboard({
-      scenes: [
-        scene({
-          pageId: "slide1",
-          beats: [beat({ id: "b-audio", audioFile: "local-only.wav" })],
-        }),
-      ],
-    });
-    const blockedAudioCheck = await checkVideo(makeSimpleDoc({ overflow: true }), audioOnlySb, {
-      baseDir: dir,
-    });
-    expect(blockedAudioCheck.hasErrors).toBe(true);
-    expect(blockedAudioCheck.durationSource).toBe("estimate");
-    expect(blockedAudioCheck.spatialDiagnostics.some((d) => d.code === "OVERFLOW")).toBe(true);
-    expect(
-      blockedAudioCheck.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
-    ).toBe(false);
-
-    const explicitEstimateCheck = await checkVideo(makeSimpleDoc({ overflow: true }), audioOnlySb, {
-      baseDir: dir,
-      estimate: true,
-    });
-    expect(
-      explicitEstimateCheck.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
-    ).toBe(true);
-
-    const blockedAudioOutDir = join(dir, "never-created-audio-only");
-    try {
-      await renderVideo(makeSimpleDoc({ overflow: true }), audioOnlySb, {
-        outputPath: join(blockedAudioOutDir, "out.mp4"),
         baseDir: dir,
         ffmpegPath: spyFfmpeg,
       });
@@ -817,52 +747,195 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       expect(isVideoError(err)).toBe(true);
       if (isVideoError(err)) {
         expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(Object.hasOwn(err.checkResult ?? {}, "audio")).toBe(false);
+        expect(Object.hasOwn(err.checkResult ?? {}, "musicPath")).toBe(false);
         expect(
-          err.checkResult?.videoReport.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION"),
-        ).toBe(false);
+          err.checkResult?.videoReport.diagnostics.some(
+            (d) => d.code === "INCOMPATIBLE_ACTION_TARGET" && d.target === "bad-slot",
+          ),
+        ).toBe(true);
       }
     }
     expect(existsSync(ffmpegMarker)).toBe(false);
-    expect(existsSync(blockedAudioOutDir)).toBe(false);
-  });
+    expect(existsSync(badActionOutDir)).toBe(false);
 
-  it("renders valid CFR silent-audio MP4s for both estimate: true and all-silent visual-only storyboards", async () => {
-    const dir = makeTempDir("f10-render-silent-");
-    const doc = makeSimpleDoc();
+    // (e) Duplicate beat.id on raw JSON + missing music/audioFile -> VIDEO_RENDER_BLOCKED (INVALID_BEAT_TIMING)
+    const dupBeatOutDir = join(dir, "never-created-dup-beat");
+    try {
+      await renderVideo(
+        slotDoc,
+        {
+          music: { file: "missing-bed.mp3" },
+          scenes: [
+            {
+              pageId: "slide1",
+              beats: [
+                {
+                  id: "dup-id",
+                  caption: "First beat.",
+                  audioFile: "missing-1.wav",
+                  actions: [{ effect: "reveal", target: target.node("hero") }],
+                },
+                {
+                  id: "dup-id",
+                  caption: "Second beat reusing id.",
+                  audioFile: "missing-2.wav",
+                },
+              ],
+            },
+          ],
+        },
+        {
+          outputPath: join(dupBeatOutDir, "out.mp4"),
+          baseDir: dir,
+          ffmpegPath: spyFfmpeg,
+        },
+      );
+      throw new Error("expected VIDEO_RENDER_BLOCKED");
+    } catch (err: unknown) {
+      expect(isVideoError(err)).toBe(true);
+      if (isVideoError(err)) {
+        expect(err.code).toBe("VIDEO_RENDER_BLOCKED");
+        expect(Object.hasOwn(err.checkResult ?? {}, "audio")).toBe(false);
+        expect(Object.hasOwn(err.checkResult ?? {}, "musicPath")).toBe(false);
+        expect(
+          err.checkResult?.videoReport.diagnostics.some(
+            (d) => d.code === "INVALID_BEAT_TIMING" && d.severity === "error",
+          ),
+        ).toBe(true);
+      }
+    }
+    expect(existsSync(ffmpegMarker)).toBe(false);
+    expect(existsSync(dupBeatOutDir)).toBe(false);
 
-    // 1. estimate: true (voiced storyboard with zero WAVs/network)
-    const voicedSb = storyboard({
-      video: { widthPx: 240, heightPx: 136, fps: 15 },
-      voice: { provider: "openai", voiceId: "alloy" },
+    // Scenario 4: Missing, directory, malformed, and non-finite float32 beat WAVs throw
+    // VideoError("AUDIO_FILE_NOT_FOUND" | "INVALID_WAV") carrying beatKey on checkVideo() & renderVideo()
+    const cleanDoc = makeSimpleDoc();
+    mkdirSync(join(dir, "wav-subdir"), { recursive: true });
+    writeFileSync(join(dir, "corrupt.wav"), new TextEncoder().encode("not a wav"));
+    const nanWav = encodeWavFloat32(new Float32Array([0.1, 0.2, 0.3, 0.4]), 24_000, 1);
+    new DataView(nanWav.buffer, nanWav.byteOffset, nanWav.byteLength).setFloat32(
+      44,
+      Number.NaN,
+      true,
+    );
+    writeFileSync(join(dir, "nan.wav"), nanWav);
+
+    for (const [wavFile, expectedCode] of [
+      ["missing.wav", "AUDIO_FILE_NOT_FOUND"],
+      ["wav-subdir", "AUDIO_FILE_NOT_FOUND"],
+      ["corrupt.wav", "INVALID_WAV"],
+      ["nan.wav", "INVALID_WAV"],
+    ] as const) {
+      const badAudioSb = storyboard({
+        scenes: [
+          scene({
+            pageId: "slide1",
+            beats: [
+              beat({
+                id: "b-wav",
+                audioFile: wavFile,
+                actions: [{ effect: "reveal", target: target.node("hero") }],
+              }),
+            ],
+          }),
+        ],
+      });
+      await expect(checkVideo(cleanDoc, badAudioSb, { baseDir: dir })).rejects.toMatchObject({
+        name: "VideoError",
+        code: expectedCode,
+        beatKey: "b-wav",
+      });
+      await expect(
+        renderVideo(cleanDoc, badAudioSb, {
+          outputPath: join(dir, `never-${wavFile}.mp4`),
+          baseDir: dir,
+          ffmpegPath: spyFfmpeg,
+        }),
+      ).rejects.toMatchObject({
+        name: "VideoError",
+        code: expectedCode,
+        beatKey: "b-wav",
+      });
+    }
+
+    // Scenario 5: Caption-only beat without audioFile or durationSec fails with MISSING_BEAT_DURATION
+    const captionOnlySb = storyboard({
       scenes: [
         scene({
           pageId: "slide1",
           beats: [
             beat({
-              id: "b0",
-              caption: "Estimated narration duration.",
+              id: "b-cap-only",
+              caption: "Caption with no audioFile or durationSec.",
               actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
         }),
       ],
     });
-    const estRes = await renderVideo(doc, voicedSb, {
-      outputPath: join(dir, "estimate.mp4"),
+    const capOnlyCheck = await checkVideo(cleanDoc, captionOnlySb, { baseDir: dir });
+    expect(capOnlyCheck.hasErrors).toBe(true);
+    expect(
+      capOnlyCheck.videoReport.diagnostics.some(
+        (d) =>
+          d.code === "MISSING_BEAT_DURATION" &&
+          d.beatIndex === 0 &&
+          d.message.includes("b-cap-only"),
+      ),
+    ).toBe(true);
+    await expect(
+      renderVideo(cleanDoc, captionOnlySb, {
+        outputPath: join(dir, "never-cap-only.mp4"),
+        baseDir: dir,
+        ffmpegPath: spyFfmpeg,
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "VIDEO_RENDER_BLOCKED" });
+    expect(existsSync(ffmpegMarker)).toBe(false);
+  });
+
+  it("renders valid CFR silent-audio MP4s for captioned durationSec beats, visual-only beats, and pure pause beats", async () => {
+    const dir = makeTempDir("f10-render-silent-");
+    const doc = makeSimpleDoc();
+
+    // 1. Captioned durationSec storyboard (silent audio track + caption cue)
+    const captionedSilentSb = storyboard({
+      video: { widthPx: 240, heightPx: 136, fps: 15 },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b0",
+              caption: "Timed narration placeholder.",
+              durationSec: 0.8,
+              pauseAfter: 0.2,
+              actions: [{ effect: "reveal", target: target.node("hero") }],
+            }),
+          ],
+        }),
+      ],
+    });
+    const captionedRes = await renderVideo(doc, captionedSilentSb, {
+      outputPath: join(dir, "captioned-silent.mp4"),
       quality: "draft",
-      estimate: true,
       workers: 1,
     });
-    expect(estRes.durationSource).toBe("estimate");
-    expect(estRes.loudness.normalizationType).toBe("silent");
-    assertFaststartMoovBeforeMdat(estRes.outputPath);
-    const estProbe = await probeMp4(estRes.outputPath);
-    expect(estProbe.video.nbReadFrames).toBe(estRes.totalFrames);
-    expect(estProbe.audio.codecName).toBe("aac");
-    expect(estProbe.audio.sampleRate).toBe(48_000);
-    expect(estProbe.audio.channels).toBe(2);
+    expect(captionedRes.loudness.normalizationType).toBe("silent");
+    expect(captionedRes.checkResult.audio?.stats).toEqual({
+      totalBeats: 1,
+      audioBeats: 0,
+      silentBeats: 1,
+    });
+    expect(captionedRes.captionCueCount).toBe(1);
+    assertFaststartMoovBeforeMdat(captionedRes.outputPath);
+    const captionedProbe = await probeMp4(captionedRes.outputPath);
+    expect(captionedProbe.video.nbReadFrames).toBe(captionedRes.totalFrames);
+    expect(captionedProbe.audio.codecName).toBe("aac");
+    expect(captionedProbe.audio.sampleRate).toBe(48_000);
+    expect(captionedProbe.audio.channels).toBe(2);
 
-    // 2. All-silent visual-only storyboard (voice: undefined, say: "") without estimate
+    // 2. All-silent visual-only storyboard with a pure pause beat (activeDurationSec: 0)
     const silentSb = storyboard({
       video: { widthPx: 240, heightPx: 136, fps: 15 },
       scenes: [
@@ -871,10 +944,13 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
           beats: [
             beat({
               id: "b0",
-              say: "",
               durationSec: 0.6,
               pauseAfter: 0.2,
               actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.3 }],
+            }),
+            beat({
+              id: "b-pause",
+              pauseAfter: 0.3,
             }),
           ],
         }),
@@ -885,8 +961,8 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       quality: "draft",
       workers: 1,
     });
-    expect(silentRes.durationSource).toBe("audio");
     expect(silentRes.loudness.normalizationType).toBe("silent");
+    expect(silentRes.checkResult.videoReport.scenes[0]?.beats[1]?.activeDurationSec).toBe(0);
     assertFaststartMoovBeforeMdat(silentRes.outputPath);
     const silentProbe = await probeMp4(silentRes.outputPath);
     expect(silentProbe.video.nbReadFrames).toBe(silentRes.totalFrames);
@@ -894,7 +970,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(silentProbe.audio.channels).toBe(2);
   }, 20_000);
 
-  it("rejects colliding paths, existing directory targets, CompiledDocument, disposed handles, and invalid options upfront", async () => {
+  it("rejects colliding paths, existing directory targets, CompiledDocument, disposed handles, removed options, and Scenarios 1 & 2 upfront", async () => {
     const dir = makeTempDir("f10-render-validate-");
     const existingDir = join(dir, "existing-dir");
     mkdirSync(existingDir, { recursive: true });
@@ -908,6 +984,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
             beat({
               id: "b0",
               caption: "Hi",
+              durationSec: 0.6,
               actions: [{ effect: "reveal", target: target.node("hero") }],
             }),
           ],
@@ -920,7 +997,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       renderVideo(doc, sb, {
         outputPath: join(dir, "same.mp4"),
         srtPath: join(dir, "./same.mp4"),
-        estimate: true,
       }),
     ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
 
@@ -929,43 +1005,22 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
         outputPath: join(dir, "out.mp4"),
         srtPath: join(dir, "sub.txt"),
         vttPath: join(dir, "sub.txt"),
-        estimate: true,
       }),
     ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
 
     // Existing directory target
-    await expect(
-      renderVideo(doc, sb, { outputPath: existingDir, estimate: true }),
-    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    await expect(renderVideo(doc, sb, { outputPath: existingDir })).rejects.toMatchObject({
+      name: "F10Error",
+      code: "INVALID_VALUE",
+    });
 
     // Invalid sidecarOptions
     await expect(
       renderVideo(doc, sb, {
         outputPath: join(dir, "out.mp4"),
         sidecarOptions: { maxCharsPerLine: 2 },
-        estimate: true,
       }),
     ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
-
-    // offline + estimate
-    await expect(
-      renderVideo(doc, sb, {
-        outputPath: join(dir, "out.mp4"),
-        offline: true,
-        estimate: true,
-      }),
-    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
-
-    // Non-boolean trim (including legacy trim option object {}) rejected strictly
-    for (const badTrim of [{}, { silenceThresholdDbfs: -45 }, "true", 1]) {
-      await expect(async () => {
-        await Reflect.apply(renderVideo, undefined, [
-          doc,
-          sb,
-          { outputPath: join(dir, "out.mp4"), estimate: true, trim: badTrim },
-        ]);
-      }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
-    }
 
     // CompiledDocument rejected
     const compiled = compile(doc);
@@ -974,7 +1029,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
         await Reflect.apply(renderVideo, undefined, [
           compiled,
           sb,
-          { outputPath: join(dir, "out.mp4"), estimate: true },
+          { outputPath: join(dir, "out.mp4") },
         ]);
       }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
     } finally {
@@ -988,7 +1043,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       renderVideo(doc, sb, {
         outputPath: join(dir, "out.mp4"),
         fonts: disposedFonts,
-        estimate: true,
       }),
     ).rejects.toMatchObject({ name: "F10Error", code: "HANDLE_DISPOSED" });
 
@@ -998,12 +1052,20 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       renderVideo(doc, sb, {
         outputPath: join(dir, "out.mp4"),
         images: disposedImages,
-        estimate: true,
       }),
     ).rejects.toMatchObject({ name: "F10Error", code: "HANDLE_DISPOSED" });
 
-    // Removed options.video and options.music fail fast with INVALID_VALUE before compile/TTS
+    // Removed RenderVideoOptions keys fail fast with INVALID_VALUE
     for (const removedOpt of [
+      { cacheDir: ".cache" },
+      { offline: true },
+      { estimate: true },
+      { concurrency: 2 },
+      { trim: true },
+      { trimPrerecorded: false },
+      { synthesizer: {} },
+      { ttsOptions: {} },
+      { onProgress: () => undefined },
       { video: "1080p" },
       { video: { widthPx: 320, heightPx: 180, fps: 15 } },
       { music: false },
@@ -1014,7 +1076,37 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
         await Reflect.apply(renderVideo, undefined, [
           doc,
           sb,
-          { outputPath: join(dir, "removed.mp4"), estimate: true, ...removedOpt },
+          { outputPath: join(dir, "removed.mp4"), ...removedOpt },
+        ]);
+      }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    }
+
+    // Scenarios 1 & 2 on renderVideo(): removed DSL keys and mutually exclusive audioFile + durationSec
+    for (const badRawSb of [
+      { voice: { provider: "openai", voiceId: "alloy" }, scenes: sb.scenes },
+      { pronunciations: { FY26E: "fiscal year twenty-six" }, scenes: sb.scenes },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            beats: [{ id: "b0", caption: "Hi", say: "Hi", durationSec: 0.6 }],
+          },
+        ],
+      },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            beats: [{ id: "b0", audioFile: "a.wav", durationSec: 0.6 }],
+          },
+        ],
+      },
+    ]) {
+      await expect(async () => {
+        await Reflect.apply(renderVideo, undefined, [
+          doc,
+          badRawSb,
+          { outputPath: join(dir, "bad-dsl.mp4") },
         ]);
       }).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
     }
@@ -1030,7 +1122,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
         renderVideo(builtWithAssets, sb, {
           outputPath: join(dir, "out.mp4"),
           images: liveImages,
-          estimate: true,
         }),
       ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
     } finally {
@@ -1038,7 +1129,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     }
   });
 
-  it("cleans up temp dirs and partial files on fake failing FFmpeg (root-cause FFMPEG_FAILED) and mid-render AbortSignal", async () => {
+  it("cleans up temp dirs and partial files on fake failing FFmpeg (root-cause FFMPEG_FAILED) and pre-/mid-render AbortSignal (VIDEO_ABORTED)", async () => {
     const dir = makeTempDir("f10-render-cleanup-");
     const doc = makeSimpleDoc();
     const sb = storyboard({
@@ -1059,6 +1150,19 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       ],
     });
 
+    // 0. Pre-aborted AbortSignal -> VideoError("VIDEO_ABORTED") without creating output dir
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already cancelled"));
+    const preAbortDir = join(dir, "never-created-preabort");
+    await expect(
+      renderVideo(doc, sb, {
+        outputPath: join(preAbortDir, "out.mp4"),
+        quality: "draft",
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "VIDEO_ABORTED" });
+    expect(existsSync(preAbortDir)).toBe(false);
+
     // 1. Fake failing FFmpeg (exit 42) -> root-cause FFMPEG_FAILED (NOT secondary WORKER_FAILED) + zero leftover files
     const fakeFfmpeg = join(dir, "fail-ffmpeg.sh");
     writeFileSync(fakeFfmpeg, `#!/bin/sh\necho "fatal encoder error" >&2\nexit 42\n`, "utf8");
@@ -1075,7 +1179,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
           vttPath: join(failOutDir, "broken.vtt"),
           quality: "draft",
           workers: 2,
-          estimate: true,
           ffmpegPath: fakeFfmpeg,
         });
       } catch (err: unknown) {
@@ -1097,7 +1200,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       expect(readdirSync(isolatedTmp)).toEqual([]);
     });
 
-    // 2. Mid-render AbortSignal -> WORKER_FAILED ("aborted by caller") + zero leftover temp/partial files
+    // 2. Mid-render AbortSignal -> VIDEO_ABORTED (NOT WORKER_FAILED) + zero leftover temp/partial files
     const abortOutDir = join(dir, "abort-out");
     const abortController = new AbortController();
 
@@ -1109,7 +1212,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
           srtPath: join(abortOutDir, "aborted.srt"),
           quality: "draft",
           workers: 2,
-          estimate: true,
           signal: abortController.signal,
           onRenderProgress: (ev) => {
             if (ev.phase === "raster" && ev.completedUnits >= 1) {
@@ -1123,7 +1225,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
 
       expect(isVideoError(caughtAbort)).toBe(true);
       if (isVideoError(caughtAbort)) {
-        expect(caughtAbort.code).toBe("WORKER_FAILED");
+        expect(caughtAbort.code).toBe("VIDEO_ABORTED");
         expect(caughtAbort.message).toContain("aborted by caller");
       }
       expect(existsSync(join(abortOutDir, "aborted.mp4"))).toBe(false);
@@ -1148,7 +1250,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
           srtPath: join(exit0OutDir, "broken-exit0.srt"),
           quality: "draft",
           workers: 2,
-          estimate: true,
           ffmpegPath: closeStdinExit0,
         });
       } catch (err: unknown) {
@@ -1294,22 +1395,18 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     const letterCheck = await checkVideo(
       makeSizedPagesDoc([{ id: "p", width: 612, height: 792 }]),
       makeSimpleAspectStoryboard("p"),
-      { estimate: true },
     );
     expect(letterCheck.hasErrors).toBe(false);
     expect(letterCheck.videoReport.video).toEqual({ widthPx: 1080, heightPx: 1398, fps: 30 });
 
     const fourFiveDoc = makeSizedPagesDoc([{ id: "p", width: 540, height: 675 }]);
-    const fourFiveCheck = await checkVideo(fourFiveDoc, makeSimpleAspectStoryboard("p"), {
-      estimate: true,
-    });
+    const fourFiveCheck = await checkVideo(fourFiveDoc, makeSimpleAspectStoryboard("p"));
     expect(fourFiveCheck.hasErrors).toBe(false);
     expect(fourFiveCheck.videoReport.video).toEqual({ widthPx: 1080, heightPx: 1350, fps: 30 });
 
     const wideCheck = await checkVideo(
       makeSizedPagesDoc([{ id: "p", width: 960, height: 540 }]),
       makeSimpleAspectStoryboard("p"),
-      { estimate: true },
     );
     expect(wideCheck.hasErrors).toBe(false);
     expect(wideCheck.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
@@ -1318,9 +1415,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       { id: "wide", width: 960, height: 540 },
       { id: "letter", width: 612, height: 792 },
     ]);
-    const mixedCheck = await checkVideo(mixedDoc, makeSimpleAspectStoryboard("letter"), {
-      estimate: true,
-    });
+    const mixedCheck = await checkVideo(mixedDoc, makeSimpleAspectStoryboard("letter"));
     expect(mixedCheck.hasErrors).toBe(false);
     expect(mixedCheck.videoReport.video).toEqual({ widthPx: 1080, heightPx: 1398, fps: 30 });
 
@@ -1330,7 +1425,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     const derivedDraft = await renderVideo(fourFiveDoc, makeSimpleAspectStoryboard("p"), {
       outputPath: derivedDraftOut,
       quality: "draft",
-      estimate: true,
       workers: 1,
     });
     expect(derivedDraft.video).toEqual({ widthPx: 720, heightPx: 900, fps: 15 });
@@ -1346,7 +1440,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     const explicitDraft = await renderVideo(fourFiveDoc, explicitSb, {
       outputPath: explicitDraftOut,
       quality: "draft",
-      estimate: true,
       workers: 1,
     });
     expect(explicitDraft.video).toEqual({ widthPx: 320, heightPx: 240, fps: 15 });
@@ -1355,14 +1448,14 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(explicitProbe.video.height).toBe(240);
   }, 30_000);
 
-  it("supports storyboard.music pre-TTS AUDIO_FILE_NOT_FOUND and --estimate music-only MP4 rendering (Scenario 2)", async () => {
+  it("supports storyboard.music readability, music-only MP4 rendering, and Scenario 3 mixed beat.audioFile + silent durationSec + ducked storyboard.music", async () => {
     const dir = makeTempDir("f10-render-music-");
     const doc = makeSimpleDoc();
     const bedWavPath = join(dir, "bed.wav");
     writeFileSync(bedWavPath, makeToneWav(48_000, 1.5, 220));
+    writeFileSync(join(dir, "voice-a.wav"), makeToneWav(24_000, 1.0, 440));
 
     const sbWithMissingMusic = storyboard({
-      voice: { provider: "openai", voiceId: "alloy" },
       music: { file: "missing.mp3", duckDb: -12 },
       scenes: [
         scene({
@@ -1380,25 +1473,17 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       ],
     });
 
-    // 1. Missing storyboard music throws AUDIO_FILE_NOT_FOUND with 0 TTS calls
-    let ttsCalls = 0;
+    // 1. Missing storyboard music throws AUDIO_FILE_NOT_FOUND
     await expect(
       renderVideo(doc, sbWithMissingMusic, {
         outputPath: join(dir, "never.mp4"),
         baseDir: dir,
         quality: "draft",
         workers: 1,
-        synthesizer: {
-          synthesize: () => {
-            ttsCalls += 1;
-            return Promise.reject(new Error("TTS must not be called when music is missing"));
-          },
-        },
       }),
     ).rejects.toMatchObject({ name: "VideoError", code: "AUDIO_FILE_NOT_FOUND" });
-    expect(ttsCalls).toBe(0);
 
-    // 2. estimate: true with storyboard.music emits non-silent, unducked music at ~ targetLufs + volumeDb
+    // 2. Silent timeline with storyboard.music emits non-silent, unducked music at ~ targetLufs + volumeDb
     const sbWithBed = storyboard({
       video: { widthPx: 320, heightPx: 180, fps: 15 },
       music: { file: "bed.wav", volumeDb: -14, duckDb: -12, fadeInSec: 0.1, fadeOutSec: 0.1 },
@@ -1408,7 +1493,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
           beats: [
             beat({
               id: "b0",
-              caption: "Estimate mode with ambient bed.",
+              caption: "Ambient bed without narration.",
               durationSec: 2.0,
               pauseAfter: 0.2,
               actions: [{ effect: "reveal", target: target.node("hero") }],
@@ -1422,7 +1507,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       outputPath: musicOut,
       baseDir: dir,
       quality: "draft",
-      estimate: true,
       workers: 1,
     });
     expect(musicRes.musicPath).toBe(bedWavPath);
@@ -1436,6 +1520,67 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     expect(musicProbe.audio.codecName).toBe("aac");
     expect(musicProbe.audio.sampleRate).toBe(48_000);
     expect(musicProbe.audio.channels).toBe(2);
+
+    // 3. Scenario 3: mixed local beat.audioFile + silent beat.durationSec + ducked storyboard.music
+    const mixedSb = storyboard({
+      video: { widthPx: 320, heightPx: 180, fps: 15 },
+      music: { file: "bed.wav", volumeDb: -18, duckDb: -12, fadeInSec: 0.1, fadeOutSec: 0.1 },
+      scenes: [
+        scene({
+          pageId: "slide1",
+          beats: [
+            beat({
+              id: "b-audio",
+              caption: "Narrated via local WAV.",
+              audioFile: "voice-a.wav",
+              pauseAfter: 0.2,
+              actions: [{ effect: "reveal", target: target.node("hero"), durationSec: 0.3 }],
+            }),
+            beat({
+              id: "b-silent",
+              durationSec: 1.5,
+              pauseAfter: 0.1,
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const mixedCheck = await checkVideo(doc, mixedSb, { baseDir: dir });
+    expect(mixedCheck.hasErrors).toBe(false);
+    expect(mixedCheck.musicPath).toBe(bedWavPath);
+    expect(mixedCheck.audio?.stats).toEqual({ totalBeats: 2, audioBeats: 1, silentBeats: 1 });
+    expect(mixedCheck.audio?.beatDurations.get("b-audio")).toBeCloseTo(1.0, 5);
+    expect(mixedCheck.captionCues).toHaveLength(1);
+    const mixedAuditText = formatVideoAuditText(mixedCheck.videoReport);
+    expect(mixedAuditText).toContain("(audio 1.00s + pad ");
+    expect(mixedAuditText).toContain("(duration 1.50s + pad ");
+
+    const mixedOut = join(dir, "mixed-ducked.mp4");
+    const mixedSrt = join(dir, "mixed-ducked.srt");
+    const mixedVtt = join(dir, "mixed-ducked.vtt");
+    const mixedRender = await renderVideo(doc, mixedSb, {
+      outputPath: mixedOut,
+      srtPath: mixedSrt,
+      vttPath: mixedVtt,
+      baseDir: dir,
+      quality: "draft",
+      workers: 1,
+    });
+    expect(mixedRender.musicPath).toBe(bedWavPath);
+    expect(mixedRender.captionCueCount).toBe(1);
+    expect(["linear", "dynamic"]).toContain(mixedRender.loudness.normalizationType);
+    expect(readFileSync(mixedSrt, "utf8")).toContain("Narrated via local WAV.");
+    expect(readFileSync(mixedVtt, "utf8")).toContain("WEBVTT");
+    assertFaststartMoovBeforeMdat(mixedOut);
+    const mixedProbe = await probeMp4(mixedOut);
+    expect(mixedProbe.video.codecName).toBe("h264");
+    expect(mixedProbe.video.colorPrimaries).toBe("bt709");
+    expect(mixedProbe.video.rFrameRate).toBe("15/1");
+    expect(mixedProbe.video.nbReadFrames).toBe(mixedRender.totalFrames);
+    expect(mixedProbe.audio.codecName).toBe("aac");
+    expect(mixedProbe.audio.sampleRate).toBe(48_000);
+    expect(mixedProbe.audio.channels).toBe(2);
   }, 30_000);
 
   it("hydrates BuiltDocument.fonts (fontDir) and bundledLatin: false across checkVideo() and multi-worker renderVideo() (Scenario 4)", async () => {
@@ -1498,7 +1643,7 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     });
 
     // 1. checkVideo hydrates BuiltDocument.fonts with zero MISSING_GLYPH diagnostics
-    const checkRes = await checkVideo(zhDoc, zhSb, { baseDir: dir, estimate: true });
+    const checkRes = await checkVideo(zhDoc, zhSb, { baseDir: dir });
     expect(checkRes.hasErrors).toBe(false);
     expect(checkRes.spatialDiagnostics.filter((d) => d.code === "MISSING_GLYPH")).toEqual([]);
 
@@ -1508,7 +1653,6 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       outputPath: outMp4,
       baseDir: dir,
       quality: "draft",
-      estimate: true,
       workers: 2,
     });
     expect(renderRes.checkResult.hasErrors).toBe(false);
@@ -1525,13 +1669,12 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
     const externalFonts = FontSet.withBundledLatin();
     try {
       await expect(
-        checkVideo(zhDoc, zhSb, { baseDir: dir, estimate: true, fonts: externalFonts }),
+        checkVideo(zhDoc, zhSb, { baseDir: dir, fonts: externalFonts }),
       ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
       await expect(
         renderVideo(zhDoc, zhSb, {
           outputPath: join(dir, "conflict.mp4"),
           baseDir: dir,
-          estimate: true,
           fonts: externalFonts,
         }),
       ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
@@ -1542,14 +1685,12 @@ describe("Scenario 6 & 7: Pre-TTS gating (overflow, static target/action errors,
       });
       await expect(
         checkVideo(bundledOnlyDoc, makeSimpleAspectStoryboard("slide1"), {
-          estimate: true,
           fonts: externalFonts,
         }),
       ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
       await expect(
         renderVideo(bundledOnlyDoc, makeSimpleAspectStoryboard("slide1"), {
           outputPath: join(dir, "conflict2.mp4"),
-          estimate: true,
           fonts: externalFonts,
         }),
       ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });

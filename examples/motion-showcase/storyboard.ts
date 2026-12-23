@@ -3,8 +3,8 @@ import { beat, scene, storyboard, target } from "f10-engine/video";
 /**
  * Silent 7-scene (~50s, 1920x1080 @ 30fps) motion choreography catalog for `slides.ts`.
  *
- * Omits `voice` and uses explicit `beat.durationSec` so `f10 video check` and `f10 video render`
- * run keyless and offline without `--estimate`.
+ * Uses explicit `beat.durationSec` so `f10 video check` and `f10 video render` run keyless
+ * and offline with zero external audio files.
  *
  * Showcases every `"f10-engine/video"` drawing and animation styling:
  * - Sankey: `target.sankeyPath` hop-by-hop `revealChart`, concurrent `targets[]` fan-out with

@@ -12,7 +12,6 @@ import type { CompiledDocument } from "../../runtime.js";
 import { createNodeFontSourceResolver, readFontPathBytes } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { writeOutputBytesToFile } from "../output.js";
-import type { FetchLike } from "../video/tts.js";
 import { initNode } from "../wasm.js";
 import { findPackageRoot, formatHelp, parseCliArgs, readPackageVersion } from "./args.js";
 import type {
@@ -48,7 +47,6 @@ export interface CliIo {
   readonly writeStderr: (text: string) => void | Promise<void>;
   readonly stderrIsTty?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly fetch?: FetchLike;
   readonly signal?: AbortSignal;
 }
 

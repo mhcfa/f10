@@ -44,7 +44,6 @@ export type {
   VideoAuditSceneEntry,
   VideoAuditThresholds,
   VideoConfig,
-  VoiceSpec,
 } from "./spec.js";
 
 export { beat, scene, storyboard, target } from "./builders.js";

@@ -1,6 +1,6 @@
 # Motion Showcase — Silent Animation & Choreography Catalog (`f10-engine/video`)
 
-7-slide (`960x540pt` -> `1920x1080 @ 30fps`) silent video catalog demonstrating every animation styling, draw-on variant, and multi-target `targets[]` choreography supported by `"f10-engine/video"` without TTS or `--estimate` (uses explicit `beat.durationSec` with `voice` omitted, bundled Latin fonts only, and one pure-vector SVG in `assets/`).
+7-slide (`960x540pt` -> `1920x1080 @ 30fps`) silent video catalog demonstrating every animation styling, draw-on variant, and multi-target `targets[]` choreography supported by `"f10-engine/video"` using explicit `beat.durationSec`, bundled Latin fonts only, and one pure-vector SVG in `assets/`.
 
 ## Scenes & Variants Covered
 
@@ -20,12 +20,12 @@ Build `f10` once (`pnpm build`), then run via `./dist/node/bin.js` (outputs unde
 # Audit static 16:9 layout geometry & diagnostics
 ./dist/node/bin.js check examples/motion-showcase/slides.ts -f summary
 
-# Audit silent storyboard targets, pacing & CFR timeline offline (no ffmpeg, no TTS)
+# Audit silent storyboard targets, pacing & CFR timeline offline (no ffmpeg)
 ./dist/node/bin.js video check \
   examples/motion-showcase/slides.ts \
   examples/motion-showcase/storyboard.ts
 
-# Fast 720p silent draft MP4 (requires ffmpeg; no API keys or --estimate needed)
+# Fast 720p silent draft MP4 (requires ffmpeg)
 ./dist/node/bin.js video render \
   examples/motion-showcase/slides.ts \
   examples/motion-showcase/storyboard.ts \

@@ -8,8 +8,7 @@ import type {
   ResolvedTargetResult,
 } from "../resolver/index.js";
 import type { EmphasisBox, EmphasisFillBlend, EmphasisStyle, FrameTarget } from "../runtime.js";
-import { DEFAULT_VOICE_SPEED } from "../spec.js";
-import type { BeatDurationInput, SolvedScene, StoryboardSpec } from "../spec.js";
+import type { BeatDurationInput, SolvedScene } from "../spec.js";
 
 export const TIMING_EPS_SEC = 1e-6;
 export const WEIGHT_UNIT_EPS = 1e-12;
@@ -82,7 +81,7 @@ export function createWholeSankeyTiming(
 }
 
 // ---------------------------------------------------------------------------
-// Beat duration lookup (prototype-safe) & voice speed resolution
+// Beat duration lookup (prototype-safe)
 // ---------------------------------------------------------------------------
 
 export function lookupBeatDuration(
@@ -114,14 +113,6 @@ export function lookupBeatDuration(
     return typeof val === "number" ? val : undefined;
   }
   return undefined;
-}
-
-export function resolveVoiceSpeed(storyboard: StoryboardSpec): number {
-  const voice = storyboard.voice;
-  if (voice === undefined || voice.provider === "prerecorded") {
-    return DEFAULT_VOICE_SPEED;
-  }
-  return voice.speed ?? DEFAULT_VOICE_SPEED;
 }
 
 // ---------------------------------------------------------------------------

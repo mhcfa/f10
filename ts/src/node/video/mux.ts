@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 
 import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
-import { VideoError, getErrnoCode } from "./errors.js";
+import { VideoError, getErrnoCode, isSignalAborted } from "./errors.js";
 
 export type VideoQuality = "final" | "draft";
 
@@ -203,7 +203,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
   const args = buildFfmpegMuxArgs(options);
 
   if (options.signal?.aborted === true) {
-    throw new VideoError("FFMPEG_FAILED", "ffmpeg muxing aborted by caller", {
+    throw new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
       cause: options.signal.reason,
     });
   }
@@ -291,7 +291,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
 
   const onCallerAbort = (): void => {
     callerAborted = true;
-    const err = new VideoError("FFMPEG_FAILED", "ffmpeg muxing aborted by caller", {
+    const err = new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
       cause: options.signal?.reason,
     });
     triggerMuxAbort(err);
@@ -339,6 +339,15 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
   });
 
   child.once("error", (err: Error) => {
+    if (callerAborted || isSignalAborted(options.signal)) {
+      settleChild({
+        kind: "error",
+        error: new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
+          cause: options.signal?.reason,
+        }),
+      });
+      return;
+    }
     if (getErrnoCode(err) === "ENOENT") {
       settleChild({
         kind: "error",
@@ -364,7 +373,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
     if (callerAborted || options.signal?.aborted === true) {
       settleChild({
         kind: "error",
-        error: new VideoError("FFMPEG_FAILED", "ffmpeg muxing aborted by caller", {
+        error: new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
           ...(typeof code === "number" ? { exitCode: code } : {}),
           cause: options.signal?.reason,
         }),
@@ -457,7 +466,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
       }
       if (options.signal?.aborted === true) {
         rejectDrain(
-          new VideoError("FFMPEG_FAILED", "ffmpeg muxing aborted by caller", {
+          new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
             cause: options.signal.reason,
           }),
         );
@@ -490,7 +499,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
         done = true;
         cleanup();
         rejectDrain(
-          new VideoError("FFMPEG_FAILED", "ffmpeg muxing aborted by caller", {
+          new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
             cause: options.signal?.reason,
           }),
         );
@@ -527,14 +536,19 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
           `writeFrame repeatCount must be an integer >= 1 (got ${formatUnknownValue(repeatCount)})`,
         );
       }
+      if (isSignalAborted(options.signal)) {
+        throw new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
+          cause: options.signal?.reason,
+        });
+      }
       if (finishing || explicitAborted) {
         throw new VideoError("FFMPEG_FAILED", "cannot write frames after mux session closed");
       }
 
       for (let i = 0; i < repeatCount; i += 1) {
-        if (options.signal?.aborted === true) {
-          throw new VideoError("FFMPEG_FAILED", "ffmpeg muxing aborted by caller", {
-            cause: options.signal.reason,
+        if (isSignalAborted(options.signal)) {
+          throw new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
+            cause: options.signal?.reason,
           });
         }
         if (childOutcome !== null || stdinError !== null || stdinClosed) {
@@ -560,6 +574,15 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
     },
 
     async finish(): Promise<void> {
+      if (callerAborted || isSignalAborted(options.signal)) {
+        const outcome = childOutcome ?? (await childSettledPromise);
+        if (outcome.kind === "error") {
+          throw outcome.error;
+        }
+        throw new VideoError("VIDEO_ABORTED", "ffmpeg muxing aborted by caller", {
+          cause: options.signal?.reason,
+        });
+      }
       if (explicitAborted) {
         throw new VideoError("FFMPEG_FAILED", "ffmpeg muxing aborted");
       }

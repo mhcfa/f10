@@ -26,17 +26,11 @@ import {
 } from "../../video/spec.js";
 import type { SolvedBeat, SolvedVideoTimeline } from "../../video/spec.js";
 import { writeFileAtomic } from "./atomic.js";
-import type { CachedBeatAudio } from "./cache.js";
+import type { LoadedBeatAudio } from "./beat-audio.js";
 import type { ResolvedMusicBedConfig } from "./config.js";
-import { VideoError, getErrnoCode } from "./errors.js";
+import { VideoError, getErrnoCode, isSignalAborted } from "./errors.js";
 import { assertMusicFileReadable } from "./music.js";
-import {
-  createSilenceWavPcm16,
-  encodeWavFloat32,
-  encodeWavPcm16,
-  parseWav,
-  parseWavHeader,
-} from "./wav.js";
+import { createSilenceWavPcm16, encodeWavFloat32, parseWav, parseWavHeader } from "./wav.js";
 import type { WavAudio } from "./wav.js";
 
 const DEFAULT_MASTER_SAMPLE_RATE = 48_000;
@@ -52,7 +46,7 @@ const MUSIC_LOOP_CROSSFADE_SEC = 0.05;
 const MAX_LIMITER_OVERSAMPLE_RATE = 384_000;
 const LOUDNORM_JSON_RE = /\{[^{}]*"input_i"\s*:[^{}]*\}/g;
 
-export type BeatClipInput = ReadonlyMap<string, CachedBeatAudio | Uint8Array>;
+export type BeatClipInput = ReadonlyMap<string, LoadedBeatAudio | Uint8Array>;
 
 export interface MasterAudioOptions {
   readonly outputPath?: string;
@@ -164,7 +158,7 @@ function extractClipBytes(entry: unknown, beatKey: string): Uint8Array {
   }
   throw new F10Error(
     "INVALID_VALUE",
-    `clip entry for beat "${beatKey}" must be a CachedBeatAudio or Uint8Array`,
+    `clip entry for beat "${beatKey}" must be a LoadedBeatAudio or Uint8Array`,
   );
 }
 
@@ -216,7 +210,7 @@ export function assembleTimelineWav(
         continue;
       }
       const bytes = extractClipBytes(clipEntry, currentBeat.beatKey);
-      const parsed = parseWav(bytes, { allowStreamingSentinel: false });
+      const parsed = parseWav(bytes);
       if (commonSampleRate === undefined) {
         commonSampleRate = parsed.sampleRate;
       } else if (parsed.sampleRate !== commonSampleRate) {
@@ -284,7 +278,6 @@ export function assembleTimelineWav(
   return {
     sampleRate,
     channels,
-    bitsPerSample: 16,
     frameCount: totalAudioFrames,
     durationSec: normalizeZero(totalAudioFrames / sampleRate),
     samples: outSamples,
@@ -309,7 +302,7 @@ function runFfmpeg(
 ): Promise<{ readonly stderr: string }> {
   if (signal?.aborted === true) {
     return Promise.reject(
-      new VideoError("FFMPEG_FAILED", "ffmpeg execution aborted by caller", {
+      new VideoError("VIDEO_ABORTED", "ffmpeg execution aborted by caller", {
         cause: signal.reason,
       }),
     );
@@ -372,6 +365,14 @@ function runFfmpeg(
       }
       settled = true;
       cleanupSignal();
+      if (signal?.aborted === true) {
+        rejectRun(
+          new VideoError("VIDEO_ABORTED", "ffmpeg execution aborted by caller", {
+            cause: signal.reason,
+          }),
+        );
+        return;
+      }
       if (getErrnoCode(err) === "ENOENT") {
         rejectRun(
           new VideoError("FFMPEG_NOT_FOUND", `ffmpeg executable not found at "${ffmpegPath}"`, {
@@ -398,7 +399,7 @@ function runFfmpeg(
 
       if (signal?.aborted === true) {
         rejectRun(
-          new VideoError("FFMPEG_FAILED", "ffmpeg execution aborted by caller", {
+          new VideoError("VIDEO_ABORTED", "ffmpeg execution aborted by caller", {
             ...(typeof code === "number" ? { exitCode: code } : {}),
             cause: signal.reason,
           }),
@@ -994,8 +995,14 @@ export async function masterNarrationAudio(
     throw new F10Error("INVALID_VALUE", "masterNarrationAudio signal must be an AbortSignal");
   }
 
+  if (isSignalAborted(rawSignal)) {
+    throw new VideoError("VIDEO_ABORTED", "audio mastering aborted by caller", {
+      cause: rawSignal?.reason,
+    });
+  }
+
   if (music !== undefined) {
-    await assertMusicFileReadable(music.filePath);
+    await assertMusicFileReadable(music.filePath, rawSignal);
   }
 
   const targetDurationSec = normalizeZero(timeline.totalFrames / timeline.video.fps);
@@ -1018,7 +1025,7 @@ export async function masterNarrationAudio(
         continue;
       }
       const wavBytes = extractClipBytes(entry, currentBeat.beatKey);
-      const parsed = parseWav(wavBytes, { allowStreamingSentinel: false });
+      const parsed = parseWav(wavBytes);
       sampleRates.add(parsed.sampleRate);
       if (!anyNonZeroSample && measurePeak(parsed.samples) > 0) {
         anyNonZeroSample = true;
@@ -1108,7 +1115,7 @@ export async function masterNarrationAudio(
               "-ac",
               "2",
               "-c:a",
-              "pcm_s16le",
+              "pcm_f32le",
               outPath,
             ],
             rawSignal,
@@ -1175,7 +1182,7 @@ export async function masterNarrationAudio(
         decodedBuf.byteOffset,
         decodedBuf.byteLength,
       );
-      const decoded = parseWav(decodedBytes, { allowStreamingSentinel: false });
+      const decoded = parseWav(decodedBytes);
       if (decoded.channels !== 2 || decoded.sampleRate !== sampleRate) {
         throw new VideoError(
           "FFMPEG_FAILED",
@@ -1228,7 +1235,11 @@ export async function masterNarrationAudio(
       const masteredPath = join(tmpDir, "mastered.wav");
       await writeFile(
         assembledPath,
-        encodeWavPcm16(assembledVoice.samples, assembledVoice.sampleRate, assembledVoice.channels),
+        encodeWavFloat32(
+          assembledVoice.samples,
+          assembledVoice.sampleRate,
+          assembledVoice.channels,
+        ),
       );
       const monoPrefix = assembledVoice.channels === 1 ? "pan=stereo|c0=c0|c1=c0," : "";
       const voiceRes = await runBusTwoPassLoudnorm({
@@ -1258,7 +1269,7 @@ export async function masterNarrationAudio(
         const voiceBusPath = join(tmpDir, "voice-bus.wav");
         await writeFile(
           assembledPath,
-          encodeWavPcm16(
+          encodeWavFloat32(
             assembledVoice.samples,
             assembledVoice.sampleRate,
             assembledVoice.channels,
@@ -1278,7 +1289,7 @@ export async function masterNarrationAudio(
           passPrefix: "voice ",
           signal: rawSignal,
         });
-        const parsedVoiceBus = parseWav(voiceRes.outputBytes, { allowStreamingSentinel: false });
+        const parsedVoiceBus = parseWav(voiceRes.outputBytes);
         if (
           parsedVoiceBus.channels !== 2 ||
           parsedVoiceBus.sampleRate !== sampleRate ||
@@ -1329,7 +1340,7 @@ export async function masterNarrationAudio(
         passPrefix: "music ",
         signal: rawSignal,
       });
-      const parsedMusicBus = parseWav(musicRes.outputBytes, { allowStreamingSentinel: false });
+      const parsedMusicBus = parseWav(musicRes.outputBytes);
       if (
         parsedMusicBus.channels !== 2 ||
         parsedMusicBus.sampleRate !== sampleRate ||
@@ -1414,7 +1425,7 @@ export async function masterNarrationAudio(
       };
     }
 
-    const header = parseWavHeader(wavBytes, { allowStreamingSentinel: false });
+    const header = parseWavHeader(wavBytes);
     if (
       header.channels !== 2 ||
       header.sampleRate !== sampleRate ||
@@ -1435,6 +1446,12 @@ export async function masterNarrationAudio(
 
     const durationSec = header.durationSec;
     const durationDriftMs = normalizeZero((durationSec - targetDurationSec) * 1000);
+
+    if (isSignalAborted(rawSignal)) {
+      throw new VideoError("VIDEO_ABORTED", "audio mastering aborted by caller", {
+        cause: rawSignal?.reason,
+      });
+    }
 
     if (resolvedOutputPath !== undefined) {
       await writeFileAtomic(resolvedOutputPath, wavBytes);

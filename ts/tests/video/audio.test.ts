@@ -15,15 +15,16 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { F10Error } from "../../src/errors.js";
 import { assembleTimelineWav, masterNarrationAudio } from "../../src/node/video/audio.js";
+import type { LoadedBeatAudio } from "../../src/node/video/beat-audio.js";
 import type { ResolvedMusicBedConfig } from "../../src/node/video/config.js";
 import { isVideoError } from "../../src/node/video/errors.js";
 import {
   createSilenceWavPcm16,
   encodeWavFloat32,
-  encodeWavPcm16,
   parseWav,
   parseWavHeader,
 } from "../../src/node/video/wav.js";
+import { encodeWavPcm16 } from "./wav-helpers.js";
 import { beat, scene, storyboard } from "../../src/video/builders.js";
 import type { DocumentTargets } from "../../src/audit.js";
 import {
@@ -142,7 +143,7 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
           beats: [
             beat({ id: "b0", caption: "First", pauseAfter: 0.2 }),
             beat({ id: "b1", caption: "Second", pauseAfter: 0.2 }),
-            beat({ id: "b2", caption: "Silent", say: "", durationSec: 0.5, pauseAfter: 0 }),
+            beat({ id: "b2", caption: "Silent", durationSec: 0.5, pauseAfter: 0 }),
           ],
         }),
       ],
@@ -401,7 +402,7 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
       scenes: [
         scene({
           pageId: "p1",
-          beats: [beat({ id: "si", caption: "Quiet", say: "", durationSec: 1.0, pauseAfter: 0 })],
+          beats: [beat({ id: "si", caption: "Quiet", durationSec: 1.0, pauseAfter: 0 })],
         }),
       ],
     });
@@ -560,14 +561,14 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
   it("round-trips unclipped float32 WAV via encodeWavFloat32 and rejects non-finite samples", () => {
     const raw = new Float32Array([-2.25, 0, -0, 1.75, 0.5, -0.5]);
     const encoded = encodeWavFloat32(raw, 48_000, 2);
-    const header = parseWavHeader(encoded, { allowStreamingSentinel: false });
+    const header = parseWavHeader(encoded);
     expect(header.audioFormat).toBe("float");
     expect(header.bitsPerSample).toBe(32);
     expect(header.channels).toBe(2);
     expect(header.sampleRate).toBe(48_000);
     expect(header.frameCount).toBe(3);
 
-    const decoded = parseWav(encoded, { allowStreamingSentinel: false });
+    const decoded = parseWav(encoded);
     expect(decoded.samples[0]).toBeCloseTo(-2.25, 6);
     expect(Object.is(decoded.samples[2], 0)).toBe(true);
     expect(decoded.samples[3]).toBeCloseTo(1.75, 6);
@@ -802,7 +803,7 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     expect(hotRes.durationDriftMs).toBe(0);
     expect(hotRes.loudness.outputTruePeakDbtp ?? 0).toBeLessThanOrEqual(-1.4);
 
-    // Music-only (--estimate / empty clips): stays at ~ targetLufs + volumeDb (-22 LUFS), NOT boosted to -16 LUFS
+    // Music-only (empty clips): stays at ~ targetLufs + volumeDb (-22 LUFS), NOT boosted to -16 LUFS
     const musicOnlyRes = await masterNarrationAudio(tl, new Map(), {
       music: makeDefaultMusic(loudMusicPath),
     });
@@ -828,7 +829,77 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     expect(allSilent.loudness.normalizationType).toBe("silent");
   }, 30_000);
 
-  it("escalates SIGTERM to SIGKILL on abort when ffmpeg ignores SIGTERM", async () => {
+  it("masters LoadedBeatAudio float32 clips and rejects aborted AbortSignal with VIDEO_ABORTED before assertMusicFileReadable and fast paths (Scenario 7)", async () => {
+    const dir = makeTempDir("f10-audio-abort-upfront-");
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "b0", audioFile: "b0.wav", pauseAfter: 0.2 })],
+        }),
+      ],
+    });
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: MINIMAL_TARGETS,
+      video: VIDEO_PRESETS["1080p"],
+      beatDurations: new Map([["b0", 1.0]]),
+    });
+
+    // LoadedBeatAudio with float32 clip masters cleanly
+    const f32Samples = new Float32Array(24_000);
+    const amp = 10 ** (-22 / 20) * Math.SQRT2;
+    for (let i = 0; i < f32Samples.length; i += 1) {
+      f32Samples[i] = Math.sin((2 * Math.PI * 440 * i) / 24_000) * amp;
+    }
+    const f32Bytes = encodeWavFloat32(f32Samples, 24_000, 1);
+    const loadedClip: LoadedBeatAudio = {
+      beatKey: "b0",
+      sceneIndex: 0,
+      beatIndex: 0,
+      wavPath: join(dir, "b0.wav"),
+      wavBytes: f32Bytes,
+      durationSec: 1.0,
+      sampleRate: 24_000,
+      channels: 1,
+      frameCount: 24_000,
+    };
+    const f32Res = await masterNarrationAudio(tl, new Map([["b0", loadedClip]]));
+    expect(f32Res.sampleRate).toBe(48_000);
+    expect(f32Res.channels).toBe(2);
+    expect(f32Res.durationDriftMs).toBe(0);
+
+    // Pre-aborted signal throws VIDEO_ABORTED before assertMusicFileReadable (even with missing music file)
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("caller cancel"));
+
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        music: makeDefaultMusic(join(dir, "definitely-missing-music.mp3")),
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "VIDEO_ABORTED" });
+
+    // Pre-aborted signal throws VIDEO_ABORTED on silent fast path (never writes outputPath)
+    const silentOutPath = join(dir, "should-not-exist-silent.wav");
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        outputPath: silentOutPath,
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "VIDEO_ABORTED" });
+    expect(existsSync(silentOutPath)).toBe(false);
+
+    // Pre-aborted signal throws VIDEO_ABORTED on voiced timeline before spawning ffmpeg
+    await expect(
+      masterNarrationAudio(tl, new Map([["b0", loadedClip]]), {
+        ffmpegPath: "/nonexistent/ffmpeg",
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: "VideoError", code: "VIDEO_ABORTED" });
+  }, 20_000);
+
+  it("escalates SIGTERM to SIGKILL on abort when ffmpeg ignores SIGTERM and maps caller abort to VIDEO_ABORTED", async () => {
     const dir = makeTempDir("f10-audio-sigkill-");
     const fakeFfmpeg = join(dir, "ignore-sigterm.sh");
     writeFileSync(
@@ -865,14 +936,17 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     setTimeout(() => controller.abort(new Error("user cancel")), 50);
 
     const started = performance.now();
-    await expect(
-      masterNarrationAudio(tl, clips, {
-        ffmpegPath: fakeFfmpeg,
-        signal: controller.signal,
-      }),
-    ).rejects.toMatchObject({
-      name: "VideoError",
-      code: "FFMPEG_FAILED",
+    await withIsolatedTmpDir(async (isolatedTmp) => {
+      await expect(
+        masterNarrationAudio(tl, clips, {
+          ffmpegPath: fakeFfmpeg,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({
+        name: "VideoError",
+        code: "VIDEO_ABORTED",
+      });
+      expect(readdirSync(isolatedTmp)).toEqual([]);
     });
     const elapsedMs = performance.now() - started;
     expect(elapsedMs).toBeLessThan(8_000);

@@ -19,13 +19,11 @@ import type { CompiledDocument, FontSet, ImageAssets } from "../../runtime.js";
 import { formatVideoAuditText } from "../../video/audit.js";
 import type { VideoAuditReport } from "../../video/spec.js";
 import { hydrateRawAssetManifest } from "../images.js";
-import type { TtsProgressEvent } from "../video/cache.js";
 import { checkVideo } from "../video/check.js";
 import type { VideoCheckResult } from "../video/check.js";
 import { isVideoError } from "../video/errors.js";
 import type { VideoQuality } from "../video/mux.js";
 import type { RenderVideoResult, VideoRenderProgressEvent } from "../video/render.js";
-import type { FetchLike, TtsSynthesizeOptions } from "../video/tts.js";
 import { CliUsageError, wrapParseArgsError } from "./common.js";
 import { formatDiagnosticLine, formatError } from "./format.js";
 import { loadDocumentInput, loadStoryboardInput } from "./input.js";
@@ -39,8 +37,6 @@ export interface VideoCheckCommand {
   readonly storyboard: string;
   readonly format: VideoCheckFormat;
   readonly fontPaths: readonly string[];
-  readonly offline: boolean;
-  readonly estimate: boolean;
 }
 
 export interface VideoRenderCommand {
@@ -52,8 +48,6 @@ export interface VideoRenderCommand {
   readonly srt?: string;
   readonly vtt?: string;
   readonly fontPaths: readonly string[];
-  readonly offline: boolean;
-  readonly estimate: boolean;
 }
 
 export type VideoCommand = VideoCheckCommand | VideoRenderCommand;
@@ -64,18 +58,13 @@ export type VideoHelpCommand = {
 };
 
 export interface VideoCheckAudioSummary {
-  readonly cacheDir: string;
   readonly totalBeats: number;
   readonly audioBeats: number;
   readonly silentBeats: number;
-  readonly cacheHits: number;
-  readonly synthesized: number;
-  readonly prerecorded: number;
 }
 
 export interface VideoCheckJsonOutput {
   readonly hasErrors: boolean;
-  readonly durationSource: "audio" | "estimate";
   readonly spatial: {
     readonly summary: DocumentSummary;
     readonly diagnostics: readonly Diagnostic[];
@@ -90,7 +79,6 @@ export interface VideoCliIo extends CliInputSourceIo {
   readonly writeStderr: (text: string) => void | Promise<void>;
   readonly stderrIsTty?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly fetch?: FetchLike;
   readonly signal?: AbortSignal;
 }
 
@@ -121,7 +109,7 @@ export const VIDEO_HELP = `Usage:
   f10 video <subcommand> [options]
 
 Subcommands:
-  check <slides> <storyboard>              Audit slide layout, captions, audio/estimates, and CFR timeline
+  check <slides> <storyboard>              Audit slide layout, captions, beat audio, and CFR timeline
   render <slides> <storyboard> -o <path>   Render BT.709 H.264/AAC CFR MP4 (and optional .srt/.vtt sidecars)
 
 Options:
@@ -138,13 +126,8 @@ at most one input, or .js/.mjs/.cjs/.ts/.mts module) without requiring FFmpeg.
 
 Options:
   -f, --format <text|json>  Output format (default: text)
-      --estimate            Estimate speech durations without synthesizing audio
-      --offline             Fail fast on any uncached TTS beat (0 network calls)
       --font <path>         Register extra font file or directory (repeatable; resolved from cwd)
   -h, --help                Show video check help
-
-Environment:
-  F10_TTS_CACHE_DIR         TTS audio cache directory (default: <storyboardDir>/.f10-cache/tts)
 `;
 
 export const VIDEO_RENDER_HELP = `Usage:
@@ -156,8 +139,6 @@ at most one input, or .js/.mjs/.cjs/.ts/.mts module) into a portable BT.709 H.26
 Options:
   -o, --output <path>  Output .mp4 file path (required; "-" stdout unsupported)
       --draft          Fast preview render (short edge <= 720px, <= 15fps, ultrafast crf 23)
-      --estimate       Estimate durations with exact-length silent stereo AAC track
-      --offline        Fail fast on any uncached TTS beat (0 network calls)
       --srt <path>     Write atomic SubRip (.srt) caption sidecar
       --vtt <path>     Write atomic WebVTT (.vtt) caption sidecar
       --font <path>    Register extra font file or directory (repeatable; resolved from cwd)
@@ -165,7 +146,6 @@ Options:
 
 Environment:
   F10_FFMPEG_PATH      FFmpeg binary name or path (default: "ffmpeg")
-  F10_TTS_CACHE_DIR    TTS audio cache directory (default: <storyboardDir>/.f10-cache/tts)
 `;
 
 function parseVideoCheckFormat(raw: string | undefined): VideoCheckFormat {
@@ -231,8 +211,6 @@ function runVideoCheckParseArgs(args: readonly string[]) {
       args: [...args],
       options: {
         format: { type: "string", short: "f" },
-        offline: { type: "boolean" },
-        estimate: { type: "boolean" },
         font: { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
       },
@@ -253,13 +231,6 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
 
   const { slides, storyboard: storyboardPath } = validateVideoInputs(parsed.positionals, "check");
   const format = parseVideoCheckFormat(parsed.values.format);
-
-  const offline = parsed.values.offline === true;
-  const estimate = parsed.values.estimate === true;
-  if (offline && estimate) {
-    throw new CliUsageError("cannot combine --offline and --estimate");
-  }
-
   const fontPaths = parsed.values.font ?? [];
 
   return {
@@ -268,8 +239,6 @@ function parseVideoCheckArgs(args: readonly string[]): VideoCheckCommand | Video
     storyboard: storyboardPath,
     format,
     fontPaths,
-    offline,
-    estimate,
   };
 }
 
@@ -282,8 +251,6 @@ function runVideoRenderParseArgs(args: readonly string[]) {
         draft: { type: "boolean" },
         srt: { type: "string" },
         vtt: { type: "string" },
-        offline: { type: "boolean" },
-        estimate: { type: "boolean" },
         font: { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
       },
@@ -343,12 +310,6 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
   assertDistinctCliOutputPaths(normOut, normSrt, normVtt);
 
   const quality: VideoQuality = parsed.values.draft === true ? "draft" : "final";
-  const offline = parsed.values.offline === true;
-  const estimate = parsed.values.estimate === true;
-  if (offline && estimate) {
-    throw new CliUsageError("cannot combine --offline and --estimate");
-  }
-
   const fontPaths = parsed.values.font ?? [];
 
   return {
@@ -360,8 +321,6 @@ function parseVideoRenderArgs(args: readonly string[]): VideoRenderCommand | Vid
     ...(rawSrt !== undefined ? { srt: rawSrt } : {}),
     ...(rawVtt !== undefined ? { vtt: rawVtt } : {}),
     fontPaths,
-    offline,
-    estimate,
   };
 }
 
@@ -426,13 +385,9 @@ function buildAudioSummary(result: VideoCheckResult): VideoCheckAudioSummary | u
     return undefined;
   }
   return {
-    cacheDir: result.audio.cacheDir,
     totalBeats: result.audio.stats.totalBeats,
     audioBeats: result.audio.stats.audioBeats,
     silentBeats: result.audio.stats.silentBeats,
-    cacheHits: result.audio.stats.cacheHits,
-    synthesized: result.audio.stats.synthesized,
-    prerecorded: result.audio.stats.prerecorded,
   };
 }
 
@@ -452,7 +407,6 @@ export function formatVideoCheckJson(result: VideoCheckResult): string {
   const audio = buildAudioSummary(result);
   const payload: VideoCheckJsonOutput = {
     hasErrors: result.hasErrors,
-    durationSource: result.durationSource,
     spatial: {
       summary: result.spatialSummary,
       diagnostics: result.spatialDiagnostics,
@@ -472,7 +426,7 @@ export function formatVideoRenderText(result: RenderVideoResult): string {
   const lines: string[] = [
     `Rendered ${result.outputPath} (${result.byteLength} bytes, ${result.video.widthPx}x${result.video.heightPx} @ ${result.video.fps}fps, ${result.quality})`,
     `Timeline: ${result.durationSec.toFixed(2)}s | frames=${result.totalFrames} (unique=${result.uniqueRenderUnits}, active=${result.activeFrames}, staticHold=${result.staticHoldFrames}, transition=${result.transitionFrames}) | workers=${result.workers}`,
-    `Audio: source=${result.durationSource} | normalization=${result.loudness.normalizationType} | warnings=${warningCount} | elapsed=${result.elapsedMs}ms${musicSuffix}`,
+    `Audio: normalization=${result.loudness.normalizationType} | warnings=${warningCount} | elapsed=${result.elapsedMs}ms${musicSuffix}`,
   ];
   if (result.srtPath !== undefined) {
     lines.push(`SRT: ${result.srtPath} (${result.captionCueCount} cues)`);
@@ -493,15 +447,6 @@ function resolveCliFfmpegPath(io: VideoCliIo): string {
   return raw;
 }
 
-function resolveCliCacheDir(io: VideoCliIo): string | undefined {
-  const env = io.env ?? process.env;
-  const envCacheDir = env.F10_TTS_CACHE_DIR?.trim();
-  if (envCacheDir === undefined || envCacheDir.length === 0) {
-    return undefined;
-  }
-  return resolve(io.cwd, envCacheDir);
-}
-
 async function runVideoCheck(
   cmd: VideoCheckCommand,
   io: VideoCliIo,
@@ -510,30 +455,6 @@ async function runVideoCheck(
   const loadedSlides = await loadDocumentInput(cmd.slides, io);
   const loadedStoryboard = await loadStoryboardInput(cmd.storyboard, io);
 
-  const ttsOptions: TtsSynthesizeOptions | undefined =
-    io.env !== undefined || io.fetch !== undefined
-      ? {
-          ...(io.env !== undefined ? { env: io.env } : {}),
-          ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),
-        }
-      : undefined;
-
-  let progressQueue: Promise<void> = Promise.resolve();
-  const onProgress = (event: TtsProgressEvent): void => {
-    if (event.status !== "synthesizing" && event.status !== "synthesized") {
-      return;
-    }
-    const line =
-      event.status === "synthesizing"
-        ? `Synthesizing beat "${event.beatKey}" (${event.completed + 1}/${event.total})...\n`
-        : `Synthesized beat "${event.beatKey}" (${event.completed}/${event.total}${
-            event.durationSec !== undefined ? `, ${event.durationSec.toFixed(2)}s` : ""
-          })\n`;
-    progressQueue = progressQueue.then(() => io.writeStderr(line)).catch(() => undefined);
-  };
-
-  const cacheDir = resolveCliCacheDir(io);
-
   let result: VideoCheckResult;
   const prepared = helpers.prepareCliDocument(loadedSlides, cmd.fontPaths, io.cwd);
   try {
@@ -541,15 +462,9 @@ async function runVideoCheck(
     try {
       result = await checkVideo(compiled, loadedStoryboard.storyboard, {
         baseDir: loadedStoryboard.baseDir,
-        ...(cacheDir !== undefined ? { cacheDir } : {}),
-        offline: cmd.offline,
-        estimate: cmd.estimate,
-        ...(ttsOptions !== undefined ? { ttsOptions } : {}),
         ...(io.signal !== undefined ? { signal: io.signal } : {}),
-        onProgress,
       });
     } finally {
-      await progressQueue;
       compiled.dispose();
     }
   } finally {
@@ -575,14 +490,6 @@ async function runVideoRender(
   const loadedSlides = await loadDocumentInput(cmd.slides, io);
   const loadedStoryboard = await loadStoryboardInput(cmd.storyboard, io);
 
-  const ttsOptions: TtsSynthesizeOptions | undefined =
-    io.env !== undefined || io.fetch !== undefined
-      ? {
-          ...(io.env !== undefined ? { env: io.env } : {}),
-          ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),
-        }
-      : undefined;
-
   const rasterThrottleMs =
     io.stderrIsTty === true ? RASTER_PROGRESS_THROTTLE_TTY_MS : RASTER_PROGRESS_THROTTLE_NON_TTY_MS;
 
@@ -591,19 +498,6 @@ async function runVideoRender(
 
   const enqueueStderr = (line: string): void => {
     progressQueue = progressQueue.then(() => io.writeStderr(line)).catch(() => undefined);
-  };
-
-  const onProgress = (event: TtsProgressEvent): void => {
-    if (event.status !== "synthesizing" && event.status !== "synthesized") {
-      return;
-    }
-    const line =
-      event.status === "synthesizing"
-        ? `Synthesizing beat "${event.beatKey}" (${event.completed + 1}/${event.total})...\n`
-        : `Synthesized beat "${event.beatKey}" (${event.completed}/${event.total}${
-            event.durationSec !== undefined ? `, ${event.durationSec.toFixed(2)}s` : ""
-          })\n`;
-    enqueueStderr(line);
   };
 
   const onRenderProgress = (event: VideoRenderProgressEvent): void => {
@@ -639,7 +533,6 @@ async function runVideoRender(
   };
 
   const ffmpegPath = resolveCliFfmpegPath(io);
-  const cacheDir = resolveCliCacheDir(io);
 
   const { renderVideoInput } = await import("../video/render.js");
 
@@ -667,12 +560,7 @@ async function runVideoRender(
         fonts: prepared.fonts,
         ...(hydratedImages !== undefined ? { images: hydratedImages } : {}),
         baseDir: loadedStoryboard.baseDir,
-        ...(cacheDir !== undefined ? { cacheDir } : {}),
-        offline: cmd.offline,
-        estimate: cmd.estimate,
-        ...(ttsOptions !== undefined ? { ttsOptions } : {}),
         ...(io.signal !== undefined ? { signal: io.signal } : {}),
-        onProgress,
         onRenderProgress,
       });
     } catch (err: unknown) {

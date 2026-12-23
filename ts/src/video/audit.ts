@@ -3,7 +3,6 @@
  */
 
 import { F10Error, formatUnknownValue } from "../errors.js";
-import { beatKey, countSpeechUnits, resolveBeatSpeech } from "./pronunciation.js";
 import { describeAction, resolveStoryboard } from "./resolver/index.js";
 import type { ResolvedStoryboardResult } from "./resolver/index.js";
 import {
@@ -24,6 +23,7 @@ import type {
   VideoAuditThresholds,
   VideoConfig,
 } from "./spec.js";
+import { beatKey, countSpeechUnits, normalizeCaptionText } from "./text.js";
 import { analyzeResolvedVideoTimeline } from "./timeline/index.js";
 import type { MissingDurationPolicy } from "./timeline/index.js";
 
@@ -118,32 +118,29 @@ export function auditResolvedVideoTimeline(
       const key = beatKey(s, b, rawBeat.id);
 
       const solvedBeat = solvedSc?.beats.find((sb) => sb.beatIndex === b);
-      const speech =
+      const captionText =
         solvedBeat !== undefined
-          ? {
-              ...(solvedBeat.captionText !== undefined
-                ? { captionText: solvedBeat.captionText }
-                : {}),
-              ...(solvedBeat.spokenText !== undefined ? { spokenText: solvedBeat.spokenText } : {}),
-            }
-          : resolveBeatSpeech(rawBeat, storyboard.pronunciations);
+          ? solvedBeat.captionText
+          : rawBeat.caption !== undefined
+            ? normalizeCaptionText(rawBeat.caption)
+            : undefined;
 
-      // HIGH_SPEECH_PACE check using shared word/CJK counter
+      // HIGH_SPEECH_PACE check using shared word/CJK counter against captionText and activeDurationSec
       if (
         solvedBeat !== undefined &&
-        solvedBeat.spokenText !== undefined &&
-        solvedBeat.speechDurationSec > 0
+        solvedBeat.captionText !== undefined &&
+        solvedBeat.activeDurationSec > 0
       ) {
-        const { wordCount, cjkCount } = countSpeechUnits(solvedBeat.spokenText);
+        const { wordCount, cjkCount } = countSpeechUnits(solvedBeat.captionText);
         const load =
-          (wordCount / maxWpm + cjkCount / maxCjkCpm) * (60 / solvedBeat.speechDurationSec);
+          (wordCount / maxWpm + cjkCount / maxCjkCpm) * (60 / solvedBeat.activeDurationSec);
         if (load > 1.0 + 1e-9) {
           const paceDetail =
             cjkCount > 0 && wordCount > 0
-              ? `${wordCount} words + ${cjkCount} CJK chars in ${solvedBeat.speechDurationSec.toFixed(2)}s (load ${(load * 100).toFixed(0)}%)`
+              ? `${wordCount} words + ${cjkCount} CJK chars in ${solvedBeat.activeDurationSec.toFixed(2)}s (load ${(load * 100).toFixed(0)}%)`
               : cjkCount > 0
-                ? `${Math.round((cjkCount * 60) / solvedBeat.speechDurationSec)} CJK chars/min > ${maxCjkCpm}`
-                : `${Math.round((wordCount * 60) / solvedBeat.speechDurationSec)} WPM > ${maxWpm}`;
+                ? `${Math.round((cjkCount * 60) / solvedBeat.activeDurationSec)} CJK chars/min > ${maxCjkCpm}`
+                : `${Math.round((wordCount * 60) / solvedBeat.activeDurationSec)} WPM > ${maxWpm}`;
           diagnostics.push({
             code: "HIGH_SPEECH_PACE",
             severity: "warning",
@@ -160,18 +157,18 @@ export function auditResolvedVideoTimeline(
         beatIndex: b,
         beatKey: key,
         ...(rawBeat.id !== undefined ? { beatId: rawBeat.id } : {}),
+        ...(rawBeat.audioFile !== undefined ? { audioFile: rawBeat.audioFile } : {}),
         ...(solvedBeat !== undefined
           ? {
               startSec: solvedBeat.startSec,
-              speechEndSec: solvedBeat.speechEndSec,
+              activeEndSec: solvedBeat.activeEndSec,
               endSec: solvedBeat.endSec,
-              speechDurationSec: solvedBeat.speechDurationSec,
+              activeDurationSec: solvedBeat.activeDurationSec,
               pauseAfterSec: solvedBeat.pauseAfterSec,
               exactSilencePadSec: solvedBeat.exactSilencePadSec,
             }
           : {}),
-        ...(speech.captionText !== undefined ? { captionText: speech.captionText } : {}),
-        ...(speech.spokenText !== undefined ? { spokenText: speech.spokenText } : {}),
+        ...(captionText !== undefined ? { captionText } : {}),
         actions: (rawBeat.actions ?? []).map(describeAction),
       });
     }
@@ -269,7 +266,7 @@ export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditRe
     resolved,
     video: input.video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
-    missingDurationPolicy: input.estimateMissingDurations === true ? "estimate" : "strict",
+    missingDurationPolicy: "strict",
     ...(input.thresholds !== undefined ? { thresholds: input.thresholds } : {}),
   }).report;
 }
@@ -332,10 +329,10 @@ export function formatVideoAuditText(report: VideoAuditReport): string {
         b.startSec !== undefined && b.endSec !== undefined
           ? `[${formatClock(b.startSec)} - ${formatClock(b.endSec)}] `
           : "";
-      const timingLabel = b.spokenText !== undefined ? "speech" : "duration";
+      const timingLabel = b.audioFile !== undefined ? "audio" : "duration";
       const timingDetail =
-        b.speechDurationSec !== undefined && b.exactSilencePadSec !== undefined
-          ? ` (${timingLabel} ${b.speechDurationSec.toFixed(2)}s + pad ${b.exactSilencePadSec.toFixed(2)}s)`
+        b.activeDurationSec !== undefined && b.exactSilencePadSec !== undefined
+          ? ` (${timingLabel} ${b.activeDurationSec.toFixed(2)}s + pad ${b.exactSilencePadSec.toFixed(2)}s)`
           : "";
       const actionsDetail = b.actions.length > 0 ? ` | actions: ${b.actions.join(", ")}` : "";
       const captionDetail =

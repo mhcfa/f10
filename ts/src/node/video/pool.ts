@@ -257,7 +257,7 @@ async function runInProcessFastPath(
 
     for (let i = 0; i < input.renderPlan.length; i += 1) {
       if (isSignalAborted(input.signal)) {
-        throw new VideoError("WORKER_FAILED", "raster worker pool aborted by caller", {
+        throw new VideoError("VIDEO_ABORTED", "raster worker pool aborted by caller", {
           cause: input.signal?.reason,
         });
       }
@@ -277,7 +277,7 @@ async function runInProcessFastPath(
         );
       }
       if (isSignalAborted(input.signal)) {
-        throw new VideoError("WORKER_FAILED", "raster worker pool aborted by caller", {
+        throw new VideoError("VIDEO_ABORTED", "raster worker pool aborted by caller", {
           cause: input.signal?.reason,
         });
       }
@@ -343,7 +343,7 @@ export async function renderUnitsWithPool(input: RasterPoolInput): Promise<Raste
   }
 
   if (isSignalAborted(input.signal)) {
-    throw new VideoError("WORKER_FAILED", "raster worker pool aborted by caller", {
+    throw new VideoError("VIDEO_ABORTED", "raster worker pool aborted by caller", {
       cause: input.signal?.reason,
     });
   }
@@ -477,7 +477,7 @@ export async function renderUnitsWithPool(input: RasterPoolInput): Promise<Raste
 
     const onAbort = (): void => {
       fail(
-        new VideoError("WORKER_FAILED", "raster worker pool aborted by caller", {
+        new VideoError("VIDEO_ABORTED", "raster worker pool aborted by caller", {
           cause: input.signal?.reason,
         }),
       );

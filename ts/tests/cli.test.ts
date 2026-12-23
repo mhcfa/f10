@@ -3006,7 +3006,9 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).toContain('"f10-engine/video"');
     expect(videoGuide).toContain("VIDEO_PRESETS");
     expect(videoGuide).toContain("18 `VIDEO_AUDIT_DIAGNOSTIC_CODES`");
+    expect(videoGuide).toContain("7 `VIDEO_ERROR_CODES`");
     expect(videoGuide).toContain("VIDEO_ERROR_CODES");
+    expect(videoGuide).toContain("VIDEO_ABORTED");
     expect(videoGuide).toContain("VideoError");
     expect(videoGuide).not.toContain("openRasterSession");
     expect(videoGuide).not.toContain("checkTextFills");
@@ -3015,7 +3017,13 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(videoGuide).toContain("captionCues");
     expect(videoGuide).toContain("formatSrt(");
     expect(videoGuide).toContain("formatVtt(");
-    expect(videoGuide).toContain("gemini-3.8-flash-tts");
+    expect(videoGuide).toContain("beat.audioFile");
+    expect(videoGuide).toContain("activeDurationSec");
+    expect(videoGuide).not.toContain("gemini-3.8-flash-tts");
+    expect(videoGuide).not.toContain("VoiceSpec");
+    expect(videoGuide).not.toContain("F10_TTS_CACHE_DIR");
+    expect(videoGuide).not.toContain("--estimate");
+    expect(videoGuide).not.toContain("--offline");
     expect(videoGuide).toContain("sidecar-only");
     expect(videoGuide).not.toContain('"slot"');
     expect(videoGuide).not.toContain("outerBar");

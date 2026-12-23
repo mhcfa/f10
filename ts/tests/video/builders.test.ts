@@ -138,8 +138,6 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
 
   it("constructs canonical frozen StoryboardSpec with transition shorthands and all 7 Increment-1 actions", () => {
     const sb = storyboard({
-      voice: { provider: "gemini", voiceId: "Kore", speed: 1.05, languageCode: "en-US" },
-      pronunciations: { FY26E: "fiscal twenty six estimate" },
       defaults: {
         beatPauseSec: 0.35,
         sceneEndPauseSec: 0.6,
@@ -158,6 +156,7 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
             beat({
               id: "b1",
               caption: "Intro\ncaption",
+              audioFile: "audio/b1.wav",
               pauseAfter: 0.4,
               actions: [
                 { effect: "reveal", target: target.node("hero"), from: "up" },
@@ -527,7 +526,7 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     expectInvalidValue(() => beat({ caption: "bad\u0007bell" }));
     expectInvalidValue(() => beat({ caption: "bad\rcarriage" }));
 
-    // Removed `captions` keys on storyboard and scene fail fast with INVALID_VALUE
+    // Removed `captions`, `voice`, `pronunciations`, and `say` keys fail fast with INVALID_VALUE (Scenario 1)
     expectInvalidValue(() =>
       Reflect.apply(storyboard, undefined, [{ captions: { mode: "sidecar" }, scenes: [] }]),
     );
@@ -539,6 +538,49 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     expectInvalidValue(() =>
       Reflect.apply(scene, undefined, [{ pageId: "p1", captions: { mode: "none" }, beats: [] }]),
     );
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        { voice: { provider: "gemini", voiceId: "Kore" }, scenes: [] },
+      ]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        { pronunciations: { FY26E: "fiscal year twenty six" }, scenes: [] },
+      ]),
+    );
+    expectInvalidValue(() => Reflect.apply(beat, undefined, [{ say: "spoken override" }]));
+    expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        { scenes: [{ pageId: "p1", beats: [{ id: "b0", say: "spoken override" }] }] },
+      ]),
+    );
+
+    // Mutually exclusive `audioFile` and `durationSec` on one BeatSpec fail fast upfront (Scenario 2)
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [{ id: "b0", audioFile: "a.wav", durationSec: 1.5 }]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(beat, undefined, [{ id: "b0", audioFile: "a.wav", durationSec: 0 }]),
+    );
+    expectInvalidValue(() =>
+      Reflect.apply(scene, undefined, [
+        { pageId: "p1", beats: [{ id: "b0", audioFile: "a.wav", durationSec: 2.0 }] },
+      ]),
+    );
+    expectInvalidValue(() =>
+      builders.normalizeStoryboardSpec({
+        scenes: [{ pageId: "p1", beats: [{ id: "b0", audioFile: "a.wav", durationSec: 1.0 }] }],
+      }),
+    );
+    // Explicit undefined on the other field remains allowed
+    expect(beat({ id: "only-audio", audioFile: "a.wav", durationSec: undefined })).toEqual({
+      id: "only-audio",
+      audioFile: "a.wav",
+    });
+    expect(beat({ id: "only-dur", audioFile: undefined, durationSec: 1.5 })).toEqual({
+      id: "only-dur",
+      durationSec: 1.5,
+    });
 
     // Malformed highlight actions (both/neither target & rect, non-positive rect, padding/radius on sub-targets, negative padding/radius)
     const invalidHighlightActions: readonly unknown[] = [
