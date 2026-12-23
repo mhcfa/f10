@@ -281,8 +281,8 @@ pub fn compile(
     Ok(CompiledDocument { inner })
 }
 
-/// Opaque compiled document handle exposing the audit, target inventory, text-fill verification,
-/// PDF, PPTX, and raster facade.
+/// Opaque compiled document handle exposing the audit, target inventory, PDF, PPTX,
+/// and raster facade.
 #[wasm_bindgen]
 pub struct CompiledDocument {
     inner: f10_core::CompiledDocument,

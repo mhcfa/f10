@@ -1437,15 +1437,23 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         const diagramNode = parsed.pages[0].nodes[0];
         assert.strictEqual(diagramNode.kind, "diagram");
         assert.strictEqual(diagramNode.detail.type, "diagram");
-        assert.deepStrictEqual(diagramNode.detail.connectors, [
-          {
-            kind: "edge",
-            index: 0,
-            fromAnchor: "left",
-            toAnchor: "right",
-            labels: [{ index: 0, elementId: "edge-lbl" }],
-          },
-        ]);
+        assert.strictEqual(diagramNode.detail.connectors.length, 1);
+        const [conn0] = diagramNode.detail.connectors;
+        assert.strictEqual(conn0.kind, "edge");
+        assert.strictEqual(conn0.index, 0);
+        assert.strictEqual(conn0.fromAnchor, "left");
+        assert.strictEqual(conn0.toAnchor, "right");
+        assert.strictEqual(conn0.labels.length, 1);
+        assert.strictEqual(conn0.labels[0].index, 0);
+        assert.strictEqual(conn0.labels[0].elementId, "edge-lbl");
+        assert.ok(
+          conn0.labels[0].rect &&
+            Number.isFinite(conn0.labels[0].rect.x) &&
+            Number.isFinite(conn0.labels[0].rect.y) &&
+            conn0.labels[0].rect.width > 0 &&
+            conn0.labels[0].rect.height > 0,
+          `expected positive label rect, got ${JSON.stringify(conn0.labels[0].rect)}`,
+        );
       } finally {
         doc.free();
       }
@@ -1891,10 +1899,15 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       '{"overrides":[{"target":{"type":"node","id":"sep"},"strokeReveal":{"progress":0.5,"markers":"alongStroke"}}]}',
       '{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"strokeColor":"#dc2626","scale":1.0}]}',
       '{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"strokeColor":"#dc2626","strokeStyle":"dashed"}]}',
-      '{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"strokeColor":"#dc2626","fillColor":"#ffffff"}]}',
     ]) {
       assertF10Error(() => sess.renderFrame("1", removedFieldJson), "INVALID_JSON");
     }
+    // `fillColor` is supported on EmphasisBox (Wash / Box fill).
+    const fillEmphFrame = sess.renderFrame(
+      "1",
+      '{"emphasisBoxes":[{"region":{"type":"rect","x":0,"y":0,"width":20,"height":20},"strokeColor":"#dc2626","fillColor":"#ffffff"}]}',
+    );
+    assert.ok(fillEmphFrame instanceof Uint8Array && fillEmphFrame.byteLength > 0);
     // Chart-only wipe is rejected on non-chart targets (including Node targeting a chart).
     assertF10Error(
       () =>

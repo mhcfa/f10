@@ -18,6 +18,7 @@ use crate::compiler::emit::raster::paint::{
 use crate::compiler::emit::raster::stroke::{
     DashedPathCache, STUB_EPS_PT, append_revealed_subpath, parse_path,
 };
+use crate::compiler::emit::{MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX};
 use crate::error::F10Error;
 use crate::geometry::Rect;
 use crate::images::{is_svg_image_wrapper_group, svg_element_page_rect};
@@ -37,9 +38,6 @@ const SVG_TRACE_MIN_PT: f32 = 0.35;
 
 /// Fraction of a fill-only shape's minor page-space dimension used for synthetic trace width.
 const SVG_TRACE_BBOX_RATIO: f32 = 0.12;
-
-/// Upper bound on a single `<pattern>` offscreen tile edge in pixels.
-const MAX_PATTERN_EDGE_PX: u32 = 16_384;
 
 /// Borrowed draw request for animated SVG rasterization.
 pub(super) struct AnimatedSvgDrawRequest<'a> {
@@ -1747,7 +1745,7 @@ fn render_pattern_pixmap(
     if !w_f.is_finite() || !h_f.is_finite() || w_f < 1.0 || h_f < 1.0 {
         return Ok(None);
     }
-    if w_f > MAX_PATTERN_EDGE_PX as f32 || h_f > MAX_PATTERN_EDGE_PX as f32 {
+    if w_f > MAX_RASTER_EDGE_PX as f32 || h_f > MAX_RASTER_EDGE_PX as f32 {
         return Err(F10Error::RasterEmitFailed {
             reason: format!(
                 "SVG `<pattern>` tile ({w_f}x{h_f}) exceeds raster limit for `{asset_key}`"
@@ -1757,6 +1755,16 @@ fn render_pattern_pixmap(
 
     let pw = w_f as u32;
     let ph = h_f as u32;
+    let total_bytes = u64::from(pw)
+        .checked_mul(u64::from(ph))
+        .and_then(|pixels| pixels.checked_mul(4));
+    if total_bytes.is_none_or(|bytes| bytes > MAX_RASTER_CANVAS_BYTES as u64) {
+        return Err(F10Error::RasterEmitFailed {
+            reason: format!(
+                "SVG `<pattern>` tile ({pw}x{ph}) exceeds raster byte limit ({MAX_RASTER_CANVAS_BYTES} bytes) for `{asset_key}`"
+            ),
+        });
+    }
     let mut pixmap = Pixmap::new(pw, ph).ok_or_else(|| F10Error::RasterEmitFailed {
         reason: format!("failed to allocate SVG `<pattern>` pixmap ({pw}x{ph}) for `{asset_key}`"),
     })?;

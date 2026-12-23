@@ -10,7 +10,8 @@ use tiny_skia::{Color, Mask, PathBuilder, PathSegment, Pixmap, Transform};
 
 use super::chart::{ChartRasterContext, paint_chart_scene};
 use super::paint::{
-    MaskPool, RenderTarget, paint_box_stroke, resolve_emphasis_fill_blend, rounded_rect_path,
+    MaskPool, RenderTarget, build_premultiplied_pixmap, paint_box_stroke,
+    resolve_emphasis_fill_blend, rounded_rect_path,
 };
 use super::stroke::{
     DashedPathCache, append_revealed_subpath, parse_path, stroke_path_with_reveal,
@@ -1667,4 +1668,103 @@ fn scenario_3_generalized_dash_zero_drift_multi_interval_offset_closed_and_dotte
     assert_zero_phase_drift("dotted 0.999", &rest_dots, &rev_dots_end);
     assert!(count_ink(&rev_dots_30) < count_ink(&rev_dots_60));
     assert!(count_ink(&rev_dots_60) <= count_ink(&rev_dots_end));
+}
+
+#[test]
+fn regression_decoded_pixmap_enforces_256mib_rgba8_cap() {
+    use crate::images::{DecodedPixelFormat, DecodedRasterPixels, ExifOrientation};
+
+    // 8200 x 8200 x 4 = 268,960,000 bytes > MAX_RASTER_CANVAS_BYTES (268,435,456).
+    let oversized_gray = DecodedRasterPixels {
+        width: 8200,
+        height: 8200,
+        format: DecodedPixelFormat::Gray8,
+        orientation: ExifOrientation::Normal,
+        pixels: Vec::new(),
+    };
+    let err = build_premultiplied_pixmap(&oversized_gray).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
+    assert!(
+        err.to_string().contains("exceeds raster byte limit"),
+        "expected byte-limit diagnostic before allocation, got: {err}"
+    );
+
+    // 16_385 x 1 exceeds MAX_RASTER_EDGE_PX (16_384).
+    let oversized_edge = DecodedRasterPixels {
+        width: 16_385,
+        height: 1,
+        format: DecodedPixelFormat::Rgba8,
+        orientation: ExifOrientation::Normal,
+        pixels: Vec::new(),
+    };
+    let edge_err = build_premultiplied_pixmap(&oversized_edge).unwrap_err();
+    assert_eq!(edge_err.code(), ErrorCode::RasterEmitFailed);
+    assert!(
+        edge_err.to_string().contains("exceeds raster limit"),
+        "expected edge-limit diagnostic before allocation, got: {edge_err}"
+    );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn regression_svg_pattern_tile_enforces_256mib_rgba8_cap() {
+    use crate::compiler::emit::frame::{FrameState, FrameTarget, TargetOverride};
+
+    let fonts = latin_fonts();
+    let mut images = ImageAssets::new();
+    // 100x100 SVG with pattern tile 900x900 userSpaceOnUse: at scale 10.0, tile is 9000x9000
+    // (<= 16_384 edge limit, but 9000*9000*4 = 324 MB > 256 MiB MAX_RASTER_CANVAS_BYTES).
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <pattern id="bigpat" width="900" height="900" patternUnits="userSpaceOnUse">
+                <rect width="900" height="900" fill="#dc2626"/>
+            </pattern>
+        </defs>
+        <rect id="panel" width="100" height="100" fill="url(#bigpat)"/>
+    </svg>"##;
+    images.insert("pat", svg.as_slice());
+
+    let spec = json!({
+        "defaultPageSize": { "width": 100.0, "height": 100.0 },
+        "defaultTheme": "light",
+        "themes": minimal_theme(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "image",
+                "id": "art",
+                "key": "pat",
+                "fit": "contain"
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 10.0 },
+        })
+        .unwrap();
+    let state = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::SvgElement {
+                id: "art".to_owned(),
+                element_id: "panel".to_owned(),
+            },
+            opacity: Some(0.8),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    let Err(err) = session.render_frame(&page1(), Some(&state)) else {
+        panic!("expected RasterEmitFailed for >256 MiB SVG pattern tile");
+    };
+    assert_eq!(err.code(), ErrorCode::RasterEmitFailed);
+    assert!(
+        err.to_string().contains("exceeds raster byte limit"),
+        "expected SVG pattern byte-limit error, got: {err}"
+    );
 }

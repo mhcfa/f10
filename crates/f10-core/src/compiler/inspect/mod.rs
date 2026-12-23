@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::charts::ChartScene;
 use crate::compiler::bind::{BoundBox, BoundDocument, BoundIndexedNode, BoundNode, BoundSpanOwner};
 use crate::compiler::layout::{
-    LaidOutDiagram, LaidOutDocument, LaidOutGrid, LaidOutNode, LaidOutNodeKind,
+    LaidOutDiagram, LaidOutDocument, LaidOutGrid, LaidOutListItem, LaidOutListMarker, LaidOutNode,
+    LaidOutNodeKind,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
@@ -462,6 +463,62 @@ pub(crate) fn laid_out_chart_scene(kind: &LaidOutNodeKind) -> Option<&ChartScene
         | LaidOutNodeKind::Image { .. }
         | LaidOutNodeKind::Rule => None,
     }
+}
+
+/// Computes the exact layout page-space bounding rectangle of a single `LaidOutListItem`
+/// (tight union of marker geometry and shaped paragraph bounds, falling back to `leading`
+/// height when the paragraph has no baseline).
+pub(crate) fn list_item_page_rect(list_origin: Point, leading: Pt, item: &LaidOutListItem) -> Rect {
+    let ox = f64::from(list_origin.x.get());
+    let oy = f64::from(list_origin.y.get());
+    let (mx0, my0, mx1, my1) = match &item.marker {
+        LaidOutListMarker::Disc { center, diameter } => {
+            let r = f64::from(diameter.get()) * 0.5;
+            let cx = f64::from(center.x.get());
+            let cy = f64::from(center.y.get());
+            (cx - r, cy - r, cx + r, cy + r)
+        }
+        LaidOutListMarker::Square { rect } | LaidOutListMarker::Dash { rect } => {
+            let x = f64::from(rect.x().get());
+            let y = f64::from(rect.y().get());
+            (
+                x,
+                y,
+                x + f64::from(rect.width().get()),
+                y + f64::from(rect.height().get()),
+            )
+        }
+        LaidOutListMarker::Number { origin, paragraph } => {
+            let x = f64::from(origin.x.get());
+            let y = f64::from(origin.y.get());
+            (
+                x,
+                y,
+                x + f64::from(paragraph.width.get()),
+                y + f64::from(paragraph.height.get()),
+            )
+        }
+    };
+    let tx0 = f64::from(item.text_origin.x.get());
+    let ty0 = f64::from(item.text_origin.y.get());
+    let th = match item.paragraph.first_baseline() {
+        Some(_) => f64::from(item.paragraph.height.get()),
+        None => f64::from(leading.get()),
+    };
+    let tx1 = tx0 + f64::from(item.paragraph.width.get());
+    let ty1 = ty0 + th;
+
+    let min_x = mx0.min(tx0);
+    let min_y = my0.min(ty0);
+    let max_x = mx1.max(tx1);
+    let max_y = my1.max(ty1);
+
+    let x = Pt::new("coord", (ox + min_x) as f32).unwrap_or(Pt::ZERO);
+    let y = Pt::new("coord", (oy + min_y) as f32).unwrap_or(Pt::ZERO);
+    let w = Pt::non_negative("size", (max_x - min_x).max(0.0) as f32).unwrap_or(Pt::ZERO);
+    let h = Pt::non_negative("size", (max_y - min_y).max(0.0) as f32).unwrap_or(Pt::ZERO);
+    let size = Size::new(w, h).unwrap_or(Size::ZERO);
+    Rect::from_origin_size(Point { x, y }, size)
 }
 
 #[cfg(test)]

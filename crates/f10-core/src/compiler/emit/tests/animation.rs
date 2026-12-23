@@ -9181,3 +9181,542 @@ fn diagram_bus_branch_stroke_reveal_progressively_sweeps_trunk_and_crossbar_arms
         }
     }
 }
+
+#[cfg(feature = "raster")]
+#[test]
+fn regression_table_mixed_column_and_cell_vertical_rule_opacity() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 120.0 },
+        "defaultTheme": "light",
+        "themes": chart_themes(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "child": {
+                    "type": "table",
+                    "id": "tbl",
+                    "tableStyle": "grid",
+                    "columns": [
+                        { "width": { "type": "pt", "value": 80.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } }
+                    ],
+                    "rows": [
+                        {
+                            "kind": "data",
+                            "cells": [
+                                { "fill": { "type": "solid", "color": "#2563eb" }, "runs": [{ "type": "text", "text": "L" }] },
+                                { "fill": { "type": "solid", "color": "#dc2626" }, "runs": [{ "type": "text", "text": "R" }] }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let targets = compiled.targets();
+    let tbl_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "tbl")
+        .unwrap();
+    let crate::targets::TargetNodeDetail::Table(tbl) = tbl_node.detail.as_ref().unwrap() else {
+        panic!("expected TableTargets");
+    };
+    let row = &tbl.body_rows[0];
+    let c0_rect = row.cells[0].rect;
+    let c1_rect = row.cells[1].rect;
+
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let resting = session.render_frame(&p1(), None).unwrap();
+
+    let is_any_green =
+        |p: [u8; 4]| p[1] > p[0].saturating_add(15) && p[1] > p[2].saturating_add(15);
+    let is_full_green = |p: [u8; 4]| p[1] > 140 && p[0] < 80 && p[2] < 100;
+    let rule_x0 = (c0_rect.x().get() + c0_rect.width().get()).floor() as u32 - 2;
+    let rule_x1 = c1_rect.x().get().ceil() as u32 + 2;
+    let row_y0 = row.rect.y().get() as u32 + 2;
+    let row_y1 = (row.rect.y().get() + row.rect.height().get()) as u32 - 2;
+
+    assert!(
+        count_color_in_rect(&resting, rule_x0, row_y0, rule_x1, row_y1, is_full_green) > 0,
+        "resting vertical rule must be visible"
+    );
+
+    // Hide col 0 via TableColumn and hide adjacent cell (0, 1) via TableCell:
+    // both flanking cells have effective opacity 0.0, so the divider between them must vanish.
+    let mixed_hide = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableColumn {
+                    id: "tbl".to_owned(),
+                    index: 0,
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableCell {
+                    id: "tbl".to_owned(),
+                    section: TableSection::Body,
+                    row_index: 0,
+                    col_index: 1,
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let frame_hidden = session.render_frame(&p1(), Some(&mixed_hide)).unwrap();
+    assert_eq!(
+        count_color_in_rect(
+            &frame_hidden,
+            rule_x0,
+            row_y0,
+            rule_x1,
+            row_y1,
+            is_any_green
+        ),
+        0,
+        "vertical rule between hidden TableColumn 0 and hidden TableCell (0,1) must vanish"
+    );
+
+    // Dim col 0 to 0.2 and cell (0, 1) to 0.2: effective opacity of both flanking cells is 0.2,
+    // so the vertical rule must dim to 0.2 rather than rendering at full 1.0.
+    let mixed_dim = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.2),
+                ..ov(FrameTarget::TableColumn {
+                    id: "tbl".to_owned(),
+                    index: 0,
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.2),
+                ..ov(FrameTarget::TableCell {
+                    id: "tbl".to_owned(),
+                    section: TableSection::Body,
+                    row_index: 0,
+                    col_index: 1,
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let frame_dim = session.render_frame(&p1(), Some(&mixed_dim)).unwrap();
+    assert_eq!(
+        count_color_in_rect(&frame_dim, rule_x0, row_y0, rule_x1, row_y1, is_full_green),
+        0,
+        "vertical rule between 0.2-dimmed TableColumn 0 and 0.2-dimmed TableCell (0,1) must NOT stay full opacity"
+    );
+    assert!(
+        count_color_in_rect(&frame_dim, rule_x0, row_y0, rule_x1, row_y1, is_any_green) > 0,
+        "vertical rule between 0.2-dimmed flanking cells must remain faintly visible"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn regression_list_item_emphasis_and_spotlight_match_targets_rect() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 140.0 },
+        "defaultTheme": "light",
+        "themes": base_themes(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                "child": {
+                    "type": "list",
+                    "id": "bullets",
+                    "marker": { "type": "disc", "size": 4.0 },
+                    "textStyle": "body",
+                    "indent": 14.0,
+                    "subIndent": 14.0,
+                    "itemGap": 10.0,
+                    "items": [
+                        { "runs": [{ "type": "text", "text": "First bullet item" }] },
+                        { "runs": [{ "type": "text", "text": "Second bullet item" }] }
+                    ]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let targets = compiled.targets();
+    let list_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "bullets")
+        .unwrap();
+    let crate::targets::TargetNodeDetail::List(list_detail) = list_node.detail.as_ref().unwrap()
+    else {
+        panic!("expected ListTargets");
+    };
+    let item1_rect = list_detail.items[1].rect;
+
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+
+    // 1. EmphasisBox targeting ListItem(1) must match targeting the explicit targets().rect pixel-for-pixel.
+    let emph_by_target = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::ListItem {
+                            id: "bullets".to_owned(),
+                            index: 1,
+                        },
+                    },
+                    style: EmphasisStyle::Box,
+                    padding: 0.0,
+                    radius: 0.0,
+                    stroke_color: Some("#dc2626".to_owned()),
+                    stroke_width: 1.5,
+                    fill_color: None,
+                    fill_blend: EmphasisFillBlend::Auto,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let emph_by_rect = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Rect {
+                        x: item1_rect.x().get(),
+                        y: item1_rect.y().get(),
+                        width: item1_rect.width().get(),
+                        height: item1_rect.height().get(),
+                    },
+                    style: EmphasisStyle::Box,
+                    padding: 0.0,
+                    radius: 0.0,
+                    stroke_color: Some("#dc2626".to_owned()),
+                    stroke_width: 1.5,
+                    fill_color: None,
+                    fill_blend: EmphasisFillBlend::Auto,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        emph_by_target.pixels() == emph_by_rect.pixels(),
+        "EmphasisBox on FrameTarget::ListItem must match targets().items[1].rect pixel-for-pixel"
+    );
+
+    // 2. SpotlightCutout targeting ListItem(1) must match targeting the explicit targets().rect pixel-for-pixel.
+    let spot_by_target = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    dim_opacity: 0.25,
+                    opacity: 1.0,
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::ListItem {
+                                id: "bullets".to_owned(),
+                                index: 1,
+                            },
+                        },
+                        padding: 2.0,
+                        radius: 2.0,
+                        weight: 1.0,
+                    }],
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let spot_by_rect = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                spotlight: Some(SpotlightSpec {
+                    dim_opacity: 0.25,
+                    opacity: 1.0,
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Rect {
+                            x: item1_rect.x().get(),
+                            y: item1_rect.y().get(),
+                            width: item1_rect.width().get(),
+                            height: item1_rect.height().get(),
+                        },
+                        padding: 2.0,
+                        radius: 2.0,
+                        weight: 1.0,
+                    }],
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        spot_by_target.pixels() == spot_by_rect.pixels(),
+        "SpotlightCutout on FrameTarget::ListItem must match targets().items[1].rect pixel-for-pixel"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn regression_list_item_transform_inside_translucent_parent_matches_page_rect_anchor() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 400.0, "height": 300.0 },
+        "defaultTheme": "light",
+        "themes": {
+            "light": {
+                "colors": { "bg": "#ffffff", "ink": "#dc2626" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "tall": { "fontRole": "sans", "size": 12.0, "weight": 700, "leading": 60.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 180.0, "right": 40.0, "bottom": 20.0, "left": 40.0 },
+                "child": {
+                    "type": "stack",
+                    "children": [{
+                        "node": {
+                            "type": "box",
+                            "id": "card",
+                            "child": {
+                                "type": "list",
+                                "id": "bullets",
+                                "marker": { "type": "disc", "size": 6.0 },
+                                "textStyle": "tall",
+                                "indent": 18.0,
+                                "subIndent": 18.0,
+                                "itemGap": 10.0,
+                                "items": [
+                                    { "runs": [{ "type": "text", "text": "HHH" }] }
+                                ]
+                            }
+                        }
+                    }]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+
+    let item_tr = Transform2D {
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale_x: 1.0,
+        scale_y: 6.0,
+        anchor: TransformAnchor::Baseline {},
+    };
+
+    let full = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    transform: Some(item_tr),
+                    ..ov(FrameTarget::ListItem {
+                        id: "bullets".to_owned(),
+                        index: 0,
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let translucent_parent = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        opacity: Some(0.99),
+                        ..ov(FrameTarget::Node {
+                            id: "card".to_owned(),
+                        })
+                    },
+                    TargetOverride {
+                        transform: Some(item_tr),
+                        ..ov(FrameTarget::ListItem {
+                            id: "bullets".to_owned(),
+                            index: 0,
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+
+    let ink_y_span = |frame: &RasterFrame| -> (u32, u32, usize) {
+        let mut min_y = u32::MAX;
+        let mut max_y = 0_u32;
+        let mut count = 0_usize;
+        let pixels = frame.pixels();
+        let w = frame.width.get();
+        let h = frame.height.get();
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                if pixels[idx] < 250 || pixels[idx + 1] < 250 || pixels[idx + 2] < 250 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    count += 1;
+                }
+            }
+        }
+        (min_y, max_y, count)
+    };
+
+    let (full_min_y, full_max_y, full_count) = ink_y_span(&full);
+    let (alpha_min_y, alpha_max_y, alpha_count) = ink_y_span(&translucent_parent);
+    assert!(full_count > 1_000, "expected visible scaled list item");
+    assert_eq!(
+        alpha_min_y, full_min_y,
+        "translucent parent offscreen layer must not clip top of scaled ListItem"
+    );
+    assert_eq!(
+        alpha_max_y, full_max_y,
+        "translucent parent offscreen layer must not clip bottom of scaled ListItem"
+    );
+    assert_eq!(
+        alpha_count, full_count,
+        "translucent parent offscreen layer must preserve every inked pixel of scaled ListItem"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn regression_table_colspan_flanking_vertical_rule_uses_spanning_cell_effective_opacity() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 140.0 },
+        "defaultTheme": "light",
+        "themes": chart_themes(),
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "box",
+                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                "child": {
+                    "type": "table",
+                    "id": "tbl",
+                    "tableStyle": "grid",
+                    "columns": [
+                        { "width": { "type": "pt", "value": 80.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } },
+                        { "width": { "type": "pt", "value": 80.0 } }
+                    ],
+                    "rows": [
+                        {
+                            "kind": "data",
+                            "cells": [
+                                { "colSpan": 2, "fill": { "type": "solid", "color": "#2563eb" }, "runs": [{ "type": "text", "text": "Span 0..2" }] },
+                                { "fill": { "type": "solid", "color": "#dc2626" }, "runs": [{ "type": "text", "text": "Col 2" }] }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let targets = compiled.targets();
+    let tbl_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "tbl")
+        .unwrap();
+    let crate::targets::TargetNodeDetail::Table(tbl) = tbl_node.detail.as_ref().unwrap() else {
+        panic!("expected TableTargets");
+    };
+    let row = &tbl.body_rows[0];
+    let span_cell_rect = row.cells[0].rect;
+    let right_cell_rect = row.cells[1].rect;
+
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let is_full_green = |p: [u8; 4]| p[1] > 140 && p[0] < 80 && p[2] < 100;
+    let rule_x0 = (span_cell_rect.x().get() + span_cell_rect.width().get()).floor() as u32 - 2;
+    let rule_x1 = right_cell_rect.x().get().ceil() as u32 + 2;
+    let row_y0 = row.rect.y().get() as u32 + 2;
+    let row_y1 = (row.rect.y().get() + row.rect.height().get()) as u32 - 2;
+
+    // Hide columns 1 and 2 while keeping column 0 visible: the colSpan=2 cell stays visible
+    // at max(col0=1.0, col1=0.0) = 1.0, so its right-side divider must remain visible.
+    let state = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableColumn {
+                    id: "tbl".to_owned(),
+                    index: 1,
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::TableColumn {
+                    id: "tbl".to_owned(),
+                    index: 2,
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let frame = session.render_frame(&p1(), Some(&state)).unwrap();
+    assert!(
+        count_color_in_rect(&frame, rule_x0, row_y0, rule_x1, row_y1, is_full_green) > 0,
+        "vertical divider flanking a visible colSpan=2 cell must stay visible when col 1 and col 2 are hidden"
+    );
+}

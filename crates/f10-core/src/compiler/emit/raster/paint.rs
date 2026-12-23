@@ -20,6 +20,7 @@ use crate::compiler::emit::common::{
     trim_connector_polyline,
 };
 use crate::compiler::emit::frame::{EmphasisFillBlend, Transform2D, TransformAnchor};
+use crate::compiler::emit::{MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX};
 use crate::error::{EmitTarget, F10Error};
 use crate::geometry::Point;
 use crate::images::{
@@ -1056,7 +1057,28 @@ pub(super) fn draw_triangle_vertices(
     target.fill_path_in_page(&path, &paint, FillRule::Winding);
 }
 
-fn build_premultiplied_pixmap(decoded: &DecodedRasterPixels) -> Result<Pixmap, F10Error> {
+pub(super) fn build_premultiplied_pixmap(
+    decoded: &DecodedRasterPixels,
+) -> Result<Pixmap, F10Error> {
+    if decoded.width > MAX_RASTER_EDGE_PX || decoded.height > MAX_RASTER_EDGE_PX {
+        return Err(F10Error::RasterEmitFailed {
+            reason: format!(
+                "decoded raster image ({}x{}) exceeds raster limit ({MAX_RASTER_EDGE_PX}px max edge)",
+                decoded.width, decoded.height
+            ),
+        });
+    }
+    let rgba_bytes = u64::from(decoded.width)
+        .checked_mul(u64::from(decoded.height))
+        .and_then(|pixels| pixels.checked_mul(4));
+    if rgba_bytes.is_none_or(|bytes| bytes > MAX_RASTER_CANVAS_BYTES as u64) {
+        return Err(F10Error::RasterEmitFailed {
+            reason: format!(
+                "decoded raster image ({}x{}) exceeds raster byte limit ({MAX_RASTER_CANVAS_BYTES} bytes)",
+                decoded.width, decoded.height
+            ),
+        });
+    }
     let mut pixmap =
         Pixmap::new(decoded.width, decoded.height).ok_or_else(|| F10Error::RasterEmitFailed {
             reason: format!(

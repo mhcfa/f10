@@ -388,16 +388,25 @@ fn include_primitives_precise(
             ChartPrimitive::Text(chart_text) => {
                 let slot_idx = *text_cursor;
                 *text_cursor += 1;
-                if let Some(pre) = pre_shaped.get(slot_idx).and_then(Option::as_ref) {
-                    let start_x = ox + (pre.start_x_offset as f32);
-                    let baseline_y = oy + (pre.local_baseline_y as f32);
-                    let sz = chart_text.size.get().max(1.0);
-                    let w = pre.shaped.width.get().max(0.0);
-                    acc.include_rect(start_x, baseline_y - sz * 0.9, w, sz * 1.2);
-                } else {
-                    include_chart_text_fallback_bounds(ox, oy, chart_text, &mut |x, y, w, h| {
-                        acc.include_rect(x, y, w, h);
-                    });
+                match pre_shaped.get(slot_idx) {
+                    Some(Some(pre)) => {
+                        let start_x = ox + (pre.start_x_offset as f32);
+                        let baseline_y = oy + (pre.local_baseline_y as f32);
+                        let sz = chart_text.size.get().max(1.0);
+                        let w = pre.shaped.width.get().max(0.0);
+                        acc.include_rect(start_x, baseline_y - sz * 0.9, w, sz * 1.2);
+                    }
+                    Some(None) => {}
+                    None => {
+                        include_chart_text_fallback_bounds(
+                            ox,
+                            oy,
+                            chart_text,
+                            &mut |x, y, w, h| {
+                                acc.include_rect(x, y, w, h);
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -411,6 +420,9 @@ pub(crate) fn include_chart_text_fallback_bounds(
     chart_text: &ChartText,
     include_rect: &mut impl FnMut(f32, f32, f32, f32),
 ) {
+    if chart_text.content.is_empty() || !chart_text.size.is_positive() {
+        return;
+    }
     let sz = chart_text.size.get().max(1.0);
     let est_w = (chart_text.content.chars().count() as f32) * sz * 0.8 + sz;
     let px = ox + chart_text.position.x.get();
@@ -634,7 +646,7 @@ mod tests {
 
     use super::{
         BboxAccum, ChartEmphasisFilter, bbox_to_positive_rect, collect_chart_target_bboxes,
-        preshape_chart_scene, resolve_chart_emphasis_bbox,
+        include_chart_text_fallback_bounds, preshape_chart_scene, resolve_chart_emphasis_bbox,
     };
     use crate::charts::tag::ChartChromeKind;
     use crate::charts::{
@@ -836,5 +848,147 @@ mod tests {
             data_bbox.map(f32::to_bits),
             expected_union.finish().unwrap().map(f32::to_bits)
         );
+    }
+
+    #[test]
+    fn include_primitives_precise_skips_empty_and_zero_size_chart_text() {
+        let fonts = bundled_fonts();
+        let w = pt(200.0);
+        let h = pt(120.0);
+        let empty_target = ChartTarget::Bar { category_index: 0 };
+        let zero_size_target = ChartTarget::Bar { category_index: 1 };
+        let mixed_target = ChartTarget::Bar { category_index: 2 };
+
+        let scene = ChartScene {
+            viewport: ChartViewport::new(w, h).unwrap(),
+            plot_box: Rect::new(pt(10.0), pt(10.0), pt(180.0), pt(100.0)).unwrap(),
+            font_families: vec!["Instrument Sans".to_owned()],
+            primitives: vec![
+                ChartPrimitive::Tagged {
+                    tag: ChartTag::target(empty_target.clone(), ChartPart::Label, None),
+                    children: vec![ChartPrimitive::Text(chart_text(
+                        "",
+                        50.0,
+                        40.0,
+                        10.0,
+                        ChartTextAnchor::Middle,
+                    ))],
+                },
+                ChartPrimitive::Tagged {
+                    tag: ChartTag::target(zero_size_target.clone(), ChartPart::Label, None),
+                    children: vec![ChartPrimitive::Text(chart_text(
+                        "Invisible",
+                        90.0,
+                        50.0,
+                        0.0,
+                        ChartTextAnchor::Middle,
+                    ))],
+                },
+                ChartPrimitive::Tagged {
+                    tag: ChartTag::target(mixed_target.clone(), ChartPart::Shape, None),
+                    children: vec![
+                        ChartPrimitive::Rect {
+                            rect: Rect::new(pt(120.0), pt(30.0), pt(20.0), pt(40.0)).unwrap(),
+                            fill: None,
+                            stroke: None,
+                            radius: Pt::ZERO,
+                        },
+                        ChartPrimitive::Text(chart_text(
+                            "",
+                            10.0,
+                            10.0,
+                            12.0,
+                            ChartTextAnchor::Start,
+                        )),
+                    ],
+                },
+            ],
+            zero_baseline: None,
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Unclipped,
+            domains: None,
+            category_ticks: None,
+            legend: None,
+            segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
+            polar: None,
+            sankey: None,
+            treemap: None,
+        };
+
+        let pre_shaped = preshape_chart_scene(&scene, &fonts);
+        assert_eq!(pre_shaped.len(), 3);
+        assert!(pre_shaped.iter().all(Option::is_none));
+
+        let empty_sankey = IndexMap::new();
+        let collected = collect_chart_target_bboxes(10.0, 20.0, &scene, &pre_shaped, &empty_sankey);
+        assert!(
+            !collected.contains_key(&empty_target),
+            "empty ChartText with Some(None) pre_shaped slot must not fabricate fallback bounds"
+        );
+        assert!(
+            !collected.contains_key(&zero_size_target),
+            "zero-size ChartText with Some(None) pre_shaped slot must not fabricate fallback bounds"
+        );
+        assert_eq!(
+            collected.get(&mixed_target).copied(),
+            Some([130.0, 50.0, 150.0, 90.0]),
+            "empty ChartText alongside a rect must not expand the target bbox"
+        );
+        assert_eq!(
+            resolve_chart_emphasis_bbox(
+                10.0,
+                20.0,
+                &scene,
+                &pre_shaped,
+                &empty_sankey,
+                &ChartEmphasisFilter::Target {
+                    target: &empty_target,
+                    part: None,
+                },
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_chart_emphasis_bbox(
+                10.0,
+                20.0,
+                &scene,
+                &pre_shaped,
+                &empty_sankey,
+                &ChartEmphasisFilter::Target {
+                    target: &zero_size_target,
+                    part: None,
+                },
+            ),
+            None
+        );
+
+        // Fallback path (empty pre_shaped slice and direct include_chart_text_fallback_bounds)
+        // must equally skip empty and zero-size ChartText rather than fabricating bounds.
+        let fallback_collected =
+            collect_chart_target_bboxes(10.0, 20.0, &scene, &[], &empty_sankey);
+        assert!(!fallback_collected.contains_key(&empty_target));
+        assert!(!fallback_collected.contains_key(&zero_size_target));
+        assert_eq!(
+            fallback_collected.get(&mixed_target).copied(),
+            Some([130.0, 50.0, 150.0, 90.0])
+        );
+
+        let mut direct_acc = BboxAccum::new();
+        include_chart_text_fallback_bounds(
+            10.0,
+            20.0,
+            &chart_text("", 50.0, 40.0, 10.0, ChartTextAnchor::Middle),
+            &mut |x, y, w, h| direct_acc.include_rect(x, y, w, h),
+        );
+        include_chart_text_fallback_bounds(
+            10.0,
+            20.0,
+            &chart_text("Invisible", 90.0, 50.0, 0.0, ChartTextAnchor::Middle),
+            &mut |x, y, w, h| direct_acc.include_rect(x, y, w, h),
+        );
+        assert_eq!(direct_acc.finish(), None);
     }
 }

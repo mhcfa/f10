@@ -21,12 +21,10 @@ use crate::compiler::inspect::chart::{
     bbox_to_positive_rect, collect_chart_target_bboxes, preshape_chart_scene, sankey_node_stage_map,
 };
 use crate::compiler::inspect::{
-    laid_out_chart_scene, normalize_inline, resolve_bound_span_paragraph,
+    laid_out_chart_scene, list_item_page_rect, normalize_inline, resolve_bound_span_paragraph,
 };
 use crate::compiler::layout::table::LaidOutTableRow;
-use crate::compiler::layout::{
-    LaidOutDocument, LaidOutList, LaidOutListItem, LaidOutListMarker, LaidOutNode, LaidOutNodeKind,
-};
+use crate::compiler::layout::{LaidOutDocument, LaidOutList, LaidOutNode, LaidOutNodeKind};
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
@@ -1219,58 +1217,6 @@ fn extract_table_targets(table: &BoundTable, laid_out_node: Option<&LaidOutNode>
         body_rows,
         columns,
     }
-}
-
-fn list_item_page_rect(list_origin: Point, leading: Pt, item: &LaidOutListItem) -> Rect {
-    let ox = f64::from(list_origin.x.get());
-    let oy = f64::from(list_origin.y.get());
-    let (mx0, my0, mx1, my1) = match &item.marker {
-        LaidOutListMarker::Disc { center, diameter } => {
-            let r = f64::from(diameter.get()) * 0.5;
-            let cx = f64::from(center.x.get());
-            let cy = f64::from(center.y.get());
-            (cx - r, cy - r, cx + r, cy + r)
-        }
-        LaidOutListMarker::Square { rect } | LaidOutListMarker::Dash { rect } => {
-            let x = f64::from(rect.x().get());
-            let y = f64::from(rect.y().get());
-            (
-                x,
-                y,
-                x + f64::from(rect.width().get()),
-                y + f64::from(rect.height().get()),
-            )
-        }
-        LaidOutListMarker::Number { origin, paragraph } => {
-            let x = f64::from(origin.x.get());
-            let y = f64::from(origin.y.get());
-            (
-                x,
-                y,
-                x + f64::from(paragraph.width.get()),
-                y + f64::from(paragraph.height.get()),
-            )
-        }
-    };
-    let tx0 = f64::from(item.text_origin.x.get());
-    let ty0 = f64::from(item.text_origin.y.get());
-    let th = match item.paragraph.first_baseline() {
-        Some(_) => f64::from(item.paragraph.height.get()),
-        None => f64::from(leading.get()),
-    };
-    let tx1 = tx0 + f64::from(item.paragraph.width.get());
-    let ty1 = ty0 + th;
-
-    let min_x = mx0.min(tx0);
-    let min_y = my0.min(ty0);
-    let max_x = mx1.max(tx1);
-    let max_y = my1.max(ty1);
-    rect_from_f64_xywh(
-        ox + min_x,
-        oy + min_y,
-        (max_x - min_x).max(0.0),
-        (max_y - min_y).max(0.0),
-    )
 }
 
 fn collect_list_items(

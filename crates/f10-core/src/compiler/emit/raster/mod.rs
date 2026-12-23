@@ -66,14 +66,16 @@ use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::inspect::chart::{
     ChartEmphasisFilter, PreShapedChartText, resolve_chart_emphasis_bbox, sankey_node_stage_map,
 };
-use crate::compiler::inspect::{PageSelector, resolve_bound_span_paragraph, resolve_page_selector};
+use crate::compiler::inspect::{
+    PageSelector, list_item_page_rect, resolve_bound_span_paragraph, resolve_page_selector,
+};
 use crate::compiler::layout::table::{LaidOutTable, LaidOutTableRow};
 use crate::compiler::layout::{
-    LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListMarker,
-    LaidOutNodeKind,
+    LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutList, LaidOutListItem,
+    LaidOutListMarker, LaidOutNodeKind,
 };
 use crate::error::{EmitTarget, F10Error};
-use crate::geometry::{Pt, Rect, Size};
+use crate::geometry::{Point, Pt, Rect, Size};
 use crate::id::NodeId;
 use crate::images::DecodedImagePayload;
 #[cfg(feature = "svg")]
@@ -2189,13 +2191,18 @@ impl<'a> RasterContext<'a> {
             };
 
             if let Some(ov) = item_ov {
-                if let Some(bbox) = list_item_bbox(node_x, node_y, laid_out_item) {
-                    with_override_scope(
-                        target,
-                        OverrideScope::uniform(ov.opacity.unwrap_or(1.0), ov.transform, bbox),
-                        paint_item_inner,
-                    )?;
-                }
+                let (anchor_bbox, layer_bbox) =
+                    list_item_override_bboxes(rect.origin(), bound_list.leading, laid_out_item);
+                with_override_scope(
+                    target,
+                    OverrideScope {
+                        opacity: ov.opacity.unwrap_or(1.0),
+                        transform: ov.transform,
+                        anchor_bbox,
+                        layer_bbox,
+                    },
+                    paint_item_inner,
+                )?;
             } else {
                 paint_item_inner(target)?;
             }
@@ -2472,19 +2479,26 @@ impl<'a> RasterContext<'a> {
             let row_rect_bbox = row_rect_bbox_of(r);
             let row_layer_bbox = row_bounds.finish().unwrap_or(row_rect_bbox);
 
-            let mut row_col_cell_ops = vec![1.0_f32; col_count];
+            let mut row_col_eff_ops = col_ops.clone();
             for (cell_idx, bound_cell) in bound_row.cells.iter().enumerate() {
                 let cell_op = effective_op(table_ov.cell_overrides.get(&(r, cell_idx)));
-                let end_col = bound_cell
-                    .col_start
-                    .saturating_add(bound_cell.col_span.get() as usize)
-                    .min(col_count);
-                for slot in row_col_cell_ops
+                let col_span = bound_cell.col_span.get() as usize;
+                let end_col = bound_cell.col_start.saturating_add(col_span).min(col_count);
+                let cell_col_op = if col_span <= 1 {
+                    col_ops.get(bound_cell.col_start).copied().unwrap_or(1.0)
+                } else {
+                    col_ops
+                        .get(bound_cell.col_start..end_col)
+                        .filter(|s| !s.is_empty())
+                        .map_or(1.0, |slice| slice.iter().copied().fold(0.0_f32, f32::max))
+                };
+                let eff_cell_op = cell_col_op * cell_op;
+                for slot in row_col_eff_ops
                     .get_mut(bound_cell.col_start..end_col)
                     .into_iter()
                     .flatten()
                 {
-                    *slot = cell_op;
+                    *slot = eff_cell_op;
                 }
             }
 
@@ -2540,18 +2554,13 @@ impl<'a> RasterContext<'a> {
                         if slice_bot <= slice_top || vrule.border.thickness_f64() <= 0.0 {
                             continue;
                         }
-                        let left_op = col_ops.get(vrule.col_after).copied().unwrap_or(1.0);
-                        let right_op = col_ops.get(vrule.col_after + 1).copied().unwrap_or(1.0);
-                        let col_scale = left_op.max(right_op);
-                        let left_cell_op = row_col_cell_ops
-                            .get(vrule.col_after)
-                            .copied()
-                            .unwrap_or(1.0);
-                        let right_cell_op = row_col_cell_ops
+                        let left_eff_op =
+                            row_col_eff_ops.get(vrule.col_after).copied().unwrap_or(1.0);
+                        let right_eff_op = row_col_eff_ops
                             .get(vrule.col_after + 1)
                             .copied()
                             .unwrap_or(1.0);
-                        let rule_scale = col_scale * left_cell_op.max(right_cell_op);
+                        let rule_scale = left_eff_op.max(right_eff_op);
                         if rule_scale <= 0.0 {
                             continue;
                         }
@@ -3240,13 +3249,18 @@ impl<'a> RasterContext<'a> {
                     node_id,
                     item_index,
                 } => {
+                    let bound = self.inner.doc.node(*node_id)?;
                     let laid_out = self.inner.layout.node(*node_id)?;
-                    let LaidOutNodeKind::List(list) = &laid_out.kind else {
+                    let (BoundNode::List(bound_list), LaidOutNodeKind::List(list)) =
+                        (&bound.kind, &laid_out.kind)
+                    else {
                         return None;
                     };
                     let item = list.items.get(*item_index)?;
-                    list_item_bbox(laid_out.rect.x().get(), laid_out.rect.y().get(), item)
-                        .map(single)
+                    let r = list_item_page_rect(laid_out.rect.origin(), bound_list.leading, item);
+                    let x = r.x().get();
+                    let y = r.y().get();
+                    Some(single([x, y, x + r.width().get(), y + r.height().get()]))
                 }
                 ResolvedTarget::DiagramConnector {
                     node_id,
@@ -3670,11 +3684,31 @@ fn bus_connector_bbox(
     b.finish()
 }
 
-fn list_item_bbox(
-    rx: f32,
-    ry: f32,
-    item: &crate::compiler::layout::LaidOutListItem,
-) -> Option<[f32; 4]> {
+fn list_item_override_bboxes(
+    list_origin: Point,
+    leading: Pt,
+    item: &LaidOutListItem,
+) -> ([f32; 4], [f32; 4]) {
+    let item_rect = list_item_page_rect(list_origin, leading, item);
+    let anchor_bbox = [
+        item_rect.x().get(),
+        item_rect.y().get(),
+        item_rect.x().get() + item_rect.width().get(),
+        item_rect.y().get() + item_rect.height().get(),
+    ];
+    let layer_bbox = match list_item_bbox(list_origin.x.get(), list_origin.y.get(), item) {
+        Some(pb) => [
+            anchor_bbox[0].min(pb[0]),
+            anchor_bbox[1].min(pb[1]),
+            anchor_bbox[2].max(pb[2]),
+            anchor_bbox[3].max(pb[3]),
+        ],
+        None => anchor_bbox,
+    };
+    (anchor_bbox, layer_bbox)
+}
+
+fn list_item_bbox(rx: f32, ry: f32, item: &LaidOutListItem) -> Option<[f32; 4]> {
     let mut bounds = SubtreeBounds::new();
     match &item.marker {
         LaidOutListMarker::Disc { center, diameter } => {
@@ -4098,18 +4132,19 @@ fn collect_subtree_bounds_inner(
                 bounds.include_paragraph(rx, ry, paragraph);
             }
         }
-        BoundNode::List(_) => {
+        BoundNode::List(bound_list) => {
             if let LaidOutNodeKind::List(laid_out_list) = &laid_out_node.kind {
                 let item_ovs = ctx.frame.and_then(|fs| fs.list_overrides.get(&node_id));
+                let list_origin = laid_out_node.rect.origin();
                 for (item_idx, item) in laid_out_list.items.iter().enumerate() {
-                    if let Some(ib) = list_item_bbox(rx, ry, item) {
-                        bounds.include_bbox(ib);
-                        if let Some(tr) = item_ovs
-                            .and_then(|m| m.get(&item_idx))
-                            .and_then(|ov| ov.transform)
-                        {
-                            bounds.include_bbox(expand_bbox_by_transform(ib, ib, tr));
-                        }
+                    let (anchor_bbox, layer_bbox) =
+                        list_item_override_bboxes(list_origin, bound_list.leading, item);
+                    bounds.include_bbox(layer_bbox);
+                    if let Some(tr) = item_ovs
+                        .and_then(|m| m.get(&item_idx))
+                        .and_then(|ov| ov.transform)
+                    {
+                        bounds.include_bbox(expand_bbox_by_transform(layer_bbox, anchor_bbox, tr));
                     }
                 }
             }
