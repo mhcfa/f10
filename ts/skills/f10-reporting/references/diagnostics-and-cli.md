@@ -55,7 +55,7 @@ Use `isDiagnosticCode(value)`. Compiler diagnostics never set both `label` and `
   - **Sankey (`sankey`):** Checks node label AABBs against other node labels, bars, stage headers, and viewport bounds, plus stage header pairs, header-vs-bar hits, and header viewport exits.
   - Fix by enlarging the slot, setting `categoryTickStep`, adjusting `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`innerRadiusRatio`, shortening/disabling labels, or lowering chart typography.
 - **`CONNECTOR_COLLISION` (`warning`):** Post-routing `diagram` audit (`1e-3pt` tolerance) for segment-vs-obstacle, label-vs-obstacle, and label-vs-label hits (non-blocking for strict emit and CLI exit `0`).
-  - Excludes only proper enclosing ancestors, checks sibling connectors' labels, uses visible-line ink bounds for `text`, and stops descending into painted cards. Fix by widening gutters inside `diagram.child` or adjusting `port`, `bend`, `corridorRoute`, or label offsets.
+  - Excludes only proper enclosing ancestors, checks sibling connectors' labels, uses visible-line ink bounds for `text`, stops descending into painted cards, and appends an additive minimum corridor-clearance hint when a connector crosses an obstacle. Fix by widening gutters inside `diagram.child` or adjusting `port`, `bend`, `corridorRoute`, or label offsets.
 
 ## 3. Fail-Fast Errors (`F10Error` & 47 `ERROR_CODES`)
 

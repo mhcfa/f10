@@ -94,7 +94,7 @@ Default WASM builds bundle 3 Latin variable families (6 `.ttf` faces, Roman + It
 
 - **Strict builder & option guards:**
   - TS spec, layout, chart, and theme builders (attaching `astPath`), plus `BuiltDocument` envelopes, `compile()`, `savePdf()`, and the 5 disk loaders (omitting `astPath`), reject non-plain objects and unknown own keys (even `undefined`) upfront with `F10Error("INVALID_VALUE")`.
-  - `saveDebugPdf()`, `savePptx()`, `savePng()`, and `CompiledDocument` emit/markdown methods reject non-plain options in TS (`INVALID_VALUE`) and unknown keys in WASM (`INVALID_JSON`). `BoxStrokeInput`/`StrokeSideSpec` throw `F10Error("INVALID_BOX_STROKE")` on non-plain, mixed, or unknown stroke keys and invalid styles (non-finite `weight` throws `INVALID_VALUE`).
+  - `saveDebugPdf()`, `savePptx()`, and `savePng()` reject non-plain options in TS (`INVALID_VALUE`) and unknown keys in WASM (`INVALID_JSON`); `CompiledDocument` emit/markdown methods forward options directly to WASM (`INVALID_JSON` on non-plain options or unknown keys). `BoxStrokeInput`/`StrokeSideSpec` throw `F10Error("INVALID_BOX_STROKE")` on non-plain, mixed, or unknown stroke keys and invalid styles (non-finite `weight` throws `INVALID_VALUE`).
 - **Raw-spec passthrough:** `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, `document()`'s `themes[*]` passthrough, and raw JSON `compile()` preserve unknown own keys so Rust Pass 1 `deny_unknown_fields` (`INVALID_JSON`) validates them. Cyclic references fail upfront with `INVALID_VALUE`.
 - **Finiteness & serialization helpers:**
   - `normalizeFiniteNumber(v, astPath?)` enforces finite `f32` and `normalizeFiniteF64(v, astPath?)` enforces finite `f64`; both normalize `-0 -> 0`.

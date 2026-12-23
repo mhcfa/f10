@@ -133,9 +133,10 @@ Compiled native-size showcase PDF is available at `assets/showcase/f10-showcase.
   </tr>
 </table>
 
-For a narrated video example, see:
+For video examples, see:
 
-- **16:9 kinetic keynote:** `examples/orbital-keynote/` (`slides.ts` + `storyboard.ts`), a 6-slide dual-theme (`obsidian` + warm `paperLight`) widescreen briefing exercising whole-SVG and multi-layer `target.svgElement` choreography (`orbital-constellation.svg` + `vela-mark-dark.svg`) alongside all 7 motion actions (`reveal`, `revealRows`, `revealChart` across 5 chart types, `draw` on SVGs/rules/marks/diagrams, `highlight`, `emphasisBox` with dark `Screen` and light `Multiply` blends, and `zoom` with intra-beat fractional pans and multi-target `svgElement` / `diagramAnchor` framing) plus `fade`/`slide`/`cut` transitions and `.srt`/`.vtt` sidecars.
+- **16:9 kinetic keynote (narrated):** `examples/orbital-keynote/` (`slides.ts` + `storyboard.ts`), a 6-slide dual-theme (`obsidian` + warm `paperLight`) widescreen briefing exercising whole-SVG and multi-layer `target.svgElement` choreography (`orbital-constellation.svg` + `vela-mark-dark.svg`) alongside all 7 motion actions (`reveal`, `revealRows`, `revealChart` across 5 chart types, `draw` on SVGs/rules/marks/diagrams, `highlight`, `emphasisBox` with dark `Screen` and light `Multiply` blends, and `zoom` with intra-beat fractional pans and multi-target `svgElement` / `diagramAnchor` framing) plus `fade`/`slide`/`cut` transitions and `.srt`/`.vtt` sidecars.
+- **16:9 motion catalog (silent, zero-TTS):** `examples/motion-showcase/` (`slides.ts` + `storyboard.ts`), a 7-slide silent choreography catalog demonstrating `sankeyPath` tracing, chart sub-target zoom, progressive diagram bus sweep, a 2×2 SVG draw-mode matrix, multi-target `targets[]` entrances, and `beat.durationSec` timing without TTS or `--estimate`.
 
 ## License
 

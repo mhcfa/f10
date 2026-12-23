@@ -24,7 +24,7 @@ Builders `storyboard(input)`, `scene(input)`, and `beat(input)` validate plain o
 
 - **Scene & beat fields:** `scene` accepts `{ id?, pageId, transition?, beats }`; `beat` accepts `{ id?, caption?, say?, durationSec?, pauseAfter?, audioFile?, actions? }`. `SceneTransitionInput` accepts `"cut"`, `"fade"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, or `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`.
 - **Beat duration precedence:** Resolved audio duration > `beat.durationSec` > silent `0s` (when resolved spoken text and `audioFile` are absent) > `--estimate` (`estimate: true`) > `MISSING_BEAT_DURATION`. Total beat duration (`speechDurationSec + pauseAfterSec`) must be `> 0` (`INVALID_BEAT_TIMING`). Silent timed beats (`voice` omitted + `beat.durationSec > 0`, no `caption`/`say`/`audioFile`) drive `speechDurationSec` keyless and offline without `--estimate`.
-- **Duplicate `beat.id`:** Throws `F10Error("INVALID_VALUE")` in `storyboard()` and in `checkVideo()` audio mode; emits `INVALID_BEAT_TIMING` on raw unbuilt specs in `checkVideo({ estimate: true })` and `renderVideo()`.
+- **Duplicate `beat.id` & `beatKey`:** Duplicate `beat.id` and implicit-vs-explicit computed `beatKey` collisions (`scene-<si>.beat-<bi>`) throw `F10Error("INVALID_VALUE")` in `storyboard()` and emit `INVALID_BEAT_TIMING` on raw unbuilt specs in `checkVideo()` and `renderVideo()` (before TTS).
 - **Whole-video budget:** Optional `targetDurationSec` emits advisory `DURATION_BUDGET_EXCEEDED` when total duration exceeds it.
 
 ### `StoryboardDefaultsSpec` Defaults
@@ -215,7 +215,7 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 | `prerecorded` | none                     | none                 | Loads `.wav` from disk on every run                                        |
 
 - **`voice.speed` (`[0.25, 4.0]`, default `1.0`):** Scales `--estimate` durations, is included in TTS cache keys across providers, and transmits to `elevenlabs` and `openai`; `gemini` omits `speed` from API requests.
-- **`openai` custom `baseUrl`:** Never auto-forwards `OPENAI_API_KEY` to loopback or plaintext `http:` hosts; pass explicit `ttsOptions.apiKey` when local servers require auth.
+- **`openai` custom `baseUrl`:** Rejects embedded URL credentials (`INVALID_VALUE`) and never auto-forwards `OPENAI_API_KEY` to loopback or plaintext `http:` hosts; pass explicit `ttsOptions.apiKey` when local servers require auth.
 - **Per-beat `.wav` & `prerecorded`:** `beat.audioFile` overrides TTS on any provider (resolved from `baseDir`). `prerecorded` falls back to `<baseDir>/<voice.baseDir ?? ".">/<beatKey>.wav` (`beatKey` = `beat.id` or `scene-<si>.beat-<bi>`; `beat.id` cannot contain `/`, `\`, or `\0`, and cannot equal `.` or `..`).
 - **Concurrency & retries:**
   - Cold TTS defaults to `concurrency = 2` for `gemini` and `4` for `elevenlabs`/`openai` (override via `options.concurrency`).
@@ -243,7 +243,7 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 - **Shared `BuiltDocument` & music gates:**
   - Both `checkVideo()` and `renderVideo()` hydrate `BuiltDocument` (`assets`, `fonts`, `bundledLatin`) relative to `baseDir ?? process.cwd()`, rejecting non-empty `assets` + `options.images` or non-empty `fonts`/explicit `bundledLatin` + `options.fonts` (`INVALID_VALUE`).
   - Both validate `storyboard.music` readability FFmpeg-free before TTS (`AUDIO_FILE_NOT_FOUND`).
-- **`checkVideo(docOrCompiled, storyboard, options?)`:** Runs FFmpeg-free spatial, audio/estimate, and CFR timeline audits. Accepts `DocumentInput | CompiledDocument` (reusing caller-owned `CompiledDocument` without disposing; rejects `fonts`/`images` options with it), returning `captionCues`, optional `musicPath`, and `videoReport` (`formatVideoAuditText()`).
+- **`checkVideo(docOrCompiled, storyboard, options?)`:** Runs FFmpeg-free spatial, audio/estimate, and CFR timeline audits. Accepts `DocumentInput | CompiledDocument` (reusing caller-owned `CompiledDocument` without disposing; rejects `fonts`/`images` options with it), skips TTS when spatial or static storyboard errors are present (falling back to estimate durations, matching `renderVideo()`), and returns `captionCues`, optional `musicPath`, and `videoReport` (`formatVideoAuditText()`).
 - **`renderVideo(documentInput, storyboard, options)`:**
   - Requires raw `DocumentSpec` or `BuiltDocument` (rejects `CompiledDocument` with `INVALID_VALUE`), rejects colliding or directory `outputPath`/`srtPath`/`vttPath`, and throws `VideoError("VIDEO_RENDER_BLOCKED")` before TTS on spatial or static storyboard errors and before FFmpeg on timing errors.
   - Rasterizes across worker threads (`workers: 4`, `maxInFlight: 8`) and emits BT.709 H.264/AAC CFR `.mp4` (`+faststart`; `quality: "draft"` uses ultrafast CRF 23).
