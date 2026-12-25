@@ -157,8 +157,12 @@ Rejects all categorical `ChartMarkSpec` shapes (`INVALID_VALUE` in TS builders, 
 ```
 
 - **Syntax:** Rejects control chars (`CONTROL_CHARACTER`) and requires one `{:...}` block with no stray braces (no brace escaping, width/zero-padding, `-`/space signs, or `e`/`g`).
-- **Sign & currency splitting:** Omitted sign shows `-`; `+` shows `+` on post-rounding positives; `(` wraps negatives in accounting parentheses around `(currency + digits + % + suffix)`. Post-rounding zero omits all sign/parens.
-  - When `<prefix>` ends with a Unicode `Sc` currency symbol (optionally preceded by `[A-Z]{1,3}` after start or non-alphanumeric, e.g., `"US$"` but not `"$ "`), `-`, `+`, or `(` splits before the currency prefix.
+- **Sign & currency splitting:**
+  - Omitted sign shows `-` on negatives, `+` adds `+` on post-rounding positives, and `(` wraps negatives as `(currency + digits + % + suffix)`; post-rounding zero omits all signs and parentheses.
+  - Put `+` inside `{:...}` (or call `formatSignedDelta(value, "${:,.0f}")`) rather than in `<prefix>`, because `<prefix>` emits literally on every value (`"+${:,.0f}"` produces `"+-$25"` on `-25`).
+  - When `<prefix>` ends flush with a Unicode `Sc` currency symbol (optionally preceded by `[A-Z]{1,3}` after start or non-alphanumeric, e.g., `"US$"`), `-`, `+`, and `(` split before the currency prefix.
+  - Keep the currency symbol directly adjacent to `{:...}`; any trailing character such as a space or invisible `\u2060` disables splitting (`"$\u2060{:,.1f}B"` renders `"$-18.1B"`).
+  - Examples: `"${:,.1f}B"` -> `"-$18.1B"`, `"${:+,.0f}"` -> `"+$25"` / `"-$25"`, and `"${:(,.0f}"` -> `"($25)"`.
 - **Grouping, precision & kind:** `,` adds thousands separators; `.<prec>` accepts `0..=100` (half-to-even; disallowed on `d`). Omitted `.<prec>` on default/`f`/`%` uses shortest round-trip decimals (not 6 decimals; `{:%}` shifts decimal digits right by 2 places).
   - `d` rounds to integer; `%` multiplies by `100` and appends `%` (overflow throws `INVALID_CHART` in charts or `INVALID_VALUE` in standalone helpers).
 - **Standalone helpers (`"f10-engine"`, WASM-backed):** `formatNumber(value, format?)` (omitted format uses grouped shortest decimals) and `formatSignedDelta(value, format?)` (forces `+` on post-rounding positives). Throw `CONTROL_CHARACTER` on control chars and `INVALID_VALUE` (no `astPath`) on syntax/type/precision/overflow errors.
