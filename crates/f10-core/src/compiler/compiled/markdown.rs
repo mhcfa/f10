@@ -310,6 +310,11 @@ impl<'a> RenderContext<'a> {
             format_pt(rect.height()),
         );
 
+        // Optional `| id=<element_id>` when node carries a page-unique `id`.
+        if let Some(element_id) = &node.element_id {
+            let _ = write!(out, " | id={element_id}");
+        }
+
         // Optional `| theme=<id>` when active theme diverges from rendered parent theme.
         if &node.active_theme != parent_theme {
             let _ = write!(out, " | theme={}", node.active_theme);

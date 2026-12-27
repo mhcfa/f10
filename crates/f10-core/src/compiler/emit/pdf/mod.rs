@@ -5,8 +5,6 @@ pub(in crate::compiler::emit) mod debug;
 #[cfg(feature = "svg")]
 mod svg;
 
-use std::f32::consts::SQRT_2;
-
 use indexmap::{Equivalent, IndexMap};
 use krilla::action::LinkAction;
 use krilla::annotation::{LinkAnnotation, Target};
@@ -35,8 +33,9 @@ use crate::compiler::bind::{
     BoundText,
 };
 use crate::compiler::emit::common::{
-    ClassifiedFill, SharedTextShaper, clamp_radius, classify_fill, collect_bound_list_items,
-    is_degenerate_uniform_stroke, validate_document_pages, validate_internal_link_target,
+    ClassifiedFill, KAPPA, SharedTextShaper, clamp_radius, classify_fill, collect_bound_list_items,
+    exif_image_transform, is_degenerate_uniform_stroke, stroke_dash_pattern, trim_arrowed_segment,
+    trim_connector_polyline, validate_document_pages, validate_internal_link_target,
     validate_table_shape,
 };
 use crate::compiler::emit::pdf::chart::{ChartDrawContext, paint_chart_scene};
@@ -52,12 +51,9 @@ use crate::error::{EmitTarget, F10Error};
 use crate::fonts::{FontSet, FontVariationCoord};
 use crate::geometry::Rect;
 use crate::id::{FontBlobId, NodeId};
-use crate::images::{DecodedImagePayload, ExifOrientation};
-use crate::spec::{ArrowDimensions, ArrowHead, Direction, ImageFit, Rgba, StrokeStyle};
+use crate::images::DecodedImagePayload;
+use crate::spec::{ArrowHead, Direction, ImageFit, Rgba, StrokeStyle};
 use crate::text::{ShapedGlyphRun, ShapedParagraph, TextShaper};
-
-/// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
-const KAPPA: f32 = 4.0 * (SQRT_2 - 1.0) / 3.0;
 
 #[derive(Debug, Clone, Copy)]
 enum ClipBounds {
@@ -1402,7 +1398,11 @@ impl EmitContext<'_, '_, '_, '_> {
 
         match &asset.payload {
             DecodedImagePayload::Raster { image, orientation } => {
-                let (raw_w, raw_h, transform) = exif_image_transform(*orientation, dx, dy, dw, dh);
+                let exif_ts = exif_image_transform(*orientation, dx, dy, dw, dh);
+                let (raw_w, raw_h) = (exif_ts.raw_w, exif_ts.raw_h);
+                let transform = Transform::from_row(
+                    exif_ts.sx, exif_ts.ky, exif_ts.kx, exif_ts.sy, exif_ts.tx, exif_ts.ty,
+                );
                 if !transform.tx().is_finite() || !transform.ty().is_finite() {
                     return Err(F10Error::PdfEmitFailed {
                         reason: format!(
@@ -1667,49 +1667,6 @@ fn push_cover_clip(
             Ok(true)
         }
         ImageFit::Contain | ImageFit::Fill => Ok(false),
-    }
-}
-
-fn exif_image_transform(
-    orientation: ExifOrientation,
-    dx: f32,
-    dy: f32,
-    dw: f32,
-    dh: f32,
-) -> (f32, f32, Transform) {
-    match orientation {
-        ExifOrientation::Normal => (dw, dh, Transform::from_row(1.0, 0.0, 0.0, 1.0, dx, dy)),
-        ExifOrientation::FlipH => (
-            dw,
-            dh,
-            Transform::from_row(-1.0, 0.0, 0.0, 1.0, dx + dw, dy),
-        ),
-        ExifOrientation::Rotate180 => (
-            dw,
-            dh,
-            Transform::from_row(-1.0, 0.0, 0.0, -1.0, dx + dw, dy + dh),
-        ),
-        ExifOrientation::FlipV => (
-            dw,
-            dh,
-            Transform::from_row(1.0, 0.0, 0.0, -1.0, dx, dy + dh),
-        ),
-        ExifOrientation::Transpose => (dh, dw, Transform::from_row(0.0, 1.0, 1.0, 0.0, dx, dy)),
-        ExifOrientation::Rotate90Cw => (
-            dh,
-            dw,
-            Transform::from_row(0.0, 1.0, -1.0, 0.0, dx + dw, dy),
-        ),
-        ExifOrientation::Transverse => (
-            dh,
-            dw,
-            Transform::from_row(0.0, -1.0, -1.0, 0.0, dx + dw, dy + dh),
-        ),
-        ExifOrientation::Rotate270Cw => (
-            dh,
-            dw,
-            Transform::from_row(0.0, -1.0, 1.0, 0.0, dx, dy + dh),
-        ),
     }
 }
 
@@ -2139,80 +2096,28 @@ fn draw_arrowed_segment(
         return draw_line_segment(surface, start, end, side);
     }
 
-    let (x1, y1) = start;
-    let (x2, y2) = end;
     if !side.weight.is_positive() {
         return Ok(());
     }
-    if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: format!("non-finite arrowed segment endpoints ({x1}, {y1}) -> ({x2}, {y2})"),
-        });
-    }
 
-    let x1_f64 = f64::from(x1);
-    let y1_f64 = f64::from(y1);
-    let x2_f64 = f64::from(x2);
-    let y2_f64 = f64::from(y2);
-    let dx = x2_f64 - x1_f64;
-    let dy = y2_f64 - y1_f64;
-    let segment_len = dx.hypot(dy);
-    if !segment_len.is_finite() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: format!(
-                "arrowed segment length overflows finite range ({x1}, {y1}) -> ({x2}, {y2})"
-            ),
-        });
-    }
-    if segment_len <= 0.0 {
-        return Ok(());
-    }
-
-    let ux = dx / segment_len;
-    let uy = dy / segment_len;
-    let weight_f64 = f64::from(side.weight.get());
-    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    if !start_trim.is_finite() || !end_trim.is_finite() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: format!(
-                "arrowhead dimensions overflow finite range for weight {}pt",
-                side.weight.get()
-            ),
-        });
-    }
-
-    if segment_len > start_trim + end_trim {
-        let sx1 = (x1_f64 + ux * start_trim) as f32;
-        let sy1 = (y1_f64 + uy * start_trim) as f32;
-        let sx2 = (x2_f64 - ux * end_trim) as f32;
-        let sy2 = (y2_f64 - uy * end_trim) as f32;
-        if !sx1.is_finite() || !sy1.is_finite() || !sx2.is_finite() || !sy2.is_finite() {
-            return Err(F10Error::PdfEmitFailed {
-                reason: format!(
-                    "trimmed arrowed shaft coordinates overflow f32 ({sx1}, {sy1}) -> ({sx2}, {sy2})"
-                ),
-            });
-        }
-        draw_line_segment(surface, (sx1, sy1), (sx2, sy2), side)?;
-    }
-
-    draw_arrowhead(
-        surface,
+    let trimmed = trim_arrowed_segment(
+        start,
+        end,
+        side.weight.get(),
         start_arrow,
-        (x1_f64, y1_f64),
-        (-ux, -uy),
-        weight_f64,
-        side.color,
-    )?;
-    draw_arrowhead(
-        surface,
         end_arrow,
-        (x2_f64, y2_f64),
-        (ux, uy),
-        weight_f64,
-        side.color,
+        EmitTarget::Pdf,
     )?;
+
+    if let Some((s, e)) = trimmed.shaft {
+        draw_line_segment(surface, s, e, side)?;
+    }
+    if let Some(tri) = trimmed.start_head {
+        draw_triangle_vertices(surface, tri, side.color);
+    }
+    if let Some(tri) = trimmed.end_head {
+        draw_triangle_vertices(surface, tri, side.color);
+    }
     Ok(())
 }
 
@@ -2237,100 +2142,15 @@ fn paint_connector_polyline(
         );
     }
 
-    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(render_points.len());
-    for pt in render_points {
-        let x = f64::from(pt.x.get());
-        let y = f64::from(pt.y.get());
-        if !x.is_finite() || !y.is_finite() {
-            return Err(F10Error::PdfEmitFailed {
-                reason: format!("non-finite diagram connector point ({x}, {y})"),
-            });
-        }
-        pts.push((x, y));
-    }
+    let trimmed = trim_connector_polyline(
+        render_points,
+        side.weight.get(),
+        start_arrow,
+        end_arrow,
+        EmitTarget::Pdf,
+    )?;
 
-    let weight_f64 = f64::from(side.weight.get());
-    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    if !start_trim.is_finite() || !end_trim.is_finite() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: format!(
-                "connector arrowhead dimensions overflow finite range for weight {}pt",
-                side.weight.get()
-            ),
-        });
-    }
-
-    let [p0, p1, ..] = pts.as_slice() else {
-        return Ok(());
-    };
-    let [.., pm, pn] = pts.as_slice() else {
-        return Ok(());
-    };
-    let p0 = *p0;
-    let p1 = *p1;
-    let pm = *pm;
-    let pn = *pn;
-
-    let sdx = p1.0 - p0.0;
-    let sdy = p1.1 - p0.1;
-    let s_len = sdx.hypot(sdy);
-    if !s_len.is_finite() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: "connector start segment length overflows finite range".to_owned(),
-        });
-    }
-
-    let edx = pn.0 - pm.0;
-    let edy = pn.1 - pm.1;
-    let e_len = edx.hypot(edy);
-    if !e_len.is_finite() {
-        return Err(F10Error::PdfEmitFailed {
-            reason: "connector end segment length overflows finite range".to_owned(),
-        });
-    }
-
-    let mut shaft = pts;
-    if start_trim > 0.0 {
-        if start_trim >= s_len {
-            shaft.remove(0);
-        } else if s_len > 0.0
-            && let Some(first) = shaft.first_mut()
-        {
-            *first = (
-                p0.0 + (sdx / s_len) * start_trim,
-                p0.1 + (sdy / s_len) * start_trim,
-            );
-        }
-    }
-    if end_trim > 0.0 {
-        if end_trim >= e_len {
-            shaft.pop();
-        } else if e_len > 0.0
-            && let Some(last) = shaft.last_mut()
-        {
-            *last = (
-                pn.0 - (edx / e_len) * end_trim,
-                pn.1 - (edy / e_len) * end_trim,
-            );
-        }
-    }
-
-    let mut distinct_f32: Vec<(f32, f32)> = Vec::with_capacity(shaft.len());
-    for (x, y) in shaft {
-        let xf = x as f32;
-        let yf = y as f32;
-        if !xf.is_finite() || !yf.is_finite() {
-            return Err(F10Error::PdfEmitFailed {
-                reason: format!("diagram connector shaft coordinate ({xf}, {yf}) overflows f32"),
-            });
-        }
-        if distinct_f32.last().copied() != Some((xf, yf)) {
-            distinct_f32.push((xf, yf));
-        }
-    }
-
-    if let [first, rest @ ..] = distinct_f32.as_slice()
+    if let [first, rest @ ..] = trimmed.shaft_points.as_slice()
         && !rest.is_empty()
     {
         let krilla_stroke = make_stroke(side)?;
@@ -2346,95 +2166,29 @@ fn paint_connector_polyline(
         }
     }
 
-    if !start_arrow.is_none() && s_len > 0.0 {
-        draw_arrowhead(
-            surface,
-            start_arrow,
-            p0,
-            (-sdx / s_len, -sdy / s_len),
-            weight_f64,
-            side.color,
-        )?;
+    if let Some(tri) = trimmed.start_head {
+        draw_triangle_vertices(surface, tri, side.color);
     }
-    if !end_arrow.is_none() && e_len > 0.0 {
-        draw_arrowhead(
-            surface,
-            end_arrow,
-            pn,
-            (edx / e_len, edy / e_len),
-            weight_f64,
-            side.color,
-        )?;
+    if let Some(tri) = trimmed.end_head {
+        draw_triangle_vertices(surface, tri, side.color);
     }
 
     Ok(())
 }
 
-fn draw_arrowhead(
-    surface: &mut Surface<'_>,
-    head: ArrowHead,
-    tip: (f64, f64),
-    dir: (f64, f64),
-    weight_f64: f64,
-    color: Rgba,
-) -> Result<(), F10Error> {
-    match head {
-        ArrowHead::None => Ok(()),
-        ArrowHead::Triangle => {
-            let Some(dims) = head.dimensions(weight_f64) else {
-                return Ok(());
-            };
-            draw_triangle_arrowhead(surface, tip, dir, dims, color)
-        }
-    }
-}
-
-fn draw_triangle_arrowhead(
-    surface: &mut Surface<'_>,
-    tip: (f64, f64),
-    dir: (f64, f64),
-    dims: ArrowDimensions,
-    color: Rgba,
-) -> Result<(), F10Error> {
-    let (tx, ty) = tip;
-    let (dx, dy) = dir;
-    let half_w = dims.width * 0.5;
-    let bx = tx - dx * dims.length;
-    let by = ty - dy * dims.length;
-    let px = -dy;
-    let py = dx;
-
-    let v0x = tx as f32;
-    let v0y = ty as f32;
-    let v1x = (bx + px * half_w) as f32;
-    let v1y = (by + py * half_w) as f32;
-    let v2x = (bx - px * half_w) as f32;
-    let v2y = (by - py * half_w) as f32;
-
-    if !v0x.is_finite()
-        || !v0y.is_finite()
-        || !v1x.is_finite()
-        || !v1y.is_finite()
-        || !v2x.is_finite()
-        || !v2y.is_finite()
-    {
-        return Err(F10Error::PdfEmitFailed {
-            reason: format!("arrowhead triangle coordinates overflow f32 at tip ({tx}, {ty})"),
-        });
-    }
-
+fn draw_triangle_vertices(surface: &mut Surface<'_>, verts: [(f32, f32); 3], color: Rgba) {
+    let [(v0x, v0y), (v1x, v1y), (v2x, v2y)] = verts;
     let mut pb = PathBuilder::new();
     pb.move_to(v0x, v0y);
     pb.line_to(v1x, v1y);
     pb.line_to(v2x, v2y);
     pb.close();
     let Some(path) = pb.finish() else {
-        return Ok(());
+        return;
     };
     surface.set_stroke(None);
     surface.set_fill(Some(solid_fill(color)));
     surface.draw_path(&path);
-    Ok(())
 }
 
 fn make_fill(fill: &BoundFill, x: f32, y: f32, w: f32, h: f32) -> Option<Fill> {
@@ -2494,34 +2248,10 @@ fn make_stroke(side: BoundStrokeSide) -> Result<Stroke, F10Error> {
             reason: format!("invalid non-finite or non-positive stroke weight ({w})"),
         });
     }
-    let dash = match side.style {
-        StrokeStyle::Solid => None,
-        StrokeStyle::Dashed => {
-            let on = 4.0 * w;
-            let off = 2.0 * w;
-            if !on.is_finite() || !off.is_finite() {
-                return Err(F10Error::PdfEmitFailed {
-                    reason: format!("dashed stroke pattern overflows f32 for weight {w}pt"),
-                });
-            }
-            Some(StrokeDash {
-                array: vec![on, off],
-                offset: 0.0,
-            })
-        }
-        StrokeStyle::Dotted => {
-            let off = 2.0 * w;
-            if !off.is_finite() {
-                return Err(F10Error::PdfEmitFailed {
-                    reason: format!("dotted stroke pattern overflows f32 for weight {w}pt"),
-                });
-            }
-            Some(StrokeDash {
-                array: vec![w, off],
-                offset: 0.0,
-            })
-        }
-    };
+    let dash = stroke_dash_pattern(side.style, w, EmitTarget::Pdf)?.map(|pattern| StrokeDash {
+        array: pattern.to_vec(),
+        offset: 0.0,
+    });
     Ok(Stroke {
         paint: rgb::Color::new(side.color.r, side.color.g, side.color.b).into(),
         width: w,

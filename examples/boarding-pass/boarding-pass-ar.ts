@@ -4,6 +4,7 @@ import {
   builtDocument,
   document,
   flex,
+  fontDir,
   fr,
   grid,
   hRule,
@@ -1996,6 +1997,7 @@ const doc: BuiltDocument = builtDocument({
     bagtagCode128V: assetFile("assets/bagtag-code128-v.svg"),
     foldChevron: assetFile("assets/fold-chevron.svg"),
   },
+  fonts: [fontDir("fonts")],
 });
 
 export default doc;

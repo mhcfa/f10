@@ -1,6 +1,6 @@
 use super::{
     base_timeline_bars_input, base_vertical_spec, bundled_latin_fonts, extract_clipped_bar_rects,
-    pt, rgb, sample_theme,
+    iter_unclipped_leaves, pt, rgb, sample_theme,
 };
 use crate::charts::{
     BandScale, ChartClipState, ChartError, ChartLegendLoc, ChartPrimitive, ChartRenderSpec,
@@ -77,22 +77,24 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
     }
 
     // Forecast zone fill rect must appear with `theme.forecast_zone_fill`.
-    assert!(out_a.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Rect { fill: Some(c), .. } if *c == theme.forecast_zone_fill
-    )));
+    assert!(
+        iter_unclipped_leaves(&out_a.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Rect { fill: Some(c), .. } if *c == theme.forecast_zone_fill
+        ))
+    );
     // Auto legend must contain "Actual" and "Forecast" with box swatches.
-    assert!(out_a.scene.primitives.iter().any(|p| matches!(
+    assert!(out_a.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "Actual"
     )));
-    assert!(out_a.scene.primitives.iter().any(|p| matches!(
+    assert!(out_a.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "Forecast"
     )));
     // Value labels must exist with `tnum: true`, `weight: 500`, `size: regular.value_size`, `color: label_color`.
     for expected_text in ["$120M", "$145M", "$180M", "$215M"] {
-        let found = out_a.scene.primitives.iter().find_map(|p| match p {
+        let found = out_a.scene.iter_leaves().find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == expected_text => Some(t),
             _ => None,
         });
@@ -143,8 +145,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
     // Positive / zero labels anchor Alphabetic above; negative labels anchor Hanging below.
     let pos_lbl = out_b
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "45" && t.weight == 500 => Some(t),
             _ => None,
@@ -152,8 +153,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         .unwrap();
     let zero_lbl = out_b
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "0" && t.weight == 500 => Some(t),
             _ => None,
@@ -161,8 +161,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         .unwrap();
     let neg_lbl = out_b
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "-55" && t.weight == 500 => Some(t),
             _ => None,
@@ -211,7 +210,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         "showValues: true headroom must leave taller headroom above max bar"
     );
     assert!(
-        !out_no_vals.scene.primitives.iter().any(|p| matches!(
+        !out_no_vals.scene.iter_leaves().any(|p| matches!(
             p,
             ChartPrimitive::Text(t) if t.weight == 500
         )),
@@ -237,15 +236,13 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
     assert!(
         out_d
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Reported"))
     );
     assert!(
         out_d
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Guidance"))
     );
 
@@ -255,7 +252,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
     };
     let out_d_none = render_timeline_bars(&input_d_none, vp, &theme, &shaper).unwrap();
     assert!(out_d_none.diagnostics.is_empty());
-    assert!(!out_d_none.scene.primitives.iter().any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Reported" || t.content == "Guidance")));
+    assert!(!out_d_none.scene.iter_leaves().any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Reported" || t.content == "Guidance")));
 
     // `forecastStart: Some(0)` with no custom `actual_label` synthesizes only `[Forecast]` legend entry.
     let input_all_forecast = TimelineBarsInput {
@@ -269,15 +266,13 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
     assert!(
         !out_all_forecast
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Actual"))
     );
     assert!(
         out_all_forecast
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Forecast"))
     );
 
@@ -325,8 +320,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
     // Value label "250" is emitted outside ClipRect, anchored right above plot_e.y().
     let lbl_250 = out_e
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "250" && t.weight == 500 => Some(t),
             _ => None,
@@ -526,8 +520,7 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
     );
     let val_neg = out_neg
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "-150" => Some(t),
             _ => None,
@@ -535,8 +528,7 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
         .expect("expected -150 value label");
     let cat_fy22 = out_neg
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "FY22" => Some(t),
             _ => None,
@@ -632,8 +624,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
     // Helper: compute exact AABB of a rendered value label `ChartText`.
     let value_label_aabb = |scene: &crate::charts::ChartScene, content: &str| -> Rect {
         let txt = scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == content && t.weight == 500 => Some(t),
                 _ => None,
@@ -716,10 +707,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         out_top_leg.diagnostics
     );
     let aabb_150_leg = value_label_aabb(&out_top_leg.scene, "150");
-    let max_legend_swatch_bottom = out_top_leg
-        .scene
-        .primitives
-        .iter()
+    let max_legend_swatch_bottom = iter_unclipped_leaves(&out_top_leg.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect { rect, .. }
                 if rect.y().get() < out_top_leg.scene.plot_box.y().get() =>
@@ -961,8 +949,7 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
     );
     let value_labels: Vec<&str> = out_zt
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.weight == 500 => Some(t.content.as_str()),
             _ => None,
@@ -1146,8 +1133,7 @@ fn polish_scenario_2_timeline_bars_zero_boundary_and_explicit_ylim_clearance() {
     );
     let neg_y_ticks: Vec<f64> = out_neg
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t)
                 if t.anchor == ChartTextAnchor::End
@@ -1308,8 +1294,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
     let out_legible = render_timeline_bars(&input, vp, &theme, &shaper).unwrap();
     let actual_lbl = out_legible
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "100" && t.weight == 500 => Some(t),
             _ => None,
@@ -1317,8 +1302,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
         .expect("expected actual label");
     let forecast_lbl = out_legible
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "125" && t.weight == 500 => Some(t),
             _ => None,
@@ -1328,8 +1312,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
     assert_eq!(forecast_lbl.color, legible_teal);
     let actual_tick = out_legible
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "FY23" => Some(t),
             _ => None,
@@ -1337,8 +1320,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
         .expect("expected FY23 category tick");
     let forecast_tick = out_legible
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "FY24E" => Some(t),
             _ => None,
@@ -1365,8 +1347,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
     .unwrap();
     let override_tick = out_override
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "FY24E" => Some(t),
             _ => None,
@@ -1382,8 +1363,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
     let out_faint = render_timeline_bars(&faint, vp, &legible_theme, &shaper).unwrap();
     let faint_lbl = out_faint
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "125" && t.weight == 500 => Some(t),
             _ => None,
@@ -1391,8 +1371,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
         .expect("expected faint forecast label");
     let faint_tick = out_faint
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "FY24E" => Some(t),
             _ => None,

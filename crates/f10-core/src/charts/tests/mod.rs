@@ -13,6 +13,7 @@ mod sankey;
 mod stacked_area;
 mod stacked_horizontal_bars;
 mod stacked_timeline_bars;
+mod tagging;
 mod timeline_bars;
 mod treemap;
 mod variance_bridge;
@@ -219,7 +220,7 @@ fn extract_clipped_bar_rects(
         if let ChartPrimitive::ClipRect { rect, children } = prim
             && *rect == plot_box
         {
-            for child in children {
+            for child in ChartPrimitive::iter_leaves(children) {
                 if let ChartPrimitive::Rect {
                     rect: bar_rect,
                     fill,
@@ -237,16 +238,45 @@ fn extract_clipped_bar_rects(
     out
 }
 
-fn clipped_children_for_plot(primitives: &[ChartPrimitive], plot_box: Rect) -> &[ChartPrimitive] {
+fn clipped_children_for_plot(
+    primitives: &[ChartPrimitive],
+    plot_box: Rect,
+) -> Vec<&ChartPrimitive> {
     primitives
         .iter()
         .find_map(|p| match p {
             ChartPrimitive::ClipRect { rect, children } if *rect == plot_box => {
-                Some(children.as_slice())
+                Some(ChartPrimitive::iter_leaves(children).collect())
             }
             _ => None,
         })
-        .unwrap_or(&[])
+        .unwrap_or_default()
+}
+
+pub(in crate::charts) fn iter_unclipped_leaves(
+    primitives: &[ChartPrimitive],
+) -> impl Iterator<Item = &ChartPrimitive> {
+    let mut leaves = Vec::new();
+    collect_unclipped_leaves(primitives, &mut leaves);
+    leaves.into_iter()
+}
+
+fn collect_unclipped_leaves<'a>(
+    primitives: &'a [ChartPrimitive],
+    out: &mut Vec<&'a ChartPrimitive>,
+) {
+    for primitive in primitives {
+        match primitive {
+            ChartPrimitive::Tagged { children, .. } => collect_unclipped_leaves(children, out),
+            ChartPrimitive::ClipRect { .. } => {}
+            ChartPrimitive::Rect { .. }
+            | ChartPrimitive::Line { .. }
+            | ChartPrimitive::Path { .. }
+            | ChartPrimitive::Polygon { .. }
+            | ChartPrimitive::Circle { .. }
+            | ChartPrimitive::Text(_) => out.push(primitive),
+        }
+    }
 }
 
 fn measure_chart_text_aabb(

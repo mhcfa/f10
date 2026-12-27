@@ -21,6 +21,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     LabeledRect, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
@@ -54,6 +55,7 @@ pub(crate) fn count_vertical_ref_line_crossings(
 }
 
 pub(super) struct ResolvedReferenceLine<'a> {
+    pub(super) mark_index: usize,
     pub(super) span_orientation: AxisSpanOrientation,
     pub(super) axis_pos_pt: Pt,
     pub(super) color: Rgba,
@@ -62,6 +64,7 @@ pub(super) struct ResolvedReferenceLine<'a> {
 }
 
 pub(super) struct PendingReferenceLine {
+    pub(super) mark_index: usize,
     pub(super) span_orientation: AxisSpanOrientation,
     pub(super) axis_pos_pt: Pt,
     pub(super) stroke: ChartStroke,
@@ -186,6 +189,7 @@ fn make_ref_line_point(span_orientation: AxisSpanOrientation, fixed_pt: Pt, alon
 /// around intersecting label boxes.
 pub(super) fn emit_reference_line_segments<'a>(
     clipped_primitives: &mut Vec<ChartPrimitive>,
+    mark_index: usize,
     span_orientation: AxisSpanOrientation,
     plot_aabb: Aabb,
     axis_pos_pt: Pt,
@@ -204,13 +208,19 @@ pub(super) fn emit_reference_line_segments<'a>(
         f64::from(stroke.width.get()),
         label_boxes.copied().map(Aabb::from_rect),
     )?;
+    let mut lines = Vec::with_capacity(segments.len());
     for (seg_start, seg_end) in segments {
-        clipped_primitives.push(ChartPrimitive::Line {
+        lines.push(ChartPrimitive::Line {
             start: make_ref_line_point(span_orientation, axis_pos_pt, seg_start),
             end: make_ref_line_point(span_orientation, axis_pos_pt, seg_end),
             stroke,
         });
     }
+    ChartPrimitive::push_tagged(
+        clipped_primitives,
+        ChartTag::target(ChartTarget::Mark { mark_index }, ChartPart::Stroke, None),
+        lines,
+    );
     Ok(())
 }
 
@@ -234,6 +244,7 @@ pub(super) fn splice_reference_line_segments<'a>(
             .filter_map(|(idx, entry)| (pending.own_label_idx != Some(idx)).then_some(&entry.rect));
         emit_reference_line_segments(
             &mut ref_line_prims,
+            pending.mark_index,
             pending.span_orientation,
             plot_aabb,
             pending.axis_pos_pt,
@@ -272,6 +283,7 @@ pub(super) fn render_resolved_reference_lines(
                 canvas,
                 env,
                 InlineLabelRequest {
+                    mark_index: rl.mark_index,
                     text: label_text,
                     color: InlineLabelColor::Fixed(rl.color),
                     tnum: false,
@@ -292,6 +304,7 @@ pub(super) fn render_resolved_reference_lines(
         }
         let own_label_idx = (outcome.mark_label_boxes.len() > before_len).then_some(before_len);
         pending.push(PendingReferenceLine {
+            mark_index: rl.mark_index,
             span_orientation: rl.span_orientation,
             axis_pos_pt: rl.axis_pos_pt,
             stroke,
@@ -420,7 +433,7 @@ pub(super) struct ReferenceLineRelocationCtx<'a, 'b> {
 /// order and delegated to `render_resolved_reference_lines`.
 pub(super) fn render_reference_lines(
     ctx: &mut CartesianPlotContext<'_>,
-    line_marks: &[AxisLineMark<'_>],
+    line_marks: &[(usize, AxisLineMark<'_>)],
     env: &MarkRenderEnv<'_>,
     reloc_ctx: ReferenceLineRelocationCtx<'_, '_>,
     active_obstacles: &mut Option<SeriesObstacles>,
@@ -439,7 +452,7 @@ pub(super) fn render_reference_lines(
         ),
     };
     let mut resolved = Vec::with_capacity(line_marks.len());
-    for mark in line_marks {
+    for &(mark_index, ref mark) in line_marks {
         match *mark {
             AxisLineMark::Reference(rl) => {
                 let val = normalize_f64_zero(rl.value);
@@ -448,6 +461,7 @@ pub(super) fn render_reference_lines(
                     continue;
                 }
                 resolved.push(ResolvedReferenceLine {
+                    mark_index,
                     span_orientation: val_span_orientation,
                     axis_pos_pt: ctx.value_scale.map(val)?,
                     color: resolve_reference_line_color(rl.color, ctx.theme),
@@ -469,6 +483,7 @@ pub(super) fn render_reference_lines(
                     ),
                 })?;
                 resolved.push(ResolvedReferenceLine {
+                    mark_index,
                     span_orientation: cat_span_orientation,
                     axis_pos_pt,
                     color: resolve_reference_line_color(cl.color, ctx.theme),

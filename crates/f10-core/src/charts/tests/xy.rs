@@ -3,8 +3,8 @@
 use std::num::NonZeroUsize;
 
 use super::{
-    RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, measure_chart_text_aabb, pt,
-    rgb, sample_theme,
+    RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, iter_unclipped_leaves,
+    measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, SeriesObstacles, XyAxisLimitKinds,
@@ -111,7 +111,7 @@ fn c08_scenario_2_xy_frame_geometry_ticks_gridlines_and_elevated_zeros() {
     let mut last_grid_idx = None;
     let mut first_axis_idx = None;
 
-    for (idx, prim) in out.scene.primitives.iter().enumerate() {
+    for (idx, prim) in iter_unclipped_leaves(&out.scene.primitives).enumerate() {
         if let ChartPrimitive::Line { start, end, stroke } = prim {
             if stroke.color == theme.grid_color {
                 assert!((stroke.width.get() - 0.5).abs() < 1e-5);
@@ -177,8 +177,7 @@ fn c08_scenario_2_xy_frame_geometry_ticks_gridlines_and_elevated_zeros() {
     // Axis label alignment & tick tnum assertions.
     let y_label = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Return (%)" => Some(t),
             _ => None,
@@ -190,8 +189,7 @@ fn c08_scenario_2_xy_frame_geometry_ticks_gridlines_and_elevated_zeros() {
 
     let x_label = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Risk (%)" => Some(t),
             _ => None,
@@ -251,7 +249,7 @@ fn c08_scenario_2_xy_frame_geometry_ticks_gridlines_and_elevated_zeros() {
     };
     let ext_out = render_xy_cartesian_frame(&extreme_x, reg_vp, &theme, &shaper).unwrap();
     let vp_aabb = Aabb::from_viewport(reg_vp);
-    for prim in &ext_out.scene.primitives {
+    for prim in ext_out.scene.iter_leaves() {
         if let ChartPrimitive::Text(txt) = prim {
             let box_rect = measure_chart_text_aabb(&shaper, &ext_out.scene.font_families, txt);
             let aabb = Aabb::from_rect(box_rect);
@@ -383,8 +381,7 @@ fn c08_scenario_3_multi_series_scatter_shape_cycling_palette_and_legend() {
         let name = format!("S{idx}");
         let legend_txt = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == name => Some(t),
                 _ => None,
@@ -400,17 +397,17 @@ fn c08_scenario_3_multi_series_scatter_shape_cycling_palette_and_legend() {
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let legend_markers: Vec<&ChartPrimitive> = out.scene.primitives[clip_idx + 1..]
-        .iter()
-        .filter(|p| {
-            matches!(
-                p,
-                ChartPrimitive::Circle { .. }
-                    | ChartPrimitive::Rect { .. }
-                    | ChartPrimitive::Polygon { .. }
-            )
-        })
-        .collect();
+    let legend_markers: Vec<&ChartPrimitive> =
+        ChartPrimitive::iter_leaves(&out.scene.primitives[clip_idx + 1..])
+            .filter(|p| {
+                matches!(
+                    p,
+                    ChartPrimitive::Circle { .. }
+                        | ChartPrimitive::Rect { .. }
+                        | ChartPrimitive::Polygon { .. }
+                )
+            })
+            .collect();
     assert_eq!(legend_markers.len(), 7);
     for (idx, swatch) in legend_markers.iter().enumerate() {
         assert_eq!(marker_kind_tag(swatch), shape_tag(expected_shapes[idx]));
@@ -440,8 +437,7 @@ fn c08_scenario_3_multi_series_scatter_shape_cycling_palette_and_legend() {
     assert!(
         !hidden_out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "S0"))
     );
 }
@@ -627,8 +623,7 @@ fn c08_scenario_4_bubble_scaling_size_max_painters_order_opacity_and_zoom_invari
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let legend_circle = h_out.scene.primitives[clip_idx + 1..]
-        .iter()
+    let legend_circle = ChartPrimitive::iter_leaves(&h_out.scene.primitives[clip_idx + 1..])
         .find_map(|p| match p {
             ChartPrimitive::Circle { fill, stroke, .. } => Some((*fill, *stroke)),
             _ => None,
@@ -729,8 +724,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     );
     let (series_x, series_y) = both_bot
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "EMEA" => {
                 Some((t.position.x.get(), t.position.y.get()))
@@ -740,8 +734,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let (size_title_x, size_title_y) = both_bot
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Revenue" => {
                 Some((t.position.x.get(), t.position.y.get()))
@@ -751,8 +744,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let x_label_y = both_bot
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Growth" => Some(t.position.y.get()),
             _ => None,
@@ -770,18 +762,18 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let size_circles: Vec<f64> = both_bot.scene.primitives[clip_idx + 1..]
-        .iter()
-        .filter_map(|p| match p {
-            ChartPrimitive::Circle {
-                fill: None,
-                radius,
-                stroke: Some(st),
-                ..
-            } if st.color == theme.muted_label_color => Some(f64::from(radius.get())),
-            _ => None,
-        })
-        .collect();
+    let size_circles: Vec<f64> =
+        ChartPrimitive::iter_leaves(&both_bot.scene.primitives[clip_idx + 1..])
+            .filter_map(|p| match p {
+                ChartPrimitive::Circle {
+                    fill: None,
+                    radius,
+                    stroke: Some(st),
+                    ..
+                } if st.color == theme.muted_label_color => Some(f64::from(radius.get())),
+                _ => None,
+            })
+            .collect();
     assert_eq!(size_circles.len(), 3);
     for (actual, sample_val) in size_circles.iter().zip([25.0, 50.0, 100.0]) {
         assert!((actual - bubble_radius(sample_val, 100.0, false)).abs() < 1e-4);
@@ -802,8 +794,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     );
     let (top_series_x, top_series_y) = both_top
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "EMEA" => {
                 Some((t.position.x.get(), t.position.y.get()))
@@ -813,8 +804,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let (top_size_x, top_size_y) = both_top
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Revenue" => {
                 Some((t.position.x.get(), t.position.y.get()))
@@ -824,8 +814,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let top_y_label_y = both_top
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Margin" => Some(t.position.y.get()),
             _ => None,
@@ -881,8 +870,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     );
     let sb_series_y = stacked_bot
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "North America Core" => {
                 Some(t.position.y.get())
@@ -892,8 +880,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let sb_size_y = stacked_bot
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
             _ => None,
@@ -901,8 +888,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let sb_x_label_y = stacked_bot
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Growth" => Some(t.position.y.get()),
             _ => None,
@@ -925,8 +911,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     );
     let st_series_y = stacked_top
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "North America Core" => {
                 Some(t.position.y.get())
@@ -936,8 +921,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let st_size_y = stacked_top
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Revenue" => Some(t.position.y.get()),
             _ => None,
@@ -945,8 +929,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .unwrap();
     let st_y_label_y = stacked_top
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Margin" => Some(t.position.y.get()),
             _ => None,
@@ -964,8 +947,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let const_circles = const_out.scene.primitives[c_clip + 1..]
-        .iter()
+    let const_circles = ChartPrimitive::iter_leaves(&const_out.scene.primitives[c_clip + 1..])
         .filter(|p| {
             matches!(
                 p,
@@ -990,8 +972,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     assert!(
         !none_out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Revenue"))
     );
 
@@ -1051,10 +1032,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     assert!(wrap_out.diagnostics.iter().any(|d| {
         d.code == DiagnosticCode::ChartLabelCollision && d.severity == Severity::Error
     }));
-    let circle_ys: Vec<f32> = wrap_out
-        .scene
-        .primitives
-        .iter()
+    let circle_ys: Vec<f32> = iter_unclipped_leaves(&wrap_out.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Circle { center, .. } => Some(center.y.get()),
             _ => None,
@@ -1119,19 +1097,16 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
         };
     let unclipped = &u_out.scene.primitives[clip_idx + 1..];
     assert!(
-        !unclipped
-            .iter()
-            .any(|p| matches!(p, ChartPrimitive::Rect { .. })),
+        !ChartPrimitive::iter_leaves(unclipped).any(|p| matches!(p, ChartPrimitive::Rect { .. })),
         "inside-bubble label must not emit a backdrop pill"
     );
-    let de_txt = unclipped
-        .iter()
+    let de_txt = ChartPrimitive::iter_leaves(unclipped)
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "DE" => Some(t),
             _ => None,
         })
         .unwrap();
-    assert_eq!(de_txt.position, bubble_center);
+    assert_eq!(de_txt.position, *bubble_center);
     assert_eq!(de_txt.anchor, ChartTextAnchor::Middle);
     assert_eq!(de_txt.baseline, ChartTextBaseline::CapCenter);
     assert_eq!(de_txt.color, theme.marker_halo_color); // white on dark navy
@@ -1147,15 +1122,14 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
     let cov_out = render_bubble(&covered, vp, &theme, &shaper).unwrap();
     let cov_txt = cov_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "DE" => Some(t),
             _ => None,
         })
         .unwrap();
     assert_ne!(
-        cov_txt.position, bubble_center,
+        cov_txt.position, *bubble_center,
         "covered bubble must fall back off center"
     );
     assert_eq!(cov_txt.color, theme.label_color);
@@ -1167,8 +1141,7 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
     let edge_out = render_bubble(&edge_bubble, vp, &theme, &shaper).unwrap();
     let edge_txt = edge_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "DE" => Some(t),
             _ => None,
@@ -1212,8 +1185,7 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
     assert!(
-        !cs_out.scene.primitives[cs_clip + 1..]
-            .iter()
+        !ChartPrimitive::iter_leaves(&cs_out.scene.primitives[cs_clip + 1..])
             .any(|p| matches!(p, ChartPrimitive::Rect { .. }))
     );
 
@@ -1251,16 +1223,18 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    assert!(cr_out.scene.primitives[cr_clip + 1..].iter().any(|p| {
-        matches!(
-            p,
-            ChartPrimitive::Rect {
-                fill: Some(c),
-                stroke: None,
-                ..
-            } if *c == theme.callout_fill
-        )
-    }));
+    assert!(
+        ChartPrimitive::iter_leaves(&cr_out.scene.primitives[cr_clip + 1..]).any(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect {
+                    fill: Some(c),
+                    stroke: None,
+                    ..
+                } if *c == theme.callout_fill
+            )
+        })
+    );
 
     // 5. Tightly packed duplicate (x, y) labeled points (> 8 labels) emit CHART_LABEL_COLLISION (Error).
     let dup_pts: Vec<ScatterPointInput> = (0..10)
@@ -1419,15 +1393,13 @@ fn c08_scenario_7_auto_domain_headroom_and_explicit_limit_clipping() {
     assert!(
         cl_out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "In"))
     );
     assert!(
         !cl_out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Out"))
     );
 

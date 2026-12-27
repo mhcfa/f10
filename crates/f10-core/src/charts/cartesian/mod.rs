@@ -29,6 +29,7 @@ use crate::charts::scene::{
     ChartPrimitive, ChartResolvedDomains, ChartScene, ChartStroke, ChartViewport, LabeledRect,
     pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartTag};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -272,6 +273,43 @@ pub(crate) fn validate_forecast_start(
     validate_optional_category_index("forecast_start", forecast_start, category_count)
 }
 
+/// Explicit policy controlling how `ChartScene.zero_baseline` is derived from a Cartesian value
+/// scale rather than inferring it solely from `CartesianFrameSpec.domain_mode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZeroBaselinePolicy {
+    /// Zero-anchored presets (`timelineBars`, `horizontalBars`, `groupedBars`,
+    /// `groupedHorizontalBars`, `stackedTimelineBars`, `stackedHorizontalBars`, `varianceBridge`,
+    /// `stackedArea`): always emit `BaselineY`/`BaselineX` at `value_scale.map(0.0.clamp(d_min, d_max))`.
+    ClampedToDomain,
+    /// Non-zero-anchored presets (`multiScenarioLines`, `footballField`): emit `BaselineY`/`BaselineX`
+    /// iff `0.0` lies within the solved `[d_min, d_max]`, else `None`.
+    InDomainOnly,
+}
+
+impl ZeroBaselinePolicy {
+    fn resolve(
+        self,
+        orientation: ChartOrientation,
+        value_scale: &LinearScale,
+    ) -> Result<Option<ChartGeometryAnchor>, ChartError> {
+        let (d_min, d_max) = value_scale.domain();
+        let pos = match self {
+            Self::ClampedToDomain => Some(value_scale.map(0.0_f64.clamp(d_min, d_max))?),
+            Self::InDomainOnly => {
+                if d_min <= 0.0 && 0.0 <= d_max {
+                    Some(value_scale.map(0.0)?)
+                } else {
+                    None
+                }
+            }
+        };
+        Ok(pos.map(|coord| match orientation {
+            ChartOrientation::Vertical => ChartGeometryAnchor::BaselineY(coord),
+            ChartOrientation::Horizontal => ChartGeometryAnchor::BaselineX(coord),
+        }))
+    }
+}
+
 /// Renders a standalone Cartesian frame (axes, gridlines, forecast zone, ticks, axis label, legend).
 #[cfg(test)]
 pub(crate) fn render_cartesian_frame(
@@ -296,7 +334,15 @@ pub(crate) fn render_cartesian_frame_with<F>(
 where
     F: FnOnce(&mut CartesianPlotContext<'_>) -> Result<(), ChartError>,
 {
-    render_cartesian_frame_with_premeasured(spec, viewport, theme, fonts, &[], render_plot)
+    render_cartesian_frame_with_premeasured(
+        spec,
+        viewport,
+        theme,
+        fonts,
+        &[],
+        ZeroBaselinePolicy::InDomainOnly,
+        render_plot,
+    )
 }
 
 /// Renders a Cartesian frame while preserving caller pre-measured `MissingGlyph`s (such as
@@ -307,6 +353,7 @@ pub(crate) fn render_cartesian_frame_with_premeasured<F>(
     theme: &ChartTheme,
     fonts: &dyn FontMeasurer,
     premeasured_missing_glyphs: &[MissingGlyph],
+    zero_baseline_policy: ZeroBaselinePolicy,
     render_plot: F,
 ) -> Result<ChartOutput, ChartError>
 where
@@ -363,6 +410,7 @@ where
                 plot_box: solved.plot_box,
                 font_families: theme.font_families.clone(),
                 primitives: Vec::new(),
+                zero_baseline: None,
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
@@ -509,7 +557,8 @@ where
         && let Some(zone_rect) =
             forecast_zone_rect(spec.orientation, plot_box, &category_scale, f_start)?
     {
-        primitives.push(ChartPrimitive::Rect {
+        let mut forecast_zone_primitives = Vec::with_capacity(2);
+        forecast_zone_primitives.push(ChartPrimitive::Rect {
             rect: zone_rect,
             radius: Pt::ZERO,
             fill: Some(theme.forecast_zone_fill),
@@ -545,12 +594,17 @@ where
                     },
                 ),
             };
-            primitives.push(ChartPrimitive::Line {
+            forecast_zone_primitives.push(ChartPrimitive::Line {
                 start,
                 end,
                 stroke: divider_stroke,
             });
         }
+        ChartPrimitive::push_tagged(
+            &mut primitives,
+            ChartTag::Chrome(ChartChromeKind::ForecastZone),
+            forecast_zone_primitives,
+        );
     }
 
     // 2. Gridlines and 3. Axis spines.
@@ -564,7 +618,11 @@ where
     )?;
 
     // 4. Value ticks, 5. Category labels, 6. Axis label.
-    primitives.extend(axis_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Axis),
+        axis_primitives,
+    );
 
     // 7. Clipped plot primitives wrapped in ClipRect { rect: plot_box, children }.
     if !ctx.clipped_primitives.is_empty() {
@@ -578,7 +636,13 @@ where
     primitives.extend(ctx.unclipped_primitives);
 
     // 9. Legend primitives (external or corner card).
-    primitives.extend(legend_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Legend),
+        legend_primitives,
+    );
+
+    let zero_baseline = zero_baseline_policy.resolve(spec.orientation, &value_scale)?;
 
     let category_ticks = match spec.orientation {
         ChartOrientation::Vertical if category_tick_boxes.len() < spec.categories.len() => Some(
@@ -599,6 +663,7 @@ where
             plot_box,
             font_families: theme.font_families.clone(),
             primitives,
+            zero_baseline,
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
             domains: Some(domains),

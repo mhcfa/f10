@@ -107,25 +107,26 @@ fn horizontal_spec(
     }
 }
 
-fn unclipped_after_clip_rect(primitives: &[ChartPrimitive]) -> &[ChartPrimitive] {
-    match primitives
+fn unclipped_after_clip_rect(primitives: &[ChartPrimitive]) -> Vec<&ChartPrimitive> {
+    let slice = match primitives
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
     {
         Some(idx) => &primitives[idx + 1..],
         None => primitives,
-    }
+    };
+    ChartPrimitive::iter_leaves(slice).collect()
 }
 
 fn find_pill_and_text<'a>(
-    prims: &'a [ChartPrimitive],
+    prims: &[&'a ChartPrimitive],
     label: &str,
 ) -> (usize, Rect, Rgba, &'a ChartText) {
     let text_idx = prims
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == label))
         .unwrap_or_else(|| panic!("missing pill text `{label}`"));
-    let ChartPrimitive::Text(text) = &prims[text_idx] else {
+    let ChartPrimitive::Text(text) = prims[text_idx] else {
         unreachable!()
     };
     let ChartPrimitive::Rect {
@@ -133,14 +134,14 @@ fn find_pill_and_text<'a>(
         stroke: Some(stroke),
         fill: Some(_),
         ..
-    } = &prims[text_idx - 1]
+    } = prims[text_idx - 1]
     else {
         panic!("expected bordered filled pill Rect immediately before text `{label}`");
     };
     (text_idx, *rect, stroke.color, text)
 }
 
-fn find_text<'a>(prims: &'a [ChartPrimitive], content: &str) -> &'a ChartText {
+fn find_text<'a>(prims: &[&'a ChartPrimitive], content: &str) -> &'a ChartText {
     prims
         .iter()
         .find_map(|p| match p {
@@ -151,7 +152,7 @@ fn find_text<'a>(prims: &'a [ChartPrimitive], content: &str) -> &'a ChartText {
 }
 
 fn measure_value_label_aabb(
-    prims: &[ChartPrimitive],
+    prims: &[&ChartPrimitive],
     content: &str,
     expected_weight: u16,
     resolved_vp: ResolvedChartViewport,
@@ -185,15 +186,15 @@ fn measure_value_label_aabb(
     Aabb::from_rect(rect)
 }
 
-fn find_callout_card_and_leader(prims: &[ChartPrimitive], label: &str) -> (Aabb, Segment2D) {
+fn find_callout_card_and_leader(prims: &[&ChartPrimitive], label: &str) -> (Aabb, Segment2D) {
     let text_idx = prims
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == label))
         .unwrap_or_else(|| panic!("missing callout text `{label}`"));
-    let ChartPrimitive::Rect { rect, .. } = prims[text_idx - 1] else {
+    let ChartPrimitive::Rect { rect, .. } = *prims[text_idx - 1] else {
         panic!("expected callout card Rect before `{label}`");
     };
-    let ChartPrimitive::Line { start, end, .. } = prims[text_idx - 3] else {
+    let ChartPrimitive::Line { start, end, .. } = *prims[text_idx - 3] else {
         panic!("expected callout leader Line before `{label}`");
     };
     (
@@ -292,7 +293,7 @@ fn c06_scenario_3_semantic_default_colors_and_legible_pill_text() {
 
         let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
         let (text_idx, _pill_rect, pill_stroke_color, text) =
-            find_pill_and_text(unclipped, "+DELTA");
+            find_pill_and_text(&unclipped, "+DELTA");
         assert_eq!(pill_stroke_color, expected_accent);
         assert_eq!(text.color, expected_text);
         assert_eq!(text.weight, 600);
@@ -333,7 +334,7 @@ fn c06_scenario_4_vertical_wide_straddle_vs_narrow_outside_and_reverse_span() {
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
         let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
-        let (text_idx, pill_rect, _color, _text) = find_pill_and_text(unclipped, "+16%");
+        let (text_idx, pill_rect, _color, _text) = find_pill_and_text(&unclipped, "+16%");
         let pill = Aabb::from_rect(pill_rect);
 
         let ChartPrimitive::Polygon {
@@ -390,9 +391,9 @@ fn c06_scenario_4_vertical_wide_straddle_vs_narrow_outside_and_reverse_span() {
             ("180", "100")
         };
         let start_lbl_aabb =
-            measure_value_label_aabb(unclipped, start_lbl, 500, resolved_vp, &theme, &shaper);
+            measure_value_label_aabb(&unclipped, start_lbl, 500, resolved_vp, &theme, &shaper);
         let end_lbl_aabb =
-            measure_value_label_aabb(unclipped, end_lbl, 500, resolved_vp, &theme, &shaper);
+            measure_value_label_aabb(&unclipped, end_lbl, 500, resolved_vp, &theme, &shaper);
         assert!(
             f64::from(start_tip.y.get())
                 <= start_lbl_aabb.top - TIP_GAP_REGULAR_PT + CLEARANCE_EPS_PT,
@@ -425,7 +426,7 @@ fn c06_scenario_4_vertical_wide_straddle_vs_narrow_outside_and_reverse_span() {
         narrow_out.diagnostics
     );
     let unclipped = unclipped_after_clip_rect(&narrow_out.scene.primitives);
-    let (text_idx, pill_rect, _, _) = find_pill_and_text(unclipped, narrow_label);
+    let (text_idx, pill_rect, _, _) = find_pill_and_text(&unclipped, narrow_label);
     let pill = Aabb::from_rect(pill_rect);
     let ChartPrimitive::Polygon {
         points: narrow_arrow_pts,
@@ -460,8 +461,8 @@ fn c06_scenario_4_vertical_wide_straddle_vs_narrow_outside_and_reverse_span() {
         "narrow forward span arrowhead should sit at endIndex 1 right of startIndex 0"
     );
     // Full measured AABB value-label clearance on `"100"` and `"120"`.
-    let lbl_100 = measure_value_label_aabb(unclipped, "100", 500, resolved_vp, &theme, &shaper);
-    let lbl_120 = measure_value_label_aabb(unclipped, "120", 500, resolved_vp, &theme, &shaper);
+    let lbl_100 = measure_value_label_aabb(&unclipped, "100", 500, resolved_vp, &theme, &shaper);
+    let lbl_120 = measure_value_label_aabb(&unclipped, "120", 500, resolved_vp, &theme, &shaper);
     assert!(
         f64::from(narrow_start_tip.y.get()) <= lbl_100.top - TIP_GAP_REGULAR_PT + CLEARANCE_EPS_PT,
         "narrow start_tip.y ({}) must clear `100` top ({}) by tip_gap",
@@ -511,7 +512,7 @@ fn c06_scenario_4_vertical_wide_straddle_vs_narrow_outside_and_reverse_span() {
     );
     let edge_unclipped = unclipped_after_clip_rect(&edge_out.scene.primitives);
     let (_, edge_pill_rect, _, _) =
-        find_pill_and_text(edge_unclipped, "+7.1% Very Long Edge Label");
+        find_pill_and_text(&edge_unclipped, "+7.1% Very Long Edge Label");
     let edge_pill = Aabb::from_rect(edge_pill_rect);
     assert!(edge_pill.right <= 340.0 - 4.0 + 0.05);
     assert!(edge_pill.left >= 4.0 - 0.05);
@@ -551,7 +552,7 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
         );
 
         let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
-        let (text_idx, pill_rect, _, _) = find_pill_and_text(unclipped, label);
+        let (text_idx, pill_rect, _, _) = find_pill_and_text(&unclipped, label);
         let pill = Aabb::from_rect(pill_rect);
         let ChartPrimitive::Polygon {
             points: arrow_pts, ..
@@ -593,9 +594,9 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
             ("200", "80")
         };
         let start_lbl_aabb =
-            measure_value_label_aabb(unclipped, start_lbl, 500, resolved_vp, &theme, &shaper);
+            measure_value_label_aabb(&unclipped, start_lbl, 500, resolved_vp, &theme, &shaper);
         let end_lbl_aabb =
-            measure_value_label_aabb(unclipped, end_lbl, 500, resolved_vp, &theme, &shaper);
+            measure_value_label_aabb(&unclipped, end_lbl, 500, resolved_vp, &theme, &shaper);
         assert!(
             f64::from(start_pt.x.get())
                 >= start_lbl_aabb.right + TIP_GAP_REGULAR_PT - CLEARANCE_EPS_PT,
@@ -655,7 +656,7 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
     let ff_out = render_football_field(&ff, compact_vp, &theme, &shaper).unwrap();
     assert!(ff_out.diagnostics.is_empty(), "{:?}", ff_out.diagnostics);
     let ff_unclipped = unclipped_after_clip_rect(&ff_out.scene.primitives);
-    let (ff_text_idx, ff_pill_rect, _, _) = find_pill_and_text(ff_unclipped, "-24%");
+    let (ff_text_idx, ff_pill_rect, _, _) = find_pill_and_text(&ff_unclipped, "-24%");
     let ChartPrimitive::Polygon {
         points: ff_arrow_pts,
         ..
@@ -690,9 +691,9 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
     assert_eq!(ff_end_base.y, ff_arrow_pts[0].y);
     assert!(f64::from(ff_pill_rect.x().get()) > f64::from(ff_corner.x.get()));
     let ff_185_aabb =
-        measure_value_label_aabb(ff_unclipped, "185", 500, resolved_compact, &theme, &shaper);
+        measure_value_label_aabb(&ff_unclipped, "185", 500, resolved_compact, &theme, &shaper);
     let ff_140_aabb =
-        measure_value_label_aabb(ff_unclipped, "140", 500, resolved_compact, &theme, &shaper);
+        measure_value_label_aabb(&ff_unclipped, "140", 500, resolved_compact, &theme, &shaper);
     assert!(
         f64::from(ff_start_pt.x.get()) >= ff_185_aabb.right + TIP_GAP_COMPACT_PT - CLEARANCE_EPS_PT,
         "footballField start_pt.x ({}) must clear `185` right ({}) by compact tip_gap",
@@ -759,7 +760,7 @@ fn c06_scenario_5_football_field_point_range_midpoint_diamond_tip_clearance() {
         let out = render_football_field(&ff, vp, &theme, &shaper).unwrap();
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
         let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
-        let (text_idx, pill_rect, _, _) = find_pill_and_text(unclipped, "+33%");
+        let (text_idx, pill_rect, _, _) = find_pill_and_text(&unclipped, "+33%");
         let ChartPrimitive::Polygon {
             points: arrow_pts, ..
         } = &unclipped[text_idx - 2]
@@ -784,8 +785,8 @@ fn c06_scenario_5_football_field_point_range_midpoint_diamond_tip_clearance() {
 
         // `Spot` point-range label `"120"` sits offset by midpoint diamond optical extent + bar_label_gap;
         // stem must still advance strictly past `"120"` right edge + tip_gap.
-        let lbl_120 = measure_value_label_aabb(unclipped, "120", 500, resolved, &theme, &shaper);
-        let lbl_160 = measure_value_label_aabb(unclipped, "160", 500, resolved, &theme, &shaper);
+        let lbl_120 = measure_value_label_aabb(&unclipped, "120", 500, resolved, &theme, &shaper);
+        let lbl_160 = measure_value_label_aabb(&unclipped, "160", 500, resolved, &theme, &shaper);
         assert!(
             f64::from(start_pt.x.get()) >= lbl_120.right + tip_gap - CLEARANCE_EPS_PT,
             "Spot start_pt.x ({}) must clear diamond-shifted `120` right ({}) by tip_gap ({tip_gap})",
@@ -854,7 +855,7 @@ fn c06_scenario_6_all_negative_preferred_low_side() {
     assert_eq!(vtw_out.scene.plot_box.y(), vtb_out.scene.plot_box.y());
     assert!(vtw_out.scene.plot_box.height() < vtb_out.scene.plot_box.height());
     let vw_unclipped = unclipped_after_clip_rect(&vw_out.scene.primitives);
-    let (v_idx, v_pill, _, _) = find_pill_and_text(vw_unclipped, "-50%");
+    let (v_idx, v_pill, _, _) = find_pill_and_text(&vw_unclipped, "-50%");
     let ChartPrimitive::Polygon { points: v_pts, .. } = &vw_unclipped[v_idx - 2] else {
         panic!("expected Polygon");
     };
@@ -889,7 +890,7 @@ fn c06_scenario_6_all_negative_preferred_low_side() {
     assert!(hw_out.diagnostics.is_empty(), "{:?}", hw_out.diagnostics);
     assert!(hw_out.scene.plot_box.x() > hb_out.scene.plot_box.x());
     let hw_unclipped = unclipped_after_clip_rect(&hw_out.scene.primitives);
-    let (h_idx, h_pill, _, _) = find_pill_and_text(hw_unclipped, "-50%");
+    let (h_idx, h_pill, _, _) = find_pill_and_text(&hw_unclipped, "-50%");
     let ChartPrimitive::Polygon { points: h_pts, .. } = &hw_unclipped[h_idx - 2] else {
         panic!("expected Polygon");
     };
@@ -913,7 +914,7 @@ fn c06_scenario_6_all_negative_preferred_low_side() {
     let zn_out = render_timeline_bars(&zero_neg, vp, &theme, &shaper).unwrap();
     assert!(zn_out.diagnostics.is_empty(), "{:?}", zn_out.diagnostics);
     let zn_unclipped = unclipped_after_clip_rect(&zn_out.scene.primitives);
-    let (zn_idx, _, _, _) = find_pill_and_text(zn_unclipped, "-100");
+    let (zn_idx, _, _, _) = find_pill_and_text(&zn_unclipped, "-100");
     let ChartPrimitive::Polygon { points: zn_pts, .. } = &zn_unclipped[zn_idx - 2] else {
         panic!("expected Polygon");
     };
@@ -932,7 +933,7 @@ fn c06_scenario_6_all_negative_preferred_low_side() {
     let az_out = render_timeline_bars(&all_zero, vp, &theme, &shaper).unwrap();
     assert!(az_out.diagnostics.is_empty(), "{:?}", az_out.diagnostics);
     let az_unclipped = unclipped_after_clip_rect(&az_out.scene.primitives);
-    let (az_idx, _, _, _) = find_pill_and_text(az_unclipped, "0");
+    let (az_idx, _, _, _) = find_pill_and_text(&az_unclipped, "0");
     let ChartPrimitive::Polygon { points: az_pts, .. } = &az_unclipped[az_idx - 2] else {
         panic!("expected Polygon");
     };
@@ -960,8 +961,10 @@ fn c06_scenario_7_obstacle_scored_in_plot_tall_middle_and_lane_packing() {
     let low_out = render_timeline_bars(&low_span, vp, &theme, &shaper).unwrap();
     assert!(low_out.diagnostics.is_empty(), "{:?}", low_out.diagnostics);
     let plot_aabb = Aabb::from_rect(low_out.scene.plot_box);
-    let (_, pill_rect, _, _) =
-        find_pill_and_text(unclipped_after_clip_rect(&low_out.scene.primitives), "+20%");
+    let (_, pill_rect, _, _) = find_pill_and_text(
+        &unclipped_after_clip_rect(&low_out.scene.primitives),
+        "+20%",
+    );
     assert_eq!(Aabb::from_rect(pill_rect).outside_area(plot_aabb), 0.0);
 
     // (b) Tall intermediate bar `[100, 240, 120]`, span `0 -> 2`: bridge steps strictly above bar 1.
@@ -974,12 +977,14 @@ fn c06_scenario_7_obstacle_scored_in_plot_tall_middle_and_lane_packing() {
     );
     let mid_out = render_timeline_bars(&tall_mid, vp, &theme, &shaper).unwrap();
     assert!(mid_out.diagnostics.is_empty(), "{:?}", mid_out.diagnostics);
-    let clipped_children = mid_out
+    let clipped_children: Vec<_> = mid_out
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            ChartPrimitive::ClipRect { children, .. } => {
+                Some(ChartPrimitive::iter_leaves(children).collect())
+            }
             _ => None,
         })
         .unwrap();
@@ -1086,8 +1091,8 @@ fn c06_scenario_7_obstacle_scored_in_plot_tall_middle_and_lane_packing() {
 
     // Both nested arrows stay stacked on High side (arrowheads point down) with zero pill overlap.
     let nest_unclipped = unclipped_after_clip_rect(&r_nest.scene.primitives);
-    let (i0, p0, _, _) = find_pill_and_text(nest_unclipped, "+40%");
-    let (i1, p1, _, _) = find_pill_and_text(nest_unclipped, "+80%");
+    let (i0, p0, _, _) = find_pill_and_text(&nest_unclipped, "+40%");
+    let (i1, p1, _, _) = find_pill_and_text(&nest_unclipped, "+80%");
     assert!(!Aabb::from_rect(p0).overlaps(Aabb::from_rect(p1)));
     for idx in [i0, i1] {
         let ChartPrimitive::Polygon { points, .. } = &nest_unclipped[idx - 2] else {
@@ -1122,14 +1127,12 @@ fn c06_scenario_8_auto_domain_expansion_and_explicit_limit_clipping() {
     assert_eq!(out_exp.scene.clip_state, ChartClipState::Unclipped);
     let has_200_tick = out_exp
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "200"));
     assert!(has_200_tick, "expected expanded auto-domain tick `200`");
     let base_has_200 = out_base
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "200"));
     assert!(!base_has_200);
 
@@ -1193,7 +1196,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
     );
     let probe_out = render_timeline_bars(&probe, vp, &theme, &shaper).unwrap();
     let (_, probe_pill, _, _) = find_pill_and_text(
-        unclipped_after_clip_rect(&probe_out.scene.primitives),
+        &unclipped_after_clip_rect(&probe_out.scene.primitives),
         "+25%",
     );
     let plot = probe_out.scene.plot_box;
@@ -1259,7 +1262,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "PM"))
         .unwrap();
-    let (ga_text_pos, ga_pill, _, _) = find_pill_and_text(unclipped, "+25%");
+    let (ga_text_pos, ga_pill, _, _) = find_pill_and_text(&unclipped, "+25%");
     let callout_text_pos = unclipped
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Note"))
@@ -1270,7 +1273,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
     // Callout card does not overlap growthArrow pill.
     let ChartPrimitive::Rect {
         rect: callout_card, ..
-    } = unclipped[callout_text_pos - 1]
+    } = *unclipped[callout_text_pos - 1]
     else {
         panic!("expected callout card Rect");
     };
@@ -1351,15 +1354,19 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         },
     )
     .unwrap();
-    let (_, gap_pill, _, _) =
-        find_pill_and_text(unclipped_after_clip_rect(&gap_out.scene.primitives), "+25%");
+    let (_, gap_pill, _, _) = find_pill_and_text(
+        &unclipped_after_clip_rect(&gap_out.scene.primitives),
+        "+25%",
+    );
     let gap_pill_aabb = Aabb::from_rect(gap_pill);
-    let clipped = gap_out
+    let clipped: Vec<_> = gap_out
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            ChartPrimitive::ClipRect { children, .. } => {
+                Some(ChartPrimitive::iter_leaves(children).collect())
+            }
             _ => None,
         })
         .unwrap();
@@ -1460,9 +1467,9 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         seg_with.diagnostics
     );
     let (ctrl_card, _) =
-        find_callout_card_and_leader(unclipped_after_clip_rect(&seg_ctrl.scene.primitives), "Hi");
+        find_callout_card_and_leader(&unclipped_after_clip_rect(&seg_ctrl.scene.primitives), "Hi");
     let seg_unclipped = unclipped_after_clip_rect(&seg_with.scene.primitives);
-    let (ga_idx, seg_pill, _, _) = find_pill_and_text(seg_unclipped, "+0%");
+    let (ga_idx, seg_pill, _, _) = find_pill_and_text(&seg_unclipped, "+0%");
     let ChartPrimitive::Polygon {
         points: seg_ah_pts, ..
     } = &seg_unclipped[ga_idx - 2]
@@ -1476,7 +1483,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         f64::from(seg_ah_pts[0].y.get()).max(f64::from(seg_ah_pts[1].y.get())),
     );
     let mut bracket_segs = Vec::new();
-    for p in seg_unclipped {
+    for p in &seg_unclipped {
         if let ChartPrimitive::Path { commands, .. } = p {
             bracket_segs.extend(path_segments(commands));
         }
@@ -1490,7 +1497,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
             .any(|&s| segment_interior_overlap_length(s, ctrl_card) > 0.0),
         "control callout card {ctrl_card:?} must intersect a growthArrow bracket segment"
     );
-    let (with_card, with_leader) = find_callout_card_and_leader(seg_unclipped, "Hi");
+    let (with_card, with_leader) = find_callout_card_and_leader(&seg_unclipped, "Hi");
     assert_ne!(
         with_card, ctrl_card,
         "callout must shift away from growthArrow bracket segment"
@@ -1599,11 +1606,11 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
     let ah_with = render_ah_case(true);
     assert!(ah_with.diagnostics.is_empty(), "{:?}", ah_with.diagnostics);
     let (ah_ctrl_card, _) = find_callout_card_and_leader(
-        unclipped_after_clip_rect(&ah_ctrl.scene.primitives),
+        &unclipped_after_clip_rect(&ah_ctrl.scene.primitives),
         wing_label,
     );
     let ah_unclipped = unclipped_after_clip_rect(&ah_with.scene.primitives);
-    let (ah_ga_idx, ah_pill, _, _) = find_pill_and_text(ah_unclipped, "+0%");
+    let (ah_ga_idx, ah_pill, _, _) = find_pill_and_text(&ah_unclipped, "+0%");
     let ChartPrimitive::Polygon { points: ah_pts, .. } = &ah_unclipped[ah_ga_idx - 2] else {
         panic!("expected Polygon");
     };
@@ -1614,7 +1621,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         f64::from(ah_pts[0].y.get()).max(f64::from(ah_pts[1].y.get())),
     );
     let mut ah_segs = Vec::new();
-    for p in ah_unclipped {
+    for p in &ah_unclipped {
         if let ChartPrimitive::Path { commands, .. } = p {
             ah_segs.extend(path_segments(commands));
         }
@@ -1634,7 +1641,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         ah_ctrl_card.overlap_area(ah_aabb) > 0.0,
         "control card {ah_ctrl_card:?} must overlap arrowhead lateral wing {ah_aabb:?}"
     );
-    let (ah_with_card, _) = find_callout_card_and_leader(ah_unclipped, wing_label);
+    let (ah_with_card, _) = find_callout_card_and_leader(&ah_unclipped, wing_label);
     assert_ne!(
         ah_with_card, ah_ctrl_card,
         "callout must shift away from growthArrow arrowhead AABB"
@@ -1813,7 +1820,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
             );
             assert_eq!(out_a, out_b, "{name} output must be deterministic");
             let unclipped = unclipped_after_clip_rect(&out_a.scene.primitives);
-            let _ = find_pill_and_text(unclipped, label);
+            let _ = find_pill_and_text(&unclipped, label);
         };
 
     // 1. timelineBars
@@ -2146,7 +2153,7 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
     let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
-    let (pill_idx, pill_rect, _, _) = find_pill_and_text(unclipped, "+30.8% CAGR");
+    let (pill_idx, pill_rect, _, _) = find_pill_and_text(&unclipped, "+30.8% CAGR");
     let ChartPrimitive::Polygon { points, .. } = &unclipped[pill_idx - 2] else {
         panic!("expected arrowhead Polygon");
     };
@@ -2155,12 +2162,14 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
         "vertical growthArrow must stay on preferred High side (arrowhead pointing DOWN)"
     );
 
-    let clipped = out
+    let clipped: Vec<_> = out
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            ChartPrimitive::ClipRect { children, .. } => {
+                Some(ChartPrimitive::iter_leaves(children).collect())
+            }
             _ => None,
         })
         .unwrap();
@@ -2182,7 +2191,7 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
 
     let resolved_vp = theme.resolve_viewport(vp).unwrap();
     let label_32_box =
-        measure_value_label_aabb(unclipped, "32%", 500, resolved_vp, &theme, &shaper);
+        measure_value_label_aabb(&unclipped, "32%", 500, resolved_vp, &theme, &shaper);
     // Locate the bracket Path(s) right before the arrowhead Polygon.
     let mut bracket_paths: Vec<&[PathCommand]> = Vec::new();
     let mut k = pill_idx - 2;
@@ -2306,7 +2315,7 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
     let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
-    let (pill_idx, pill_rect, _, _) = find_pill_and_text(unclipped, "+$33.50 (+39.6%)");
+    let (pill_idx, pill_rect, _, _) = find_pill_and_text(&unclipped, "+$33.50 (+39.6%)");
     let ChartPrimitive::Polygon { points, .. } = &unclipped[pill_idx - 2] else {
         panic!("expected arrowhead Polygon");
     };
@@ -2328,12 +2337,14 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
         "pill must sit to the right of the vertical bridge"
     );
 
-    let clipped = out
+    let clipped: Vec<_> = out
         .scene
         .primitives
         .iter()
         .find_map(|p| match p {
-            ChartPrimitive::ClipRect { children, .. } => Some(children.as_slice()),
+            ChartPrimitive::ClipRect { children, .. } => {
+                Some(ChartPrimitive::iter_leaves(children).collect())
+            }
             _ => None,
         })
         .unwrap();
@@ -2354,7 +2365,7 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
 
     let resolved_vp = theme.resolve_viewport(vp).unwrap();
     let label_91_box =
-        measure_value_label_aabb(unclipped, "$91", 500, resolved_vp, &theme, &shaper);
+        measure_value_label_aabb(&unclipped, "$91", 500, resolved_vp, &theme, &shaper);
     let row0_y = segs[0].y1;
     let row0_pieces: Vec<Segment2D> = segs
         .iter()
@@ -2422,8 +2433,9 @@ fn overlay_polish_scenario_3_opposite_side_fallback_when_preferred_overflows_vie
     .unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
-    let (pill_idx, _, _, _) = find_pill_and_text(&out.scene.primitives, "+1%");
-    let ChartPrimitive::Polygon { points, .. } = &out.scene.primitives[pill_idx - 2] else {
+    let u_low = unclipped_after_clip_rect(&out.scene.primitives);
+    let (pill_idx, _, _, _) = find_pill_and_text(&u_low, "+1%");
+    let ChartPrimitive::Polygon { points, .. } = u_low[pill_idx - 2] else {
         panic!("expected arrowhead Polygon");
     };
     assert!(
@@ -2454,7 +2466,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         wide_out.diagnostics
     );
     let wu = unclipped_after_clip_rect(&wide_out.scene.primitives);
-    let (wp_idx, wp_rect, _, _) = find_pill_and_text(wu, "+50%");
+    let (wp_idx, wp_rect, _, _) = find_pill_and_text(&wu, "+50%");
     let ChartPrimitive::Path {
         commands: left_arm, ..
     } = &wu[wp_idx - 4]
@@ -2504,7 +2516,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         narrow_out.diagnostics
     );
     let nu = unclipped_after_clip_rect(&narrow_out.scene.primitives);
-    let (np_idx, _, _, _) = find_pill_and_text(nu, "+50.0% YoY expansion");
+    let (np_idx, _, _, _) = find_pill_and_text(&nu, "+50.0% YoY expansion");
     let ChartPrimitive::Path { commands: cont, .. } = &nu[np_idx - 3] else {
         panic!("expected Continuous Path");
     };
@@ -2570,14 +2582,14 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         })
         .unwrap();
     assert!(m_out.diagnostics.is_empty(), "{:?}", m_out.diagnostics);
-    let mu = &m_out.scene.primitives;
-    for p in mu {
+    let mu = unclipped_after_clip_rect(&m_out.scene.primitives);
+    for p in &mu {
         if let ChartPrimitive::Path { commands, .. } = p {
             assert!(!commands.is_empty(), "must never emit empty Path");
         }
     }
-    let (p1_idx, _, _, _) = find_pill_and_text(mu, "+200");
-    let (_, p2_rect, _, _) = find_pill_and_text(mu, "FLAT");
+    let (p1_idx, _, _, _) = find_pill_and_text(&mu, "+200");
+    let (_, p2_rect, _, _) = find_pill_and_text(&mu, "FLAT");
     let p2_aabb = Aabb::from_rect(p2_rect);
     let mut a1_paths = Vec::new();
     let mut k = p1_idx - 2;
@@ -2654,10 +2666,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         )
     })
     .unwrap();
-    let path_count = g_out
-        .scene
-        .primitives
-        .iter()
+    let path_count = crate::charts::tests::iter_unclipped_leaves(&g_out.scene.primitives)
         .filter(|p| matches!(p, ChartPrimitive::Path { .. }))
         .count();
     assert_eq!(
@@ -3275,7 +3284,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
         let exp_ex = expected_x(ei, expected_end_s);
 
         let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
-        let (pill_idx, _, _, _) = find_pill_and_text(unclipped, lbl);
+        let (pill_idx, _, _, _) = find_pill_and_text(&unclipped, lbl);
         let ChartPrimitive::Polygon { points, .. } = &unclipped[pill_idx - 2] else {
             panic!("{lbl}: expected arrowhead polygon");
         };
@@ -3327,8 +3336,8 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
         dual_out.diagnostics
     );
     let dual_u = unclipped_after_clip_rect(&dual_out.scene.primitives);
-    let (_, p1, _, _) = find_pill_and_text(dual_u, "A1");
-    let (_, p2, _, _) = find_pill_and_text(dual_u, "A2");
+    let (_, p1, _, _) = find_pill_and_text(&dual_u, "A1");
+    let (_, p2, _, _) = find_pill_and_text(&dual_u, "A2");
     assert!(!Aabb::from_rect(p1).overlaps(Aabb::from_rect(p2)));
 
     // (b) Horizontal groupedHorizontalBars: cross-category, intra-category, and mixed Some/None.
@@ -3399,7 +3408,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
         let exp_ey = expected_y(ei, expected_end_s);
 
         let unclipped = unclipped_after_clip_rect(&out.scene.primitives);
-        let (pill_idx, _, _, _) = find_pill_and_text(unclipped, lbl);
+        let (pill_idx, _, _, _) = find_pill_and_text(&unclipped, lbl);
         let ChartPrimitive::Polygon { points, .. } = &unclipped[pill_idx - 2] else {
             panic!("{lbl}: expected arrowhead polygon");
         };
@@ -3812,7 +3821,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
 
     let collect_bracket_paths = |out: &crate::charts::ChartOutput, pill_lbl: &str| {
         let u = unclipped_after_clip_rect(&out.scene.primitives);
-        let (text_idx, _, _, _) = find_pill_and_text(u, pill_lbl);
+        let (text_idx, _, _, _) = find_pill_and_text(&u, pill_lbl);
         assert!(
             text_idx >= 3,
             "expected bracket path, arrowhead, and pill before text"
@@ -4023,8 +4032,7 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
 
     let find_pill_y = |out: &ChartOutput, label: &str| -> f32 {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == label => Some(t.position.y.get()),
                 _ => None,
@@ -4188,15 +4196,13 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
             .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
             .unwrap();
         let tr_str = format!("{}", tr as i64);
-        let lbl = out.scene.primitives[clip_idx + 1..]
-            .iter()
+        let lbl = ChartPrimitive::iter_leaves(&out.scene.primitives[clip_idx + 1..])
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == tr_str => Some(t),
                 _ => None,
             })
             .expect("expected bar label");
-        let cat = out.scene.primitives[..clip_idx]
-            .iter()
+        let cat = ChartPrimitive::iter_leaves(&out.scene.primitives[..clip_idx])
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == "Ág" => Some(t),
                 _ => None,
@@ -4559,8 +4565,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
             .iter()
             .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
             .unwrap();
-        let lbl = out.scene.primitives[clip_idx + 1..]
-            .iter()
+        let lbl = ChartPrimitive::iter_leaves(&out.scene.primitives[clip_idx + 1..])
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == text => Some(t),
                 _ => None,

@@ -1,15 +1,48 @@
 export type {
+  ChartMarkKind,
+  ChartMarkTargetInfo,
+  ChartPreset,
+  ChartTarget,
+  ChartTargetEntry,
+  ChartTargets,
   DebugPdfOptions,
+  DiagramAnchorTargetInfo,
+  DiagramBusBranchTargetInfo,
+  DiagramConnectorLabelTargetInfo,
+  DiagramConnectorTargetInfo,
+  DiagramTargets,
   DocumentSummary,
+  DocumentTargets,
   FontAxisInfo,
   FontFaceInfo,
   FontSlant,
+  ImageTargets,
+  ListItemTargetInfo,
+  ListTargets,
   MarkdownOptions,
   MarkdownView,
+  NodeTargetInfo,
   PageSelector,
   PageSummary,
+  PageTargets,
   PptxOptions,
+  RasterFrame,
+  RasterOptions,
+  RasterSize,
+  Rect,
+  SankeyStageTargetInfo,
   Size,
+  SpanTargetInfo,
+  SvgElementKind,
+  SvgElementTargetInfo,
+  TableBodyRowTargetInfo,
+  TableCellTargetInfo,
+  TableColumnTargetInfo,
+  TableRowTargetInfo,
+  TableTargets,
+  TargetImageFormat,
+  TargetNodeDetail,
+  TargetNodeKind,
   WrapperDisplay,
 } from "./audit.js";
 
@@ -217,6 +250,7 @@ export type {
   RowOptions,
   RuleOptions,
   SpacerOptions,
+  SpanOptions,
   StackOptions,
   TableCellInput,
   TableCellObjectInput,
@@ -233,9 +267,15 @@ export type {
   TextOptions,
 } from "./builders.js";
 
-export { assetBytes, assetFile, builtDocument, isBuiltDocument } from "./built.js";
+export { assetBytes, assetFile, builtDocument, fontDir, isBuiltDocument } from "./built.js";
 
-export type { AssetManifest, AssetSource, BuiltDocument, DocumentInput } from "./built.js";
+export type {
+  AssetManifest,
+  AssetSource,
+  BuiltDocument,
+  DocumentInput,
+  FontSource,
+} from "./built.js";
 
 export { DIAGNOSTIC_CODES, isDiagnosticCode } from "./diagnostics.js";
 
@@ -263,6 +303,7 @@ export {
   formatSignedDelta,
   hasBundledFonts,
   hasPptxSupport,
+  hasRasterSupport,
   hasSvgSupport,
   init,
   initSync,

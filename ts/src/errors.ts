@@ -40,6 +40,11 @@ export const CORE_ERROR_CODES = [
   "DUPLICATE_ANCHOR",
   "UNKNOWN_ANCHOR",
   "INVALID_DIAGRAM",
+  "DUPLICATE_NODE_ID",
+  "RASTER_EMIT_FAILED",
+  "INVALID_RASTER_OPTIONS",
+  "INVALID_FRAME_STATE",
+  "DUPLICATE_SPAN_ID",
 ] as const;
 
 /**
@@ -53,7 +58,7 @@ export const RUNTIME_ERROR_CODES = [
 ] as const;
 
 /**
- * Unified list of all `f10` core (38) and host runtime (4) fail-fast error codes.
+ * Unified list of all `f10` core (43) and host runtime (4) fail-fast error codes.
  */
 export const ERROR_CODES = [...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES] as const;
 

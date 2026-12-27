@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 import { describeError, formatUnknownValue } from "../../errors.js";
 
-export type GuideReferenceTopicName = "layout" | "charts" | "themes" | "diagnostics";
+export type GuideReferenceTopicName = "layout" | "charts" | "themes" | "diagnostics" | "video";
 export type GuideTopicName = GuideReferenceTopicName | "all";
 
 export interface GuideReferenceTopicEntry {
@@ -31,7 +31,6 @@ export type GuideTopicEntry = GuideReferenceTopicEntry | GuideAllTopicEntry;
 export type GuideMode =
   | { readonly kind: "overview" }
   | { readonly kind: "list" }
-  | { readonly kind: "all" }
   | { readonly kind: "topic"; readonly topic: GuideTopicName };
 
 export type OverwritePolicy = "error" | "replace";
@@ -55,7 +54,12 @@ export const GUIDE_REFERENCE_TOPICS: readonly GuideReferenceTopicEntry[] = [
   {
     name: "diagnostics",
     relativePath: "references/diagnostics-and-cli.md",
-    summary: "Audit facade, Markdown maps, PDF/PPTX export, errors, and CLI",
+    summary: "Audit facade, Markdown maps, PDF/PPTX/PNG export, errors, and CLI",
+  },
+  {
+    name: "video",
+    relativePath: "references/video-and-storyboards.md",
+    summary: "Storyboards, target builders, motion actions, beat audio, captions, and video CLI",
   },
 ];
 
@@ -63,7 +67,7 @@ export const GUIDE_TOPICS: readonly GuideTopicEntry[] = [
   ...GUIDE_REFERENCE_TOPICS,
   {
     name: "all",
-    summary: "Concatenated SKILL.md and all four reference guides",
+    summary: "Concatenated SKILL.md and all five reference guides",
   },
 ];
 
@@ -181,8 +185,6 @@ export function renderGuide(mode: GuideMode, packageRoot: string): string {
   switch (mode.kind) {
     case "overview":
       return ensureTrailingNewline(readSkillFile(skillDir, SKILL_OVERVIEW_FILE));
-    case "all":
-      return renderAllGuides(skillDir);
     case "topic": {
       if (mode.topic === "all") {
         return renderAllGuides(skillDir);

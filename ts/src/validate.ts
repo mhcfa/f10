@@ -288,6 +288,18 @@ export function assertOptionalBaseDir(value: unknown): string | undefined {
   return value;
 }
 
+export function assertOptionalId(value: unknown, astPath = "id"): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    throw new F10Error("INVALID_VALUE", `invalid value at \`${astPath}\`: expected string`, {
+      astPath,
+    });
+  }
+  return value;
+}
+
 export function parseBaseDirOptions(options: unknown, context: string): string | undefined {
   const validated = assertPlainOptions(options, context, BASE_DIR_OPTION_KEYS);
   return validated !== undefined
@@ -1100,6 +1112,7 @@ const LINK_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "link" }>>(
 });
 const SPAN_INLINE_KEYS = keysOf<Extract<InlineSpec, { readonly type: "span" }>>({
   type: true,
+  id: true,
   style: true,
   runs: true,
 });
@@ -1474,9 +1487,15 @@ export function normalizeInline(
     case "span":
       return withObjectCycleGuard(run, runPath, seen, () => {
         assertAllowedKeys(run, SPAN_INLINE_KEYS, "span inline", runPath);
+        const id = assertOptionalId(getOwnProperty(run, "id"), joinAstPath(runPath, "id"));
+        const style =
+          Object.hasOwn(run, "style") && run.style !== undefined
+            ? normalizeSpanStyle(run.style, joinAstPath(runPath, "style"), seen)
+            : undefined;
         return {
           type: "span",
-          style: normalizeSpanStyle(run.style, joinAstPath(runPath, "style"), seen),
+          ...(id !== undefined ? { id } : {}),
+          ...(style !== undefined ? { style } : {}),
           runs: normalizeInlines(run.runs, joinAstPath(runPath, "runs"), seen),
         };
       });

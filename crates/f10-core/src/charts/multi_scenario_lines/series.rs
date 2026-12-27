@@ -7,6 +7,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, PathCommand,
     marker_optical_half_extent, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::geometry::{Point, Pt};
 use crate::spec::{Rgba, StrokeStyle};
 
@@ -42,6 +43,7 @@ pub(crate) struct SparseLineSeriesView<'a> {
     pub color: Rgba,
     pub line_style: StrokeStyle,
     pub marker: Option<ChartMarkerShape>,
+    pub target: &'a ChartTarget,
 }
 
 /// Emits one sparse vertical polyline clipped in overflow-safe `f64` against `value_scale`'s
@@ -61,6 +63,7 @@ pub(crate) fn emit_sparse_polyline(
         width: line_width_pt,
         style: series.line_style,
     };
+    let mut stroke_primitives: Vec<ChartPrimitive> = Vec::new();
     let mut chain: Vec<Point> = Vec::new();
     let mut prev_point: Option<(f64, f64)> = None;
     let mut clip_state = ChartClipState::Unclipped;
@@ -98,25 +101,30 @@ pub(crate) fn emit_sparse_polyline(
                                 chain.push(p1);
                             }
                         } else {
-                            flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+                            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                             chain.push(p0);
                             if p1 != p0 {
                                 chain.push(p1);
                             }
                         }
                     } else {
-                        flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+                        flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                     }
                 }
                 prev_point = Some((x_f64, val));
             }
             None => {
-                flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+                flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                 prev_point = None;
             }
         }
     }
-    flush_polyline_chain(&mut ctx.clipped_primitives, &mut chain, stroke);
+    flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+    ChartPrimitive::push_tagged(
+        &mut ctx.clipped_primitives,
+        ChartTag::target(series.target.clone(), ChartPart::Stroke, None),
+        stroke_primitives,
+    );
     Ok(clip_state)
 }
 
@@ -165,13 +173,21 @@ pub(crate) fn emit_sparse_markers(
         }
         let cx = category_center(ctx, idx)?;
         let cy = value_scale.map(val)?;
-        ctx.clipped_primitives.push(marker_primitive(
-            shape,
-            Point { x: cx, y: cy },
-            marker_radius_pt,
-            series.color,
-            Some(marker_halo_stroke),
-        )?);
+        let center = Point { x: cx, y: cy };
+        ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                series.target.clone(),
+                ChartPart::Marker,
+                Some(ChartGeometryAnchor::Center(center)),
+            ),
+            marker_primitive(
+                shape,
+                center,
+                marker_radius_pt,
+                series.color,
+                Some(marker_halo_stroke),
+            )?,
+        ));
         if let Some(aabb) = clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, plot_aabb)
         {
             obstacles.rects.push(aabb);
@@ -202,11 +218,15 @@ pub(super) fn emit_polylines_and_markers(
 
     // 1. Emit sparse polylines with exact f64 vertical slab clipping.
     for s in prepared_series {
+        let target = ChartTarget::Series {
+            series_index: s.series_idx,
+        };
         let view = SparseLineSeriesView {
             values: &s.values,
             color: s.color,
             line_style: s.line_style,
             marker: s.marker,
+            target: &target,
         };
         match emit_sparse_polyline(
             ctx,
@@ -223,11 +243,15 @@ pub(super) fn emit_polylines_and_markers(
 
     // 2. Emit typed point markers with theme.marker_halo_color stroke on top of polylines.
     for s in prepared_series {
+        let target = ChartTarget::Series {
+            series_index: s.series_idx,
+        };
         let view = SparseLineSeriesView {
             values: &s.values,
             color: s.color,
             line_style: s.line_style,
             marker: s.marker,
+            target: &target,
         };
         emit_sparse_markers(
             ctx,

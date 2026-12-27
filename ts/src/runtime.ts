@@ -11,18 +11,25 @@ import type {
 import type {
   DebugPdfOptions,
   DocumentSummary,
-  FontAxisInfo,
+  DocumentTargets,
   FontFaceInfo,
-  FontSlant,
   MarkdownOptions,
   MarkdownView,
-  PageSummary,
+  PageSelector,
   PptxOptions,
+  RasterFrame,
+  RasterOptions,
 } from "./audit.js";
 import { BUILT_DOCUMENT_KEYS, isBuiltDocument, isGenuineUint8Array } from "./built.js";
 import type { DocumentInput } from "./built.js";
-import { isDiagnosticCode } from "./diagnostics.js";
-import type { Diagnostic, DiagnosticCode, Severity } from "./diagnostics.js";
+import {
+  decodeDiagnosticList,
+  decodeDocumentSummary,
+  decodeDocumentTargets,
+  decodeFontFaceInfoList,
+  isPositiveU32,
+} from "./decode.js";
+import type { Diagnostic } from "./diagnostics.js";
 import {
   F10Error,
   describeError,
@@ -58,8 +65,6 @@ export interface CompileOptions {
   readonly fonts?: FontSet;
   readonly images?: ImageAssets;
 }
-
-const MAX_U32 = 0xffff_ffff;
 
 let initialized = false;
 let initPromise: Promise<void> | null = null;
@@ -136,26 +141,6 @@ function assertInitialized(): void {
   );
 }
 
-function isNonNegativeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
-
-function isPositiveU32(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_U32;
-}
-
-function isU32(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_U32;
-}
-
-function isFontSlant(value: unknown): value is FontSlant {
-  return value === "normal" || value === "italic" || value === "oblique";
-}
-
-function isSeverity(value: unknown): value is Severity {
-  return value === "error" || value === "warning";
-}
-
 function isInstanceOfGlobal(value: object, globalName: string): boolean {
   const ctor: unknown = Reflect.get(globalThis, globalName);
   return typeof ctor === "function" && value instanceof ctor;
@@ -194,7 +179,8 @@ function rethrowWasmError(err: unknown): never {
   throw err;
 }
 
-function callWasm<T>(fn: () => T): T {
+/** @internal */
+export function callWasm<T>(fn: () => T): T {
   try {
     return fn();
   } catch (err: unknown) {
@@ -202,16 +188,8 @@ function callWasm<T>(fn: () => T): T {
   }
 }
 
-function parseJson(raw: string, context: string): unknown {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed;
-  } catch (err: unknown) {
-    throw new F10Error("INVALID_JSON", `failed to parse ${context} JSON`, { cause: err });
-  }
-}
-
-function serializeOptionsJson(options: unknown, context: string): string {
+/** @internal */
+export function serializeOptionsJson(options: unknown, context: string): string {
   try {
     const json = JSON.stringify(options);
     if (typeof json !== "string") {
@@ -224,344 +202,6 @@ function serializeOptionsJson(options: unknown, context: string): string {
     }
     throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
   }
-}
-
-function isPrintableAsciiTag(value: unknown): value is string {
-  if (typeof value !== "string" || value.length !== 4) {
-    return false;
-  }
-  for (let i = 0; i < 4; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code > 0x7e) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function normalizeZero(value: number): number {
-  return value === 0 ? 0 : value;
-}
-
-function decodeFontAxisInfoList(rawAxes: unknown, faceIdx: number): readonly FontAxisInfo[] {
-  if (!Array.isArray(rawAxes) || rawAxes.length === 0) {
-    throw new F10Error("INVALID_JSON", `malformed FontFaceInfo.axes at index ${faceIdx}`);
-  }
-  const seenTags = new Set<string>();
-  const axes: FontAxisInfo[] = [];
-  for (let axisIdx = 0; axisIdx < rawAxes.length; axisIdx += 1) {
-    const rawAxis: unknown = rawAxes[axisIdx];
-    if (!isPlainRecord(rawAxis)) {
-      throw new F10Error(
-        "INVALID_JSON",
-        `expected object at font faces[${faceIdx}].axes[${axisIdx}]`,
-      );
-    }
-    const tag: unknown = Reflect.get(rawAxis, "tag");
-    const min: unknown = Reflect.get(rawAxis, "min");
-    const defaultVal: unknown = Reflect.get(rawAxis, "default");
-    const max: unknown = Reflect.get(rawAxis, "max");
-    if (
-      !isPrintableAsciiTag(tag) ||
-      seenTags.has(tag) ||
-      typeof min !== "number" ||
-      !Number.isFinite(min) ||
-      typeof defaultVal !== "number" ||
-      !Number.isFinite(defaultVal) ||
-      typeof max !== "number" ||
-      !Number.isFinite(max) ||
-      min > defaultVal ||
-      defaultVal > max
-    ) {
-      throw new F10Error(
-        "INVALID_JSON",
-        `malformed FontAxisInfo at font faces[${faceIdx}].axes[${axisIdx}]`,
-      );
-    }
-    seenTags.add(tag);
-    axes.push(
-      Object.freeze({
-        tag,
-        min: normalizeZero(min),
-        default: normalizeZero(defaultVal),
-        max: normalizeZero(max),
-      }),
-    );
-  }
-  return Object.freeze(axes);
-}
-
-/**
- * Internal helper decoding serialized `FontFaceInfo[]` JSON from WASM.
- *
- * @internal
- */
-export function decodeFontFaceInfoList(raw: string): readonly FontFaceInfo[] {
-  const parsed = parseJson(raw, "font faces");
-  if (!Array.isArray(parsed)) {
-    throw new F10Error("INVALID_JSON", "expected font faces JSON array");
-  }
-
-  const out: FontFaceInfo[] = [];
-  for (let idx = 0; idx < parsed.length; idx += 1) {
-    const item: unknown = parsed[idx];
-    if (!isPlainRecord(item)) {
-      throw new F10Error("INVALID_JSON", `expected object at font faces[${idx}]`);
-    }
-    const id: unknown = Reflect.get(item, "id");
-    const blobId: unknown = Reflect.get(item, "blobId");
-    const faceIndex: unknown = Reflect.get(item, "faceIndex");
-    const family: unknown = Reflect.get(item, "family");
-    const weight: unknown = Reflect.get(item, "weight");
-    const slant: unknown = Reflect.get(item, "slant");
-    if (
-      !isNonNegativeInt(id) ||
-      !isNonNegativeInt(blobId) ||
-      !isNonNegativeInt(faceIndex) ||
-      typeof family !== "string" ||
-      typeof weight !== "number" ||
-      !Number.isFinite(weight) ||
-      !isFontSlant(slant)
-    ) {
-      throw new F10Error("INVALID_JSON", `malformed FontFaceInfo at index ${idx}`);
-    }
-
-    const face: {
-      id: number;
-      blobId: number;
-      faceIndex: number;
-      family: string;
-      weight: number;
-      slant: FontSlant;
-      axes?: readonly FontAxisInfo[];
-    } = { id, blobId, faceIndex, family, weight, slant };
-
-    const rawAxes: unknown = Reflect.get(item, "axes");
-    if (rawAxes !== undefined) {
-      face.axes = decodeFontAxisInfoList(rawAxes, idx);
-    }
-
-    out.push(Object.freeze(face));
-  }
-  return Object.freeze(out);
-}
-
-/**
- * Internal helper decoding serialized `Diagnostic[]` JSON from WASM.
- *
- * @internal
- */
-export function decodeDiagnosticList(raw: string): readonly Diagnostic[] {
-  const parsed = parseJson(raw, "diagnostics");
-  if (!Array.isArray(parsed)) {
-    throw new F10Error("INVALID_JSON", "expected diagnostics JSON array");
-  }
-
-  const out: Diagnostic[] = [];
-  for (let idx = 0; idx < parsed.length; idx += 1) {
-    const item: unknown = parsed[idx];
-    if (!isPlainRecord(item)) {
-      throw new F10Error("INVALID_JSON", `expected object at diagnostics[${idx}]`);
-    }
-    const code: unknown = Reflect.get(item, "code");
-    const severity: unknown = Reflect.get(item, "severity");
-    const message: unknown = Reflect.get(item, "message");
-    if (!isDiagnosticCode(code) || !isSeverity(severity) || typeof message !== "string") {
-      throw new F10Error("INVALID_JSON", `malformed Diagnostic at index ${idx}`);
-    }
-
-    const diag: {
-      code: DiagnosticCode;
-      severity: Severity;
-      page?: number;
-      pageId?: string;
-      nodeId?: number;
-      astPath?: string;
-      label?: string;
-      ancestorLabel?: string;
-      message: string;
-    } = { code, severity, message };
-
-    const page: unknown = Reflect.get(item, "page");
-    if (page !== undefined) {
-      if (!isPositiveU32(page)) {
-        throw new F10Error("INVALID_JSON", `malformed Diagnostic.page at index ${idx}`);
-      }
-      diag.page = page;
-    }
-
-    const pageId: unknown = Reflect.get(item, "pageId");
-    if (pageId !== undefined) {
-      if (typeof pageId !== "string") {
-        throw new F10Error("INVALID_JSON", `malformed Diagnostic.pageId at index ${idx}`);
-      }
-      diag.pageId = pageId;
-    }
-
-    const nodeId: unknown = Reflect.get(item, "nodeId");
-    if (nodeId !== undefined) {
-      if (!isU32(nodeId)) {
-        throw new F10Error("INVALID_JSON", `malformed Diagnostic.nodeId at index ${idx}`);
-      }
-      diag.nodeId = nodeId;
-    }
-
-    const astPath: unknown = Reflect.get(item, "astPath");
-    if (astPath !== undefined) {
-      if (typeof astPath !== "string") {
-        throw new F10Error("INVALID_JSON", `malformed Diagnostic.astPath at index ${idx}`);
-      }
-      diag.astPath = astPath;
-    }
-
-    const label: unknown = Reflect.get(item, "label");
-    if (label !== undefined) {
-      if (typeof label !== "string") {
-        throw new F10Error("INVALID_JSON", `malformed Diagnostic.label at index ${idx}`);
-      }
-      diag.label = label;
-    }
-
-    const ancestorLabel: unknown = Reflect.get(item, "ancestorLabel");
-    if (ancestorLabel !== undefined) {
-      if (typeof ancestorLabel !== "string") {
-        throw new F10Error("INVALID_JSON", `malformed Diagnostic.ancestorLabel at index ${idx}`);
-      }
-      diag.ancestorLabel = ancestorLabel;
-    }
-
-    out.push(Object.freeze(diag));
-  }
-  return Object.freeze(out);
-}
-
-function decodePageSummary(item: unknown, idx: number): PageSummary {
-  if (!isPlainRecord(item)) {
-    throw new F10Error("INVALID_JSON", `expected object at summary.pages[${idx}]`);
-  }
-  const page: unknown = Reflect.get(item, "page");
-  const pageId: unknown = Reflect.get(item, "pageId");
-  const pageNumber: unknown = Reflect.get(item, "pageNumber");
-  const bookmark: unknown = Reflect.get(item, "bookmark");
-  const theme: unknown = Reflect.get(item, "theme");
-  const size: unknown = Reflect.get(item, "size");
-  const nodeCount: unknown = Reflect.get(item, "nodeCount");
-  const errorCount: unknown = Reflect.get(item, "errorCount");
-  const warningCount: unknown = Reflect.get(item, "warningCount");
-
-  if (!isPlainRecord(size)) {
-    throw new F10Error("INVALID_JSON", `malformed PageSummary.size at index ${idx}`);
-  }
-  const width: unknown = Reflect.get(size, "width");
-  const height: unknown = Reflect.get(size, "height");
-
-  if (
-    !isPositiveU32(page) ||
-    (pageId !== undefined && typeof pageId !== "string") ||
-    typeof pageNumber !== "string" ||
-    (bookmark !== undefined && typeof bookmark !== "string") ||
-    typeof theme !== "string" ||
-    typeof width !== "number" ||
-    !Number.isFinite(width) ||
-    typeof height !== "number" ||
-    !Number.isFinite(height) ||
-    !isNonNegativeInt(nodeCount) ||
-    !isNonNegativeInt(errorCount) ||
-    !isNonNegativeInt(warningCount)
-  ) {
-    throw new F10Error("INVALID_JSON", `malformed PageSummary at index ${idx}`);
-  }
-
-  const out: {
-    page: number;
-    pageId?: string;
-    pageNumber: string;
-    bookmark?: string;
-    theme: string;
-    size: { readonly width: number; readonly height: number };
-    nodeCount: number;
-    errorCount: number;
-    warningCount: number;
-  } = {
-    page,
-    pageNumber,
-    theme,
-    size: Object.freeze({ width, height }),
-    nodeCount,
-    errorCount,
-    warningCount,
-  };
-  if (pageId !== undefined) {
-    out.pageId = pageId;
-  }
-  if (bookmark !== undefined) {
-    out.bookmark = bookmark;
-  }
-  return Object.freeze(out);
-}
-
-function decodeDocumentSummary(raw: string): DocumentSummary {
-  const parsed = parseJson(raw, "document summary");
-  if (!isPlainRecord(parsed)) {
-    throw new F10Error("INVALID_JSON", "expected DocumentSummary JSON object");
-  }
-  const title: unknown = Reflect.get(parsed, "title");
-  const pageCount: unknown = Reflect.get(parsed, "pageCount");
-  const nodeCount: unknown = Reflect.get(parsed, "nodeCount");
-  const errorCount: unknown = Reflect.get(parsed, "errorCount");
-  const warningCount: unknown = Reflect.get(parsed, "warningCount");
-  const canEmitPdf: unknown = Reflect.get(parsed, "canEmitPdf");
-  const rawByCode: unknown = Reflect.get(parsed, "diagnosticsByCode");
-  const rawPages: unknown = Reflect.get(parsed, "pages");
-
-  if (
-    (title !== undefined && typeof title !== "string") ||
-    !isNonNegativeInt(pageCount) ||
-    !isNonNegativeInt(nodeCount) ||
-    !isNonNegativeInt(errorCount) ||
-    !isNonNegativeInt(warningCount) ||
-    typeof canEmitPdf !== "boolean" ||
-    !isPlainRecord(rawByCode) ||
-    !Array.isArray(rawPages)
-  ) {
-    throw new F10Error("INVALID_JSON", "malformed DocumentSummary JSON");
-  }
-
-  const diagnosticsByCode: Partial<Record<DiagnosticCode, number>> = {};
-  for (const [key, value] of Object.entries(rawByCode)) {
-    if (!isDiagnosticCode(key) || !isNonNegativeInt(value)) {
-      throw new F10Error("INVALID_JSON", `malformed diagnosticsByCode entry for "${key}"`);
-    }
-    diagnosticsByCode[key] = value;
-  }
-  Object.freeze(diagnosticsByCode);
-
-  const pages: PageSummary[] = rawPages.map((entry: unknown, idx: number) =>
-    decodePageSummary(entry, idx),
-  );
-
-  const out: {
-    title?: string;
-    pageCount: number;
-    nodeCount: number;
-    errorCount: number;
-    warningCount: number;
-    canEmitPdf: boolean;
-    diagnosticsByCode: Readonly<Partial<Record<DiagnosticCode, number>>>;
-    pages: readonly PageSummary[];
-  } = {
-    pageCount,
-    nodeCount,
-    errorCount,
-    warningCount,
-    canEmitPdf,
-    diagnosticsByCode,
-    pages: Object.freeze(pages),
-  };
-  if (title !== undefined) {
-    out.title = title;
-  }
-  return Object.freeze(out);
 }
 
 async function runAsyncInit(source?: WasmInitInput): Promise<void> {
@@ -672,6 +312,14 @@ export function hasPptxSupport(): boolean {
 }
 
 /**
+ * Returns `true` when the active WASM build supports pure-Rust frame/PNG rasterization.
+ */
+export function hasRasterSupport(): boolean {
+  assertInitialized();
+  return callWasm(() => wasm.hasRasterSupport());
+}
+
+/**
  * Returns `true` when the active WASM build supports SVG image assets.
  */
 export function hasSvgSupport(): boolean {
@@ -708,29 +356,48 @@ export function formatSignedDelta(value: number, format?: string): string {
   return callWasm(() => wasm.formatSignedDelta(value, format));
 }
 
+/**
+ * Immutable snapshot of the bundled-Latin flag and registered font blobs in a `FontSet`.
+ *
+ * @internal
+ */
+export interface FontSetSnapshot {
+  readonly bundledLatin: boolean;
+  readonly blobs: readonly Uint8Array[];
+}
+
 let unwrapFontSet = (_fonts: FontSet): WasmFontSet => {
   throw new Error("FontSet unwrapper not initialized");
+};
+
+let extractFontSetSnapshot = (_fonts: FontSet): FontSetSnapshot => {
+  throw new Error("FontSet snapshot extractor not initialized");
 };
 
 /**
  * Reusable, hermetic in-memory font registry backed by `f10-wasm`.
  */
 export class FontSet implements Disposable {
-  static #pendingRaw: WasmFontSet | null = null;
+  static #pendingInit: { readonly raw: WasmFontSet; readonly bundledLatin: boolean } | null = null;
   #raw: WasmFontSet | null;
+  #bundledLatin: boolean;
+  #blobs: Uint8Array[] = [];
 
   static {
     unwrapFontSet = (fonts: FontSet): WasmFontSet => fonts.#requireRaw();
+    extractFontSetSnapshot = (fonts: FontSet): FontSetSnapshot => fonts.#snapshot();
   }
 
   constructor() {
-    if (FontSet.#pendingRaw !== null) {
-      this.#raw = FontSet.#pendingRaw;
-      FontSet.#pendingRaw = null;
+    if (FontSet.#pendingInit !== null) {
+      this.#raw = FontSet.#pendingInit.raw;
+      this.#bundledLatin = FontSet.#pendingInit.bundledLatin;
+      FontSet.#pendingInit = null;
       return;
     }
     assertInitialized();
     this.#raw = callWasm(() => new wasm.FontSet());
+    this.#bundledLatin = false;
   }
 
   static withBundledLatin(): FontSet {
@@ -743,14 +410,14 @@ export class FontSet implements Disposable {
       );
     }
     const raw = callWasm(() => Reflect.apply(factory, wasm.FontSet, []));
-    FontSet.#pendingRaw = raw;
+    FontSet.#pendingInit = { raw, bundledLatin: true };
     try {
       return new FontSet();
     } catch (err: unknown) {
       raw.free();
       throw err;
     } finally {
-      FontSet.#pendingRaw = null;
+      FontSet.#pendingInit = null;
     }
   }
 
@@ -764,6 +431,8 @@ export class FontSet implements Disposable {
       return;
     }
     this.#raw = null;
+    this.#bundledLatin = false;
+    this.#blobs = [];
     raw.free();
   }
 
@@ -778,10 +447,20 @@ export class FontSet implements Disposable {
     return this.#raw;
   }
 
+  #snapshot(): FontSetSnapshot {
+    this.#requireRaw();
+    return {
+      bundledLatin: this.#bundledLatin,
+      blobs: this.#blobs.map((blob) => new Uint8Array(blob)),
+    };
+  }
+
   register(bytes: Uint8Array): readonly FontFaceInfo[] {
     const raw = this.#requireRaw();
     const json = callWasm(() => raw.register(bytes));
-    return decodeFontFaceInfoList(json);
+    const faces = decodeFontFaceInfoList(json);
+    this.#blobs.push(new Uint8Array(bytes));
+    return faces;
   }
 
   blobCount(): number {
@@ -815,14 +494,24 @@ let unwrapImageAssets = (_images: ImageAssets): WasmImageAssets => {
   throw new Error("ImageAssets unwrapper not initialized");
 };
 
+let extractImageAssetsSnapshot = (
+  _images: ImageAssets,
+): readonly (readonly [string, Uint8Array])[] => {
+  throw new Error("ImageAssets snapshot extractor not initialized");
+};
+
 /**
  * Per-compile in-memory binary image asset bundle backed by `f10-wasm`.
  */
 export class ImageAssets implements Disposable {
   #raw: WasmImageAssets | null;
+  #entries = new Map<string, Uint8Array>();
 
   static {
     unwrapImageAssets = (images: ImageAssets): WasmImageAssets => images.#requireRaw();
+    extractImageAssetsSnapshot = (
+      images: ImageAssets,
+    ): readonly (readonly [string, Uint8Array])[] => images.#snapshot();
   }
 
   constructor() {
@@ -840,6 +529,7 @@ export class ImageAssets implements Disposable {
       return;
     }
     this.#raw = null;
+    this.#entries.clear();
     raw.free();
   }
 
@@ -854,11 +544,21 @@ export class ImageAssets implements Disposable {
     return this.#raw;
   }
 
+  #snapshot(): readonly (readonly [string, Uint8Array])[] {
+    this.#requireRaw();
+    const out: (readonly [string, Uint8Array])[] = [];
+    for (const [key, bytes] of this.#entries) {
+      out.push([key, new Uint8Array(bytes)]);
+    }
+    return out;
+  }
+
   insert(key: string, bytes: Uint8Array): void {
     const raw = this.#requireRaw();
     callWasm(() => {
       raw.insert(key, bytes);
     });
+    this.#entries.set(key, new Uint8Array(bytes));
   }
 
   len(): number {
@@ -886,23 +586,35 @@ let makeCompiledDocument = (_raw: WasmCompiledDocument): CompiledDocument => {
   throw new Error("CompiledDocument factory not initialized");
 };
 
-let unwrapCompiledDocument = (_doc: CompiledDocument): WasmCompiledDocument => {
+let unwrapCompiledDocumentRaw = (_doc: CompiledDocument): WasmCompiledDocument => {
   throw new Error("CompiledDocument unwrapper not initialized");
 };
 
 /**
+ * Internal unwrapper bridging `CompiledDocument` into sibling subpaths (`f10-engine/video`,
+ * `f10-engine/node`) while preserving JS private-field brand and disposal checks.
+ *
+ * @internal
+ */
+export function unwrapCompiledDocument(doc: CompiledDocument): WasmCompiledDocument {
+  return unwrapCompiledDocumentRaw(doc);
+}
+
+/**
  * Opaque compiled document handle exposing Pass 3 layout/glyph/chart diagnostics, audit summaries,
- * Markdown layout maps, strict `emitPdf()` / `emitPptx()`, and permissive `emitDebugPdf()`.
+ * semantic target inventories, Markdown layout maps, strict `emitPdf()` / `emitPptx()` /
+ * `emitPng()` / `emitFrame()`, and permissive `emitDebugPdf()`.
  */
 export class CompiledDocument implements Disposable {
   #raw: WasmCompiledDocument | null;
   #diagnostics: readonly Diagnostic[] | null = null;
   #summary: DocumentSummary | null = null;
+  #targets: DocumentTargets | null = null;
 
   static {
     makeCompiledDocument = (raw: WasmCompiledDocument): CompiledDocument =>
       new CompiledDocument(raw);
-    unwrapCompiledDocument = (doc: CompiledDocument): WasmCompiledDocument => doc.#requireRaw();
+    unwrapCompiledDocumentRaw = (doc: CompiledDocument): WasmCompiledDocument => doc.#requireRaw();
   }
 
   private constructor(raw: WasmCompiledDocument) {
@@ -921,6 +633,7 @@ export class CompiledDocument implements Disposable {
     this.#raw = null;
     this.#diagnostics = null;
     this.#summary = null;
+    this.#targets = null;
     raw.free();
   }
 
@@ -957,6 +670,15 @@ export class CompiledDocument implements Disposable {
     return this.#summary;
   }
 
+  targets(): DocumentTargets {
+    const raw = this.#requireRaw();
+    if (this.#targets === null) {
+      const json = callWasm(() => raw.targets());
+      this.#targets = decodeDocumentTargets(json);
+    }
+    return this.#targets;
+  }
+
   toMarkdown(view: MarkdownView = "layout", options?: MarkdownOptions): string {
     const raw = this.#requireRaw();
     const optionsJson =
@@ -982,6 +704,41 @@ export class CompiledDocument implements Disposable {
       options !== undefined ? serializeOptionsJson(options, "PPTX options") : undefined;
     return callWasm(() => raw.emitPptx(optionsJson));
   }
+
+  emitPng(page: PageSelector, options?: RasterOptions): Uint8Array {
+    const raw = this.#requireRaw();
+    const optionsJson =
+      options !== undefined ? serializeOptionsJson(options, "raster options") : undefined;
+    const session = callWasm(() => raw.rasterSession(optionsJson));
+    try {
+      const pageJson = serializeOptionsJson(page, "page selector");
+      return callWasm(() => session.renderPng(pageJson));
+    } finally {
+      session.free();
+    }
+  }
+
+  emitFrame(page: PageSelector, options?: RasterOptions): RasterFrame {
+    const raw = this.#requireRaw();
+    const optionsJson =
+      options !== undefined ? serializeOptionsJson(options, "raster options") : undefined;
+    const session = callWasm(() => raw.rasterSession(optionsJson));
+    try {
+      const pageJson = serializeOptionsJson(page, "page selector");
+      const data = callWasm(() => session.renderFrame(pageJson));
+      const width = callWasm(() => session.lastFrameWidth());
+      const height = callWasm(() => session.lastFrameHeight());
+      if (!isPositiveU32(width) || !isPositiveU32(height)) {
+        throw new F10Error(
+          "RASTER_EMIT_FAILED",
+          "WASM raster session returned invalid frame dimensions",
+        );
+      }
+      return Object.freeze({ width, height, data });
+    } finally {
+      session.free();
+    }
+  }
 }
 
 /** Internal liveness and identity check for `f10-engine/node` host loaders before disk I/O. */
@@ -999,7 +756,97 @@ export function assertLiveCompiledDocument(compiled: CompiledDocument): void {
   unwrapCompiledDocument(compiled);
 }
 
+/**
+ * Internal snapshot helper returning independent `Uint8Array` copies of registered font blobs
+ * and bundled-Latin flag from a live `FontSet` so Node worker threads can reconstruct it.
+ *
+ * @internal
+ */
+export function snapshotFontSet(fonts: FontSet): FontSetSnapshot {
+  if (!(fonts instanceof FontSet)) {
+    throw new F10Error("INVALID_VALUE", "snapshotFontSet expects a FontSet instance");
+  }
+  return extractFontSetSnapshot(fonts);
+}
+
+/**
+ * Internal snapshot helper returning insertion-ordered `[key, Uint8Array]` copies from a live
+ * `ImageAssets` handle so Node worker threads can reconstruct identical image bundles.
+ *
+ * @internal
+ */
+export function snapshotImageAssets(
+  images: ImageAssets,
+): readonly (readonly [string, Uint8Array])[] {
+  if (!(images instanceof ImageAssets)) {
+    throw new F10Error("INVALID_VALUE", "snapshotImageAssets expects an ImageAssets instance");
+  }
+  return extractImageAssetsSnapshot(images);
+}
+
+/**
+ * Internal compiler entrypoint accepting pre-serialized canonical `DocumentSpec` JSON directly
+ * against live `FontSet` and `ImageAssets` handles without redundant JS re-validation.
+ *
+ * @internal
+ */
+export function compileSpecJson(
+  specJson: string,
+  fonts: FontSet,
+  images: ImageAssets,
+): CompiledDocument {
+  assertInitialized();
+  if (typeof specJson !== "string") {
+    throw new F10Error("INVALID_VALUE", "compileSpecJson specJson must be a string");
+  }
+  if (!(fonts instanceof FontSet)) {
+    throw new F10Error("INVALID_VALUE", "compileSpecJson fonts must be a FontSet instance");
+  }
+  if (!(images instanceof ImageAssets)) {
+    throw new F10Error("INVALID_VALUE", "compileSpecJson images must be an ImageAssets instance");
+  }
+  const rawDoc = callWasm(() =>
+    wasm.compile(specJson, unwrapFontSet(fonts), unwrapImageAssets(images)),
+  );
+  return makeCompiledDocument(rawDoc);
+}
+
 export type FileAssetResolver = (key: string, filePath: string) => Uint8Array;
+
+/**
+ * Host resolver seam translating `BuiltDocument.fonts` disk entries (`file` / `dir`) into raw
+ * font byte blobs.
+ *
+ * @internal
+ */
+export interface FontSourceResolver {
+  readonly resolveFile: (filePath: string) => Uint8Array;
+  readonly resolveDir: (dirPath: string) => readonly Uint8Array[];
+}
+
+/**
+ * Validated extraction of a `DocumentSpec` or `BuiltDocument` envelope shared across
+ * `compileWithFileResolver()`, `renderVideoInput()`, and CLI document preparation.
+ *
+ * @internal
+ */
+export interface ExtractedDocumentInput {
+  readonly isBuilt: boolean;
+  readonly spec: unknown;
+  readonly assets: object | undefined;
+  readonly fonts: readonly unknown[] | undefined;
+  readonly bundledLatin: boolean | undefined;
+}
+
+/**
+ * Programmatic conflict flags passed to `extractBuiltDocumentInput()`.
+ *
+ * @internal
+ */
+export interface ExtractDocumentConflictOptions {
+  readonly hasFontsOption?: boolean;
+  readonly hasImagesOption?: boolean;
+}
 
 function rejectBrowserFileAsset(key: string, filePath: string): never {
   throw new F10Error(
@@ -1008,9 +855,167 @@ function rejectBrowserFileAsset(key: string, filePath: string): never {
   );
 }
 
+const REJECT_BROWSER_FONT_SOURCE_RESOLVER: FontSourceResolver = {
+  resolveFile(filePath: string): never {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `font source uses file path (${filePath}), which is unsupported in browser-safe f10-engine compile(); use assetBytes() or "f10-engine/node" compile()`,
+    );
+  },
+  resolveDir(dirPath: string): never {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `font source uses dir path (${dirPath}), which is unsupported in browser-safe f10-engine compile(); use assetBytes() or "f10-engine/node" compile()`,
+    );
+  },
+};
+
 const COMPILE_OPTION_KEYS: ReadonlySet<string> = new Set(["fonts", "images"]);
 const ASSET_BYTES_KEYS: ReadonlySet<string> = new Set(["type", "bytes"]);
 const ASSET_FILE_KEYS: ReadonlySet<string> = new Set(["type", "path"]);
+
+/**
+ * Internal shared `BuiltDocument` extractor and programmatic conflict guard used by
+ * `compileWithFileResolver()`, `renderVideoInput()`, and CLI hydration.
+ *
+ * @internal
+ */
+export function extractBuiltDocumentInput(
+  input: unknown,
+  conflicts?: ExtractDocumentConflictOptions,
+): ExtractedDocumentInput {
+  if (!isBuiltDocument(input)) {
+    return {
+      isBuilt: false,
+      spec: input,
+      assets: undefined,
+      fonts: undefined,
+      bundledLatin: undefined,
+    };
+  }
+
+  assertAllowedKeys(input, BUILT_DOCUMENT_KEYS, "BuiltDocument");
+  const spec: unknown = input.spec;
+
+  let assets: object | undefined;
+  const rawAssets = getOwnProperty(input, "assets");
+  if (rawAssets !== undefined) {
+    if (!isPlainRecord(rawAssets)) {
+      throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
+    }
+    const hasAssets = Object.entries(rawAssets).some(([, source]) => source !== undefined);
+    if (hasAssets) {
+      if (conflicts?.hasImagesOption === true) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          "cannot combine non-empty BuiltDocument.assets with options.images; supply image assets via only one path",
+        );
+      }
+      assets = rawAssets;
+    }
+  }
+
+  let fonts: readonly unknown[] | undefined;
+  const rawFonts = getOwnProperty(input, "fonts");
+  if (rawFonts !== undefined) {
+    if (!Array.isArray(rawFonts)) {
+      throw new F10Error("INVALID_VALUE", "BuiltDocument.fonts must be an array");
+    }
+    const denseFonts: unknown[] = [];
+    for (let i = 0; i < rawFonts.length; i += 1) {
+      if (!Object.hasOwn(rawFonts, i)) {
+        throw new F10Error("INVALID_VALUE", `BuiltDocument.fonts[${i}] must not be a sparse hole`);
+      }
+      const entry: unknown = rawFonts[i];
+      if (entry === undefined) {
+        throw new F10Error("INVALID_VALUE", `BuiltDocument.fonts[${i}] must not be undefined`);
+      }
+      denseFonts.push(entry);
+    }
+    if (denseFonts.length > 0) {
+      fonts = denseFonts;
+    }
+  }
+
+  let bundledLatin: boolean | undefined;
+  const rawBundledLatin = getOwnProperty(input, "bundledLatin");
+  if (rawBundledLatin !== undefined) {
+    if (typeof rawBundledLatin !== "boolean") {
+      throw new F10Error("INVALID_VALUE", "BuiltDocument.bundledLatin must be a boolean");
+    }
+    bundledLatin = rawBundledLatin;
+  }
+
+  if ((fonts !== undefined || bundledLatin !== undefined) && conflicts?.hasFontsOption === true) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      "cannot combine BuiltDocument.fonts or BuiltDocument.bundledLatin with options.fonts; supply fonts via only one path",
+    );
+  }
+
+  return {
+    isBuilt: true,
+    spec,
+    assets,
+    fonts,
+    bundledLatin,
+  };
+}
+
+/**
+ * Internal canonical `FontSource[]` validator/resolver shared across browser-safe `compile()`,
+ * `f10-engine/node` `compile()`, `renderVideoInput()`, and CLI hydration.
+ *
+ * @internal
+ */
+export function resolveFontSourceEntries(
+  sources: readonly unknown[],
+  resolver: FontSourceResolver,
+  context = "BuiltDocument.fonts",
+): readonly Uint8Array[] {
+  const blobs: Uint8Array[] = [];
+  for (let i = 0; i < sources.length; i += 1) {
+    if (!Object.hasOwn(sources, i)) {
+      throw new F10Error("INVALID_VALUE", `${context}[${i}] must not be a sparse hole`);
+    }
+    const rawSource: unknown = sources[i];
+    if (!isPlainRecord(rawSource)) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid font source at ${context}[${i}]: expected object`,
+      );
+    }
+    const sourceType = getOwnProperty(rawSource, "type");
+    if (sourceType === "bytes") {
+      assertAllowedKeys(rawSource, ASSET_BYTES_KEYS, `${context}[${i}] bytes source`);
+      const rawBytes = getOwnProperty(rawSource, "bytes");
+      if (!isGenuineUint8Array(rawBytes)) {
+        throw new F10Error("INVALID_VALUE", `${context}[${i}] bytes must be a valid Uint8Array`);
+      }
+      blobs.push(rawBytes);
+    } else if (sourceType === "file") {
+      assertAllowedKeys(rawSource, ASSET_FILE_KEYS, `${context}[${i}] file source`);
+      const rawPath = getOwnProperty(rawSource, "path");
+      if (typeof rawPath !== "string") {
+        throw new F10Error("INVALID_VALUE", `${context}[${i}] file source path must be a string`);
+      }
+      blobs.push(resolver.resolveFile(rawPath));
+    } else if (sourceType === "dir") {
+      assertAllowedKeys(rawSource, ASSET_FILE_KEYS, `${context}[${i}] dir source`);
+      const rawPath = getOwnProperty(rawSource, "path");
+      if (typeof rawPath !== "string") {
+        throw new F10Error("INVALID_VALUE", `${context}[${i}] dir source path must be a string`);
+      }
+      blobs.push(...resolver.resolveDir(rawPath));
+    } else {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `invalid font source at ${context}[${i}]: unsupported type "${formatUnknownValue(sourceType)}"`,
+      );
+    }
+  }
+  return blobs;
+}
 
 /**
  * Internal canonical `AssetManifest` validator/resolver shared across browser-safe `compile()`,
@@ -1066,6 +1071,7 @@ export function compileWithFileResolver(
   input: unknown,
   options: CompileOptions | undefined,
   resolveFile: FileAssetResolver,
+  resolveFonts: FontSourceResolver = REJECT_BROWSER_FONT_SOURCE_RESOLVER,
 ): CompiledDocument {
   assertInitialized();
 
@@ -1086,42 +1092,38 @@ export function compileWithFileResolver(
     unwrapImageAssets(imagesOpt);
   }
 
-  let spec: unknown;
-  let pendingAssets: unknown;
+  const extracted = extractBuiltDocumentInput(input, {
+    hasFontsOption: fontsOpt !== undefined,
+    hasImagesOption: imagesOpt !== undefined,
+  });
 
-  if (isBuiltDocument(input)) {
-    assertAllowedKeys(input, BUILT_DOCUMENT_KEYS, "BuiltDocument");
-    spec = input.spec;
-    const rawAssets = getOwnProperty(input, "assets");
-    if (rawAssets !== undefined) {
-      if (!isPlainRecord(rawAssets)) {
-        throw new F10Error("INVALID_VALUE", "BuiltDocument.assets must be an object");
-      }
-      const hasAssets = Object.entries(rawAssets).some(([, source]) => source !== undefined);
-      if (hasAssets) {
-        if (imagesOpt !== undefined) {
-          throw new F10Error(
-            "INVALID_VALUE",
-            "cannot combine non-empty BuiltDocument.assets with options.images; supply image assets via only one path",
-          );
-        }
-        pendingAssets = rawAssets;
-      }
-    }
-  } else {
-    spec = input;
-  }
-
-  const specJson = serializeDocumentValue(spec);
+  const specJson = serializeDocumentValue(extracted.spec);
+  const resolvedFonts =
+    extracted.fonts !== undefined
+      ? resolveFontSourceEntries(extracted.fonts, resolveFonts, "BuiltDocument.fonts")
+      : undefined;
   const resolvedAssets =
-    pendingAssets !== undefined
-      ? resolveAssetManifestEntries(pendingAssets, resolveFile, "BuiltDocument.assets")
+    extracted.assets !== undefined
+      ? resolveAssetManifestEntries(extracted.assets, resolveFile, "BuiltDocument.assets")
       : undefined;
 
   let ownedFonts: FontSet | null = null;
   let ownedImages: ImageAssets | null = null;
   try {
-    const fonts = fontsOpt ?? (ownedFonts = FontSet.withBundledLatin());
+    let fonts: FontSet;
+    if (fontsOpt !== undefined) {
+      fonts = fontsOpt;
+    } else {
+      const useBundledLatin = extracted.bundledLatin ?? true;
+      ownedFonts = useBundledLatin ? FontSet.withBundledLatin() : new FontSet();
+      if (resolvedFonts !== undefined) {
+        for (const bytes of resolvedFonts) {
+          ownedFonts.register(bytes);
+        }
+      }
+      fonts = ownedFonts;
+    }
+
     let images: ImageAssets;
     if (imagesOpt !== undefined) {
       images = imagesOpt;
@@ -1148,8 +1150,9 @@ export function compileWithFileResolver(
 /**
  * Compiles a canonical `DocumentSpec` or `BuiltDocument` against hermetic fonts and images.
  *
- * Browser-safe: accepts `assetBytes` entries in `BuiltDocument.assets` and rejects `assetFile`
- * entries or combining non-empty `BuiltDocument.assets` with `options.images`.
+ * Browser-safe: accepts `assetBytes` entries in `BuiltDocument.assets` and `BuiltDocument.fonts`
+ * (and `BuiltDocument.bundledLatin`), rejecting disk `assetFile` / `fontDir` entries or combining
+ * `BuiltDocument` assets/fonts with `options.images` / `options.fonts`.
  */
 export function compile(input: DocumentInput, options?: CompileOptions): CompiledDocument {
   return compileWithFileResolver(input, options, rejectBrowserFileAsset);

@@ -3,14 +3,14 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    BarSeriesInput, HorizontalBarLabel, HorizontalBarRect, HorizontalLabelPads,
-    HorizontalPlotBounds, PremeasureHorizontalLabelEntry, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
-    box_legend_entries, compute_bar_label_headroom, compute_cluster_slot_layout,
-    emit_horizontal_bar_label, horizontal_label_placement, premeasure_horizontal_bar_labels,
-    prepare_bar_series, resolve_bar_label,
+    BarSeriesInput, HorizontalBarAnchor, HorizontalBarLabel, HorizontalBarRect,
+    HorizontalLabelPads, HorizontalPlotBounds, PremeasureHorizontalLabelEntry, VALUE_LABEL_WEIGHT,
+    ValueLabelHeadroom, box_legend_entries, compute_bar_label_headroom,
+    compute_cluster_slot_layout, emit_horizontal_bar_label, horizontal_label_placement,
+    premeasure_horizontal_bar_labels, prepare_bar_series, resolve_bar_label,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
@@ -22,6 +22,7 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
+use crate::charts::tag::ChartTarget;
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Pt;
@@ -168,6 +169,7 @@ pub fn render_grouped_horizontal_bars(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let bounds = HorizontalPlotBounds::from_context(ctx);
             let has_explicit_xlim = spec.x_lim.is_some();
@@ -175,6 +177,7 @@ pub fn render_grouped_horizontal_bars(
                 ctx.clip_state = ChartClipState::Clipped;
             }
             let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
+            let x_zero_anchor = HorizontalBarAnchor::BaselineX(ctx.value_scale.map(baseline_val)?);
 
             let series_count = prepared_series.len();
             let slot_layout = compute_cluster_slot_layout(
@@ -219,6 +222,10 @@ pub fn render_grouped_horizontal_bars(
                     }
 
                     let obs_start = series_obstacles.rects.len();
+                    let target = ChartTarget::GroupedBar {
+                        category_index: c_idx,
+                        series_index: s_idx,
+                    };
                     let drawn_bar = if val != 0.0 {
                         let bar_y = slot_layout.bar_start(band_start_f64, s_idx, "bar.y")?;
                         bounds.emit_bar_rect(
@@ -229,6 +236,8 @@ pub fn render_grouped_horizontal_bars(
                                 lo: val.min(0.0),
                                 hi: val.max(0.0),
                                 color: s.color,
+                                target: target.clone(),
+                                anchor: x_zero_anchor,
                             },
                             &mut series_obstacles,
                         )?
@@ -272,6 +281,7 @@ pub fn render_grouped_horizontal_bars(
                                 x_field: "value_label.x",
                                 text,
                                 metrics,
+                                target,
                             },
                             &mut label_boxes,
                         )?;

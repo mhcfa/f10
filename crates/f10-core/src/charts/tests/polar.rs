@@ -92,8 +92,7 @@ fn point_f64(p: Point) -> (f64, f64) {
 }
 
 fn collect_texts(primitives: &[ChartPrimitive]) -> Vec<&ChartText> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) => Some(t),
             ChartPrimitive::Rect { .. }
@@ -101,7 +100,8 @@ fn collect_texts(primitives: &[ChartPrimitive]) -> Vec<&ChartText> {
             | ChartPrimitive::Path { .. }
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Circle { .. }
-            | ChartPrimitive::ClipRect { .. } => None,
+            | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. } => None,
         })
         .collect()
 }
@@ -109,8 +109,7 @@ fn collect_texts(primitives: &[ChartPrimitive]) -> Vec<&ChartText> {
 fn collect_filled_paths(
     primitives: &[ChartPrimitive],
 ) -> Vec<(&[PathCommand], Rgba, Option<crate::charts::ChartStroke>)> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Path {
                 commands,
@@ -123,14 +122,14 @@ fn collect_filled_paths(
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Circle { .. }
             | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. }
             | ChartPrimitive::Text(_) => None,
         })
         .collect()
 }
 
 fn collect_leader_paths(primitives: &[ChartPrimitive]) -> Vec<&[PathCommand]> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Path {
                 commands,
@@ -143,6 +142,7 @@ fn collect_leader_paths(primitives: &[ChartPrimitive]) -> Vec<&[PathCommand]> {
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Circle { .. }
             | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. }
             | ChartPrimitive::Text(_) => None,
         })
         .collect()
@@ -459,8 +459,7 @@ fn c10_scenario_4_single_slice_100_percent_pie_and_donut_have_no_radial_seam() {
     assert!(pie_out.diagnostics.is_empty());
     let circles: Vec<_> = pie_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Circle {
                 center,
@@ -473,6 +472,7 @@ fn c10_scenario_4_single_slice_100_percent_pie_and_donut_have_no_radial_seam() {
             | ChartPrimitive::Path { .. }
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. }
             | ChartPrimitive::Text(_) => None,
         })
         .collect();
@@ -645,7 +645,7 @@ fn c10_scenario_5_label_modes_placements_pav_deoverlap_and_circle_avoiding_elbow
     let r = cy - f64::from(top_pt.y.get());
 
     // Every leader path uses theme.axis_color, 0.6pt solid stroke, and NEVER enters circle interior.
-    for prim in &auto_out.scene.primitives {
+    for prim in auto_out.scene.iter_leaves() {
         if let ChartPrimitive::Path {
             commands,
             fill: None,
@@ -810,8 +810,7 @@ fn c10_scenario_6_legend_locations_smart_defaults_and_tall_right_legend_too_smal
     ];
 
     let count_swatch_rects = |prims: &[ChartPrimitive]| -> usize {
-        prims
-            .iter()
+        ChartPrimitive::iter_leaves(prims)
             .filter(|p| matches!(p, ChartPrimitive::Rect { .. }))
             .count()
     };
@@ -840,7 +839,7 @@ fn c10_scenario_6_legend_locations_smart_defaults_and_tall_right_legend_too_smal
         assert_eq!(count_swatch_rects(&out.scene.primitives), 3);
         let plot_right =
             f64::from(out.scene.plot_box.x().get()) + f64::from(out.scene.plot_box.width().get());
-        for prim in &out.scene.primitives {
+        for prim in out.scene.iter_leaves() {
             if let ChartPrimitive::Rect { rect, .. } = prim {
                 assert!(
                     f64::from(rect.x().get()) > plot_right,
@@ -874,7 +873,7 @@ fn c10_scenario_6_legend_locations_smart_defaults_and_tall_right_legend_too_smal
         let plot_right =
             f64::from(out.scene.plot_box.x().get()) + f64::from(out.scene.plot_box.width().get());
         let mut swatch_xs: Vec<i64> = Vec::new();
-        for prim in &out.scene.primitives {
+        for prim in out.scene.iter_leaves() {
             if let ChartPrimitive::Rect { rect, .. } = prim {
                 swatch_xs.push((f64::from(rect.x().get()) * 100.0).round() as i64);
                 match loc {

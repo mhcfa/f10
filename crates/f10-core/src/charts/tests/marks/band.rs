@@ -127,7 +127,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         radius,
         fill,
         stroke,
-    } = clipped[0]
+    } = *clipped[0]
     else {
         panic!("expected Wide Zone fill rect at index 0");
     };
@@ -150,7 +150,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         rect: thin_rect,
         fill: thin_fill,
         ..
-    } = clipped[3]
+    } = *clipped[3]
     else {
         panic!("expected Thin band fill rect at index 3");
     };
@@ -166,8 +166,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     // Wide Zone inline label is strictly inside wide_rect; Thin inline label is outside thin_rect.
     let wide_txt = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Wide Zone" => Some(t),
             _ => None,
@@ -189,8 +188,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
 
     let thin_txt = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Thin" => Some(t),
             _ => None,
@@ -249,7 +247,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     };
     let out_ov = render_timeline_bars(&tb_overlap, regular_vp, &theme, &shaper).unwrap();
     assert!(
-        out_ov.scene.primitives.iter().any(|p| matches!(
+        crate::charts::tests::iter_unclipped_leaves(&out_ov.scene.primitives).any(|p| matches!(
             p,
             ChartPrimitive::Rect { fill, stroke: None, radius, .. }
                 if *fill == Some(theme.callout_fill) && radius.is_positive()
@@ -258,7 +256,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     );
     // Clean Wide Zone / Thin band labels above bars emit zero backdrop pills.
     assert!(
-        !out.scene.primitives.iter().any(|p| matches!(
+        !crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives).any(|p| matches!(
             p,
             ChartPrimitive::Rect { fill, stroke: None, radius, .. }
                 if *fill == Some(theme.callout_fill) && radius.is_positive()
@@ -315,18 +313,17 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     assert_eq!(ff_band.y(), ff_out.scene.plot_box.y());
     assert_eq!(ff_band.height(), ff_out.scene.plot_box.height());
     // Tick label >= 160 proves auto-domain enclosed value band.
-    assert!(ff_out.scene.primitives.iter().any(|p| matches!(
+    assert!(ff_out.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "160"
     )));
 
     // Wide VerticalStrip inline label ("Ask") sits strictly inside [ff_band.left, ff_band.right]
     // at TopLeft (`Start` anchored at `band.left + 3.0pt`).
-    let ff_band_aabb = Aabb::from_rect(ff_band);
+    let ff_band_aabb = Aabb::from_rect(*ff_band);
     let ask_txt = ff_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Ask" => Some(t),
             _ => None,
@@ -395,8 +392,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     let mid_thin_aabb = Aabb::from_rect(mid_thin_rect);
     let thin_ask_txt = thin_ff_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "ThinAsk" => Some(t),
             _ => None,
@@ -418,8 +414,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     let edge_thin_aabb = Aabb::from_rect(edge_thin_rect);
     let edge_ask_txt = thin_ff_out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "EdgeAsk" => Some(t),
             _ => None,
@@ -649,7 +644,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
     let out_ext = render_timeline_bars(&tb_extreme, vp, &theme, &shaper).unwrap();
     assert_eq!(out_ext.scene.clip_state, ChartClipState::Clipped);
     let clipped_ext = clipped_children_for_plot(&out_ext.scene.primitives, out_ext.scene.plot_box);
-    let ChartPrimitive::Rect { rect: ext_rect, .. } = clipped_ext[0] else {
+    let ChartPrimitive::Rect { rect: ext_rect, .. } = *clipped_ext[0] else {
         panic!("expected clamped band rect");
     };
     assert_eq!(ext_rect, out_ext.scene.plot_box);
@@ -812,7 +807,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         p,
         ChartPrimitive::Polygon { fill, .. } if *fill == Some(rgb(220, 38, 38))
     )));
-    assert!(!hb_lo_out.scene.primitives.iter().any(|p| matches!(
+    assert!(!hb_lo_out.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "HiddenHorizontalMarker"
     )));
@@ -862,8 +857,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         assert!(
             !out_oob
                 .scene
-                .primitives
-                .iter()
+                .iter_leaves()
                 .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "HiddenBand"))
         );
     }
@@ -890,8 +884,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         assert!(
             !out_pm_oob
                 .scene
-                .primitives
-                .iter()
+                .iter_leaves()
                 .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "HiddenMarker"))
         );
     }
@@ -971,8 +964,7 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
     };
     let has_label = |out: &crate::charts::ChartOutput, text: &str| {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == text))
     };
 
@@ -1143,8 +1135,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let lbl_50 = base_out.scene.primitives[clip_idx + 1..]
-        .iter()
+    let lbl_50 = ChartPrimitive::iter_leaves(&base_out.scene.primitives[clip_idx + 1..])
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "50" => Some(t),
             _ => None,
@@ -1270,8 +1261,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let other_lbl = probe_pm_out.scene.primitives[probe_ci + 1..]
-        .iter()
+    let other_lbl = ChartPrimitive::iter_leaves(&probe_pm_out.scene.primitives[probe_ci + 1..])
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "OtherMark" => Some(t),
             _ => None,
@@ -1320,7 +1310,8 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let thin_unclipped = &out_thin.scene.primitives[thin_ci + 1..];
+    let thin_unclipped: Vec<_> =
+        ChartPrimitive::iter_leaves(&out_thin.scene.primitives[thin_ci + 1..]).collect();
     let own_text_idx = thin_unclipped
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "OwnLabel pgyq"))
@@ -1331,7 +1322,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         rect: own_pill,
         fill: Some(pill_fill),
         ..
-    } = &thin_unclipped[own_text_idx - 1]
+    } = thin_unclipped[own_text_idx - 1]
     else {
         panic!("expected OwnLabel pgyq backdrop pill before text");
     };
@@ -1441,8 +1432,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    let h_lbl_50 = hb_base_out.scene.primitives[hci + 1..]
-        .iter()
+    let h_lbl_50 = ChartPrimitive::iter_leaves(&hb_base_out.scene.primitives[hci + 1..])
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "50" => Some(t),
             _ => None,

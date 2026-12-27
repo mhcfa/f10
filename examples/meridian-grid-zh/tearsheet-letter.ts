@@ -13,6 +13,7 @@ import {
   doubleBorder,
   exhibit,
   flex,
+  fontDir,
   fr,
   grid,
   groupedTreemap,
@@ -2239,6 +2240,7 @@ const doc: BuiltDocument = builtDocument({
     markDark: assetFile("assets/meridian-mark-dark.svg"),
     inverterModule: assetFile("assets/inverter-module.jpg"),
   },
+  fonts: [fontDir("fonts")],
 });
 
 export default doc;

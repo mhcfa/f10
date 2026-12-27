@@ -9,9 +9,10 @@ repository.workspace = true
 publish = false
 
 [features]
-default = ["svg", "pptx"]
+default = ["svg", "pptx", "raster"]
 svg = ["dep:krilla-svg", "dep:resvg", "dep:tiny-skia", "dep:usvg"]
 pptx = ["dep:crc32fast", "dep:flate2"]
+raster = ["dep:tiny-skia", "tiny-skia/simd"]
 
 [dependencies]
 crc32fast = { workspace = true, optional = true }

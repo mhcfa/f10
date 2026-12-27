@@ -1,6 +1,6 @@
 use super::{
     RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, extract_clipped_bar_rects,
-    pt, rgb, sample_theme,
+    iter_unclipped_leaves, pt, rgb, sample_theme,
 };
 use crate::charts::{
     BandScale, BarSeriesInput, CalloutMark, ChartClipState, ChartError, ChartLegendLoc, ChartMark,
@@ -96,8 +96,7 @@ fn c03_scenario_6_grouped_horizontal_bars_clustering_palette_legend_k1_and_colli
     // Declaration-order box legend defaults to Top.
     let legend_names: Vec<_> = out_a
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if matches!(t.content.as_str(), "S0" | "S1" | "S2" | "S3") => {
                 assert!(t.position.y < plot.y());
@@ -125,7 +124,7 @@ fn c03_scenario_6_grouped_horizontal_bars_clustering_palette_legend_k1_and_colli
     let exp_k1_h =
         (f64::from(k1_band.band_width().get()) * GROUPED_HORIZONTAL_BARS_INNER_FILL_RATIO) as f32;
     assert!((k1_bars[0].0.height().get() - exp_k1_h).abs() < 1e-4);
-    assert!(out_k1.scene.primitives.iter().any(|p| matches!(
+    assert!(out_k1.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t) if t.content == "Only" && t.position.y < k1_plot.y()
     )));
@@ -195,9 +194,7 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
     assert!(out_div.diagnostics.is_empty(), "{:?}", out_div.diagnostics);
     assert!(
         !out_div
-            .scene
-            .primitives
-            .iter()
+            .scene.iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "$120.0M" && t.anchor == ChartTextAnchor::Middle)),
         "groupedHorizontalBars must not add 12% headroom"
     );
@@ -214,7 +211,7 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
         3,
         "zero bar must be omitted"
     );
-    assert!(out_div.scene.primitives.iter().any(|p| matches!(
+    assert!(out_div.scene.iter_leaves().any(|p| matches!(
         p,
         ChartPrimitive::Text(t)
             if t.content == "$0.0M"
@@ -319,7 +316,7 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
     );
     assert_eq!(out_marks.scene.clip_state, ChartClipState::Unclipped);
     assert!(
-        out_marks.scene.primitives.iter().any(|p| matches!(
+        out_marks.scene.iter_leaves().any(|p| matches!(
             p,
             ChartPrimitive::Text(t) if t.content == "125" && t.anchor == ChartTextAnchor::Middle
         )),
@@ -332,22 +329,22 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
         ChartPrimitive::Line { start, end, stroke }
             if stroke.color == ref_color && (start.x.get() - end.x.get()).abs() < 1e-3
     )));
-    assert!(out_marks.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Circle { fill, .. } if *fill == Some(co_color)
-    )));
+    assert!(
+        iter_unclipped_leaves(&out_marks.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Circle { fill, .. } if *fill == Some(co_color)
+        ))
+    );
     assert!(
         out_marks
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Goal"))
     );
     assert!(
         out_marks
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "TopRow"))
     );
 
@@ -384,9 +381,7 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
     assert_eq!(out_mclip.scene.clip_state, ChartClipState::Clipped);
     assert!(
         !out_mclip
-            .scene
-            .primitives
-            .iter()
+            .scene.iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "OorRef" || t.content == "OorCallout"))
     );
 

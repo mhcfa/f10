@@ -9,13 +9,37 @@ pub(crate) mod ingest;
 pub(crate) mod inspect;
 pub(crate) mod layout;
 
-pub use compiled::{CompiledDocument, DocumentSummary, MarkdownOptions, MarkdownView, PageSummary};
-pub use emit::PptxOptions;
+pub use compiled::{
+    ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, CompiledDocument,
+    DiagramAnchorTargetInfo, DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo,
+    DiagramConnectorTargetInfo, DiagramTargets, DocumentSummary, DocumentTargets, ImageTargets,
+    ListItemTargetInfo, ListTargets, MarkdownOptions, MarkdownView, NodeTargetInfo, PageSummary,
+    PageTargets, SankeyStageTargetInfo, SpanTargetInfo, SvgElementKind, SvgElementTargetInfo,
+    TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo,
+    TableTargets, TargetImageFormat, TargetNodeDetail, TargetNodeKind,
+};
+pub use emit::{
+    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+    FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode, SvgDrawOrder,
+    TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
+    WipeBounds, WipeReveal,
+};
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 
+use crate::diagnostic::Diagnostic;
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::images::ImageAssets;
+
+/// Shared immutable compiled state owned via `Arc` by `CompiledDocument` and `RasterSession`.
+#[derive(Debug)]
+pub(crate) struct CompiledInner {
+    pub(crate) doc: bind::BoundDocument,
+    pub(crate) layout: layout::LaidOutDocument,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) fonts: FontSet,
+}
 
 /// Compiles canonical `DocumentSpec` JSON against hermetic `FontSet` and `ImageAssets` through Passes 1–3.
 pub fn compile(

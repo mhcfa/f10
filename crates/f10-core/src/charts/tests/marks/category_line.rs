@@ -18,8 +18,7 @@ use crate::spec::{BridgeStepKind, Rgba, StrokeStyle};
 use crate::text::TextShaper;
 
 fn find_text<'a>(prims: &'a [ChartPrimitive], content: &str) -> &'a ChartText {
-    prims
-        .iter()
+    ChartPrimitive::iter_leaves(prims)
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == content => Some(t),
             _ => None,
@@ -27,11 +26,12 @@ fn find_text<'a>(prims: &'a [ChartPrimitive], content: &str) -> &'a ChartText {
         .unwrap_or_else(|| panic!("expected ChartPrimitive::Text with content `{content}`"))
 }
 
-fn vertical_line_segments(
-    clipped: &[ChartPrimitive],
+fn vertical_line_segments<'a>(
+    clipped: impl AsRef<[&'a ChartPrimitive]>,
     color: Rgba,
 ) -> Vec<(f32, f32, f32, f32, StrokeStyle)> {
     clipped
+        .as_ref()
         .iter()
         .filter_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
@@ -50,11 +50,12 @@ fn vertical_line_segments(
         .collect()
 }
 
-fn horizontal_line_segments(
-    clipped: &[ChartPrimitive],
+fn horizontal_line_segments<'a>(
+    clipped: impl AsRef<[&'a ChartPrimitive]>,
     color: Rgba,
 ) -> Vec<(f32, f32, f32, f32, StrokeStyle)> {
     clipped
+        .as_ref()
         .iter()
         .filter_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
@@ -145,7 +146,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     let clipped = clipped_children_for_plot(&tb_out.scene.primitives, plot_box);
 
-    let start_segs = vertical_line_segments(clipped, c_start);
+    let start_segs = vertical_line_segments(&clipped, c_start);
     assert_eq!(start_segs.len(), 1);
     assert!((start_segs[0].0 - band.slot_start(0).unwrap().get()).abs() < 1e-4);
     assert!((start_segs[0].0 - plot_left).abs() < 1e-4);
@@ -154,7 +155,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
     assert!((start_segs[0].3 - 1.0).abs() < 1e-4);
     assert_eq!(start_segs[0].4, StrokeStyle::Solid);
 
-    let center_segs = vertical_line_segments(clipped, theme.reference_line_color);
+    let center_segs = vertical_line_segments(&clipped, theme.reference_line_color);
     assert_eq!(center_segs.len(), 1);
     assert!((center_segs[0].0 - band.center(1).unwrap().get()).abs() < 1e-4);
     assert!((center_segs[0].1 - plot_top).abs() < 1e-4);
@@ -250,7 +251,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
     let msl_out = render_multi_scenario_lines(&msl_input, vp_reg, &theme, &shaper).unwrap();
     assert!(msl_out.diagnostics.is_empty(), "{:?}", msl_out.diagnostics);
     let msl_clipped = clipped_children_for_plot(&msl_out.scene.primitives, msl_out.scene.plot_box);
-    let end1 = vertical_line_segments(msl_clipped, c_start);
+    let end1 = vertical_line_segments(&msl_clipped, c_start);
     let start2 = vertical_line_segments(msl_clipped, c_center);
     assert_eq!(end1.len(), 1);
     assert_eq!(start2.len(), 1);
@@ -322,14 +323,14 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
     .unwrap();
     let hclipped = clipped_children_for_plot(&hb_out.scene.primitives, hplot);
 
-    let h_start = horizontal_line_segments(hclipped, c_start);
+    let h_start = horizontal_line_segments(&hclipped, c_start);
     assert_eq!(h_start.len(), 1);
     assert!((h_start[0].0 - hband.slot_start(0).unwrap().get()).abs() < 1e-4);
     assert!((h_start[0].0 - htop).abs() < 1e-4);
     assert!((h_start[0].1 - hleft).abs() < 1e-4);
     assert!((h_start[0].2 - hright).abs() < 1e-4);
 
-    let h_center = horizontal_line_segments(hclipped, c_center);
+    let h_center = horizontal_line_segments(&hclipped, c_center);
     assert_eq!(h_center.len(), 1);
     assert!((h_center[0].0 - hband.center(1).unwrap().get()).abs() < 1e-4);
     assert!((h_center[0].1 - hleft).abs() < 1e-4);
@@ -849,10 +850,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     // Baseline Tier-0 `N` centers horizontally directly over category 1 (`cl_x`).
     assert!((f64::from(base_co_txt.position.x.get()) - cl_x).abs() < 1.0);
     // With unlabeled categoryLine at `cl_x`, callout card relocates clear of `cl_x`.
-    let card_aabb = co_with_cl
-        .scene
-        .primitives
-        .iter()
+    let card_aabb = crate::charts::tests::iter_unclipped_leaves(&co_with_cl.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -929,7 +927,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     let gap_out = render_timeline_bars(&gap_chart, vp, &theme, &shaper).unwrap();
     assert!(gap_out.diagnostics.is_empty(), "{:?}", gap_out.diagnostics);
     let gap_clipped = clipped_children_for_plot(&gap_out.scene.primitives, gap_out.scene.plot_box);
-    let broken_segs = vertical_line_segments(gap_clipped, cat_color);
+    let broken_segs = vertical_line_segments(&gap_clipped, cat_color);
     assert!(
         broken_segs.len() >= 2,
         "categoryLine crossing primary `53` label must break into >= 2 segments, got {broken_segs:?}"
@@ -947,7 +945,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             val53_aabb.bottom
         );
     }
-    let other_mark_broken = vertical_line_segments(gap_clipped, lo_color);
+    let other_mark_broken = vertical_line_segments(&gap_clipped, lo_color);
     let ref_lbl_aabb = Aabb::from_rect(measure_chart_text_aabb(
         &shaper,
         &theme.font_families,
@@ -1005,16 +1003,16 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         &shaper,
     )
     .unwrap();
-    let occ_txt_idx = occluded_out
-        .scene
-        .primitives
+    let occ_leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&occluded_out.scene.primitives).collect();
+    let occ_txt_idx = occ_leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Occluded Label"))
         .expect("expected Occluded Label text");
     assert!(
         occ_txt_idx > 0
             && matches!(
-                occluded_out.scene.primitives.get(occ_txt_idx - 1),
+                occ_leaves.get(occ_txt_idx - 1),
                 Some(ChartPrimitive::Rect {
                     fill: Some(c),
                     stroke: None,
@@ -1054,9 +1052,9 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         &shaper,
     )
     .unwrap();
-    let clr_txt_idx = clear_out
-        .scene
-        .primitives
+    let clr_leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&clear_out.scene.primitives).collect();
+    let clr_txt_idx = clr_leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Clear Label"))
         .expect("expected Clear Label text");
@@ -1064,7 +1062,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         !matches!(
             clr_txt_idx
                 .checked_sub(1)
-                .and_then(|i| clear_out.scene.primitives.get(i)),
+                .and_then(|i| clr_leaves.get(i)),
             Some(ChartPrimitive::Rect {
                 fill: Some(c),
                 stroke: None,
@@ -1221,8 +1219,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
     );
 
     let text_contents = |prims: &[ChartPrimitive]| -> Vec<String> {
-        prims
-            .iter()
+        ChartPrimitive::iter_leaves(prims)
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t) => Some(t.content.clone()),
                 _ => None,

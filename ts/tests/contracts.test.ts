@@ -3,16 +3,24 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import type {
+  ChartTarget,
+  ChartTargetEntry,
   DebugPdfOptions,
   DocumentSummary,
+  DocumentTargets,
   FontAxisInfo,
   FontFaceInfo,
   MarkdownOptions,
   PageSummary,
   PptxOptions,
+  RasterFrame,
+  RasterOptions,
+  RasterSize,
 } from "../src/audit.js";
-import { assetBytes, assetFile, builtDocument, isBuiltDocument } from "../src/built.js";
-import type { DocumentInput } from "../src/built.js";
+import type { FrameState, PixelSize, SpotlightSpec, TransitionSpec } from "../src/video/runtime.js";
+import { assetBytes, assetFile, builtDocument, fontDir, isBuiltDocument } from "../src/built.js";
+import type { DocumentInput, FontSource } from "../src/built.js";
+import { decodeDocumentTargets } from "../src/decode.js";
 import { DIAGNOSTIC_CODES, isDiagnosticCode } from "../src/diagnostics.js";
 import type { Diagnostic } from "../src/diagnostics.js";
 import {
@@ -55,9 +63,9 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 38 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(38);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(38);
+  it("enumerates all 43 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
+    expect(CORE_ERROR_CODES).toHaveLength(43);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(43);
     expect(CORE_ERROR_CODES).toEqual([
       "INVALID_GEOMETRY",
       "EMPTY_FONT_DATA",
@@ -97,6 +105,11 @@ describe("errors contract", () => {
       "DUPLICATE_ANCHOR",
       "UNKNOWN_ANCHOR",
       "INVALID_DIAGRAM",
+      "DUPLICATE_NODE_ID",
+      "RASTER_EMIT_FAILED",
+      "INVALID_RASTER_OPTIONS",
+      "INVALID_FRAME_STATE",
+      "DUPLICATE_SPAN_ID",
     ]);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
@@ -106,8 +119,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(42);
-    expect(new Set(ERROR_CODES).size).toBe(42);
+    expect(ERROR_CODES).toHaveLength(47);
+    expect(new Set(ERROR_CODES).size).toBe(47);
     expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
@@ -121,6 +134,7 @@ describe("errors contract", () => {
       expect(isErrorCode(code)).toBe(true);
     }
     for (const invalid of [
+      "INVALID_CAPTION_OPTIONS",
       "UNSUPPORTED_VARIABLE_FONT",
       "UNKNOWN_CUSTOM_CODE",
       "",
@@ -142,16 +156,63 @@ describe("errors contract", () => {
     expect(rehydrated?.code).toBe("HANDLE_DISPOSED");
     expect(rehydrated !== undefined && Object.hasOwn(rehydrated, "astPath")).toBe(false);
 
-    for (const pptxCode of ["PPTX_EMIT_FAILED", "INVALID_PPTX_OPTIONS"] as const) {
-      const rehydratedPptx = rehydrateF10Error({
+    for (const emitCode of [
+      "PPTX_EMIT_FAILED",
+      "INVALID_PPTX_OPTIONS",
+      "RASTER_EMIT_FAILED",
+      "INVALID_RASTER_OPTIONS",
+      "INVALID_FRAME_STATE",
+    ] as const) {
+      const rehydratedEmit = rehydrateF10Error({
         name: "F10Error",
-        code: pptxCode,
-        message: `synthetic ${pptxCode}`,
+        code: emitCode,
+        message: `synthetic ${emitCode}`,
       });
-      expect(rehydratedPptx).toBeInstanceOf(F10Error);
-      expect(rehydratedPptx?.code).toBe(pptxCode);
-      expect(rehydratedPptx !== undefined && Object.hasOwn(rehydratedPptx, "astPath")).toBe(false);
+      expect(rehydratedEmit).toBeInstanceOf(F10Error);
+      expect(rehydratedEmit?.code).toBe(emitCode);
+      expect(rehydratedEmit !== undefined && Object.hasOwn(rehydratedEmit, "astPath")).toBe(false);
     }
+
+    const rehydratedDupId = rehydrateF10Error({
+      name: "F10Error",
+      code: "DUPLICATE_NODE_ID",
+      message: 'duplicate node id "hero" on page 1',
+      astPath: "pages[0].root.children[1].node.id",
+    });
+    expect(rehydratedDupId).toBeInstanceOf(F10Error);
+    expect(rehydratedDupId?.code).toBe("DUPLICATE_NODE_ID");
+    expect(rehydratedDupId?.astPath).toBe("pages[0].root.children[1].node.id");
+    expect(rehydratedDupId !== undefined && Object.hasOwn(rehydratedDupId, "astPath")).toBe(true);
+
+    // Type-level check of FrameState / SpotlightSpec / TransitionSpec DTO shapes.
+    const sampleSpotlight: SpotlightSpec = {
+      cutouts: [
+        {
+          region: { type: "target", target: { type: "node", id: "hero" } },
+          padding: 4,
+          radius: 4,
+          weight: 1,
+        },
+      ],
+      dimOpacity: 0.25,
+      opacity: 1,
+    };
+    const sampleFrameState: FrameState = {
+      overrides: [
+        {
+          target: { type: "node", id: "hero" },
+          opacity: 0.5,
+        },
+      ],
+      spotlight: sampleSpotlight,
+    };
+    const sampleTransition: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 0.5,
+      fromState: sampleFrameState,
+    };
+    expect(sampleSpotlight.cutouts[0]?.weight).toBe(1);
+    expect(sampleTransition.progress).toBe(0.5);
   });
 
   it("sets F10Error astPath as own property iff options.astPath is defined", () => {
@@ -319,6 +380,15 @@ describe("diagnostics & audit wire contracts", () => {
     const mdOpts: MarkdownOptions = { pages: [1, "summary"], wrappers: "collapsed" };
     const debugOpts: DebugPdfOptions = { pages: [1], wrappers: "expanded" };
     const pptxOpts: PptxOptions = { fontMap: { "Instrument Sans": "Arial" } };
+    const rasterScaleSize: RasterSize = { type: "scale", scale: 2 };
+    const rasterCanvasSize: RasterSize = { type: "canvas", width: 1920, height: 1080 };
+    const rasterOpts: RasterOptions = { size: rasterScaleSize };
+    const pixelSize: PixelSize = { width: 1920, height: 1080 };
+    const rasterFrame: RasterFrame = {
+      width: 1,
+      height: 1,
+      data: new Uint8Array([255, 255, 255, 255]),
+    };
     const pageSummary: PageSummary = {
       page: 1,
       pageId: "p1",
@@ -340,6 +410,42 @@ describe("diagnostics & audit wire contracts", () => {
       diagnosticsByCode: {},
       pages: [pageSummary],
     };
+    const chartTarget: ChartTarget = { kind: "bar", categoryIndex: 0 };
+    const chartTargetEntry: ChartTargetEntry = {
+      target: chartTarget,
+      label: "Q1",
+      hasShape: true,
+      hasLabel: true,
+      rect: { x: 24, y: 18, width: 60, height: 140 },
+    };
+    const docTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "rev",
+              kind: "chart",
+              astPath: "pages[0].root",
+              rect: { x: 0, y: 0, width: 400, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1"],
+                series: [],
+                marks: [],
+                targets: [chartTargetEntry],
+              },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    expect(docTargets.pages[0]?.nodes[0]?.id).toBe("rev");
 
     expect(face.family).toBe("Instrument Sans");
     expect(face.axes).toBeUndefined();
@@ -347,7 +453,57 @@ describe("diagnostics & audit wire contracts", () => {
     expect(mdOpts.wrappers).toBe("collapsed");
     expect(debugOpts.wrappers).toBe("expanded");
     expect(pptxOpts.fontMap).toEqual({ "Instrument Sans": "Arial" });
+    expect(rasterOpts.size).toEqual(rasterScaleSize);
+    expect(rasterCanvasSize.type).toBe("canvas");
+    expect(pixelSize).toEqual({ width: 1920, height: 1080 });
+    expect(rasterFrame.data.byteLength).toBe(4);
     expect(docSummary.canEmitPdf).toBe(true);
+  });
+
+  it("decodes optional ChartTargetEntry.rect with -0.0 normalization and rejects malformed rect payloads (Scenario 3)", () => {
+    const validRaw = `{"pages":[{"page":1,"pageId":"p1","size":{"width":960,"height":540},"nodes":[{"id":"rev","kind":"chart","astPath":"pages[0].root","rect":{"x":0,"y":0,"width":400,"height":200},"detail":{"type":"chart","preset":"timelineBars","categories":["Q1","Q2"],"series":[],"marks":[],"targets":[{"target":{"kind":"bar","categoryIndex":0},"label":"Q1","hasShape":true,"hasLabel":true,"rect":{"x":-0.0,"y":-0.0,"width":48.5,"height":120.25}},{"target":{"kind":"bar","categoryIndex":1},"label":"Q2","hasShape":false,"hasLabel":false}]}}],"spans":[]}]}`;
+    const decoded = decodeDocumentTargets(validRaw);
+    const chartDetail = decoded.pages[0]?.nodes[0]?.detail;
+    expect(chartDetail?.type).toBe("chart");
+    if (chartDetail?.type === "chart") {
+      const e0 = chartDetail.targets[0];
+      const e1 = chartDetail.targets[1];
+      expect(e0?.rect).toEqual({ x: 0, y: 0, width: 48.5, height: 120.25 });
+      expect(Object.isFrozen(e0?.rect)).toBe(true);
+      expect(Object.is(e0?.rect?.x, 0)).toBe(true);
+      expect(Object.is(e0?.rect?.y, 0)).toBe(true);
+      expect(e1).toBeDefined();
+      expect(Object.hasOwn(e1 ?? {}, "rect")).toBe(false);
+    }
+
+    const malformedRectLiterals: readonly string[] = [
+      "null",
+      "[]",
+      '"bad"',
+      "42",
+      "true",
+      '{"x":0,"y":0,"width":-1,"height":10}',
+      '{"x":0,"y":0,"width":10,"height":-0.25}',
+      '{"x":1e309,"y":0,"width":10,"height":10}',
+      '{"x":0,"y":-1e309,"width":10,"height":10}',
+      '{"x":0,"y":0,"width":1e309,"height":10}',
+      '{"x":0,"y":0,"width":10,"height":1e309}',
+      '{"x":"NaN","y":0,"width":10,"height":10}',
+      '{"x":0,"y":0,"width":10}',
+    ];
+    for (const rectLiteral of malformedRectLiterals) {
+      const payload = `{"pages":[{"page":1,"size":{"width":960,"height":540},"nodes":[{"id":"rev","kind":"chart","astPath":"pages[0].root","rect":{"x":0,"y":0,"width":400,"height":200},"detail":{"type":"chart","preset":"timelineBars","categories":["Q1"],"series":[],"marks":[],"targets":[{"target":{"kind":"bar","categoryIndex":0},"label":"Q1","hasShape":true,"hasLabel":true,"rect":${rectLiteral}}]}}],"spans":[]}]}`;
+      let caught: unknown;
+      try {
+        decodeDocumentTargets(payload);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught, rectLiteral).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code, rectLiteral).toBe("INVALID_JSON");
+      }
+    }
   });
 });
 
@@ -580,9 +736,84 @@ describe("BuiltDocument & AssetSource contract", () => {
 
         const builtOnlySpec = builtDocument({ spec });
         expect(Object.hasOwn(builtOnlySpec, "assets")).toBe(false);
+        expect(Object.hasOwn(builtOnlySpec, "fonts")).toBe(false);
+        expect(Object.hasOwn(builtOnlySpec, "bundledLatin")).toBe(false);
       } finally {
         Reflect.deleteProperty(objProto, "spec");
         Reflect.deleteProperty(objProto, "assets");
+      }
+    }
+  });
+
+  it("validates fontDir(), BuiltDocument.fonts shallow copy/dense-array rules, and bundledLatin boolean", () => {
+    const spec = minimalSpec();
+    const rawBytes = new Uint8Array([1, 2, 3, 4]);
+    const dirSource = fontDir("fonts");
+    expect(dirSource).toEqual({ type: "dir", path: "fonts" });
+
+    // Reject empty / whitespace-only / non-string fontDir paths
+    for (const badPath of ["", "   ", "\t\n", 123, null, undefined]) {
+      let caught: unknown;
+      try {
+        Reflect.apply(fontDir, undefined, [badPath]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+      }
+    }
+
+    // Shallow-copies dense fonts array and preserves explicit bundledLatin boolean
+    const callerFonts: FontSource[] = [assetBytes(rawBytes), assetFile("a.ttf"), dirSource];
+    const built = builtDocument({ spec, fonts: callerFonts, bundledLatin: false });
+    expect(built.fonts).toEqual([assetBytes(rawBytes), assetFile("a.ttf"), dirSource]);
+    expect(built.fonts).not.toBe(callerFonts);
+    callerFonts.push(assetFile("mutated.ttf"));
+    expect(built.fonts).toHaveLength(3);
+    expect(built.bundledLatin).toBe(false);
+
+    // Omits own properties when fonts / bundledLatin / assets are explicitly undefined
+    const omitted = builtDocument({
+      spec,
+      assets: undefined,
+      fonts: undefined,
+      bundledLatin: undefined,
+    });
+    expect(Object.hasOwn(omitted, "assets")).toBe(false);
+    expect(Object.hasOwn(omitted, "fonts")).toBe(false);
+    expect(Object.hasOwn(omitted, "bundledLatin")).toBe(false);
+
+    // Accepts empty dense fonts array
+    const emptyFonts = builtDocument({ spec, fonts: [] });
+    expect(emptyFonts.fonts).toEqual([]);
+
+    // Rejects non-array fonts, sparse holes, undefined elements, and non-boolean bundledLatin
+    const sparseFonts: FontSource[] = [];
+    sparseFonts[1] = assetFile("b.ttf");
+    const invalidFontDocs: readonly unknown[] = [
+      { spec, fonts: null },
+      { spec, fonts: "fonts" },
+      { spec, fonts: {} },
+      { spec, fonts: sparseFonts },
+      { spec, fonts: [undefined] },
+      { spec, fonts: [assetFile("a.ttf"), undefined] },
+      { spec, bundledLatin: "false" },
+      { spec, bundledLatin: 0 },
+      { spec, bundledLatin: null },
+    ];
+    for (const invalid of invalidFontDocs) {
+      let caught: unknown;
+      try {
+        Reflect.apply(builtDocument, undefined, [invalid]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+        expect(Object.hasOwn(caught, "astPath")).toBe(false);
       }
     }
   });

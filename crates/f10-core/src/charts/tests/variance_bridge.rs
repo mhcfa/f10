@@ -1,3 +1,4 @@
+use super::iter_unclipped_leaves;
 use crate::charts::bars::{TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT};
 use crate::charts::cartesian::LegendSwatch;
 use crate::charts::variance_bridge::{
@@ -53,12 +54,12 @@ fn base_bridge_input(steps: Vec<VarianceBridgeStepInput>) -> VarianceBridgeInput
     }
 }
 
-fn extract_clipped_children(primitives: &[ChartPrimitive], plot_box: Rect) -> &[ChartPrimitive] {
+fn extract_clipped_children(primitives: &[ChartPrimitive], plot_box: Rect) -> Vec<&ChartPrimitive> {
     for prim in primitives {
         if let ChartPrimitive::ClipRect { rect, children } = prim
             && *rect == plot_box
         {
-            return children;
+            return ChartPrimitive::iter_leaves(children).collect();
         }
     }
     panic!("expected ClipRect matching plot_box {plot_box:?}");
@@ -109,8 +110,7 @@ fn extract_dotted_connectors(
 }
 
 fn find_texts<'a>(primitives: &'a [ChartPrimitive], content: &str) -> Vec<&'a ChartText> {
-    primitives
-        .iter()
+    ChartPrimitive::iter_leaves(primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == content => Some(t),
             ChartPrimitive::Text(_)
@@ -119,7 +119,8 @@ fn find_texts<'a>(primitives: &'a [ChartPrimitive], content: &str) -> Vec<&'a Ch
             | ChartPrimitive::Path { .. }
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Circle { .. }
-            | ChartPrimitive::ClipRect { .. } => None,
+            | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Tagged { .. } => None,
         })
         .collect()
 }
@@ -540,10 +541,7 @@ fn c02_scenario_4_color_overrides_and_opt_in_filtered_legend() {
 
     // Verify 3 unclipped LegendSwatch::Box rects using resolved override colors in order.
     let _ = LegendSwatch::Box;
-    let swatch_fills: Vec<Rgba> = out_full
-        .scene
-        .primitives
-        .iter()
+    let swatch_fills: Vec<Rgba> = iter_unclipped_leaves(&out_full.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect { fill: Some(c), .. }
                 if *c == custom_tot || *c == custom_pos || *c == custom_neg =>
@@ -1177,8 +1175,7 @@ fn polish_scenario_2_variance_bridge_zero_boundary_label_clearance() {
         // Auto-domain stays cleanly zero-anchored (no fabricated opposite-sign Y ticks).
         let y_ticks: Vec<f64> = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.anchor == ChartTextAnchor::End
@@ -1247,8 +1244,7 @@ fn polish_scenario_5_and_6_bridge_label_tints_and_connector_style() {
 
     let find_val = |txt: &str, weight: u16| {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == txt && t.weight == weight => Some(t),
                 _ => None,
@@ -1284,8 +1280,7 @@ fn polish_scenario_5_and_6_bridge_label_tints_and_connector_style() {
     let out_low = render_variance_bridge(&low, vp, &theme, &shaper).unwrap();
     let gain_low = out_low
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "+25" && t.weight == 500 => Some(t),
             _ => None,
@@ -1312,8 +1307,7 @@ fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
             .iter()
             .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
             .unwrap();
-        out.scene.primitives[ci + 1..]
-            .iter()
+        ChartPrimitive::iter_leaves(&out.scene.primitives[ci + 1..])
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == txt => Some(t.clone()),
                 _ => None,
@@ -1542,7 +1536,7 @@ fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
         .iter()
         .position(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
         .unwrap();
-    for prim in &out_bar_blk.scene.primitives[ci_blk + 1..] {
+    for prim in ChartPrimitive::iter_leaves(&out_bar_blk.scene.primitives[ci_blk + 1..]) {
         if let ChartPrimitive::Text(t) = prim
             && t.content != "-$36.0000M"
         {

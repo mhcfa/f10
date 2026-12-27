@@ -16,9 +16,10 @@ use crate::charts::marks::{
     DEFAULT_POINT_MARKER_SHAPE, OverlayMarksOutcome, PointMarkerMark, resolve_point_marker_color,
 };
 use crate::charts::scene::{
-    ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
+    ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     marker_optical_half_extent, marker_primitive, pt_non_neg_from_f64, quote_collision_text,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::geometry::{Point, Pt};
 use crate::spec::{Rgba, StrokeStyle};
 
@@ -27,6 +28,7 @@ pub(crate) const POINT_MARKER_RADIUS_COMPACT_PT: f64 = 2.75;
 pub(crate) const POINT_MARKER_HALO_STROKE_PT: f64 = 0.75;
 
 pub(super) struct ResolvedPointMarker<'a> {
+    pub(super) mark_index: usize,
     pub(super) anchor_x_pt: Pt,
     pub(super) anchor_y_pt: Pt,
     pub(super) shape: ChartMarkerShape,
@@ -35,6 +37,7 @@ pub(super) struct ResolvedPointMarker<'a> {
 }
 
 struct PendingPointMarkerLabel<'a> {
+    mark_index: usize,
     text: &'a str,
     color: Rgba,
     ax: f64,
@@ -155,16 +158,20 @@ pub(super) fn render_resolved_point_markers(
     let mut pending_labels = Vec::new();
 
     for pm in resolved {
-        canvas.clipped_primitives.push(marker_primitive(
-            pm.shape,
-            Point {
-                x: pm.anchor_x_pt,
-                y: pm.anchor_y_pt,
-            },
-            radius_pt,
-            pm.color,
-            Some(halo_stroke),
-        )?);
+        let center = Point {
+            x: pm.anchor_x_pt,
+            y: pm.anchor_y_pt,
+        };
+        canvas.clipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                ChartTarget::Mark {
+                    mark_index: pm.mark_index,
+                },
+                ChartPart::Marker,
+                Some(ChartGeometryAnchor::Center(center)),
+            ),
+            marker_primitive(pm.shape, center, radius_pt, pm.color, Some(halo_stroke))?,
+        ));
 
         if let Some(aabb) = point_marker_obstacle_aabb(
             pm.shape,
@@ -180,6 +187,7 @@ pub(super) fn render_resolved_point_markers(
             let obstacle_r = marker_optical_half_extent(pm.shape, radius_f64)
                 + 0.5 * POINT_MARKER_HALO_STROKE_PT;
             pending_labels.push(PendingPointMarkerLabel {
+                mark_index: pm.mark_index,
                 text,
                 color: pm.color,
                 ax: f64::from(pm.anchor_x_pt.get()),
@@ -202,6 +210,7 @@ pub(super) fn render_resolved_point_markers(
             canvas,
             env,
             InlineLabelRequest {
+                mark_index: pending.mark_index,
                 text: pending.text,
                 color: InlineLabelColor::Fixed(pending.color),
                 tnum: false,
@@ -222,7 +231,7 @@ pub(super) fn render_resolved_point_markers(
 /// shapes symmetrically with `callout` crown relocation.
 pub(super) fn resolve_point_markers<'a>(
     ctx: &CartesianPlotContext<'_>,
-    point_markers: &[&'a PointMarkerMark],
+    point_markers: &[(usize, &'a PointMarkerMark)],
     plot_aabb: Aabb,
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<(Vec<ResolvedPointMarker<'a>>, Vec<Aabb>), ChartError> {
@@ -233,7 +242,7 @@ pub(super) fn resolve_point_markers<'a>(
     let radius_f64 = point_marker_radius_f64(ctx.resolved_viewport.is_compact);
     let mut resolved = Vec::with_capacity(point_markers.len());
     let mut obstacle_aabbs = Vec::with_capacity(point_markers.len());
-    for &pm in point_markers {
+    for &(mark_index, pm) in point_markers {
         let Some((anchor_x_pt, anchor_y_pt)) =
             resolve_mark_anchor(ctx, "pointMarker", pm.category_index, pm.value, outcome)?
         else {
@@ -246,6 +255,7 @@ pub(super) fn resolve_point_markers<'a>(
             obstacle_aabbs.push(aabb);
         }
         resolved.push(ResolvedPointMarker {
+            mark_index,
             anchor_x_pt,
             anchor_y_pt,
             shape,
@@ -407,8 +417,12 @@ mod tests {
                 let mut active: Option<SeriesObstacles> = None;
                 let mut hard = Vec::new();
                 let mut outcome = OverlayMarksOutcome::default();
-                let (resolved, precomputed) =
-                    resolve_point_markers(ctx, &[&hi_pm, &lo_pm], plot_aabb, &mut outcome)?;
+                let (resolved, precomputed) = resolve_point_markers(
+                    ctx,
+                    &[(0, &hi_pm), (1, &lo_pm)],
+                    plot_aabb,
+                    &mut outcome,
+                )?;
                 let returned = render_resolved_point_markers(
                     &mut PlotCanvas::from_cartesian(ctx),
                     &resolved,

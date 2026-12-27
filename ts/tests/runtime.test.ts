@@ -15,18 +15,25 @@ import {
   builtDocument,
   bus,
   busBranch,
+  chart,
   compile,
   connectorLabel,
   corridorRoute,
   diagram,
+  discMarker,
   document,
   edge,
   elbowRoute,
+  exhibit,
+  fontDir,
   formatNumber,
   formatSignedDelta,
   fr,
+  grid,
+  groupedTreemap,
   hasBundledFonts,
   hasPptxSupport,
+  hasRasterSupport,
   hasSvgSupport,
   hRule,
   image,
@@ -34,24 +41,53 @@ import {
   initSync,
   isF10Error,
   isInitialized,
+  layer,
+  list,
+  listItem,
   offsetBend,
   page,
   port,
   ratioBend,
+  referenceLine,
   row,
   rule,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
+  spacer,
+  span,
   stack,
   strong,
   table,
   tableCell,
   tableColumn,
   tableHeaderRow,
+  tableRow,
   text,
   theme,
+  timelineBars,
+  treemap,
   vRule,
 } from "../src/index.js";
-import type { ArrowHead, DocumentSpec, ErrorCode, WasmResponseLike } from "../src/index.js";
-import { decodeDiagnosticList, decodeFontFaceInfoList } from "../src/runtime.js";
+import type {
+  ArrowHead,
+  ChartThemeSpec,
+  DocumentSpec,
+  DocumentTargets,
+  ErrorCode,
+  RasterFrame,
+  RasterOptions,
+  RasterSize,
+  WasmResponseLike,
+} from "../src/index.js";
+import {
+  decodeDiagnosticList,
+  decodeDocumentTargets,
+  decodeFontFaceInfoList,
+} from "../src/decode.js";
+import { RasterSession, openRasterSession } from "../src/video/runtime.js";
+import type { FrameState, PixelSize, TransitionSpec } from "../src/video/runtime.js";
 import {
   DEFAULT_SYNTHETIC_VARIABLE_FAMILY,
   buildSyntheticStaticFont,
@@ -84,6 +120,107 @@ function readWasmBytes(): Uint8Array {
 
 function pdfHeaderOf(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes.subarray(0, 8));
+}
+
+function readWasmTargetFeatures(
+  wasmBytes: Uint8Array,
+): readonly { readonly prefix: string; readonly name: string }[] {
+  if (
+    wasmBytes.byteLength < 8 ||
+    wasmBytes[0] !== 0x00 ||
+    wasmBytes[1] !== 0x61 ||
+    wasmBytes[2] !== 0x73 ||
+    wasmBytes[3] !== 0x6d
+  ) {
+    throw new Error("invalid WASM magic header");
+  }
+  const features: { readonly prefix: string; readonly name: string }[] = [];
+  const decoder = new TextDecoder();
+  let offset = 8;
+  const readUleb128 = (limit: number): number => {
+    let result = 0;
+    let shift = 0;
+    while (offset < limit) {
+      const byte = wasmBytes[offset] ?? 0;
+      offset += 1;
+      result |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) {
+        return result >>> 0;
+      }
+      shift += 7;
+    }
+    throw new Error("truncated LEB128 in WASM binary");
+  };
+  while (offset < wasmBytes.byteLength) {
+    const sectionId = wasmBytes[offset] ?? 0;
+    offset += 1;
+    const sectionLen = readUleb128(wasmBytes.byteLength);
+    const sectionEnd = offset + sectionLen;
+    if (sectionEnd > wasmBytes.byteLength) {
+      throw new Error("truncated WASM section");
+    }
+    if (sectionId === 0) {
+      const nameLen = readUleb128(sectionEnd);
+      const sectionName = decoder.decode(wasmBytes.subarray(offset, offset + nameLen));
+      offset += nameLen;
+      if (sectionName === "target_features") {
+        const count = readUleb128(sectionEnd);
+        for (let i = 0; i < count; i += 1) {
+          const prefixByte = wasmBytes[offset] ?? 0;
+          offset += 1;
+          const prefix = String.fromCharCode(prefixByte);
+          const len = readUleb128(sectionEnd);
+          const name = decoder.decode(wasmBytes.subarray(offset, offset + len));
+          offset += len;
+          features.push({ prefix, name });
+        }
+      }
+    }
+    offset = sectionEnd;
+  }
+  return features;
+}
+
+function invokeRawOpenRasterSession(doc: CompiledDocument, rawOptions: unknown): unknown {
+  return Reflect.apply(openRasterSession, undefined, [doc, rawOptions]);
+}
+
+function invokeRawCompiledMethod(
+  doc: CompiledDocument,
+  methodName: "emitPng" | "emitFrame",
+  pageSel: unknown,
+  rawOptions?: unknown,
+): unknown {
+  const method: unknown = Reflect.get(doc, methodName);
+  if (typeof method !== "function") {
+    throw new Error(`expected ${methodName} method on CompiledDocument`);
+  }
+  return Reflect.apply(method, doc, rawOptions === undefined ? [pageSel] : [pageSel, rawOptions]);
+}
+
+function invokeRawEmitPng(doc: CompiledDocument, pageSel: unknown, rawOptions?: unknown): unknown {
+  return invokeRawCompiledMethod(doc, "emitPng", pageSel, rawOptions);
+}
+
+function invokeRawEmitFrame(
+  doc: CompiledDocument,
+  pageSel: unknown,
+  rawOptions?: unknown,
+): unknown {
+  return invokeRawCompiledMethod(doc, "emitFrame", pageSel, rawOptions);
+}
+
+function invokeRawSessionMethod(
+  session: RasterSession,
+  methodName: "pagePixelSize" | "renderFrame" | "renderPng",
+  rawPage: unknown,
+  rawState?: unknown,
+): unknown {
+  const method: unknown = Reflect.get(session, methodName);
+  if (typeof method !== "function") {
+    throw new Error(`expected ${methodName} method on RasterSession`);
+  }
+  return Reflect.apply(method, session, rawState === undefined ? [rawPage] : [rawPage, rawState]);
 }
 
 function invokeRawEmitPptx(doc: CompiledDocument, rawOptions: unknown): unknown {
@@ -202,6 +339,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     const calls: readonly (() => unknown)[] = [
       () => hasBundledFonts(),
       () => hasPptxSupport(),
+      () => hasRasterSupport(),
       () => hasSvgSupport(),
       () => formatNumber(42),
       () => formatSignedDelta(42),
@@ -273,6 +411,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     expect(isInitialized()).toBe(true);
     expect(hasBundledFonts()).toBe(true);
     expect(hasPptxSupport()).toBe(true);
+    expect(hasRasterSupport()).toBe(true);
     expect(hasSvgSupport()).toBe(true);
   });
 
@@ -296,6 +435,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     expect(responseMod.isInitialized()).toBe(true);
     expect(responseMod.hasBundledFonts()).toBe(true);
     expect(responseMod.hasPptxSupport()).toBe(true);
+    expect(responseMod.hasRasterSupport()).toBe(true);
     expect(responseMod.hasSvgSupport()).toBe(true);
 
     // Direct raw Uint8Array bytes (with non-zero byteOffset subarray) on a fresh module.
@@ -310,6 +450,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
     expect(bytesMod.isInitialized()).toBe(true);
     expect(bytesMod.hasBundledFonts()).toBe(true);
     expect(bytesMod.hasPptxSupport()).toBe(true);
+    expect(bytesMod.hasRasterSupport()).toBe(true);
     expect(bytesMod.hasSvgSupport()).toBe(true);
     vi.resetModules();
   });
@@ -344,6 +485,7 @@ describe("Scenario 1: uninitialized guard, idempotent init, and capability probe
       () => freshMod.initSync(wasmBytes),
       () => freshMod.hasBundledFonts(),
       () => freshMod.hasPptxSupport(),
+      () => freshMod.hasRasterSupport(),
       () => freshMod.hasSvgSupport(),
       () => freshMod.formatNumber(12),
       () => freshMod.formatSignedDelta(12),
@@ -840,6 +982,204 @@ describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument
     }
   });
 
+  it("supports BuiltDocument.fonts assetBytes and bundledLatin: false in browser-safe compile(), rejecting file/dir and options.fonts conflicts (Scenario 3)", () => {
+    const ttfPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../crates/f10-fonts/fonts/InstrumentSans-Variable.ttf",
+    );
+    const ttfBytes = new Uint8Array(readFileSync(ttfPath));
+
+    const sansOnlySpec = document({
+      defaultPageSize: { width: 240, height: 120 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: { sans: ["Instrument Sans"] },
+          textStyles: {
+            body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [page({}, text("body", "Browser bytes-only font compile"))],
+    });
+
+    // BuiltDocument with assetBytes + bundledLatin: false compiles cleanly using only supplied bytes and disposes temporary handles
+    const bytesOnlyDoc = builtDocument({
+      spec: sansOnlySpec,
+      fonts: [assetBytes(ttfBytes)],
+      bundledLatin: false,
+    });
+    const fontDisposeSpy = vi.spyOn(FontSet.prototype, "dispose");
+    const imageDisposeSpy = vi.spyOn(ImageAssets.prototype, "dispose");
+    try {
+      {
+        using compiled = compile(bytesOnlyDoc);
+        expect(compiled.hasErrors()).toBe(false);
+        expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+      }
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // BuiltDocument with both assetBytes fonts and image assets disposes both temporary handles
+      fontDisposeSpy.mockClear();
+      imageDisposeSpy.mockClear();
+      const fontsAndImgSpec = document({
+        defaultPageSize: { width: 240, height: 120 },
+        themes: {
+          light: theme({
+            colors: { ink: "#111827" },
+            fonts: { sans: ["Instrument Sans"] },
+            textStyles: {
+              body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+            },
+          }),
+        },
+        defaultTheme: "light",
+        pages: [page({}, image("dot", { width: 16, height: 16 }))],
+      });
+      {
+        using compiled = compile(
+          builtDocument({
+            spec: fontsAndImgSpec,
+            assets: { dot: assetBytes(VALID_PNG_1X1) },
+            fonts: [assetBytes(ttfBytes)],
+            bundledLatin: false,
+          }),
+        );
+        expect(compiled.hasErrors()).toBe(false);
+      }
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // bundledLatin: false without JetBrains Mono fails Pass 2 UNKNOWN_FONT_FAMILY and disposes temporary FontSet
+      const monoSpec = document({
+        defaultPageSize: { width: 240, height: 120 },
+        themes: {
+          light: theme({
+            colors: { ink: "#111827" },
+            fonts: { mono: ["JetBrains Mono"] },
+            textStyles: {
+              body: { fontRole: "mono", size: 11, weight: 400, leading: 15, color: "ink" },
+            },
+          }),
+        },
+        defaultTheme: "light",
+        pages: [page({}, text("body", "Needs mono"))],
+      });
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({ spec: monoSpec, fonts: [assetBytes(ttfBytes)], bundledLatin: false }),
+          ),
+        "UNKNOWN_FONT_FAMILY",
+        'themes["light"].fonts["mono"][0]',
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () => compile(builtDocument({ spec: monoSpec, bundledLatin: false })),
+        "UNKNOWN_FONT_FAMILY",
+        'themes["light"].fonts["mono"][0]',
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Corrupt font bytes fail with INVALID_FONT and dispose temporary FontSet cleanly
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: sansOnlySpec,
+              fonts: [assetBytes(new Uint8Array([0, 1, 2, 3]))],
+              bundledLatin: false,
+            }),
+          ),
+        "INVALID_FONT",
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Corrupt image asset alongside BuiltDocument.fonts fails with INVALID_IMAGE_ASSET and disposes both handles
+      fontDisposeSpy.mockClear();
+      imageDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: fontsAndImgSpec,
+              assets: { dot: assetBytes(new Uint8Array([0, 1, 2, 3])) },
+              fonts: [assetBytes(ttfBytes)],
+              bundledLatin: false,
+            }),
+          ),
+        "INVALID_IMAGE_ASSET",
+        "pages[0].root.child.key",
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fontDisposeSpy.mockRestore();
+      imageDisposeSpy.mockRestore();
+    }
+
+    // Browser-safe compile() rejects assetFile and fontDir in BuiltDocument.fonts with INVALID_VALUE
+    expectF10Error(
+      () => compile(builtDocument({ spec: sansOnlySpec, fonts: [assetFile("a.ttf")] })),
+      "INVALID_VALUE",
+    );
+    expectF10Error(
+      () => compile(builtDocument({ spec: sansOnlySpec, fonts: [fontDir("fonts")] })),
+      "INVALID_VALUE",
+    );
+
+    // Combining non-empty BuiltDocument.fonts or explicit bundledLatin with options.fonts throws INVALID_VALUE
+    {
+      using externalFonts = FontSet.withBundledLatin();
+      expectF10Error(() => compile(bytesOnlyDoc, { fonts: externalFonts }), "INVALID_VALUE");
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: sansOnlySpec, bundledLatin: true }), {
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: sansOnlySpec, fonts: [], bundledLatin: false }), {
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      // Empty fonts: [] with omitted bundledLatin does NOT conflict with options.fonts
+      using ok = compile(builtDocument({ spec: sansOnlySpec, fonts: [] }), {
+        fonts: externalFonts,
+      });
+      expect(ok.hasErrors()).toBe(false);
+    }
+
+    // Malformed raw BuiltDocument.fonts entries throw INVALID_VALUE
+    const sparse: unknown[] = [assetBytes(ttfBytes)];
+    sparse.length = 2;
+    for (const badDoc of [
+      { spec: sansOnlySpec, fonts: "fonts" },
+      { spec: sansOnlySpec, fonts: sparse },
+      { spec: sansOnlySpec, fonts: [undefined] },
+      { spec: sansOnlySpec, fonts: [{ type: "bytes", bytes: ttfBytes, extra: 1 }] },
+      { spec: sansOnlySpec, fonts: [{ type: "bytes", bytes: "nope" }] },
+      { spec: sansOnlySpec, fonts: [{ type: "file", path: "a.ttf", extra: 1 }] },
+      { spec: sansOnlySpec, fonts: [{ type: "dir", path: "fonts", extra: 1 }] },
+      { spec: sansOnlySpec, fonts: [{ type: "unknown", path: "x" }] },
+      { spec: sansOnlySpec, bundledLatin: "false" },
+    ]) {
+      expectF10Error(() => Reflect.apply(compile, undefined, [badDoc]), "INVALID_VALUE");
+    }
+  });
+
   it("enforces strict BuiltDocument, AssetSource, and CompileOptions validation in browser-safe compile()", () => {
     const spec = makeSimpleSpec();
 
@@ -933,8 +1273,13 @@ describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument
         configurable: true,
         writable: true,
       });
+      Reflect.defineProperty(objProto, "bundledLatin", {
+        value: false,
+        configurable: true,
+        writable: true,
+      });
       try {
-        // BuiltDocument without own assets + compile options without own fonts compiles cleanly.
+        // BuiltDocument without own assets/fonts/bundledLatin + compile options without own fonts compiles cleanly.
         using clean = compile({ spec }, {});
         expect(clean.hasErrors()).toBe(false);
 
@@ -952,6 +1297,7 @@ describe("Scenario 4: browser-safe compile() with DocumentSpec and BuiltDocument
         Reflect.deleteProperty(objProto, "type");
         Reflect.deleteProperty(objProto, "bytes");
         Reflect.deleteProperty(objProto, "fonts");
+        Reflect.deleteProperty(objProto, "bundledLatin");
       }
     }
   });
@@ -2468,5 +2814,1946 @@ describe("PPTX emission via CompiledDocument.emitPptx()", () => {
     // Overlapping LabelLabel pair marks both label lines inline.
     expect(cueLbl0).toContain("| !CONNECTOR_COLLISION");
     expect(cueLbl1).toContain("| !CONNECTOR_COLLISION");
+  });
+
+  it("Scenario 13 (Increment 1 Scenario 9): exposes cached deep-frozen targets() matching f10-core 1:1, rehydrates DUPLICATE_NODE_ID, and rejects malformed target JSON", () => {
+    const chartTheme: ChartThemeSpec = {
+      fontRole: "sans",
+      series: ["#1D4ED8", "#0F766E", "#D97706"],
+      actualColor: "#1D4ED8",
+      forecastColor: "#93C5FD",
+      positiveColor: "#166534",
+      negativeColor: "#991B1B",
+      mutedBarColor: "#9CA3AF",
+      axisColor: "ink",
+      gridColor: "border",
+      labelColor: "ink",
+      mutedLabelColor: "muted",
+      forecastZoneFill: "surface",
+      legendCardFill: "canvas",
+      legendCardBorder: "border",
+      calloutFill: "canvas",
+      referenceLineColor: "#DC2626",
+      markerHaloColor: "canvas",
+      compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+      minPlotSize: { width: 80, height: 50 },
+      typography: {
+        regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+        compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+      },
+    };
+    const targetsTheme = theme({
+      colors: {
+        canvas: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        surface: "#F9FAFB",
+        border: "#CBD5E1",
+      },
+      fonts: {
+        sans: ["Instrument Sans"],
+        mono: ["JetBrains Mono"],
+      },
+      textStyles: {
+        body: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "ink" },
+        title: { fontRole: "sans", size: 12, weight: 700, leading: 16, color: "ink" },
+      },
+      tableStyles: {
+        clean: {
+          cellPadding: 3,
+          textStyle: "body",
+        },
+      },
+      chart: chartTheme,
+    });
+
+    const spec = document({
+      metadata: { title: "Target Inventory Parity" },
+      defaultPageSize: { width: 640, height: 520 },
+      themes: { light: targetsTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-main" },
+          box(
+            { id: "root-box", padding: 12 },
+            stack({ id: "main-stack", gap: 6 }, [
+              row({ id: "header-row", gap: 8 }, [
+                text("title", "Overview", { id: "headline", label: "Headline" }),
+                spacer({ width: 12, id: "head-gap" }),
+                rule("horizontal", { id: "head-rule", weight: 1, color: "border" }),
+              ]),
+              exhibit({
+                id: "ex-chart",
+                body: box(
+                  { height: 110 },
+                  chart(
+                    timelineBars({
+                      categories: ["Q1", "Q2"],
+                      values: [12, 0],
+                      showValues: true,
+                      marks: [referenceLine(8, { label: "Target" })],
+                    }),
+                    { id: "rev-bars", label: "Revenue Bars" },
+                  ),
+                ),
+              }),
+              box(
+                { height: 95 },
+                chart(
+                  sankey({
+                    stages: [
+                      sankeyStage([sankeyNode("rev", "Revenue")], { label: "Inflow" }),
+                      sankeyStage([sankeyNode("ebitda", "EBITDA")], { label: "Profit" }),
+                    ],
+                    links: [sankeyLink("rev", "ebitda", 100)],
+                  }),
+                  { id: "flow-sankey" },
+                ),
+              ),
+              grid({ id: "meta-grid", cols: 2, gap: 8 }, [
+                table({
+                  id: "kpi-table",
+                  tableStyle: "clean",
+                  columns: [tableColumn(fr(1)), tableColumn(fr(1)), tableColumn(fr(1))],
+                  headers: [
+                    tableHeaderRow([tableCell("Metric"), tableCell("FY25-26", { colSpan: 2 })]),
+                    tableHeaderRow([tableCell(""), tableCell("FY25"), tableCell("FY26")]),
+                  ],
+                  rows: [
+                    tableRow([tableCell("Core\nRev"), tableCell("10"), tableCell("12")], {
+                      kind: "data",
+                    }),
+                    tableRow([tableCell("Subtotal"), tableCell("10"), tableCell("12")], {
+                      kind: "subtotal",
+                    }),
+                    tableRow([tableCell("Total"), tableCell("10"), tableCell("12")], {
+                      kind: "total",
+                    }),
+                  ],
+                }),
+                stack({ gap: 4 }, [
+                  list(
+                    {
+                      id: "takeaways",
+                      textStyle: "body",
+                      marker: discMarker(3),
+                      indent: 10,
+                      subIndent: 8,
+                    },
+                    [listItem("Line 1\nLine 2", [listItem("Sub item")])],
+                  ),
+                  layer({ id: "badge-layer" }, [image("logo", { id: "logo-img", fit: "contain" })]),
+                ]),
+              ]),
+              diagram(
+                {
+                  id: "arch-diagram",
+                  connectors: [
+                    edge({
+                      from: port("src", "right"),
+                      to: port("dst-a", "left"),
+                      stroke: { weight: 1, color: "ink" },
+                      labels: [
+                        connectorLabel({ at: 0.5 }, text("body", "Sync", { id: "edge-lbl-0" })),
+                      ],
+                    }),
+                    bus({
+                      from: port("src", "bottom"),
+                      branches: [
+                        busBranch(port("dst-a", "top"), [
+                          connectorLabel({ at: 0.5 }, text("body", "B0", { id: "branch-lbl-0" })),
+                        ]),
+                        port("dst-b", "top"),
+                      ],
+                      stroke: { weight: 1, color: "ink" },
+                      labels: [connectorLabel({ at: 0.4 }, text("body", "Trunk"))],
+                    }),
+                  ],
+                },
+                stack({ gap: 16 }, [
+                  row({ gap: 36 }, [
+                    box({ id: "src-box", anchor: "src", width: 44, height: 18 }),
+                    box({ id: "dst-a-box", anchor: "dst-a", width: 44, height: 18 }),
+                  ]),
+                  box({ id: "dst-b-box", anchor: "dst-b", width: 44, height: 18 }),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+        page(
+          { id: "p-repeat" },
+          box(
+            { id: "root-box", padding: 12 },
+            text("body", "Reused IDs on page 2", { id: "headline" }),
+          ),
+        ),
+      ],
+    });
+
+    using images = new ImageAssets();
+    images.insert("logo", VALID_PNG_1X1);
+
+    const compiled = compile(spec, { images });
+    try {
+      const targets1: DocumentTargets = compiled.targets();
+      const targets2: DocumentTargets = compiled.targets();
+      // Referentially cached across repeated calls.
+      expect(targets1).toBe(targets2);
+      expect(Object.isFrozen(targets1)).toBe(true);
+      expect(Object.isFrozen(targets1.pages)).toBe(true);
+
+      expect(targets1.pages).toHaveLength(2);
+      const p1 = targets1.pages[0];
+      const p2 = targets1.pages[1];
+      expect(p1).toBeDefined();
+      expect(p2).toBeDefined();
+      if (p1 === undefined || p2 === undefined) {
+        return;
+      }
+
+      // Page 2 reuses page 1 IDs cleanly.
+      expect(p2.page).toBe(2);
+      expect(p2.pageId).toBe("p-repeat");
+      expect(p2.nodes.map((n) => n.id)).toEqual(["root-box", "headline"]);
+
+      // Recursive deep-freeze verification helper.
+      const assertDeepFrozen = (value: unknown): void => {
+        if (typeof value !== "object" || value === null) {
+          return;
+        }
+        expect(Object.isFrozen(value)).toBe(true);
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            assertDeepFrozen(item);
+          }
+        } else {
+          for (const entry of Object.values(value)) {
+            assertDeepFrozen(entry);
+          }
+        }
+      };
+      assertDeepFrozen(targets1);
+
+      expect(p1.page).toBe(1);
+      expect(p1.pageId).toBe("p-main");
+      expect(p1.size).toEqual({ width: 640, height: 520 });
+
+      const byId = new Map(p1.nodes.map((node) => [node.id, node]));
+      expect([...byId.keys()]).toEqual([
+        "root-box",
+        "main-stack",
+        "header-row",
+        "headline",
+        "head-gap",
+        "head-rule",
+        "ex-chart",
+        "rev-bars",
+        "flow-sankey",
+        "meta-grid",
+        "kpi-table",
+        "takeaways",
+        "badge-layer",
+        "logo-img",
+        "arch-diagram",
+        "src-box",
+        "dst-a-box",
+        "dst-b-box",
+        "edge-lbl-0",
+        "branch-lbl-0",
+      ]);
+
+      // Chart targets: timelineBars with 0-value bar (hasShape: false, hasLabel: true) + mark.
+      const barsNode = byId.get("rev-bars");
+      expect(barsNode?.kind).toBe("chart");
+      expect(barsNode?.label).toBe("Revenue Bars");
+      expect(barsNode?.detail?.type).toBe("chart");
+      if (barsNode?.detail?.type === "chart") {
+        expect(barsNode.detail.preset).toBe("timelineBars");
+        expect(barsNode.detail.categories).toEqual(["Q1", "Q2"]);
+        expect(barsNode.detail.series).toEqual([]);
+        expect(barsNode.detail.marks).toEqual([
+          { markIndex: 0, kind: "referenceLine", label: "Target" },
+        ]);
+        expect(Object.hasOwn(barsNode.detail, "sankeyStages")).toBe(false);
+        for (const entry of barsNode.detail.targets) {
+          expect(Object.hasOwn(entry, "layoutOrder")).toBe(false);
+        }
+        expect(
+          barsNode.detail.targets.map(({ target, label, hasShape, hasLabel }) => ({
+            target,
+            label,
+            hasShape,
+            hasLabel,
+          })),
+        ).toEqual([
+          {
+            target: { kind: "bar", categoryIndex: 0 },
+            label: "Q1",
+            hasShape: true,
+            hasLabel: true,
+          },
+          {
+            target: { kind: "bar", categoryIndex: 1 },
+            label: "Q2",
+            hasShape: false,
+            hasLabel: true,
+          },
+          {
+            target: { kind: "mark", markIndex: 0 },
+            label: "Target",
+            hasShape: true,
+            hasLabel: true,
+          },
+        ]);
+        for (const entry of barsNode.detail.targets) {
+          expect(entry.rect).toBeDefined();
+          expect(Object.isFrozen(entry.rect)).toBe(true);
+          expect(entry.rect?.width).toBeGreaterThan(0);
+          expect(entry.rect?.height).toBeGreaterThan(0);
+        }
+      }
+
+      // Sankey targets expose sankeyStages and stage/node/link targets.
+      const sankeyNodeEntry = byId.get("flow-sankey");
+      expect(sankeyNodeEntry?.detail?.type).toBe("chart");
+      if (sankeyNodeEntry?.detail?.type === "chart") {
+        expect(sankeyNodeEntry.detail.preset).toBe("sankey");
+        expect(sankeyNodeEntry.detail.sankeyStages).toEqual([
+          { stageIndex: 0, label: "Inflow", nodeIds: ["rev"] },
+          { stageIndex: 1, label: "Profit", nodeIds: ["ebitda"] },
+        ]);
+      }
+
+      // Table targets: normalized firstCellText + bottom-up single-span headerText + page-space rects & physical cells.
+      const tableNode = byId.get("kpi-table");
+      expect(tableNode?.detail?.type).toBe("table");
+      if (tableNode?.detail?.type === "table") {
+        expect(
+          tableNode.detail.headerRows.map(({ index, firstCellText }) => ({
+            index,
+            ...(firstCellText !== undefined ? { firstCellText } : {}),
+          })),
+        ).toEqual([{ index: 0, firstCellText: "Metric" }, { index: 1 }]);
+        expect(
+          tableNode.detail.bodyRows.map(({ index, kind, firstCellText }) => ({
+            index,
+            kind,
+            ...(firstCellText !== undefined ? { firstCellText } : {}),
+          })),
+        ).toEqual([
+          { index: 0, kind: "data", firstCellText: "Core Rev" },
+          { index: 1, kind: "subtotal", firstCellText: "Subtotal" },
+          { index: 2, kind: "total", firstCellText: "Total" },
+        ]);
+        expect(
+          tableNode.detail.columns.map(({ index, headerText }) => ({
+            index,
+            ...(headerText !== undefined ? { headerText } : {}),
+          })),
+        ).toEqual([
+          { index: 0, headerText: "Metric" },
+          { index: 1, headerText: "FY25" },
+          { index: 2, headerText: "FY26" },
+        ]);
+        for (const hr of tableNode.detail.headerRows) {
+          expect(hr.rect.width).toBeGreaterThan(0);
+          expect(hr.rect.height).toBeGreaterThan(0);
+          expect(hr.cells.length).toBeGreaterThan(0);
+          for (const c of hr.cells) {
+            expect(c.rect.width).toBeGreaterThan(0);
+            expect(c.rect.height).toBeGreaterThan(0);
+          }
+        }
+        expect(tableNode.detail.headerRows[0]?.cells.map((c) => [c.colStart, c.colSpan])).toEqual([
+          [0, 1],
+          [1, 2],
+        ]);
+        for (const br of tableNode.detail.bodyRows) {
+          expect(br.rect.width).toBeGreaterThan(0);
+          expect(br.rect.height).toBeGreaterThan(0);
+          expect(br.cells).toHaveLength(3);
+        }
+        for (const col of tableNode.detail.columns) {
+          expect(col.rect.width).toBeGreaterThan(0);
+          expect(col.rect.height).toBeGreaterThan(0);
+        }
+      }
+
+      // List targets: DFS pre-order depth + normalized text + positive page-space rect.
+      const listNode = byId.get("takeaways");
+      expect(listNode?.detail?.type).toBe("list");
+      if (listNode?.detail?.type === "list") {
+        expect(
+          listNode.detail.items.map((item) => ({
+            index: item.index,
+            depth: item.depth,
+            text: item.text,
+          })),
+        ).toEqual([
+          { index: 0, depth: 0, text: "Line 1 Line 2" },
+          { index: 1, depth: 1, text: "Sub item" },
+        ]);
+        for (const item of listNode.detail.items) {
+          expect(item.rect.width).toBeGreaterThan(0);
+          expect(item.rect.height).toBeGreaterThan(0);
+        }
+      }
+
+      // Diagram targets: lexical anchors + edge + bus with optional elementId and page-space rects on labels.
+      const diagNode = byId.get("arch-diagram");
+      expect(diagNode?.detail?.type).toBe("diagram");
+      if (diagNode?.detail?.type === "diagram") {
+        expect(diagNode.detail.anchors.map((a) => a.name)).toEqual(["src", "dst-a", "dst-b"]);
+        for (const a of diagNode.detail.anchors) {
+          expect(a.rect.width).toBeGreaterThan(0);
+          expect(a.rect.height).toBeGreaterThan(0);
+        }
+        expect(
+          diagNode.detail.connectors.map((c) =>
+            c.kind === "edge"
+              ? {
+                  kind: c.kind,
+                  index: c.index,
+                  fromAnchor: c.fromAnchor,
+                  toAnchor: c.toAnchor,
+                  labels: c.labels.map(({ index, elementId }) => ({
+                    index,
+                    ...(elementId !== undefined ? { elementId } : {}),
+                  })),
+                }
+              : {
+                  kind: c.kind,
+                  index: c.index,
+                  fromAnchor: c.fromAnchor,
+                  labels: c.labels.map(({ index, elementId }) => ({
+                    index,
+                    ...(elementId !== undefined ? { elementId } : {}),
+                  })),
+                  branches: c.branches.map((br) => ({
+                    index: br.index,
+                    toAnchor: br.toAnchor,
+                    labels: br.labels.map(({ index, elementId }) => ({
+                      index,
+                      ...(elementId !== undefined ? { elementId } : {}),
+                    })),
+                  })),
+                },
+          ),
+        ).toEqual([
+          {
+            kind: "edge",
+            index: 0,
+            fromAnchor: "src",
+            toAnchor: "dst-a",
+            labels: [{ index: 0, elementId: "edge-lbl-0" }],
+          },
+          {
+            kind: "bus",
+            index: 1,
+            fromAnchor: "src",
+            labels: [{ index: 0 }],
+            branches: [
+              {
+                index: 0,
+                toAnchor: "dst-a",
+                labels: [{ index: 0, elementId: "branch-lbl-0" }],
+              },
+              {
+                index: 1,
+                toAnchor: "dst-b",
+                labels: [],
+              },
+            ],
+          },
+        ]);
+      }
+    } finally {
+      compiled.dispose();
+    }
+
+    // Disposed handle throws HANDLE_DISPOSED on targets().
+    expectF10Error(() => compiled.targets(), "HANDLE_DISPOSED");
+
+    // Same-page duplicate node ID rehydrates as F10Error("DUPLICATE_NODE_ID") with exact astPath.
+    const dupSiblingSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page({}, stack([text("body", "A", { id: "dup" }), text("body", "B", { id: "dup" })])),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupSiblingSpec),
+      "DUPLICATE_NODE_ID",
+      "pages[0].root.children[1].node.id",
+      { expectCause: true },
+    );
+
+    // Duplicate ID between diagram body and connector label also fails with exact astPath.
+    const dupDiagramLabelSpec = document({
+      defaultPageSize: { width: 300, height: 200 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          diagram(
+            {
+              connectors: [
+                edge({
+                  from: port("a", "right"),
+                  to: port("b", "left"),
+                  stroke: { weight: 1, color: "ink" },
+                  labels: [connectorLabel({}, text("body", "X", { id: "shared" }))],
+                }),
+              ],
+            },
+            row([
+              box({ id: "shared", anchor: "a", width: 40, height: 20 }),
+              box({ anchor: "b", width: 40, height: 20 }),
+            ]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(dupDiagramLabelSpec),
+      "DUPLICATE_NODE_ID",
+      "pages[0].root.connectors[0].labels[0].node.id",
+      { expectCause: true },
+    );
+
+    // Malformed target JSON rejection across decodeDocumentTargets.
+    const basePage = {
+      page: 1,
+      size: { width: 100, height: 100 },
+      nodes: [],
+      spans: [],
+    };
+    const baseRect = { x: 0, y: 0, width: 10, height: 10 };
+    const malformedPayloads: readonly string[] = [
+      "{bad",
+      "[]",
+      "{}",
+      JSON.stringify({ pages: [{ page: 1, size: { width: 100, height: 100 }, nodes: [] }] }),
+      JSON.stringify({ pages: [{ ...basePage, spans: "not-array" }] }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [{ id: "", astPath: "pages[0].root.runs[0]", text: "x", rects: [baseRect] }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [
+              {
+                id: "s1",
+                astPath: "pages[0].root.runs[0]",
+                ownerNodeId: "",
+                text: "x",
+                rects: [baseRect],
+              },
+            ],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [{ id: "s1", astPath: "pages[0].root.runs[0]", text: 42, rects: [baseRect] }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [
+              {
+                id: "s1",
+                astPath: "pages[0].root.runs[0]",
+                text: "x",
+                rects: [{ x: 0, y: 0, width: -1, height: 5 }],
+              },
+            ],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            spans: [{ id: "s1", astPath: "pages[0].root.runs[0]", text: "x", rects: "bad" }],
+          },
+        ],
+      }),
+      JSON.stringify({ pages: [{ ...basePage, page: 0 }] }),
+      JSON.stringify({ pages: [{ ...basePage, pageId: 123 }] }),
+      JSON.stringify({ pages: [{ ...basePage, size: { width: -1, height: 10 } }] }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "", kind: "box", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "n", kind: "widget", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "n",
+                kind: "box",
+                astPath: "pages[0].root",
+                rect: { x: 0, y: 0, width: -1, height: 5 },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected detail on non-composite node
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "n",
+                kind: "text",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "list", items: [] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing detail on composite node
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "c", kind: "chart", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      // Invalid ChartPreset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "radar",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing sankeyStages on sankey preset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "sankey",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected sankeyStages on non-sankey preset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  sankeyStages: [],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unknown ChartTarget.kind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: [],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    { target: { kind: "wedge", index: 0 }, hasShape: true, hasLabel: false },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Bad ChartMarkKind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: [],
+                  series: [],
+                  marks: [{ markIndex: 0, kind: "sparkline" }],
+                  targets: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing layoutOrder on treemap tile
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "treemap",
+                  categories: ["A"],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    { target: { kind: "tile", itemIndex: 0 }, hasShape: true, hasLabel: true },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing layoutOrder on groupedTreemap group
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "groupedTreemap",
+                  categories: [],
+                  series: ["G0"],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "treemapGroup", groupIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Malformed negative layoutOrder on groupedTreemap tile
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "groupedTreemap",
+                  categories: [],
+                  series: ["G0"],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "tile", groupIndex: 0, itemIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                      layoutOrder: -1,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Malformed fractional layoutOrder on treemap tile
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "treemap",
+                  categories: ["A"],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "tile", itemIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                      layoutOrder: 0.5,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected layoutOrder on non-treemap preset
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "c",
+                kind: "chart",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "chart",
+                  preset: "timelineBars",
+                  categories: ["Q1"],
+                  series: [],
+                  marks: [],
+                  targets: [
+                    {
+                      target: { kind: "bar", categoryIndex: 0 },
+                      hasShape: true,
+                      hasLabel: true,
+                      layoutOrder: 0,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Bad TableRowKind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "t",
+                kind: "table",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "table",
+                  headerRows: [],
+                  bodyRows: [{ index: 0, kind: "footer" }],
+                  columns: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Negative list depth
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "l",
+                kind: "list",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "list", items: [{ index: 0, depth: -1, text: "bad" }] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unknown diagram connector kind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "d",
+                kind: "diagram",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "diagram",
+                  connectors: [{ kind: "arc", index: 0, fromAnchor: "a", labels: [] }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Non-string connector label elementId
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "d",
+                kind: "diagram",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "diagram",
+                  anchors: [],
+                  connectors: [
+                    {
+                      kind: "edge",
+                      index: 0,
+                      fromAnchor: "a",
+                      toAnchor: "b",
+                      labels: [{ index: 0, elementId: 99, rect: baseRect }],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing table row cells / rect or invalid table cell colSpan == 0
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "t",
+                kind: "table",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "table",
+                  headerRows: [],
+                  bodyRows: [
+                    {
+                      index: 0,
+                      kind: "data",
+                      rect: baseRect,
+                      cells: [{ colStart: 0, colSpan: 0, rect: baseRect }],
+                    },
+                  ],
+                  columns: [{ index: 0, rect: baseRect }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing diagram anchors array
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "d",
+                kind: "diagram",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "diagram",
+                  connectors: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing detail on image node
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [{ id: "img", kind: "image", astPath: "pages[0].root", rect: baseRect }],
+          },
+        ],
+      }),
+      // Invalid ImageTargets.format
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "gif" },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected svgElements on raster image
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "png", svgElements: [] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Unexpected duplicateSvgIds on raster image
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "jpeg", duplicateSvgIds: ["dup"] },
+              },
+            ],
+          },
+        ],
+      }),
+      // Missing svgElements on SVG image
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: { type: "image", format: "svg" },
+              },
+            ],
+          },
+        ],
+      }),
+      // Invalid SvgElementKind
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [{ id: "el", kind: "circle", rect: baseRect }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Empty SvgElementTargetInfo.parentId
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [{ id: "el", kind: "path", rect: baseRect, parentId: "" }],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      // Empty entry inside duplicateSvgIds
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "img",
+                kind: "image",
+                astPath: "pages[0].root",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [],
+                  duplicateSvgIds: [""],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    ];
+    for (const payload of malformedPayloads) {
+      expectF10Error(() => decodeDocumentTargets(payload), "INVALID_JSON");
+    }
+
+    // Valid raster & SVG ImageTargets decode and freeze cleanly.
+    const decoded = decodeDocumentTargets(
+      JSON.stringify({
+        pages: [
+          {
+            ...basePage,
+            nodes: [
+              {
+                id: "hero-png",
+                kind: "image",
+                astPath: "pages[0].root.children[0].node",
+                rect: baseRect,
+                detail: { type: "image", format: "png" },
+              },
+              {
+                id: "hero-svg",
+                kind: "image",
+                astPath: "pages[0].root.children[1].node",
+                rect: baseRect,
+                detail: {
+                  type: "image",
+                  format: "svg",
+                  svgElements: [
+                    { id: "outer", kind: "group", rect: baseRect },
+                    { id: "line", kind: "path", rect: baseRect, parentId: "outer" },
+                    { id: "pic", kind: "image", rect: baseRect, parentId: "outer" },
+                  ],
+                  duplicateSvgIds: ["dup"],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const pngNode = decoded.pages[0]?.nodes[0];
+    expect(pngNode?.detail).toEqual({ type: "image", format: "png" });
+    expect(Object.hasOwn(pngNode?.detail ?? {}, "svgElements")).toBe(false);
+    const svgNode = decoded.pages[0]?.nodes[1];
+    expect(svgNode?.detail).toEqual({
+      type: "image",
+      format: "svg",
+      svgElements: [
+        { id: "outer", kind: "group", rect: baseRect },
+        { id: "line", kind: "path", rect: baseRect, parentId: "outer" },
+        { id: "pic", kind: "image", rect: baseRect, parentId: "outer" },
+      ],
+      duplicateSvgIds: ["dup"],
+    });
+    expect(Object.isFrozen(svgNode?.detail)).toBe(true);
+  });
+});
+
+describe("RasterSession, PNG output, and release WASM SIMD128 verification", () => {
+  it("preserves +simd128 in the release stripped dist/wasm/f10_wasm_bg.wasm target_features section", () => {
+    const features = readWasmTargetFeatures(readWasmBytes());
+    expect(features.some((f) => f.prefix === "+" && f.name === "simd128")).toBe(true);
+  });
+
+  it("renders opaque RGBA8 frames and deterministic PNGs across Scale and Canvas letterboxing modes, survives CompiledDocument disposal, and enforces all error contracts", () => {
+    expect(hasRasterSupport()).toBe(true);
+
+    const spec = document({
+      metadata: { title: "Raster Runtime Test" },
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "cover", fill: "#111827" },
+          box({ padding: 16, fill: "#FFFFFF", radius: 6 }, text("body", "Raster cover")),
+        ),
+        page(
+          { id: "square", size: { width: 200, height: 200 }, fill: "#0F172A" },
+          box({ width: 200, height: 200, fill: "#2563EB" }),
+        ),
+      ],
+    });
+
+    const doc = compile(spec);
+    let detachedSession: RasterSession | null = null;
+    let expectedDetachedRgba: Uint8Array;
+    let expectedDetachedPng: Uint8Array;
+    try {
+      // Default Scale { scale: 2.0 } -> 800x480 for cover, 400x400 for square.
+      using defaultSession = openRasterSession(doc);
+      expect(defaultSession).toBeInstanceOf(RasterSession);
+      expect(defaultSession.disposed).toBe(false);
+
+      const coverSize: PixelSize = defaultSession.pagePixelSize(1);
+      expect(coverSize).toEqual({ width: 800, height: 480 });
+      expect(defaultSession.pagePixelSize("cover")).toEqual(coverSize);
+      expect(defaultSession.pagePixelSize("square")).toEqual({ width: 400, height: 400 });
+
+      const frame1: RasterFrame = defaultSession.renderFrame(1);
+      expect(frame1.width).toBe(800);
+      expect(frame1.height).toBe(480);
+      expect(frame1.data).toBeInstanceOf(Uint8Array);
+      expect(frame1.data.byteLength).toBe(800 * 480 * 4);
+      let allOpaque = true;
+      for (let i = 3; i < frame1.data.byteLength; i += 4) {
+        if (frame1.data[i] !== 255) {
+          allOpaque = false;
+          break;
+        }
+      }
+      expect(allOpaque).toBe(true);
+
+      const png1 = defaultSession.renderPng("cover");
+      expect(png1.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+      expect(Buffer.compare(defaultSession.renderFrame("cover").data, frame1.data)).toBe(0);
+      expect(Buffer.compare(defaultSession.renderPng(1), png1)).toBe(0);
+
+      // Stateless root `CompiledDocument.emitPng()` / `emitFrame()` match `openRasterSession()` bit-for-bit.
+      const staticFrame1 = doc.emitFrame(1);
+      expect(staticFrame1.width).toBe(frame1.width);
+      expect(staticFrame1.height).toBe(frame1.height);
+      expect(Buffer.compare(staticFrame1.data, frame1.data)).toBe(0);
+      expect(Buffer.compare(doc.emitPng("cover"), png1)).toBe(0);
+
+      // Canvas letterboxing: 200x200 square inside 400x200 canvas -> centered at x=100..300,
+      // left/right mattes carry Page.fill (#0F172A) with opaque alpha=255.
+      const canvasSize: RasterSize = { type: "canvas", width: 400, height: 200 };
+      const canvasOpts: RasterOptions = { size: canvasSize };
+      using canvasSession = openRasterSession(doc, canvasOpts);
+      expect(canvasSession.pagePixelSize("square")).toEqual({ width: 400, height: 200 });
+      const letterboxed = canvasSession.renderFrame("square");
+      expect(letterboxed.width).toBe(400);
+      expect(letterboxed.height).toBe(200);
+      expect(Buffer.compare(doc.emitFrame("square", canvasOpts).data, letterboxed.data)).toBe(0);
+      expect(
+        Buffer.compare(doc.emitPng("square", canvasOpts), canvasSession.renderPng("square")),
+      ).toBe(0);
+      const pxAt = (x: number, y: number): readonly number[] => {
+        const off = (y * letterboxed.width + x) * 4;
+        return [
+          letterboxed.data[off] ?? -1,
+          letterboxed.data[off + 1] ?? -1,
+          letterboxed.data[off + 2] ?? -1,
+          letterboxed.data[off + 3] ?? -1,
+        ];
+      };
+      expect(pxAt(10, 100)).toEqual([0x0f, 0x17, 0x2a, 255]);
+      expect(pxAt(200, 100)).toEqual([0x25, 0x63, 0xeb, 255]);
+      expect(pxAt(390, 100)).toEqual([0x0f, 0x17, 0x2a, 255]);
+
+      // Error contracts on valid doc.
+      for (const badOpts of [
+        { unknown: true },
+        { size: { type: "pixel", width: 100 } },
+        { size: { type: "scale", scale: Number.NaN } },
+        { size: { type: "scale", scale: Number.POSITIVE_INFINITY } },
+      ]) {
+        expectF10Error(() => invokeRawOpenRasterSession(doc, badOpts), "INVALID_JSON");
+        expectF10Error(() => invokeRawEmitPng(doc, 1, badOpts), "INVALID_JSON");
+        expectF10Error(() => invokeRawEmitFrame(doc, 1, badOpts), "INVALID_JSON");
+      }
+
+      for (const invalidOpts of [
+        { size: { type: "scale", scale: 0 } },
+        { size: { type: "scale", scale: -1 } },
+        { size: { type: "scale", scale: 100 } },
+        { size: { type: "canvas", width: 0, height: 100 } },
+        { size: { type: "canvas", width: 100, height: 0 } },
+        { size: { type: "canvas", width: 20_000, height: 100 } },
+        { size: { type: "canvas", width: 16_384, height: 16_384 } },
+      ] satisfies readonly RasterOptions[]) {
+        expectF10Error(() => openRasterSession(doc, invalidOpts), "INVALID_RASTER_OPTIONS");
+        expectF10Error(() => doc.emitPng(1, invalidOpts), "INVALID_RASTER_OPTIONS");
+        expectF10Error(() => doc.emitFrame(1, invalidOpts), "INVALID_RASTER_OPTIONS");
+      }
+
+      for (const badPage of [0, -1, 1.5, null, undefined, Number.NaN, {}]) {
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "pagePixelSize", badPage),
+          "INVALID_JSON",
+        );
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "renderFrame", badPage),
+          "INVALID_JSON",
+        );
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "renderPng", badPage),
+          "INVALID_JSON",
+        );
+        expectF10Error(() => invokeRawEmitPng(doc, badPage), "INVALID_JSON");
+        expectF10Error(() => invokeRawEmitFrame(doc, badPage), "INVALID_JSON");
+      }
+
+      for (const missingPage of [99, "", "missing"] as const) {
+        expectF10Error(() => defaultSession.pagePixelSize(missingPage), "INVALID_PAGE_SELECTOR");
+        expectF10Error(() => defaultSession.renderFrame(missingPage), "INVALID_PAGE_SELECTOR");
+        expectF10Error(() => defaultSession.renderPng(missingPage), "INVALID_PAGE_SELECTOR");
+        expectF10Error(() => doc.emitPng(missingPage), "INVALID_PAGE_SELECTOR");
+        expectF10Error(() => doc.emitFrame(missingPage), "INVALID_PAGE_SELECTOR");
+      }
+
+      // Scale { scale: 50 } on 400x240pt -> 20000x12000 > MAX_RASTER_EDGE_PX -> RASTER_EMIT_FAILED.
+      using overflowScaleSession = openRasterSession(doc, { size: { type: "scale", scale: 50 } });
+      expectF10Error(() => overflowScaleSession.pagePixelSize(1), "RASTER_EMIT_FAILED");
+      expectF10Error(() => overflowScaleSession.renderFrame(1), "RASTER_EMIT_FAILED");
+      expectF10Error(() => overflowScaleSession.renderPng(1), "RASTER_EMIT_FAILED");
+
+      detachedSession = openRasterSession(doc, { size: { type: "scale", scale: 1 } });
+      expectedDetachedRgba = detachedSession.renderFrame(1).data;
+      expectedDetachedPng = detachedSession.renderPng(1);
+    } finally {
+      doc.dispose();
+    }
+
+    // Disposed CompiledDocument rejects openRasterSession / emitPng / emitFrame with HANDLE_DISPOSED.
+    expectF10Error(() => openRasterSession(doc), "HANDLE_DISPOSED");
+    expectF10Error(() => doc.emitPng(1), "HANDLE_DISPOSED");
+    expectF10Error(() => doc.emitFrame(1), "HANDLE_DISPOSED");
+
+    // Detached RasterSession survives CompiledDocument disposal and yields byte-identical output.
+    expect(detachedSession).not.toBeNull();
+    if (detachedSession !== null) {
+      expect(detachedSession.pagePixelSize(1)).toEqual({ width: 400, height: 240 });
+      expect(Buffer.compare(detachedSession.renderFrame(1).data, expectedDetachedRgba)).toBe(0);
+      expect(Buffer.compare(detachedSession.renderPng(1), expectedDetachedPng)).toBe(0);
+
+      detachedSession.dispose();
+      expect(detachedSession.disposed).toBe(true);
+      // Idempotent double-dispose is a safe no-op.
+      detachedSession.dispose();
+      expectF10Error(() => detachedSession?.pagePixelSize(1), "HANDLE_DISPOSED");
+      expectF10Error(() => detachedSession?.renderFrame(1), "HANDLE_DISPOSED");
+      expectF10Error(() => detachedSession?.renderPng(1), "HANDLE_DISPOSED");
+    }
+
+    // Pass 3 error document blocks openRasterSession / emitPng / emitFrame with EMIT_BLOCKED, while invalid options fail first.
+    using overflowDoc = compile(makeOverflowSpec());
+    expectF10Error(
+      () => openRasterSession(overflowDoc, { size: { type: "scale", scale: 0 } }),
+      "INVALID_RASTER_OPTIONS",
+    );
+    expectF10Error(() => openRasterSession(overflowDoc), "EMIT_BLOCKED");
+    expectF10Error(
+      () => overflowDoc.emitPng(1, { size: { type: "scale", scale: 0 } }),
+      "INVALID_RASTER_OPTIONS",
+    );
+    expectF10Error(() => overflowDoc.emitPng(1), "EMIT_BLOCKED");
+    expectF10Error(
+      () => overflowDoc.emitFrame(1, { size: { type: "scale", scale: 0 } }),
+      "INVALID_RASTER_OPTIONS",
+    );
+    expectF10Error(() => overflowDoc.emitFrame(1), "EMIT_BLOCKED");
+  });
+
+  it("renders animated FrameState overrides, SpotlightSpec wash, transitions, and rejects NaN/Infinity and removed fields", () => {
+    const spec = document({
+      metadata: { title: "Spotlight & RasterSession TS Runtime Test" },
+      defaultPageSize: { width: 640, height: 360 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "s1", fill: "#1e3a8a" },
+          stack({ gap: 12, align: "stretch" }, [
+            box(
+              { id: "card1", padding: 24, fill: "#2563eb" },
+              text("body", "Animated slide one headline", { id: "title1" }),
+            ),
+            box(
+              { id: "card1b", padding: 16, fill: "#0f766e" },
+              text("body", "Secondary metric card", { id: "subtitle1" }),
+            ),
+          ]),
+        ),
+        page(
+          { id: "s2", fill: "#14532d" },
+          box(
+            { id: "card2", padding: 24, fill: "#16a34a" },
+            text("body", "Animated slide two headline", { id: "title2" }),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(spec);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    // 0. `targets()` exposes named nodes without any removed `textFillSlot` metadata.
+    const targets = compiled.targets();
+    const s1Nodes = targets.pages[0]?.nodes ?? [];
+    const card1Info = s1Nodes.find((n) => n.id === "card1");
+    expect(card1Info).toBeDefined();
+    expect(card1Info !== undefined && "textFillSlot" in card1Info).toBe(false);
+
+    // 1. Animated renderFrame / renderPng with SpotlightSpec + EmphasisBox & resting identity parity.
+    using sess = openRasterSession(compiled, { size: { type: "canvas", width: 640, height: 360 } });
+    const rest1 = sess.renderFrame(1);
+    const restEmpty = sess.renderFrame(1, {});
+    expect(Buffer.compare(restEmpty.data, rest1.data)).toBe(0);
+    const restSpotZero = sess.renderFrame(1, {
+      spotlight: {
+        cutouts: [{ region: { type: "target", target: { type: "node", id: "card1" } } }],
+        dimOpacity: 0.25,
+        opacity: 0,
+      },
+    });
+    expect(Buffer.compare(restSpotZero.data, rest1.data)).toBe(0);
+
+    const animState: FrameState = {
+      overrides: [
+        {
+          target: { type: "node", id: "card1" },
+          opacity: 0.5,
+          transform: { translateY: 4.5, scaleX: 0.98, scaleY: 0.98 },
+        },
+        {
+          target: { type: "node", id: "title1" },
+          opacity: 0.75,
+        },
+      ],
+      spotlight: {
+        cutouts: [
+          {
+            region: { type: "target", target: { type: "node", id: "card1" } },
+            padding: 4,
+            radius: 6,
+            weight: 1,
+          },
+        ],
+        dimOpacity: 0.25,
+        opacity: 1,
+      },
+      emphasisBoxes: [
+        {
+          region: { type: "target", target: { type: "node", id: "card1" } },
+          strokeColor: "#dc2626",
+          strokeWidth: 2,
+          padding: 4,
+        },
+      ],
+    };
+    const animFrame = sess.renderFrame("s1", animState);
+    expect(animFrame.width).toBe(640);
+    expect(animFrame.height).toBe(360);
+    expect(Buffer.compare(animFrame.data, rest1.data)).not.toBe(0);
+    const animPng = sess.renderPng("s1", animState);
+    expect(animPng.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+
+    // 2. Cross-page renderTransition / renderTransitionPng across full canvas.
+    const startRef = sess.renderFrame("s1");
+    const endRef = sess.renderFrame("s2");
+    const t0: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 0,
+    };
+    const t50: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 0.5,
+    };
+    const t100: TransitionSpec = {
+      kind: { type: "slide", direction: "left" },
+      progress: 1,
+    };
+    const f0 = sess.renderTransition("s1", "s2", t0);
+    const f50 = sess.renderTransition("s1", "s2", t50);
+    const f100 = sess.renderTransition("s1", "s2", t100);
+    expect(Buffer.compare(f0.data, startRef.data)).toBe(0);
+    expect(Buffer.compare(f100.data, endRef.data)).toBe(0);
+    expect(Buffer.compare(f50.data, f0.data)).not.toBe(0);
+    expect(Buffer.compare(f50.data, f100.data)).not.toBe(0);
+
+    const tPng = sess.renderTransitionPng("s1", "s2", t50);
+    expect(tPng.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+
+    // 3. Non-finite JS numbers and invalid SpotlightSpec fail fast with INVALID_FRAME_STATE.
+    expectF10Error(
+      () =>
+        sess.renderFrame(1, {
+          overrides: [{ target: { type: "node", id: "card1" }, opacity: Number.NaN }],
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderPng(1, {
+          overrides: [
+            {
+              target: { type: "node", id: "card1" },
+              transform: { translateX: Number.POSITIVE_INFINITY },
+            },
+          ],
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderFrame(1, {
+          spotlight: { cutouts: [], dimOpacity: 0.25 },
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderFrame(1, {
+          spotlight: {
+            cutouts: [{ region: { type: "rect", x: 0, y: 0, width: 20, height: 20 } }],
+            dimOpacity: Number.NaN,
+          },
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        sess.renderTransition(1, 2, {
+          kind: { type: "fade" },
+          progress: Number.NaN,
+        }),
+      "INVALID_FRAME_STATE",
+    );
+
+    // 4. Removed `textFill` / `pinnedNodes` wire fields fail fast with INVALID_JSON.
+    expectF10Error(
+      () =>
+        invokeRawSessionMethod(sess, "renderFrame", 1, {
+          overrides: [{ target: { type: "node", id: "card1" }, textFill: { text: "removed" } }],
+        }),
+      "INVALID_JSON",
+    );
+    expectF10Error(
+      () =>
+        invokeRawSessionMethod(sess, "renderFrame", 1, {
+          camera: { rect: { x: 0, y: 0, width: 320, height: 180 }, pinnedNodes: ["card1"] },
+        }),
+      "INVALID_JSON",
+    );
+
+    // 5. Disposed handles throw HANDLE_DISPOSED on video runtime functions too.
+    sess.dispose();
+    expectF10Error(() => sess.renderTransition(1, 2, t50), "HANDLE_DISPOSED");
+    expectF10Error(() => sess.renderTransitionPng(1, 2, t50), "HANDLE_DISPOSED");
+    compiled.dispose();
+    expectF10Error(() => openRasterSession(compiled), "HANDLE_DISPOSED");
+  });
+
+  it("Scenario 15 (Increment 2 Scenario 3): exposes treemap and groupedTreemap layoutOrder via WASM targets() while preserving declaration order", () => {
+    initSync(readWasmBytes());
+
+    const chartTheme: ChartThemeSpec = {
+      fontRole: "sans",
+      series: ["#1D4ED8", "#0F766E", "#D97706"],
+      actualColor: "#1D4ED8",
+      forecastColor: "#93C5FD",
+      positiveColor: "#166534",
+      negativeColor: "#991B1B",
+      mutedBarColor: "#9CA3AF",
+      axisColor: "ink",
+      gridColor: "border",
+      labelColor: "ink",
+      mutedLabelColor: "muted",
+      forecastZoneFill: "surface",
+      legendCardFill: "canvas",
+      legendCardBorder: "border",
+      calloutFill: "canvas",
+      referenceLineColor: "#DC2626",
+      markerHaloColor: "canvas",
+      compactThresholds: { narrowWidth: 260, shortHeight: 150 },
+      minPlotSize: { width: 80, height: 50 },
+      typography: {
+        regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+        compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+      },
+    };
+    const treemapTheme = theme({
+      colors: {
+        canvas: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        surface: "#F9FAFB",
+        border: "#CBD5E1",
+      },
+      fonts: {
+        sans: ["Instrument Sans"],
+        mono: ["JetBrains Mono"],
+      },
+      textStyles: {
+        body: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "ink" },
+      },
+      tableStyles: {
+        clean: {
+          cellPadding: 3,
+          textStyle: "body",
+        },
+      },
+      chart: chartTheme,
+    });
+
+    const spec = document({
+      defaultPageSize: { width: 612, height: 820 },
+      themes: { light: treemapTheme },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p1" },
+          stack({ gap: 8 }, [
+            box(
+              { height: 140 },
+              chart(
+                treemap({
+                  sort: "descending",
+                  items: [
+                    { label: "Small", value: 10 },
+                    { label: "Big", value: 50 },
+                    { label: "Mid", value: 30 },
+                  ],
+                }),
+                { id: "tm-desc" },
+              ),
+            ),
+            box(
+              { height: 140 },
+              chart(
+                treemap({
+                  sort: "none",
+                  items: [
+                    { label: "Small", value: 10 },
+                    { label: "Big", value: 50 },
+                    { label: "Mid", value: 30 },
+                  ],
+                }),
+                { id: "tm-none" },
+              ),
+            ),
+            box(
+              { height: 160 },
+              chart(
+                groupedTreemap({
+                  sort: "descending",
+                  groups: [
+                    { label: "Small", items: [{ label: "S0", value: 10 }] },
+                    {
+                      label: "Big",
+                      items: [
+                        { label: "B0", value: 20 },
+                        { label: "B1", value: 60 },
+                      ],
+                    },
+                  ],
+                }),
+                { id: "gtm-desc" },
+              ),
+            ),
+            box(
+              { height: 160 },
+              chart(
+                groupedTreemap({
+                  sort: "none",
+                  groups: [
+                    { label: "Small", items: [{ label: "S0", value: 10 }] },
+                    {
+                      label: "Big",
+                      items: [
+                        { label: "B0", value: 20 },
+                        { label: "B1", value: 60 },
+                      ],
+                    },
+                  ],
+                }),
+                { id: "gtm-none" },
+              ),
+            ),
+            box(
+              { width: 30, height: 20 },
+              chart(
+                treemap({
+                  sort: "descending",
+                  items: [
+                    { label: "Small", value: 10 },
+                    { label: "Big", value: 50 },
+                    { label: "Mid", value: 30 },
+                  ],
+                }),
+                { id: "tm-small" },
+              ),
+            ),
+          ]),
+        ),
+      ],
+    });
+
+    const compiled = compile(spec);
+    try {
+      expect(compiled.diagnostics().some((d) => d.code === "CHART_TOO_SMALL")).toBe(true);
+      const docTargets = compiled.targets();
+      const byId = new Map(docTargets.pages[0]?.nodes.map((n) => [n.id, n]));
+
+      const tmDesc = byId.get("tm-desc")?.detail;
+      expect(tmDesc?.type).toBe("chart");
+      if (tmDesc?.type === "chart") {
+        expect(tmDesc.targets.map((e) => e.target)).toEqual([
+          { kind: "tile", itemIndex: 0 },
+          { kind: "tile", itemIndex: 1 },
+          { kind: "tile", itemIndex: 2 },
+        ]);
+        expect(tmDesc.targets.map((e) => e.layoutOrder)).toEqual([2, 0, 1]);
+      }
+
+      const tmNone = byId.get("tm-none")?.detail;
+      expect(tmNone?.type).toBe("chart");
+      if (tmNone?.type === "chart") {
+        expect(tmNone.targets.map((e) => e.layoutOrder)).toEqual([0, 1, 2]);
+      }
+
+      const gtmDesc = byId.get("gtm-desc")?.detail;
+      expect(gtmDesc?.type).toBe("chart");
+      if (gtmDesc?.type === "chart") {
+        expect(gtmDesc.targets.map((e) => e.target)).toEqual([
+          { kind: "treemapGroup", groupIndex: 0 },
+          { kind: "treemapGroup", groupIndex: 1 },
+          { kind: "tile", groupIndex: 0, itemIndex: 0 },
+          { kind: "tile", groupIndex: 1, itemIndex: 0 },
+          { kind: "tile", groupIndex: 1, itemIndex: 1 },
+        ]);
+        expect(gtmDesc.targets.map((e) => e.layoutOrder)).toEqual([1, 0, 0, 1, 0]);
+      }
+
+      const gtmNone = byId.get("gtm-none")?.detail;
+      expect(gtmNone?.type).toBe("chart");
+      if (gtmNone?.type === "chart") {
+        expect(gtmNone.targets.map((e) => e.layoutOrder)).toEqual([0, 1, 0, 0, 1]);
+      }
+
+      const tmSmall = byId.get("tm-small")?.detail;
+      expect(tmSmall?.type).toBe("chart");
+      if (tmSmall?.type === "chart") {
+        expect(tmSmall.targets.map((e) => [e.hasShape, e.hasLabel, e.layoutOrder])).toEqual([
+          [false, false, 2],
+          [false, false, 0],
+          [false, false, 1],
+        ]);
+      }
+    } finally {
+      compiled.dispose();
+    }
+  });
+
+  it("compiles inline span({ id }), decodes PageTargets.spans, surfaces DUPLICATE_SPAN_ID, and renders FrameTarget.span through WASM", () => {
+    initSync(readWasmBytes());
+
+    const makeSpanDoc = (withIds: boolean) =>
+      document({
+        defaultPageSize: { width: 612, height: 792 },
+        themes: { light: baseTheme() },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1", fill: "#FFFFFF" },
+            box(
+              { id: "col", padding: 32, width: 220 },
+              text(
+                "body",
+                [
+                  "Lead text before ",
+                  withIds
+                    ? span(
+                        { id: "wrapped-metric" },
+                        "a long inline span that wraps cleanly across two lines of prose",
+                      )
+                    : "a long inline span that wraps cleanly across two lines of prose",
+                  " and trailing text.",
+                ],
+                { id: "lead-para" },
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using tagged = compile(makeSpanDoc(true));
+    using untagged = compile(makeSpanDoc(false));
+    expect(tagged.hasErrors()).toBe(false);
+    expect(Buffer.compare(tagged.emitPdf(), untagged.emitPdf())).toBe(0);
+
+    const p1 = tagged.targets().pages[0];
+    expect(p1?.spans).toHaveLength(1);
+    const spanInfo = p1?.spans[0];
+    expect(spanInfo?.id).toBe("wrapped-metric");
+    expect(spanInfo?.ownerNodeId).toBe("lead-para");
+    expect(spanInfo?.text).toContain("two lines of prose");
+    expect(spanInfo?.rects.length).toBeGreaterThanOrEqual(2);
+
+    // Duplicate span ID on same page throws F10Error with code DUPLICATE_SPAN_ID
+    const dupDoc = document({
+      defaultPageSize: { width: 400, height: 240 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p1" },
+          box(
+            { padding: 16 },
+            text("body", [span({ id: "dup-span" }, "first "), span({ id: "dup-span" }, "second")]),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(() => compile(dupDoc), "DUPLICATE_SPAN_ID", "pages[0].root.child.runs[1].id");
+
+    // RasterSession supports FrameTarget::Span in emphasisBoxes & spotlight, rejects it in overrides,
+    // and supports full-bleed widescreen zoom on portrait Letter pages.
+    using sess = openRasterSession(tagged, { size: { type: "canvas", width: 640, height: 360 } });
+    const rest = sess.renderFrame("p1");
+    const wash = sess.renderFrame("p1", {
+      emphasisBoxes: [
+        {
+          region: { type: "target", target: { type: "span", id: "wrapped-metric" } },
+          style: "wash",
+          fillColor: "#F5C54259",
+          fillBlend: "auto",
+          padding: 1.5,
+          radius: 2,
+          progress: 1,
+        },
+      ],
+    });
+    expect(Buffer.compare(wash.data, rest.data)).not.toBe(0);
+
+    const spot = sess.renderFrame("p1", {
+      spotlight: {
+        cutouts: [
+          {
+            region: { type: "target", target: { type: "span", id: "wrapped-metric" } },
+            padding: 1.5,
+            radius: 2,
+            weight: 1,
+          },
+        ],
+        dimOpacity: 0.25,
+        opacity: 1,
+      },
+    });
+    expect(Buffer.compare(spot.data, rest.data)).not.toBe(0);
+
+    expectF10Error(
+      () =>
+        sess.renderFrame("p1", {
+          overrides: [{ target: { type: "span", id: "wrapped-metric" }, opacity: 0.5 }],
+        }),
+      "INVALID_FRAME_STATE",
+    );
   });
 });

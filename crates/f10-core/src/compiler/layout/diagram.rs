@@ -22,7 +22,7 @@ use crate::compiler::layout::{
     LaidOutGridItemPlacement, LaidOutNode, LaidOutNodeKind,
 };
 use crate::diagnostic::DiagnosticCode;
-use crate::geometry::{Point, Pt, Rect, Size};
+use crate::geometry::{Point, Pt, Rect, Size, format_pt_f64};
 use crate::id::NodeId;
 use crate::spec::PortSide;
 
@@ -111,7 +111,7 @@ fn solve_diagram_phase1(
         height: AxisConstraint::Unbounded,
     };
 
-    let anchor_count = count_lexical_anchors(solver.doc, bound_diagram.child);
+    let anchor_count = bound_diagram.anchors.len();
 
     let mut laid_out_connectors = Vec::with_capacity(bound_diagram.connectors.len());
     for (conn_idx, connector) in bound_diagram.connectors.iter().enumerate() {
@@ -143,70 +143,6 @@ fn solve_diagram_phase1(
         connectors: laid_out_connectors,
         collisions: Vec::new(),
     }
-}
-
-/// Counts anchored `box`es belonging strictly to this `diagram`'s lexical scope (stopping at nested `diagram`s).
-fn count_lexical_anchors(doc: &BoundDocument, root: NodeId) -> usize {
-    let mut count = 0_usize;
-    let mut stack = vec![root];
-    let max_visits = doc.node_count();
-    let mut visits = 0_usize;
-
-    while let Some(node_id) = stack.pop() {
-        if visits >= max_visits {
-            break;
-        }
-        visits += 1;
-        let Some(node) = doc.node(node_id) else {
-            continue;
-        };
-        match &node.kind {
-            BoundNode::Box(bound_box) => {
-                if bound_box.anchor.is_some() {
-                    count += 1;
-                }
-                if let Some(child_id) = bound_box.child {
-                    stack.push(child_id);
-                }
-            }
-            BoundNode::Stack(s) => {
-                for item in &s.children {
-                    stack.push(item.node);
-                }
-            }
-            BoundNode::Row(r) => {
-                for item in &r.children {
-                    stack.push(item.node);
-                }
-            }
-            BoundNode::Grid(g) => match &g.items {
-                ValidatedGridItems::Pinned(items) => {
-                    for item in items {
-                        stack.push(item.node);
-                    }
-                }
-                ValidatedGridItems::Auto(items) => {
-                    for item in items {
-                        stack.push(item.node);
-                    }
-                }
-            },
-            BoundNode::Layer(l) => {
-                for item in &l.children {
-                    stack.push(item.node);
-                }
-            }
-            BoundNode::Diagram(_)
-            | BoundNode::Text(_)
-            | BoundNode::List(_)
-            | BoundNode::Table(_)
-            | BoundNode::Image(_)
-            | BoundNode::Chart(_)
-            | BoundNode::Rule(_) => {}
-        }
-    }
-
-    count
 }
 
 fn target_rect(placed: &[Option<LaidOutNode>], target_node: NodeId) -> Rect {
@@ -798,6 +734,7 @@ fn audit_diagram_collisions(
         solver,
         diagram_node,
         bound_diagram,
+        laid_connectors,
         &label_entries,
         &collisions,
         placed,
@@ -1192,6 +1129,7 @@ fn emit_collision_diagnostics(
     solver: &mut PageSolver<'_>,
     diagram_node: &BoundIndexedNode,
     bound_diagram: &BoundDiagram,
+    laid_connectors: &[LaidOutConnector],
     label_entries: &[LabelSlotEntry],
     collisions: &[LaidOutConnectorCollision],
     placed: &[Option<LaidOutNode>],
@@ -1279,7 +1217,17 @@ fn emit_collision_diagnostics(
         let desc = format_connector_desc(bound_conn);
         let n = details.count();
         let unit = if n == 1 { "obstacle" } else { "obstacles" };
-        let message = format!("connector {desc} intersects {n} {unit}{}", details.suffix());
+        let hint = corridor_clearance_hint(
+            bound_conn,
+            laid_connectors.get(conn_idx),
+            collisions,
+            conn_idx,
+        )
+        .unwrap_or_default();
+        let message = format!(
+            "connector {desc} intersects {n} {unit}{}{hint}",
+            details.suffix()
+        );
         solver.emit_connector_collision(diagram_node, conn_idx, message);
     }
 
@@ -1306,6 +1254,100 @@ fn emit_collision_diagnostics(
         );
         solver.emit_warning(diagram_node, DiagnosticCode::ConnectorCollision, message);
     }
+}
+
+fn corridor_clearance_hint(
+    bound_conn: &BoundConnector,
+    laid_conn: Option<&LaidOutConnector>,
+    collisions: &[LaidOutConnectorCollision],
+    conn_idx: usize,
+) -> Option<String> {
+    let BoundConnector::Edge(edge) = bound_conn else {
+        return None;
+    };
+    let ValidatedEdgeRoute::Corridor { clearance } = edge.route else {
+        return None;
+    };
+    let Some(LaidOutConnector::Edge {
+        from_point,
+        to_point,
+        ..
+    }) = laid_conn
+    else {
+        return None;
+    };
+
+    let c = f64::from(clearance.get());
+    let p0 = (f64::from(from_point.x.get()), f64::from(from_point.y.get()));
+    let p1 = (f64::from(to_point.x.get()), f64::from(to_point.y.get()));
+    let (horizontal_lane, base, lane) = match edge.from.side {
+        PortSide::Top => {
+            let b = p0.1.min(p1.1);
+            (true, b, b - c)
+        }
+        PortSide::Bottom => {
+            let b = p0.1.max(p1.1);
+            (true, b, b + c)
+        }
+        PortSide::Left => {
+            let b = p0.0.min(p1.0);
+            (false, b, b - c)
+        }
+        PortSide::Right => {
+            let b = p0.0.max(p1.0);
+            (false, b, b + c)
+        }
+    };
+
+    let mut max_needed = f64::NEG_INFINITY;
+    for collision in collisions {
+        let LaidOutConnectorCollision::SegmentObstacle {
+            connector_index,
+            segments,
+            obstacle_rect,
+            ..
+        } = collision
+        else {
+            continue;
+        };
+        if *connector_index != conn_idx {
+            continue;
+        }
+        if segments.is_empty() {
+            return None;
+        }
+        for &(a, b) in segments {
+            let is_lane_seg = if horizontal_lane {
+                (f64::from(a.y.get()) - lane).abs() <= COLLISION_TOL_PT
+                    && (f64::from(b.y.get()) - lane).abs() <= COLLISION_TOL_PT
+                    && (f64::from(a.x.get()) - f64::from(b.x.get())).abs() > COLLAPSE_EPS
+            } else {
+                (f64::from(a.x.get()) - lane).abs() <= COLLISION_TOL_PT
+                    && (f64::from(b.x.get()) - lane).abs() <= COLLISION_TOL_PT
+                    && (f64::from(a.y.get()) - f64::from(b.y.get())).abs() > COLLAPSE_EPS
+            };
+            if !is_lane_seg {
+                return None;
+            }
+        }
+        let (obs_l, obs_t, obs_r, obs_b) = rect_edges_f64(*obstacle_rect);
+        let needed = match edge.from.side {
+            PortSide::Top => base - obs_t,
+            PortSide::Bottom => obs_b - base,
+            PortSide::Left => base - obs_l,
+            PortSide::Right => obs_r - base,
+        };
+        max_needed = max_needed.max(needed);
+    }
+
+    if !max_needed.is_finite() || max_needed <= c + COLLISION_TOL_PT {
+        return None;
+    }
+    let min_pt = (max_needed * 10.0 - 1e-9).ceil() / 10.0;
+    Some(format!(
+        "; increase corridor clearance above {}pt to clear",
+        format_pt_f64(min_pt)
+    ))
 }
 
 fn format_connector_desc(connector: &BoundConnector) -> String {

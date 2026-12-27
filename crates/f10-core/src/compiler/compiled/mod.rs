@@ -1,18 +1,37 @@
 //! Opaque compiled document handle exposing Pass 3 diagnostics, audit summaries, layout maps, and gated PDF emission.
 
 mod markdown;
+mod targets;
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+pub use targets::{
+    ChartMarkKind, ChartMarkTargetInfo, ChartTargetEntry, ChartTargets, DiagramAnchorTargetInfo,
+    DiagramBusBranchTargetInfo, DiagramConnectorLabelTargetInfo, DiagramConnectorTargetInfo,
+    DiagramTargets, DocumentTargets, ImageTargets, ListItemTargetInfo, ListTargets, NodeTargetInfo,
+    PageTargets, SankeyStageTargetInfo, SpanTargetInfo, SvgElementKind, SvgElementTargetInfo,
+    TableBodyRowTargetInfo, TableCellTargetInfo, TableColumnTargetInfo, TableRowTargetInfo,
+    TableTargets, TargetImageFormat, TargetNodeDetail, TargetNodeKind,
+};
+
+use crate::charts::{ChartPart, ChartRole, ChartTarget};
+use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
-use crate::compiler::emit::{self, PptxOptions};
+use crate::compiler::emit::{
+    self, CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+    FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
+    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode, SvgDrawOrder,
+    TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
+    WipeBounds, WipeReveal,
+};
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
@@ -21,7 +40,7 @@ use crate::fonts::FontSet;
 use crate::geometry::Size;
 
 const _: fn() = || {
-    fn assert_send_sync<T: Send + Sync>() {}
+    fn assert_send_sync<T: Send + Sync + 'static>() {}
     assert_send_sync::<CompiledDocument>();
     assert_send_sync::<MarkdownView>();
     assert_send_sync::<WrapperDisplay>();
@@ -30,8 +49,65 @@ const _: fn() = || {
     assert_send_sync::<DebugPdfOptions>();
     assert_send_sync::<EmitTarget>();
     assert_send_sync::<PptxOptions>();
+    assert_send_sync::<RasterSize>();
+    assert_send_sync::<RasterOptions>();
+    assert_send_sync::<RasterFrame>();
+    assert_send_sync::<RasterSession>();
     assert_send_sync::<PageSummary>();
     assert_send_sync::<DocumentSummary>();
+    assert_send_sync::<ChartRole>();
+    assert_send_sync::<ChartPart>();
+    assert_send_sync::<ChartTarget>();
+    assert_send_sync::<TableSection>();
+    assert_send_sync::<FrameTarget>();
+    assert_send_sync::<TransformAnchor>();
+    assert_send_sync::<Transform2D>();
+    assert_send_sync::<WipeBounds>();
+    assert_send_sync::<WipeReveal>();
+    assert_send_sync::<SvgDrawFillMode>();
+    assert_send_sync::<SvgDrawOrder>();
+    assert_send_sync::<StrokeReveal>();
+    assert_send_sync::<TargetOverride>();
+    assert_send_sync::<EmphasisStyle>();
+    assert_send_sync::<EmphasisFillBlend>();
+    assert_send_sync::<EmphasisBoxRegion>();
+    assert_send_sync::<EmphasisBox>();
+    assert_send_sync::<SpotlightCutout>();
+    assert_send_sync::<SpotlightSpec>();
+    assert_send_sync::<CameraRect>();
+    assert_send_sync::<CameraSpec>();
+    assert_send_sync::<FrameState>();
+    assert_send_sync::<SlideDirection>();
+    assert_send_sync::<TransitionKind>();
+    assert_send_sync::<TransitionSpec>();
+    assert_send_sync::<DocumentTargets>();
+    assert_send_sync::<PageTargets>();
+    assert_send_sync::<SpanTargetInfo>();
+    assert_send_sync::<TargetNodeKind>();
+    assert_send_sync::<NodeTargetInfo>();
+    assert_send_sync::<TargetNodeDetail>();
+    assert_send_sync::<ChartMarkKind>();
+    assert_send_sync::<ChartMarkTargetInfo>();
+    assert_send_sync::<SankeyStageTargetInfo>();
+    assert_send_sync::<ChartTargetEntry>();
+    assert_send_sync::<ChartTargets>();
+    assert_send_sync::<crate::spec::TableRowKind>();
+    assert_send_sync::<TableCellTargetInfo>();
+    assert_send_sync::<TableRowTargetInfo>();
+    assert_send_sync::<TableBodyRowTargetInfo>();
+    assert_send_sync::<TableColumnTargetInfo>();
+    assert_send_sync::<TableTargets>();
+    assert_send_sync::<ListItemTargetInfo>();
+    assert_send_sync::<ListTargets>();
+    assert_send_sync::<DiagramAnchorTargetInfo>();
+    assert_send_sync::<DiagramConnectorLabelTargetInfo>();
+    assert_send_sync::<DiagramBusBranchTargetInfo>();
+    assert_send_sync::<DiagramConnectorTargetInfo>();
+    assert_send_sync::<DiagramTargets>();
+    assert_send_sync::<TargetImageFormat>();
+    assert_send_sync::<SvgElementKind>();
+    assert_send_sync::<SvgElementTargetInfo>();
+    assert_send_sync::<ImageTargets>();
 };
 
 /// Markdown inspection view supported by `CompiledDocument::to_markdown`.
@@ -87,10 +163,7 @@ pub struct DocumentSummary {
 /// Opaque in-memory compiled document retaining bound AST, solved geometry, diagnostics, and font snapshot.
 #[derive(Debug)]
 pub struct CompiledDocument {
-    doc: BoundDocument,
-    layout: LaidOutDocument,
-    diagnostics: Vec<Diagnostic>,
-    fonts: FontSet,
+    inner: Arc<CompiledInner>,
 }
 
 impl CompiledDocument {
@@ -102,36 +175,42 @@ impl CompiledDocument {
     ) -> Self {
         sort_diagnostics(&mut diagnostics);
         Self {
-            doc,
-            layout,
-            diagnostics,
-            fonts,
+            inner: Arc::new(CompiledInner {
+                doc,
+                layout,
+                diagnostics,
+                fonts,
+            }),
         }
     }
 
     pub(super) fn doc(&self) -> &BoundDocument {
-        &self.doc
+        &self.inner.doc
     }
 
     pub(super) fn layout(&self) -> &LaidOutDocument {
-        &self.layout
+        &self.inner.layout
+    }
+
+    pub(super) fn fonts(&self) -> &FontSet {
+        &self.inner.fonts
     }
 
     /// Returns deterministically sorted Pass 3 diagnostics collected across all pages.
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        &self.inner.diagnostics
     }
 
     /// Returns `true` when at least one hard (`Severity::Error`) diagnostic is present.
     pub fn has_errors(&self) -> bool {
-        self.diagnostics.iter().any(Diagnostic::is_error)
+        self.inner.diagnostics.iter().any(Diagnostic::is_error)
     }
 
     /// Returns whole-document and per-page counts, geometry, readiness, and canonical diagnostic tallies.
     pub fn summary(&self) -> DocumentSummary {
-        let page_count = self.doc.pages.len();
+        let page_count = self.inner.doc.pages.len();
         let mut page_node_counts = vec![0_usize; page_count];
-        for node in self.doc.nodes() {
+        for node in self.inner.doc.nodes() {
             if let Some(count) = page_node_counts.get_mut(node.page_index) {
                 *count += 1;
             }
@@ -143,7 +222,7 @@ impl CompiledDocument {
         let mut page_warnings = vec![0_usize; page_count];
         let mut code_counts: BTreeMap<DiagnosticCode, usize> = BTreeMap::new();
 
-        for diag in &self.diagnostics {
+        for diag in &self.inner.diagnostics {
             *code_counts.entry(diag.code).or_insert(0) += 1;
             let page_idx = diag
                 .page
@@ -170,6 +249,7 @@ impl CompiledDocument {
         }
 
         let pages = self
+            .inner
             .doc
             .pages
             .iter()
@@ -194,15 +274,20 @@ impl CompiledDocument {
             .collect();
 
         DocumentSummary {
-            title: self.doc.metadata.title.clone(),
+            title: self.inner.doc.metadata.title.clone(),
             page_count,
-            node_count: self.doc.node_count(),
+            node_count: self.inner.doc.node_count(),
             error_count,
             warning_count,
             can_emit_pdf: error_count == 0,
             diagnostics_by_code: code_counts.into_iter().collect(),
             pages,
         }
+    }
+
+    /// Returns the unconditional per-page semantic target inventory of all named (`id`-bearing) nodes.
+    pub fn targets(&self) -> DocumentTargets {
+        targets::extract_document_targets(self)
     }
 
     /// Renders a deterministic Markdown audit report for the requested view and page filter.
@@ -218,6 +303,7 @@ impl CompiledDocument {
 
     fn ensure_emittable(&self, target: EmitTarget) -> Result<(), F10Error> {
         let error_count = self
+            .inner
             .diagnostics
             .iter()
             .filter(|diag| diag.is_error())
@@ -234,7 +320,7 @@ impl CompiledDocument {
     /// Emits deterministic in-memory PDF bytes, refusing documents with hard layout errors.
     pub fn emit_pdf(&self) -> Result<Vec<u8>, F10Error> {
         self.ensure_emittable(EmitTarget::Pdf)?;
-        emit::emit_pdf(&self.doc, &self.layout, &self.fonts)
+        emit::emit_pdf(&self.inner.doc, &self.inner.layout, &self.inner.fonts)
     }
 
     /// Emits deterministic in-memory PPTX bytes, refusing invalid options, hard layout errors,
@@ -251,7 +337,60 @@ impl CompiledDocument {
         {
             let font_map = emit::validate_pptx_options(options)?;
             self.ensure_emittable(EmitTarget::Pptx)?;
-            emit::emit_pptx(&self.doc, &self.layout, &self.fonts, &font_map)
+            emit::emit_pptx(
+                &self.inner.doc,
+                &self.inner.layout,
+                &self.inner.fonts,
+                &font_map,
+            )
+        }
+    }
+
+    /// Emits a static resting-state PNG byte buffer for `page` using `options`.
+    ///
+    /// Refuses invalid options (`INVALID_RASTER_OPTIONS`), invalid page selectors
+    /// (`INVALID_PAGE_SELECTOR`), disabled `raster` feature (`RASTER_EMIT_FAILED`),
+    /// and documents with hard Pass 3 errors (`EMIT_BLOCKED`).
+    pub fn emit_png(
+        &self,
+        page: &PageSelector,
+        options: &RasterOptions,
+    ) -> Result<Vec<u8>, F10Error> {
+        let mut session = self.raster_session(options)?;
+        session.render_png(page, None)
+    }
+
+    /// Emits a static resting-state opaque straight-RGBA8 `RasterFrame` for `page` using `options`.
+    ///
+    /// Refuses invalid options (`INVALID_RASTER_OPTIONS`), invalid page selectors
+    /// (`INVALID_PAGE_SELECTOR`), disabled `raster` feature (`RASTER_EMIT_FAILED`),
+    /// and documents with hard Pass 3 errors (`EMIT_BLOCKED`).
+    pub fn emit_frame(
+        &self,
+        page: &PageSelector,
+        options: &RasterOptions,
+    ) -> Result<RasterFrame, F10Error> {
+        let mut session = self.raster_session(options)?;
+        session.render_frame(page, None)
+    }
+
+    /// Opens a stateful resting-state raster session sharing compiled state in `O(1)` via `Arc`.
+    ///
+    /// Refuses invalid options (`INVALID_RASTER_OPTIONS`) and documents with hard Pass 3 errors
+    /// (`EMIT_BLOCKED`); advisory `Warning` diagnostics are permitted.
+    pub fn raster_session(&self, options: &RasterOptions) -> Result<RasterSession, F10Error> {
+        #[cfg(not(feature = "raster"))]
+        {
+            let _ = options;
+            Err(F10Error::RasterEmitFailed {
+                reason: "raster support is disabled (enable the `raster` Cargo feature)".to_owned(),
+            })
+        }
+        #[cfg(feature = "raster")]
+        {
+            let validated = emit::validate_raster_options(options)?;
+            self.ensure_emittable(EmitTarget::Raster)?;
+            emit::create_raster_session(Arc::clone(&self.inner), validated)
         }
     }
 
@@ -259,10 +398,10 @@ impl CompiledDocument {
     /// layout overlays, and diagnostic markers—permitting documents with Pass 3 errors.
     pub fn emit_debug_pdf(&self, options: &DebugPdfOptions) -> Result<Vec<u8>, F10Error> {
         emit::emit_debug_pdf(
-            &self.doc,
-            &self.layout,
-            &self.diagnostics,
-            &self.fonts,
+            &self.inner.doc,
+            &self.inner.layout,
+            &self.inner.diagnostics,
+            &self.inner.fonts,
             options,
         )
     }

@@ -1,6 +1,9 @@
 use std::num::NonZeroUsize;
 
-use super::{RecordingMeasurer, base_vertical_spec, bundled_latin_fonts, pt, rgb, sample_theme};
+use super::{
+    RecordingMeasurer, base_vertical_spec, bundled_latin_fonts, iter_unclipped_leaves, pt, rgb,
+    sample_theme,
+};
 use crate::charts::{
     BandScale, CartesianFrameSpec, ChartDiagnostic, ChartError, ChartLegendLoc, ChartMarkerShape,
     ChartOrientation, ChartPrimitive, ChartViewport, LegendEntry, LegendSwatch, ValueDomainMode,
@@ -147,8 +150,8 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
     )
     .unwrap();
     let expected_zone_x = expected_band.slot_start(2).unwrap();
-    match &out_a.scene.primitives[0] {
-        ChartPrimitive::Rect { rect, fill, .. } => {
+    match iter_unclipped_leaves(&out_a.scene.primitives).next() {
+        Some(ChartPrimitive::Rect { rect, fill, .. }) => {
             assert_eq!(*fill, Some(theme.forecast_zone_fill));
             assert_eq!(rect.x(), expected_zone_x);
             assert_eq!(rect.y(), out_a.scene.plot_box.y());
@@ -181,14 +184,12 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         ChartPrimitive::Circle { .. }
     ));
     assert!(
-        out_a.scene.primitives[clip_idx + 2..]
-            .iter()
+        ChartPrimitive::iter_leaves(&out_a.scene.primitives[clip_idx + 2..])
             .any(|p| matches!(p, ChartPrimitive::Rect { rect, .. } if *rect == card)),
         "expected corner legend card rendered after plot primitives"
     );
     // Numeric tick ChartText primitives outside ClipRect have tnum == true.
-    let tick_texts: Vec<_> = out_a.scene.primitives[..clip_idx]
-        .iter()
+    let tick_texts: Vec<_> = ChartPrimitive::iter_leaves(&out_a.scene.primitives[..clip_idx])
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.tnum => Some(t.content.as_str()),
             _ => None,
@@ -260,8 +261,8 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         horiz_spec.band_padding,
     )
     .unwrap();
-    match &horiz_out.scene.primitives[0] {
-        ChartPrimitive::Rect { rect, fill, .. } => {
+    match iter_unclipped_leaves(&horiz_out.scene.primitives).next() {
+        Some(ChartPrimitive::Rect { rect, fill, .. }) => {
             assert_eq!(*fill, Some(theme.forecast_zone_fill));
             assert_eq!(rect.y(), horiz_band.slot_start(2).unwrap());
             assert_eq!(rect.x(), horiz_out.scene.plot_box.x());
@@ -684,17 +685,11 @@ fn corner_legends_zero_crossing_baseline_and_extra_domain_values() {
         assert!(out.diagnostics.is_empty());
         // Zero-crossing domain emits two solid axis-colored lines (bottom spine + zero baseline)
         // plus one dashed forecast boundary divider when `forecast_start > 0`.
-        let solid_axis_line_count = out
-            .scene
-            .primitives
-            .iter()
+        let solid_axis_line_count = iter_unclipped_leaves(&out.scene.primitives)
             .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.axis_color && stroke.style == StrokeStyle::Solid))
             .count();
         assert_eq!(solid_axis_line_count, 2);
-        let dashed_divider_count = out
-            .scene
-            .primitives
-            .iter()
+        let dashed_divider_count = iter_unclipped_leaves(&out.scene.primitives)
             .filter(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.axis_color && stroke.style == StrokeStyle::Dashed))
             .count();
         assert_eq!(dashed_divider_count, 1);
@@ -778,7 +773,7 @@ fn regression_horizontal_left_tick_overhang_keeps_all_x_ticks_on_canvas() {
     // Every emitted X-axis value tick must stay strictly inside [0, viewport.width].
     let vw = f64::from(viewport.width().get());
     let mut tick_count = 0_usize;
-    for prim in &out.scene.primitives {
+    for prim in out.scene.iter_leaves() {
         if let ChartPrimitive::Text(text) = prim
             && text.tnum
         {
@@ -966,8 +961,7 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
     let out_small = render_cartesian_frame(&padded_small, viewport, &theme, &shaper).unwrap();
     let cat_positions: Vec<f64> = out_small
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if !t.tnum => Some(f64::from(t.position.x.get())),
             _ => None,
@@ -1015,8 +1009,7 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
     let out_wide = render_cartesian_frame(&wide_tick_horiz, viewport, &theme, &shaper).unwrap();
     let wide_cat_xs: Vec<f64> = out_wide
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if !t.tnum => Some(f64::from(t.position.x.get())),
             _ => None,
@@ -1051,7 +1044,7 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
     );
     let out_vp = render_cartesian_frame(&vert_padded, viewport, &theme, &shaper).unwrap();
     let expected_tick_x = f64::from(solved_vp.plot_box.x().get()) - 18.0 - tick_gap;
-    for prim in &out_vp.scene.primitives {
+    for prim in out_vp.scene.iter_leaves() {
         if let ChartPrimitive::Text(t) = prim
             && t.tnum
         {
@@ -1125,10 +1118,7 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
     assert!(out.diagnostics.is_empty());
     assert_eq!(ext_boxes.len(), 2);
 
-    let diamond = out
-        .scene
-        .primitives
-        .iter()
+    let diamond = iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Polygon {
                 points,
@@ -1155,8 +1145,7 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
 
     let mid_label = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Midpoint" => Some(t),
             _ => None,
@@ -1169,10 +1158,7 @@ fn c04_legend_swatch_marker_renders_with_box_width_radius_stroke_and_external_bo
             >= cy + 3.375 - 1e-3
     );
 
-    let circle = out
-        .scene
-        .primitives
-        .iter()
+    let circle = iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Circle {
                 center,
@@ -1211,10 +1197,7 @@ fn polish_scenario_3_all_negative_zero_baseline_emphasis() {
 
         let out = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
         let pb = out.scene.plot_box;
-        let zero_lines: Vec<_> = out
-            .scene
-            .primitives
-            .iter()
+        let zero_lines: Vec<_> = iter_unclipped_leaves(&out.scene.primitives)
             .filter_map(|p| match p {
                 ChartPrimitive::Line { start, end, stroke } => {
                     let on_zero = match orientation {
@@ -1307,15 +1290,12 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
                 .unwrap()
                 .slot_start(2)
                 .unwrap();
-        let zone_idx = out
-            .scene
-            .primitives
+        let leaves: Vec<_> = iter_unclipped_leaves(&out.scene.primitives).collect();
+        let zone_idx = leaves
             .iter()
             .position(|p| matches!(p, ChartPrimitive::Rect { fill: Some(c), .. } if *c == theme.forecast_zone_fill))
             .expect("expected forecast zone rect");
-        let div_idx = out
-            .scene
-            .primitives
+        let div_idx = leaves
             .iter()
             .position(|p| {
                 matches!(
@@ -1327,9 +1307,7 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
                 )
             })
             .expect("expected 0.75pt dashed forecast divider");
-        let first_grid_idx = out
-            .scene
-            .primitives
+        let first_grid_idx = leaves
             .iter()
             .position(|p| matches!(p, ChartPrimitive::Line { stroke, .. } if stroke.color == theme.grid_color))
             .expect("expected gridline");
@@ -1337,7 +1315,7 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
             zone_idx < div_idx && div_idx < first_grid_idx,
             "{orientation:?} divider must lie after forecast zone ({zone_idx}) and before gridlines ({first_grid_idx}), got {div_idx}"
         );
-        match &out.scene.primitives[div_idx] {
+        match leaves[div_idx] {
             ChartPrimitive::Line { start, end, .. } => match orientation {
                 ChartOrientation::Vertical => {
                     assert_eq!(start.x, expected_slot);
@@ -1362,8 +1340,7 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
         ] {
             let txt = out
                 .scene
-                .primitives
-                .iter()
+                .iter_leaves()
                 .find_map(|p| match p {
                     ChartPrimitive::Text(t) if t.content == cat => Some(t),
                     _ => None,
@@ -1377,7 +1354,7 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
         spec.forecast_start = Some(0);
         let out_zero = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
         assert!(
-            !out_zero.scene.primitives.iter().any(|p| matches!(
+            !iter_unclipped_leaves(&out_zero.scene.primitives).any(|p| matches!(
                 p,
                 ChartPrimitive::Line { stroke, .. }
                     if stroke.color == theme.axis_color && stroke.style == StrokeStyle::Dashed
@@ -1387,8 +1364,7 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
         for cat in ["FY22", "FY23", "FY24E", "FY25E"] {
             let txt = out_zero
                 .scene
-                .primitives
-                .iter()
+                .iter_leaves()
                 .find_map(|p| match p {
                     ChartPrimitive::Text(t) if t.content == cat => Some(t),
                     _ => None,
@@ -1415,8 +1391,7 @@ fn polish_scenario_4_forecast_divider_and_tinted_weight_500_ticks() {
     let out_low = render_cartesian_frame(&spec, vp, &low_theme, &shaper).unwrap();
     let tick_c = out_low
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "C" => Some(t),
             _ => None,
@@ -1471,10 +1446,7 @@ fn polish_scenario_8_band_legend_swatch_rendering() {
         Ok(())
     })
     .unwrap();
-    let band_rects: Vec<_> = out
-        .scene
-        .primitives
-        .iter()
+    let band_rects: Vec<_> = iter_unclipped_leaves(&out.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -1485,10 +1457,7 @@ fn polish_scenario_8_band_legend_swatch_rendering() {
             _ => None,
         })
         .collect();
-    let unstroked_rect = out
-        .scene
-        .primitives
-        .iter()
+    let unstroked_rect = iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -1567,8 +1536,7 @@ fn polish_scenario_2_bottom_pad_validation_and_horizontal_offset() {
 
     let find_x_tick_y = |out: &crate::charts::ChartOutput| -> f32 {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.tnum && t.anchor == crate::charts::ChartTextAnchor::Middle =>
@@ -1581,8 +1549,7 @@ fn polish_scenario_2_bottom_pad_validation_and_horizontal_offset() {
     };
     let find_axis_y = |out: &crate::charts::ChartOutput| -> f32 {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == "Revenue ($M)" => Some(t.position.y.get()),
                 _ => None,
@@ -1623,10 +1590,7 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
     assert_eq!(solved_base.secondary_domain, None);
     assert_eq!(solved_base.secondary_formatted_ticks, None);
     let out_base = render_cartesian_frame(&base, vp, &theme, &shaper).unwrap();
-    let base_line_count = out_base
-        .scene
-        .primitives
-        .iter()
+    let base_line_count = iter_unclipped_leaves(&out_base.scene.primitives)
         .filter(|p| matches!(p, ChartPrimitive::Line { .. }))
         .count();
 
@@ -1688,10 +1652,7 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
 
         // Zero extra Line primitives: no secondary gridlines, no secondary elevated zero line,
         // and no right vertical spine.
-        let line_count = out
-            .scene
-            .primitives
-            .iter()
+        let line_count = iter_unclipped_leaves(&out.scene.primitives)
             .filter(|p| matches!(p, ChartPrimitive::Line { .. }))
             .count();
         assert_eq!(line_count, base_line_count);
@@ -1701,8 +1662,7 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
         let expected_tick_x = f64::from(out.scene.plot_box.right().unwrap().get()) + 6.0;
         let right_ticks: Vec<_> = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.anchor == ChartTextAnchor::Start
@@ -1742,8 +1702,7 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
         let expected_padded_tick_x = padded_plot_right + 12.0 + 6.0;
         let padded_right_ticks: Vec<_> = padded_out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.anchor == ChartTextAnchor::Start
@@ -1771,8 +1730,7 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
 
         let primary_lbl = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == "Revenue ($M)" => Some(t),
                 _ => None,
@@ -1780,8 +1738,7 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
             .expect("expected primary axis label");
         let sec_lbl = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == "EBITDA Margin (%)" => Some(t),
                 _ => None,
@@ -2120,8 +2077,7 @@ fn category_tick_step_rejects_horizontal_filters_rendering_skips_missing_glyphs_
     let plot_bottom = out.scene.plot_box.bottom().unwrap().get();
     let rendered_cat_texts: Vec<&str> = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if !t.tnum && t.position.y.get() > plot_bottom => {
                 Some(t.content.as_str())
@@ -2158,8 +2114,7 @@ fn category_tick_step_rejects_horizontal_filters_rendering_skips_missing_glyphs_
     let huge_plot_bottom = out_huge.scene.plot_box.bottom().unwrap().get();
     let huge_cat_texts: Vec<&str> = out_huge
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if !t.tnum && t.position.y.get() > huge_plot_bottom => {
                 Some(t.content.as_str())

@@ -8,6 +8,7 @@ use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
     chart_text_aabb, point_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
@@ -97,6 +98,7 @@ pub(super) struct PreparedTileLabel {
 /// Pre-measured group header candidates for one `groupedTreemap` group.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedGroupHeader {
+    pub(super) target: ChartTarget,
     pub(super) full: Option<MeasuredCandidate>,
     pub(super) name: MeasuredCandidate,
 }
@@ -337,7 +339,7 @@ pub(super) fn premeasure_group_headers(
     let mut headers = Vec::with_capacity(groups.len());
     let mut max_line_h = 0.0_f64;
 
-    for &(label, group_sum, group_share) in groups {
+    for (group_index, &(label, group_sum, group_share)) in groups.iter().enumerate() {
         let formatted_metric =
             format_metric(group_sum, group_share, mode, env.value_fmt, effective_pct)?;
         let full = formatted_metric.map(|m| {
@@ -352,7 +354,11 @@ pub(super) fn premeasure_group_headers(
         });
         let name = measure_candidate(label.to_owned(), &name_style, env.fonts, missing_glyphs);
         max_line_h = max_line_h.max(name.line_height());
-        headers.push(Some(PreparedGroupHeader { full, name }));
+        headers.push(Some(PreparedGroupHeader {
+            target: ChartTarget::TreemapGroup { group_index },
+            full,
+            name,
+        }));
     }
 
     let header_h = max_line_h + 2.0 * (density.header_pad_y + LABEL_QUANT_MARGIN_PT);
@@ -480,16 +486,18 @@ fn try_place_tile_lines<'a>(
 
 fn emit_placed_tile_lines(
     placed: &[PlacedTileLine<'_>],
+    target: ChartTarget,
     typo: ChartTypographyScale,
     ink: Rgba,
     text_primitives: &mut Vec<ChartPrimitive>,
 ) {
+    let mut lines = Vec::with_capacity(placed.len());
     for line in placed {
         let (size, weight, tnum) = match line.kind {
             TileLineKind::Name => (typo.tick_size, TILE_NAME_WEIGHT, false),
             TileLineKind::Metric => (typo.value_size, TILE_METRIC_WEIGHT, true),
         };
-        text_primitives.push(ChartPrimitive::Text(ChartText {
+        lines.push(ChartPrimitive::Text(ChartText {
             content: line.text.to_owned(),
             position: line.position,
             anchor: ChartTextAnchor::Start,
@@ -501,6 +509,11 @@ fn emit_placed_tile_lines(
             color: ink,
         }));
     }
+    ChartPrimitive::push_tagged(
+        text_primitives,
+        ChartTag::target(target, ChartPart::Label, None),
+        lines,
+    );
 }
 
 /// Shared chart-level styling and measurement environment for `try_emit_tile_label`.
@@ -522,6 +535,7 @@ pub(super) fn try_emit_tile_label(
     tile_rect: Rect,
     tile_color: Rgba,
     prepared: &PreparedTileLabel,
+    target: ChartTarget,
     env: &TileLabelEnv<'_>,
     text_primitives: &mut Vec<ChartPrimitive>,
 ) -> Result<TreemapLabelOutcome, ChartError> {
@@ -602,7 +616,7 @@ pub(super) fn try_emit_tile_label(
                 density,
             )?
         {
-            emit_placed_tile_lines(&placed, typo, ink, text_primitives);
+            emit_placed_tile_lines(&placed, target, typo, ink, text_primitives);
             return Ok(TreemapLabelOutcome::Full);
         }
     }
@@ -619,17 +633,20 @@ pub(super) fn try_emit_tile_label(
         )?;
         let aabb = Aabb::from_rect(rect);
         if !aabb.exceeds(inner_box) {
-            text_primitives.push(ChartPrimitive::Text(ChartText {
-                content: inline.text.clone(),
-                position: pos,
-                anchor: ChartTextAnchor::Start,
-                baseline: ChartTextBaseline::CapCenter,
-                size: typo.tick_size,
-                weight: TILE_NAME_WEIGHT,
-                italic: false,
-                tnum: true,
-                color: ink,
-            }));
+            text_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(target, ChartPart::Label, None),
+                ChartPrimitive::Text(ChartText {
+                    content: inline.text.clone(),
+                    position: pos,
+                    anchor: ChartTextAnchor::Start,
+                    baseline: ChartTextBaseline::CapCenter,
+                    size: typo.tick_size,
+                    weight: TILE_NAME_WEIGHT,
+                    italic: false,
+                    tnum: true,
+                    color: ink,
+                }),
+            ));
             return Ok(TreemapLabelOutcome::Full);
         }
     }
@@ -639,7 +656,7 @@ pub(super) fn try_emit_tile_label(
         && let Some(placed) =
             try_place_tile_lines(name_lines.as_slice(), &[], x, inner_box, density)?
     {
-        emit_placed_tile_lines(&placed, typo, ink, text_primitives);
+        emit_placed_tile_lines(&placed, target, typo, ink, text_primitives);
         return Ok(if prepared.metric.is_none() {
             TreemapLabelOutcome::Full
         } else {
@@ -718,17 +735,20 @@ pub(super) fn try_emit_group_header(
                 theme.label_color,
                 theme.marker_halo_color,
             );
-            header_primitives.push(ChartPrimitive::Text(ChartText {
-                content: cand.text.clone(),
-                position: pos,
-                anchor: ChartTextAnchor::Start,
-                baseline: ChartTextBaseline::CapCenter,
-                size: typo.tick_size,
-                weight: GROUP_HEADER_WEIGHT,
-                italic: false,
-                tnum: cand.tnum,
-                color: ink,
-            }));
+            header_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(prepared.target.clone(), ChartPart::Label, None),
+                ChartPrimitive::Text(ChartText {
+                    content: cand.text.clone(),
+                    position: pos,
+                    anchor: ChartTextAnchor::Start,
+                    baseline: ChartTextBaseline::CapCenter,
+                    size: typo.tick_size,
+                    weight: GROUP_HEADER_WEIGHT,
+                    italic: false,
+                    tnum: cand.tnum,
+                    color: ink,
+                }),
+            ));
             return Ok(outcome);
         }
     }

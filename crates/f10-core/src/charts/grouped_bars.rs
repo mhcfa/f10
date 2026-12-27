@@ -10,7 +10,7 @@ use crate::charts::bars::{
     prepare_bar_series, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
@@ -21,6 +21,7 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::validate_categories;
 use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
+use crate::charts::tag::{ChartGeometryAnchor, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Pt;
@@ -173,6 +174,7 @@ pub fn render_grouped_bars(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::ClampedToDomain,
         |ctx| {
             let bounds = VerticalPlotBounds::from_context(ctx);
             let has_explicit_ylim = spec.y_lim.is_some();
@@ -180,6 +182,7 @@ pub fn render_grouped_bars(
                 ctx.clip_state = ChartClipState::Clipped;
             }
             let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
+            let y_zero_anchor = ChartGeometryAnchor::BaselineY(ctx.value_scale.map(baseline_val)?);
 
             let series_count = prepared_series.len();
             let slot_layout = compute_cluster_slot_layout(
@@ -224,6 +227,10 @@ pub fn render_grouped_bars(
                     }
 
                     let obs_start = series_obstacles.rects.len();
+                    let target = ChartTarget::GroupedBar {
+                        category_index: c_idx,
+                        series_index: s_idx,
+                    };
                     let drawn_bar = if val != 0.0 {
                         let bar_x = slot_layout.bar_start(band_start_f64, s_idx, "bar.x")?;
                         bounds.emit_bar_rect(
@@ -234,6 +241,8 @@ pub fn render_grouped_bars(
                                 lo: val.min(0.0),
                                 hi: val.max(0.0),
                                 color: s.color,
+                                target: target.clone(),
+                                anchor: y_zero_anchor,
                             },
                             &mut series_obstacles,
                         )?
@@ -277,6 +286,7 @@ pub fn render_grouped_bars(
                                 y_field: "value_label.y",
                                 text,
                                 metrics,
+                                target,
                             },
                             &mut label_boxes,
                         )?;

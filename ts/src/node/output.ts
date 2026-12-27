@@ -9,14 +9,16 @@ import {
   getOwnProperty,
 } from "../validate.js";
 
-export type OutputArtifactFormat = "pdf" | "pptx";
+export type OutputArtifactFormat = "pdf" | "pptx" | "png";
 
-function formatLabel(format: OutputArtifactFormat): "PDF" | "PPTX" {
+function formatLabel(format: OutputArtifactFormat): "PDF" | "PPTX" | "PNG" {
   switch (format) {
     case "pdf":
       return "PDF";
     case "pptx":
       return "PPTX";
+    case "png":
+      return "PNG";
     default: {
       const unreachable: never = format;
       throw new Error(`unexpected output artifact format: ${formatUnknownValue(unreachable)}`);
@@ -24,12 +26,16 @@ function formatLabel(format: OutputArtifactFormat): "PDF" | "PPTX" {
   }
 }
 
-function emitFailedCode(format: OutputArtifactFormat): "PDF_EMIT_FAILED" | "PPTX_EMIT_FAILED" {
+function emitFailedCode(
+  format: OutputArtifactFormat,
+): "PDF_EMIT_FAILED" | "PPTX_EMIT_FAILED" | "RASTER_EMIT_FAILED" {
   switch (format) {
     case "pdf":
       return "PDF_EMIT_FAILED";
     case "pptx":
       return "PPTX_EMIT_FAILED";
+    case "png":
+      return "RASTER_EMIT_FAILED";
     default: {
       const unreachable: never = format;
       throw new Error(`unexpected output artifact format: ${formatUnknownValue(unreachable)}`);
@@ -38,8 +44,8 @@ function emitFailedCode(format: OutputArtifactFormat): "PDF_EMIT_FAILED" | "PPTX
 }
 
 /**
- * Internal helper shared by `f10 render -o`, `savePdf()`, `saveDebugPdf()`, and `savePptx()`.
- * Creates missing parent directories recursively and writes raw artifact bytes synchronously.
+ * Internal helper shared by `f10 render -o`, `savePdf()`, `saveDebugPdf()`, `savePptx()`, and
+ * `savePng()`. Creates missing parent directories recursively and writes raw artifact bytes synchronously.
  */
 export function writeOutputBytesToFile(resolvedPath: string, bytes: Uint8Array): void {
   mkdirSync(dirname(resolvedPath), { recursive: true });
@@ -97,7 +103,7 @@ export function resolveOutputPath(
 
 /**
  * Internal helper writing buffered artifact bytes to `resolvedPath`, wrapping disk I/O failures
- * as `PDF_EMIT_FAILED` or `PPTX_EMIT_FAILED` while preserving `cause`.
+ * as `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, or `RASTER_EMIT_FAILED` while preserving `cause`.
  */
 export function persistOutputBytes(
   outputPath: string,

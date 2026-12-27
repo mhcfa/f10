@@ -1,7 +1,7 @@
 //! Fail-fast error contract for boundary validation, asset registration, and Pass 4 audit/emission.
 
 use std::fmt;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,7 @@ impl fmt::Display for NestedInlineKind {
 pub enum EmitTarget {
     Pdf,
     Pptx,
+    Raster,
 }
 
 impl fmt::Display for EmitTarget {
@@ -54,6 +55,7 @@ impl fmt::Display for EmitTarget {
         match self {
             Self::Pdf => f.write_str("PDF"),
             Self::Pptx => f.write_str("PPTX"),
+            Self::Raster => f.write_str("raster"),
         }
     }
 }
@@ -100,6 +102,11 @@ pub enum ErrorCode {
     DuplicateAnchor,
     UnknownAnchor,
     InvalidDiagram,
+    DuplicateNodeId,
+    RasterEmitFailed,
+    InvalidRasterOptions,
+    InvalidFrameState,
+    DuplicateSpanId,
 }
 
 impl ErrorCode {
@@ -144,6 +151,11 @@ impl ErrorCode {
             Self::DuplicateAnchor => "DUPLICATE_ANCHOR",
             Self::UnknownAnchor => "UNKNOWN_ANCHOR",
             Self::InvalidDiagram => "INVALID_DIAGRAM",
+            Self::DuplicateNodeId => "DUPLICATE_NODE_ID",
+            Self::RasterEmitFailed => "RASTER_EMIT_FAILED",
+            Self::InvalidRasterOptions => "INVALID_RASTER_OPTIONS",
+            Self::InvalidFrameState => "INVALID_FRAME_STATE",
+            Self::DuplicateSpanId => "DUPLICATE_SPAN_ID",
         }
     }
 }
@@ -271,6 +283,20 @@ pub enum F10Error {
     UnknownAnchor { ast_path: String, anchor: String },
     #[error("invalid diagram at `{ast_path}`: {reason}")]
     InvalidDiagram { ast_path: String, reason: String },
+    #[error("duplicate node id `{node_id}` at `{ast_path}`")]
+    DuplicateNodeId { ast_path: String, node_id: String },
+    #[error("raster emission failed: {reason}")]
+    RasterEmitFailed { reason: String },
+    #[error("invalid raster options: {reason}")]
+    InvalidRasterOptions { reason: String },
+    #[error("invalid frame state: {reason}")]
+    InvalidFrameState { reason: String },
+    #[error("duplicate span id `{id}` on page {page} at `{ast_path}`")]
+    DuplicateSpanId {
+        ast_path: String,
+        page: NonZeroU32,
+        id: String,
+    },
 }
 
 impl F10Error {
@@ -315,6 +341,11 @@ impl F10Error {
             Self::DuplicateAnchor { .. } => ErrorCode::DuplicateAnchor,
             Self::UnknownAnchor { .. } => ErrorCode::UnknownAnchor,
             Self::InvalidDiagram { .. } => ErrorCode::InvalidDiagram,
+            Self::DuplicateNodeId { .. } => ErrorCode::DuplicateNodeId,
+            Self::RasterEmitFailed { .. } => ErrorCode::RasterEmitFailed,
+            Self::InvalidRasterOptions { .. } => ErrorCode::InvalidRasterOptions,
+            Self::InvalidFrameState { .. } => ErrorCode::InvalidFrameState,
+            Self::DuplicateSpanId { .. } => ErrorCode::DuplicateSpanId,
         }
     }
 
@@ -331,7 +362,10 @@ impl F10Error {
             | Self::PdfEmitFailed { .. }
             | Self::PptxEmitFailed { .. }
             | Self::InvalidPptxOptions { .. }
-            | Self::InvalidPageSelector { .. } => None,
+            | Self::InvalidPageSelector { .. }
+            | Self::RasterEmitFailed { .. }
+            | Self::InvalidRasterOptions { .. }
+            | Self::InvalidFrameState { .. } => None,
             Self::EmptyDocument => Some("pages"),
             Self::DuplicatePageId { ast_path, .. }
             | Self::ControlCharacter { ast_path, .. }
@@ -358,7 +392,9 @@ impl F10Error {
             | Self::InvalidChart { ast_path, .. }
             | Self::DuplicateAnchor { ast_path, .. }
             | Self::UnknownAnchor { ast_path, .. }
-            | Self::InvalidDiagram { ast_path, .. } => Some(ast_path.as_str()),
+            | Self::InvalidDiagram { ast_path, .. }
+            | Self::DuplicateNodeId { ast_path, .. }
+            | Self::DuplicateSpanId { ast_path, .. } => Some(ast_path.as_str()),
         }
     }
 }
@@ -366,7 +402,7 @@ impl F10Error {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
-    use std::num::NonZeroUsize;
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     use crate::error::{EmitTarget, ErrorCode, F10Error, FontRegistryResource, NestedInlineKind};
     use crate::geometry::{GeometryError, GeometryErrorKind};
@@ -693,6 +729,26 @@ mod tests {
                 "cannot emit PPTX: document has 2 hard layout errors",
             ),
             (
+                F10Error::EmitBlocked {
+                    target: EmitTarget::Raster,
+                    error_count: NonZeroUsize::new(1).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit raster: document has 1 hard layout error",
+            ),
+            (
+                F10Error::EmitBlocked {
+                    target: EmitTarget::Raster,
+                    error_count: NonZeroUsize::new(2).unwrap(),
+                },
+                ErrorCode::EmitBlocked,
+                "\"EMIT_BLOCKED\"",
+                None,
+                "cannot emit raster: document has 2 hard layout errors",
+            ),
+            (
                 F10Error::PdfEmitFailed {
                     reason: "missing cached font".to_owned(),
                 },
@@ -779,6 +835,54 @@ mod tests {
                 Some("pages[0].root.connectors[0].route"),
                 "invalid diagram at `pages[0].root.connectors[0].route`: corridor route requires matching sides",
             ),
+            (
+                F10Error::DuplicateNodeId {
+                    ast_path: "pages[0].root.children[1].node.id".to_owned(),
+                    node_id: "hero-title".to_owned(),
+                },
+                ErrorCode::DuplicateNodeId,
+                "\"DUPLICATE_NODE_ID\"",
+                Some("pages[0].root.children[1].node.id"),
+                "duplicate node id `hero-title` at `pages[0].root.children[1].node.id`",
+            ),
+            (
+                F10Error::RasterEmitFailed {
+                    reason: "canvas exceeds limit".to_owned(),
+                },
+                ErrorCode::RasterEmitFailed,
+                "\"RASTER_EMIT_FAILED\"",
+                None,
+                "raster emission failed: canvas exceeds limit",
+            ),
+            (
+                F10Error::InvalidRasterOptions {
+                    reason: "scale must be positive".to_owned(),
+                },
+                ErrorCode::InvalidRasterOptions,
+                "\"INVALID_RASTER_OPTIONS\"",
+                None,
+                "invalid raster options: scale must be positive",
+            ),
+            (
+                F10Error::InvalidFrameState {
+                    reason: "unknown target id".to_owned(),
+                },
+                ErrorCode::InvalidFrameState,
+                "\"INVALID_FRAME_STATE\"",
+                None,
+                "invalid frame state: unknown target id",
+            ),
+            (
+                F10Error::DuplicateSpanId {
+                    ast_path: "pages[0].root.runs[1].id".to_owned(),
+                    page: NonZeroU32::new(1).unwrap(),
+                    id: "kpi-rev".to_owned(),
+                },
+                ErrorCode::DuplicateSpanId,
+                "\"DUPLICATE_SPAN_ID\"",
+                Some("pages[0].root.runs[1].id"),
+                "duplicate span id `kpi-rev` on page 1 at `pages[0].root.runs[1].id`",
+            ),
         ];
 
         for (error, expected_code, expected_json, expected_path, expected_substr) in cases {
@@ -818,8 +922,13 @@ mod tests {
             serde_json::to_string(&EmitTarget::Pptx).unwrap(),
             "\"pptx\""
         );
+        assert_eq!(
+            serde_json::to_string(&EmitTarget::Raster).unwrap(),
+            "\"raster\""
+        );
         assert_eq!(EmitTarget::Pdf.to_string(), "PDF");
         assert_eq!(EmitTarget::Pptx.to_string(), "PPTX");
+        assert_eq!(EmitTarget::Raster.to_string(), "raster");
     }
 
     #[test]
@@ -863,9 +972,14 @@ mod tests {
             ErrorCode::DuplicateAnchor,
             ErrorCode::UnknownAnchor,
             ErrorCode::InvalidDiagram,
+            ErrorCode::DuplicateNodeId,
+            ErrorCode::RasterEmitFailed,
+            ErrorCode::InvalidRasterOptions,
+            ErrorCode::InvalidFrameState,
+            ErrorCode::DuplicateSpanId,
         ];
 
-        assert_eq!(all_codes.len(), 38);
+        assert_eq!(all_codes.len(), 43);
 
         for code in all_codes {
             let expected = match serde_json::to_value(code) {

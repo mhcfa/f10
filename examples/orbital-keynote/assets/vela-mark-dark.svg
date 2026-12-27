@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2DD4BF" />
+      <stop offset="55%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <linearGradient id="coreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2DD4BF" />
+      <stop offset="100%" stop-color="#0EA5E9" />
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="28" fill="#0E1525" stroke="#1F304D" stroke-width="2" />
+  <ellipse cx="32" cy="32" rx="22" ry="10.5" transform="rotate(-28 32 32)" fill="none" stroke="url(#ringGrad)" stroke-width="2.4" />
+  <ellipse cx="32" cy="32" rx="22" ry="10.5" transform="rotate(34 32 32)" fill="none" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1.5" />
+  <polygon points="32,18 42,32 32,46 22,32" fill="url(#coreGrad)" />
+  <polygon points="32,23 37.5,32 32,41 26.5,32" fill="#070B14" />
+  <circle cx="32" cy="32" r="3.2" fill="#F59E0B" />
+  <circle cx="49.5" cy="21.5" r="2.6" fill="#2DD4BF" />
+  <circle cx="14.5" cy="42.5" r="2.2" fill="#F59E0B" />
+</svg>

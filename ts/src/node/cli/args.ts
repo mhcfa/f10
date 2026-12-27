@@ -3,37 +3,56 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import type { PageSelector, PptxOptions, WrapperDisplay } from "../../audit.js";
-import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
+import type { PageSelector, PptxOptions } from "../../audit.js";
+import { F10Error, formatUnknownValue } from "../../errors.js";
 import { defineDataProperty, isPlainRecord } from "../../validate.js";
+import { CliUsageError, wrapParseArgsError } from "./common.js";
 import { GUIDE_TOPICS, isGuideTopicName } from "./skills.js";
 import type { GuideMode, GuideTopicName, OverwritePolicy } from "./skills.js";
+import { VIDEO_CHECK_HELP, VIDEO_HELP, VIDEO_RENDER_HELP, parseVideoArgs } from "./video.js";
+import type {
+  VideoCheckCommand,
+  VideoCheckFormat,
+  VideoCommand,
+  VideoRenderCommand,
+} from "./video.js";
 
-export type { GuideMode, GuideTopicName, OverwritePolicy };
+export { CliUsageError };
+export type {
+  GuideMode,
+  GuideTopicName,
+  OverwritePolicy,
+  VideoCheckCommand,
+  VideoCheckFormat,
+  VideoCommand,
+  VideoRenderCommand,
+};
 
 export type CheckFormat = "layout" | "summary" | "json";
-export type HelpTopic = "main" | "check" | "render" | "guide" | "agent" | "agent-init";
+export type HelpTopic =
+  | "main"
+  | "check"
+  | "render"
+  | "video"
+  | "video-check"
+  | "video-render"
+  | "guide"
+  | "agent"
+  | "agent-init";
 
 export type CheckCommandOutput =
   | {
       readonly format: "layout";
       readonly pages?: readonly PageSelector[];
-      readonly wrappers?: WrapperDisplay;
     }
   | { readonly format: "summary" }
   | { readonly format: "json" };
-
-export type CliFontSource =
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "dir"; readonly path: string };
 
 export interface CheckCommand {
   readonly kind: "check";
   readonly input: string;
   readonly output: CheckCommandOutput;
-  readonly fontSources: readonly CliFontSource[];
-  readonly bundledFonts: boolean;
-  readonly baseDir?: string;
+  readonly fontPaths: readonly string[];
 }
 
 type RenderFormat = "pdf" | "pptx";
@@ -43,7 +62,6 @@ export type RenderCommandMode =
   | {
       readonly kind: "debug";
       readonly pages?: readonly PageSelector[];
-      readonly wrappers?: WrapperDisplay;
     }
   | {
       readonly kind: "pptx";
@@ -55,9 +73,7 @@ export interface RenderCommand {
   readonly input: string;
   readonly output: string;
   readonly mode: RenderCommandMode;
-  readonly fontSources: readonly CliFontSource[];
-  readonly bundledFonts: boolean;
-  readonly baseDir?: string;
+  readonly fontPaths: readonly string[];
 }
 
 export interface GuideCommand {
@@ -76,27 +92,22 @@ export type ParsedCliCommand =
   | { readonly kind: "version" }
   | CheckCommand
   | RenderCommand
+  | VideoCommand
   | GuideCommand
   | AgentInitCommand;
 
 const ASCII_DIGITS_RE = /^[0-9]+$/;
 const MAX_U32 = 0xffff_ffffn;
 
-/**
- * Error thrown when CLI arguments, subcommands, or option combinations violate the CLI grammar.
- */
-export class CliUsageError extends Error {
-  override readonly name = "CliUsageError";
-}
-
 const MAIN_HELP = `Usage:
   f10 <command> [options]
-  f10 --help | -h [check | render | guide | agent]
+  f10 --help | -h [check | render | video | guide | agent]
   f10 --version | -V
 
 Commands:
   check <input>             Inspect layout diagnostics, Markdown map, or summary
   render <input> -o <path>  Compile production PDF, debug X-ray PDF, or editable PPTX
+  video <subcommand>        Inspect and render structured video timelines, captions, and MP4s
   guide [topic]             Print packaged f10 authoring guide and topic references
   agent <subcommand>        Manage agent skill files (e.g. "agent init")
 
@@ -114,14 +125,10 @@ Inspect a DocumentSpec JSON file, UTF-8 JSON on stdin ("-"), or JS/TS module
 (.js, .mjs, .cjs, .ts, .mts) exporting default DocumentSpec/BuiltDocument or factory.
 
 Options:
-  -f, --format <layout|summary|json>   Output format (default: layout)
-  -p, --page <selector>                Filter page (repeatable; layout only; 1-based number, Page.id, or #<id>)
-      --wrappers <collapsed|expanded>  Wrapper box display (layout only; default: collapsed)
-      --font <path>                    Register extra font file (repeatable; resolved from cwd)
-      --font-dir <dir>                 Register .ttf/.otf/.ttc/.otc files in dir (repeatable; non-recursive; resolved from cwd)
-      --no-bundled-fonts               Disable preloaded bundled Latin fonts
-      --base-dir <dir>                 Base directory for BuiltDocument assetFile paths
-  -h, --help                           Show check help
+  -f, --format <layout|summary|json>  Output format (default: layout)
+  -p, --page <selector>               Filter page (repeatable; layout only; 1-based number, Page.id, or #<id>)
+      --font <path>                   Register extra font file or directory (repeatable; resolved from cwd)
+  -h, --help                          Show check help
 `;
 
 const RENDER_HELP = `Usage:
@@ -131,17 +138,13 @@ Compile a DocumentSpec JSON file, UTF-8 JSON on stdin ("-"), or JS/TS module
 (.js, .mjs, .cjs, .ts, .mts) into a deterministic PDF 1.7 or PPTX file, or stdout ("-").
 
 Options:
-  -o, --output <path>                  Output file path, or "-" for stdout (required)
-  -f, --format <pdf|pptx>              Output format (default: pptx if -o ends with .pptx, else pdf)
-      --font-map <from=to>             Map source font family to PowerPoint typeface (repeatable; pptx only)
-      --debug                          Emit permissive X-ray debug PDF even with Pass 3 errors (pdf only)
-  -p, --page <selector>                Filter page (repeatable; --debug only)
-      --wrappers <collapsed|expanded>  Wrapper box display (--debug only; default: collapsed)
-      --font <path>                    Register extra font file (repeatable; resolved from cwd)
-      --font-dir <dir>                 Register .ttf/.otf/.ttc/.otc files in dir (repeatable; non-recursive; resolved from cwd)
-      --no-bundled-fonts               Disable preloaded bundled Latin fonts
-      --base-dir <dir>                 Base directory for BuiltDocument assetFile paths
-  -h, --help                           Show render help
+  -o, --output <path>       Output file path, or "-" for stdout (required)
+  -f, --format <pdf|pptx>   Output format (default: pptx if -o ends with .pptx, else pdf)
+      --font-map <from=to>  Map source font family to PowerPoint typeface (repeatable; pptx only)
+      --debug               Emit permissive X-ray debug PDF even with Pass 3 errors (pdf only)
+  -p, --page <selector>     Filter page (repeatable; --debug only)
+      --font <path>         Register extra font file or directory (repeatable; resolved from cwd)
+  -h, --help                Show render help
 `;
 
 const GUIDE_TOPIC_PAD = Math.max(...GUIDE_TOPICS.map((entry) => entry.name.length));
@@ -150,7 +153,7 @@ const GUIDE_HELP_TOPICS = GUIDE_TOPICS.map(
 ).join("\n");
 
 const GUIDE_HELP = `Usage:
-  f10 guide [--list] [--all] [topic] [options]
+  f10 guide [--list] [topic] [options]
 
 Print the packaged f10-reporting authoring skill (SKILL.md) or a topic reference.
 
@@ -159,7 +162,6 @@ ${GUIDE_HELP_TOPICS}
 
 Options:
       --list  List available guide topics and summaries
-      --all   Print SKILL.md followed by all reference guides (same as "guide all")
   -h, --help  Show guide help
 `;
 
@@ -194,6 +196,12 @@ export function formatHelp(topic: HelpTopic): string {
       return CHECK_HELP;
     case "render":
       return RENDER_HELP;
+    case "video":
+      return VIDEO_HELP;
+    case "video-check":
+      return VIDEO_CHECK_HELP;
+    case "video-render":
+      return VIDEO_RENDER_HELP;
     case "guide":
       return GUIDE_HELP;
     case "agent":
@@ -286,13 +294,6 @@ function parseCheckFormat(raw: string | undefined): CheckFormat {
   throw new CliUsageError(`invalid --format "${raw}" (expected "layout", "summary", or "json")`);
 }
 
-function parseWrapperDisplay(raw: string): WrapperDisplay {
-  if (raw === "collapsed" || raw === "expanded") {
-    return raw;
-  }
-  throw new CliUsageError(`invalid --wrappers "${raw}" (expected "collapsed" or "expanded")`);
-}
-
 function requireSingleInput(positionals: readonly string[], command: "check" | "render"): string {
   const first = positionals[0];
   if (first === undefined) {
@@ -307,43 +308,6 @@ function requireSingleInput(positionals: readonly string[], command: "check" | "
   return first;
 }
 
-function validateOptionalBaseDir(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (raw.trim().length === 0) {
-    throw new CliUsageError("--base-dir must not be empty");
-  }
-  return raw;
-}
-
-function wrapParseArgsError(err: unknown): never {
-  if (err instanceof CliUsageError || err instanceof F10Error) {
-    throw err;
-  }
-  throw new CliUsageError(describeError(err), { cause: err });
-}
-
-type ParseArgsToken =
-  | { readonly kind: "option"; readonly name: string; readonly value?: string }
-  | { readonly kind: "positional" }
-  | { readonly kind: "option-terminator" };
-
-function extractFontSources(tokens: readonly ParseArgsToken[]): CliFontSource[] {
-  const sources: CliFontSource[] = [];
-  for (const token of tokens) {
-    if (token.kind !== "option" || token.value === undefined) {
-      continue;
-    }
-    if (token.name === "font") {
-      sources.push({ kind: "file", path: token.value });
-    } else if (token.name === "font-dir") {
-      sources.push({ kind: "dir", path: token.value });
-    }
-  }
-  return sources;
-}
-
 function runCheckParseArgs(args: readonly string[]) {
   try {
     return parseArgs({
@@ -351,16 +315,11 @@ function runCheckParseArgs(args: readonly string[]) {
       options: {
         format: { type: "string", short: "f" },
         page: { type: "string", short: "p", multiple: true },
-        wrappers: { type: "string" },
         font: { type: "string", multiple: true },
-        "font-dir": { type: "string", multiple: true },
-        "no-bundled-fonts": { type: "boolean" },
-        "base-dir": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
       strict: true,
-      tokens: true,
     });
   } catch (err: unknown) {
     return wrapParseArgsError(err);
@@ -377,40 +336,28 @@ function parseCheckArgs(args: readonly string[]): ParsedCliCommand {
   const input = requireSingleInput(parsed.positionals, "check");
   const format = parseCheckFormat(parsed.values.format);
   const rawPages = parsed.values.page;
-  const rawWrappers = parsed.values.wrappers;
 
   let output: CheckCommandOutput;
   if (format === "layout") {
     const pages = rawPages !== undefined ? rawPages.map(parsePageSelector) : undefined;
-    const wrappers = rawWrappers !== undefined ? parseWrapperDisplay(rawWrappers) : undefined;
     output = {
       format: "layout",
       ...(pages !== undefined ? { pages } : {}),
-      ...(wrappers !== undefined ? { wrappers } : {}),
     };
   } else {
     if (rawPages !== undefined && rawPages.length > 0) {
       throw new CliUsageError(`--page is only supported with --format layout (got "${format}")`);
     }
-    if (rawWrappers !== undefined) {
-      throw new CliUsageError(
-        `--wrappers is only supported with --format layout (got "${format}")`,
-      );
-    }
     output = { format };
   }
 
-  const fontSources = extractFontSources(parsed.tokens);
-  const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
-  const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
+  const fontPaths = parsed.values.font ?? [];
 
   return {
     kind: "check",
     input,
     output,
-    fontSources,
-    bundledFonts,
-    ...(baseDir !== undefined ? { baseDir } : {}),
+    fontPaths,
   };
 }
 
@@ -461,16 +408,11 @@ function runRenderParseArgs(args: readonly string[]) {
         "font-map": { type: "string", multiple: true },
         debug: { type: "boolean" },
         page: { type: "string", short: "p", multiple: true },
-        wrappers: { type: "string" },
         font: { type: "string", multiple: true },
-        "font-dir": { type: "string", multiple: true },
-        "no-bundled-fonts": { type: "boolean" },
-        "base-dir": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
       strict: true,
-      tokens: true,
     });
   } catch (err: unknown) {
     return wrapParseArgsError(err);
@@ -496,7 +438,6 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
   const format = parseRenderFormat(parsed.values.format, rawOutput);
   const isDebug = parsed.values.debug === true;
   const rawPages = parsed.values.page;
-  const rawWrappers = parsed.values.wrappers;
   const rawFontMaps = parsed.values["font-map"];
 
   let mode: RenderCommandMode;
@@ -506,11 +447,6 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
     }
     if (rawPages !== undefined && rawPages.length > 0) {
       throw new CliUsageError("--page is only supported with --debug PDF output (not PPTX output)");
-    }
-    if (rawWrappers !== undefined) {
-      throw new CliUsageError(
-        "--wrappers is only supported with --debug PDF output (not PPTX output)",
-      );
     }
     if (rawFontMaps !== undefined && rawFontMaps.length > 0) {
       const fontMap = parseFontMapEntries(rawFontMaps);
@@ -526,35 +462,26 @@ function parseRenderArgs(args: readonly string[]): ParsedCliCommand {
     }
     if (isDebug) {
       const pages = rawPages !== undefined ? rawPages.map(parsePageSelector) : undefined;
-      const wrappers = rawWrappers !== undefined ? parseWrapperDisplay(rawWrappers) : undefined;
       mode = {
         kind: "debug",
         ...(pages !== undefined ? { pages } : {}),
-        ...(wrappers !== undefined ? { wrappers } : {}),
       };
     } else {
       if (rawPages !== undefined && rawPages.length > 0) {
         throw new CliUsageError("--page is only supported when --debug is set");
       }
-      if (rawWrappers !== undefined) {
-        throw new CliUsageError("--wrappers is only supported when --debug is set");
-      }
       mode = { kind: "strict" };
     }
   }
 
-  const fontSources = extractFontSources(parsed.tokens);
-  const bundledFonts = parsed.values["no-bundled-fonts"] !== true;
-  const baseDir = validateOptionalBaseDir(parsed.values["base-dir"]);
+  const fontPaths = parsed.values.font ?? [];
 
   return {
     kind: "render",
     input,
     output: rawOutput,
     mode,
-    fontSources,
-    bundledFonts,
-    ...(baseDir !== undefined ? { baseDir } : {}),
+    fontPaths,
   };
 }
 
@@ -564,7 +491,6 @@ function runGuideParseArgs(args: readonly string[]) {
       args: [...args],
       options: {
         list: { type: "boolean" },
-        all: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
@@ -583,11 +509,6 @@ function parseGuideArgs(args: readonly string[]): ParsedCliCommand {
   }
 
   const hasList = parsed.values.list === true;
-  const hasAll = parsed.values.all === true;
-
-  if (hasList && hasAll) {
-    throw new CliUsageError("cannot combine --list and --all");
-  }
   if (parsed.positionals.length > 1) {
     throw new CliUsageError(`unexpected extra positional argument "${parsed.positionals[1]}"`);
   }
@@ -598,12 +519,6 @@ function parseGuideArgs(args: readonly string[]): ParsedCliCommand {
       throw new CliUsageError(`cannot combine --list with topic argument "${rawTopic}"`);
     }
     return { kind: "guide", mode: { kind: "list" } };
-  }
-  if (hasAll) {
-    if (rawTopic !== undefined) {
-      throw new CliUsageError(`cannot combine --all with topic argument "${rawTopic}"`);
-    }
-    return { kind: "guide", mode: { kind: "all" } };
   }
   if (rawTopic === undefined) {
     return { kind: "guide", mode: { kind: "overview" } };
@@ -735,11 +650,17 @@ function parseTopLevelArgs(argv: readonly string[]): ParsedCliCommand {
       throw new CliUsageError(`unexpected extra argument "${parsed.positionals[1]}"`);
     }
     const topic = parsed.positionals[0];
-    if (topic === "check" || topic === "render" || topic === "guide" || topic === "agent") {
+    if (
+      topic === "check" ||
+      topic === "render" ||
+      topic === "video" ||
+      topic === "guide" ||
+      topic === "agent"
+    ) {
       return { kind: "help", topic };
     }
     throw new CliUsageError(
-      `unknown command "${formatUnknownValue(topic)}" (expected "check", "render", "guide", or "agent")`,
+      `unknown command "${formatUnknownValue(topic)}" (expected "check", "render", "video", "guide", or "agent")`,
     );
   }
 
@@ -753,10 +674,12 @@ function parseTopLevelArgs(argv: readonly string[]): ParsedCliCommand {
   const unknownCmd = parsed.positionals[0];
   if (unknownCmd !== undefined) {
     throw new CliUsageError(
-      `unknown command "${unknownCmd}" (expected "check", "render", "guide", or "agent")`,
+      `unknown command "${unknownCmd}" (expected "check", "render", "video", "guide", or "agent")`,
     );
   }
-  throw new CliUsageError('missing command (expected "check", "render", "guide", or "agent")');
+  throw new CliUsageError(
+    'missing command (expected "check", "render", "video", "guide", or "agent")',
+  );
 }
 
 /**
@@ -773,6 +696,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliCommand {
   }
   if (head === "render") {
     return parseRenderArgs(argv.slice(1));
+  }
+  if (head === "video") {
+    return parseVideoArgs(argv.slice(1));
   }
   if (head === "guide") {
     return parseGuideArgs(argv.slice(1));

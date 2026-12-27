@@ -5,9 +5,10 @@ use std::num::NonZeroU32;
 use indexmap::IndexMap;
 
 use crate::compiler::ingest::validate::{
-    ActiveTheme, validate_color_spec, validate_edges, validate_fill, validate_inlines,
-    validate_linear_gradient, validate_non_empty_identifier, validate_non_negative_pt,
-    validate_optional_label, validate_positive_f32, validate_positive_pt, validate_text_style_ref,
+    ActiveTheme, PageSpanRegistry, validate_color_spec, validate_edges, validate_fill,
+    validate_inlines, validate_linear_gradient, validate_non_empty_identifier,
+    validate_non_negative_pt, validate_optional_label, validate_positive_f32, validate_positive_pt,
+    validate_text_style_ref,
 };
 use crate::compiler::ingest::{ValidatedEdges, ValidatedFill, ValidatedInline, ValidatedTheme};
 use crate::error::F10Error;
@@ -330,6 +331,7 @@ pub(crate) fn validate_table(
     theme_id: &ThemeId,
     theme: &ValidatedTheme,
     page_index_by_id: &IndexMap<PageId, usize>,
+    span_registry: &mut PageSpanRegistry<'_>,
 ) -> Result<(Option<String>, ValidatedTable), F10Error> {
     let active_theme = ActiveTheme {
         id: theme_id,
@@ -413,6 +415,7 @@ pub(crate) fn validate_table(
             &format!("{row_path}.cells"),
             active_theme,
             page_index_by_id,
+            span_registry,
         )?;
         headers.push(ValidatedTableHeaderRow { fill, cells });
     }
@@ -429,6 +432,7 @@ pub(crate) fn validate_table(
             &cells_path,
             active_theme,
             page_index_by_id,
+            span_registry,
         )?;
 
         if fill.is_some() {
@@ -472,6 +476,7 @@ fn validate_row_cells(
     cells_path: &str,
     active_theme: ActiveTheme<'_>,
     page_index_by_id: &IndexMap<PageId, usize>,
+    span_registry: &mut PageSpanRegistry<'_>,
 ) -> Result<Vec<ValidatedTableCell>, F10Error> {
     let mut validated = Vec::with_capacity(cells.len());
     let mut span_sum: u64 = 0;
@@ -526,6 +531,7 @@ fn validate_row_cells(
             &format!("{cell_path}.runs"),
             active_theme,
             page_index_by_id,
+            span_registry,
         )?;
 
         validated.push(ValidatedTableCell {
@@ -659,8 +665,7 @@ mod tests {
     use serde_json::json;
 
     use crate::compiler::ingest::table::{
-        ValidatedCellFill, ValidatedTableBorder, ValidatedTableColumnWidth, validate_table,
-        validate_table_style,
+        ValidatedCellFill, ValidatedTableBorder, ValidatedTableColumnWidth, validate_table_style,
     };
     use crate::compiler::ingest::{ValidatedFill, ValidatedTextStyle, ValidatedTheme};
     use crate::error::{ErrorCode, F10Error, NestedInlineKind};
@@ -771,6 +776,21 @@ mod tests {
         map.insert(PageId::new_unchecked("summary".to_owned()), 0);
         map.insert(PageId::new_unchecked("appendix".to_owned()), 1);
         map
+    }
+
+    fn validate_table(
+        spec: &TableSpec,
+        ast_path: &str,
+        theme_id: &ThemeId,
+        theme: &ValidatedTheme,
+        page_index_by_id: &IndexMap<PageId, usize>,
+    ) -> Result<(Option<String>, super::ValidatedTable), crate::error::F10Error> {
+        let mut seen = indexmap::IndexSet::new();
+        let mut reg = super::PageSpanRegistry {
+            page: std::num::NonZeroU32::MIN,
+            seen: &mut seen,
+        };
+        super::validate_table(spec, ast_path, theme_id, theme, page_index_by_id, &mut reg)
     }
 
     #[test]

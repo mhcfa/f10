@@ -70,9 +70,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
     // Tick "300" must appear because auto-domain expanded to enclose referenceLine(300.0)!
     assert!(
         out_tb
-            .scene
-            .primitives
-            .iter()
+            .scene.iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "300" && t.anchor == ChartTextAnchor::End)),
         "expected value tick >= 300 from mark auto-domain extent"
     );
@@ -97,8 +95,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
     // Because referenceLine is at y = plot_top (value == d_max == 300), its label must flip BELOW the line!
     let ref_lbl = out_tb
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Target 300" => Some(t),
             _ => None,
@@ -154,8 +151,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
     // expanded downward to enclose referenceLine(40.0).
     let min_msl_tick = out_msl
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .filter_map(|p| match p {
             ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::End && t.tnum => {
                 t.content.parse::<f64>().ok()
@@ -197,9 +193,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
     );
     assert!(
         !out_clipped
-            .scene
-            .primitives
-            .iter()
+            .scene.iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Ghost High" || t.content == "Ghost Low")),
         "out-of-range marks must not emit floating labels"
     );
@@ -276,8 +270,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     );
     let ref_txt = out_flip
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Threshold" => Some(t),
             _ => None,
@@ -314,8 +307,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     assert!(out_below.diagnostics.is_empty());
     let below_txt = out_below
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Threshold" => Some(t),
             _ => None,
@@ -335,8 +327,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     assert!(out_ctrl.diagnostics.is_empty());
     let ctrl_txt = out_ctrl
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Threshold" => Some(t),
             _ => None,
@@ -377,8 +368,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
 
     let min_y_tick = |out: &crate::charts::ChartOutput| -> f64 {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .filter_map(|p| match p {
                 ChartPrimitive::Text(t) if t.anchor == ChartTextAnchor::End && t.tnum => {
                     t.content.parse::<f64>().ok()
@@ -414,8 +404,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
     let find_label =
         |out: &crate::charts::ChartOutput, content: &str| -> crate::charts::ChartText {
             out.scene
-                .primitives
-                .iter()
+                .iter_leaves()
                 .find_map(|p| match p {
                     ChartPrimitive::Text(t) if t.content == content => Some(t.clone()),
                     _ => None,
@@ -664,13 +653,13 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
         "expected 0 diagnostics, got {:?}",
         out_occ.diagnostics
     );
-    let label_idx = out_occ
-        .scene
-        .primitives
+    let occ_leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&out_occ.scene.primitives).collect();
+    let label_idx = occ_leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "TLA maturity (2029)"))
         .expect("expected referenceLine label text");
-    let ChartPrimitive::Text(ref_text) = &out_occ.scene.primitives[label_idx] else {
+    let ChartPrimitive::Text(ref_text) = occ_leaves[label_idx] else {
         unreachable!();
     };
     let families: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
@@ -696,7 +685,7 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
         label_idx > 0,
         "expected backdrop Rect immediately before occluded referenceLine label"
     );
-    match &out_occ.scene.primitives[label_idx - 1] {
+    match occ_leaves[label_idx - 1] {
         ChartPrimitive::Rect {
             rect, fill, stroke, ..
         } => {
@@ -765,15 +754,15 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
     let vp_reg = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
     let out_open = render_timeline_bars(&open_air, vp_reg, &theme, &shaper).unwrap();
     assert!(out_open.diagnostics.is_empty());
-    let open_idx = out_open
-        .scene
-        .primitives
+    let open_leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&out_open.scene.primitives).collect();
+    let open_idx = open_leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Open target"))
         .expect("expected open-air referenceLine label");
     let has_backdrop = open_idx > 0
         && matches!(
-            &out_open.scene.primitives[open_idx - 1],
+            open_leaves[open_idx - 1],
             ChartPrimitive::Rect { fill, stroke: None, .. } if *fill == Some(theme.callout_fill)
         );
     assert!(
@@ -835,8 +824,7 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
 
     let lbl_718 = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$718" => Some(t),
             _ => None,
@@ -998,8 +986,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     // Mid label uses TopRight slot (Start anchor, Hanging baseline, y = plot_top + 4.0, x = mid_x + 3.0).
     let mid_lbl = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Mid" => Some(t),
             _ => None,
@@ -1011,7 +998,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     assert!((f64::from(mid_lbl.position.y.get()) - (plot_top + 4.0)).abs() < 0.05);
     // Clear of bars => no callout_fill backdrop pill emitted before Mid.
     assert!(
-        !out.scene.primitives.iter().any(|p| matches!(
+        !crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives).any(|p| matches!(
             p,
             ChartPrimitive::Rect { fill, radius, .. }
             if *fill == Some(theme.callout_fill) && (f64::from(radius.get()) - 1.5).abs() < 1e-3
@@ -1023,8 +1010,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let expected_edge_x = plot_left + 0.98 * f64::from(plot.width().get());
     let edge_lbl = out
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Cap Target" => Some(t),
             _ => None,
@@ -1038,8 +1024,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     // Out-of-range mark is completely omitted.
     assert!(
         !out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "OOR"))
     );
 
@@ -1106,8 +1091,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     );
     let lbl_50 = out_break
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$50M" => Some(t),
             _ => None,
@@ -1120,8 +1104,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     ));
     let lbl_prior = out_break
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "PriorWideLabel" => Some(t),
             _ => None,
@@ -1192,8 +1175,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let out_bot = render_horizontal_bars(&hb_bottom_clear, bot_vp, &theme, &shaper).unwrap();
     let avg_lbl = out_bot
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Avg" => Some(t),
             _ => None,
@@ -1235,15 +1217,16 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         })],
     };
     let out_full = render_horizontal_bars(&hb_all_full, tight_vp, &theme, &shaper).unwrap();
-    let has_backdrop = out_full.scene.primitives.iter().any(|p| {
-        matches!(
-            p,
-            ChartPrimitive::Rect { fill, radius, stroke, .. }
-            if *fill == Some(theme.callout_fill)
-                && stroke.is_none()
-                && (f64::from(radius.get()) - 1.5).abs() < 1e-3
-        )
-    });
+    let has_backdrop =
+        crate::charts::tests::iter_unclipped_leaves(&out_full.scene.primitives).any(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Rect { fill, radius, stroke, .. }
+                if *fill == Some(theme.callout_fill)
+                    && stroke.is_none()
+                    && (f64::from(radius.get()) - 1.5).abs() < 1e-3
+            )
+        });
     assert!(
         has_backdrop,
         "occluded horizontal referenceLine label must emit opaque callout_fill backdrop pill"
@@ -1290,8 +1273,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let bl_plot_bottom = f64::from(bl_plot.y().get()) + f64::from(bl_plot.height().get());
     let bl_lbl = out_bl
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "BLTarget" => Some(t),
             _ => None,
@@ -1338,8 +1320,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let pad_bottom = pad_top + f64::from(pad_plot.height().get());
     let lbl_3 = out_pad_base
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "$3M" && t.anchor == ChartTextAnchor::Start => {
                 Some(t)
@@ -1533,16 +1514,16 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
         &shaper,
     )
     .unwrap();
-    let pm_label_idx = out_forced
-        .scene
-        .primitives
+    let forced_leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&out_forced.scene.primitives).collect();
+    let pm_label_idx = forced_leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "ForcedCross"))
         .expect("expected ForcedCross label");
     assert!(
         pm_label_idx > 0
             && matches!(
-                &out_forced.scene.primitives[pm_label_idx - 1],
+                forced_leaves[pm_label_idx - 1],
                 ChartPrimitive::Rect { fill: Some(c), stroke: None, .. } if *c == theme.callout_fill
             ),
         "pointMarker label crossing referenceLine must emit callout_fill backdrop"
@@ -1622,11 +1603,11 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let br_resolved_vp = theme.resolve_viewport(br_vp).unwrap();
     let br_band_half = 0.5 * crate::charts::marks::ref_line_stroke_width_pt(br_resolved_vp) + 0.5;
     let br_clipped = clipped_children_for_plot(&out_br.scene.primitives, out_br.scene.plot_box);
+    let br_leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&out_br.scene.primitives).collect();
     let mut label_pills: Vec<(&str, Aabb)> = Vec::new();
     for label_text in ["RefB", "BandMid"] {
-        let idx = out_br
-            .scene
-            .primitives
+        let idx = br_leaves
             .iter()
             .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == label_text))
             .unwrap_or_else(|| panic!("expected `{label_text}` label"));
@@ -1639,7 +1620,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
             fill: Some(c),
             stroke: None,
             ..
-        } = out_br.scene.primitives[idx - 1]
+        } = *br_leaves[idx - 1]
         else {
             panic!("`{label_text}` must be preceded by an unstroked callout_fill backdrop Rect");
         };
@@ -1758,16 +1739,16 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
         &shaper,
     )
     .unwrap();
-    let h_lbl_idx = h_out
-        .scene
-        .primitives
+    let h_leaves: Vec<_> =
+        crate::charts::tests::iter_unclipped_leaves(&h_out.scene.primitives).collect();
+    let h_lbl_idx = h_leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "HCross"))
         .expect("expected HCross horizontal pointMarker label");
     assert!(
         h_lbl_idx > 0
             && matches!(
-                &h_out.scene.primitives[h_lbl_idx - 1],
+                h_leaves[h_lbl_idx - 1],
                 ChartPrimitive::Rect { fill: Some(c), stroke: None, .. } if *c == theme.callout_fill
             ),
         "horizontal pointMarker label crossing vertical referenceLine must emit callout_fill backdrop"
@@ -1952,8 +1933,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
         content: &str,
     ) -> &'a crate::charts::ChartText {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t)
                     if t.content == content && t.baseline == ChartTextBaseline::CapCenter =>

@@ -22,29 +22,29 @@
 
 ## 命令
 
-先在仓库根目录构建一次 `f10`（`pnpm build`），随后通过 `./dist/node/bin.js`（需 Node `>=22.18.0`；`out/` 已被 gitignore）执行：
+先在仓库根目录构建一次 `f10`（`pnpm build`），三份交付物均已在 `builtDocument(...)` 中声明 `fonts: [fontDir("fonts")]`，无需额外传递字体参数，直接通过 `./dist/node/bin.js`（需 Node `>=22.18.0`；`out/` 已被 gitignore）执行：
 
 ```bash
 # 布局检查
-./dist/node/bin.js check examples/meridian-grid-zh/deck-16x9.ts --font-dir examples/meridian-grid-zh/fonts -f summary
-./dist/node/bin.js check examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts -f summary
-./dist/node/bin.js check examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts -f summary
+./dist/node/bin.js check examples/meridian-grid-zh/deck-16x9.ts -f summary
+./dist/node/bin.js check examples/meridian-grid-zh/brief-4x5.ts -f summary
+./dist/node/bin.js check examples/meridian-grid-zh/tearsheet-letter.ts -f summary
 
 # 渲染 PDF
-./dist/node/bin.js render examples/meridian-grid-zh/deck-16x9.ts --font-dir examples/meridian-grid-zh/fonts -o examples/meridian-grid-zh/out/deck-16x9.pdf
-./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts -o examples/meridian-grid-zh/out/brief-4x5.pdf
-./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts -o examples/meridian-grid-zh/out/tearsheet-letter.pdf
+./dist/node/bin.js render examples/meridian-grid-zh/deck-16x9.ts -o examples/meridian-grid-zh/out/deck-16x9.pdf
+./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts -o examples/meridian-grid-zh/out/brief-4x5.pdf
+./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts -o examples/meridian-grid-zh/out/tearsheet-letter.pdf
 
 # 渲染可编辑 PPTX（免装字体防溢出默认映射：中文字体统一回退至 Microsoft YaHei）
-./dist/node/bin.js render examples/meridian-grid-zh/deck-16x9.ts --font-dir examples/meridian-grid-zh/fonts \
+./dist/node/bin.js render examples/meridian-grid-zh/deck-16x9.ts \
   -o examples/meridian-grid-zh/out/deck-16x9.pptx \
   --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" \
   --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=Microsoft YaHei"
-./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts --font-dir examples/meridian-grid-zh/fonts \
+./dist/node/bin.js render examples/meridian-grid-zh/brief-4x5.ts \
   -o examples/meridian-grid-zh/out/brief-4x5.pptx \
   --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" \
   --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=Microsoft YaHei"
-./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts --font-dir examples/meridian-grid-zh/fonts \
+./dist/node/bin.js render examples/meridian-grid-zh/tearsheet-letter.ts \
   -o examples/meridian-grid-zh/out/tearsheet-letter.pptx \
   --font-map "Instrument Sans=Calibri" --font-map "Newsreader=Times New Roman" \
   --font-map "Noto Sans CJK SC=Microsoft YaHei" --font-map "Noto Serif CJK SC=Microsoft YaHei"

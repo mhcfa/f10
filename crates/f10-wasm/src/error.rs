@@ -105,7 +105,7 @@ impl From<FormatError> for WasmErrorPayload {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     use f10_core::{EmitTarget, ErrorCode, F10Error, MarkdownView};
 
@@ -145,6 +145,20 @@ mod tests {
         assert_eq!(view_err.ast_path, None);
         assert!(view_err.message.contains("html"));
         assert!(view_err.message.contains("layout"));
+
+        let dup_span_err = F10Error::DuplicateSpanId {
+            ast_path: "pages[0].root.runs[1].id".to_owned(),
+            page: NonZeroU32::MIN,
+            id: "kpi-rev".to_owned(),
+        };
+        let dup_payload = WasmErrorPayload::from(dup_span_err);
+        assert_eq!(dup_payload.code, ErrorCode::DuplicateSpanId);
+        assert_eq!(dup_payload.code.as_str(), "DUPLICATE_SPAN_ID");
+        assert_eq!(
+            dup_payload.ast_path.as_deref(),
+            Some("pages[0].root.runs[1].id")
+        );
+        assert!(dup_payload.message.contains("kpi-rev"));
 
         let bytes_err = WasmErrorPayload::invalid_bytes_arg("bytes");
         assert_eq!(bytes_err.code, ErrorCode::InvalidValue);

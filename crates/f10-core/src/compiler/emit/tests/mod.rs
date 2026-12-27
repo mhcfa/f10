@@ -1932,8 +1932,11 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
                     blob_id: FontBlobId::new(999),
                     face_index: 0,
                     font_size: Pt::ZERO,
+                    is_rtl: false,
                     x: Pt::ZERO,
                     baseline_y: Pt::new("b", 10.0).unwrap(),
+                    ascent: Pt::ZERO,
+                    descent: Pt::ZERO,
                     advance: Pt::ZERO,
                     underline_offset: Pt::ZERO,
                     underline_thickness: Pt::ZERO,
@@ -1951,8 +1954,11 @@ fn scenario_6_degenerate_geometry_and_pdf_emit_failed_paths() {
                     blob_id: FontBlobId::new(999),
                     face_index: 0,
                     font_size: Pt::new("fs", 10.0).unwrap(),
+                    is_rtl: false,
                     x: Pt::ZERO,
                     baseline_y: Pt::new("b", 10.0).unwrap(),
+                    ascent: Pt::new("a", 8.0).unwrap(),
+                    descent: Pt::new("d", 2.0).unwrap(),
                     advance: Pt::ZERO,
                     underline_offset: Pt::ZERO,
                     underline_thickness: Pt::ZERO,
@@ -8070,4 +8076,6 @@ fn diagram_collision_scenario_9_debug_pdf_xray_overlays_fontless_and_layering() 
     assert!(count_rgb_op(&fl_tokens, 0xD9, 0x77, 0x06, "RG") >= 2);
 }
 
+mod animation;
 mod charts;
+mod raster;

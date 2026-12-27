@@ -571,6 +571,9 @@ struct RunFaceMetrics<'a> {
     blob_id: FontBlobId,
     face_index: u32,
     font_size: Pt,
+    ascent: Pt,
+    descent: Pt,
+    is_rtl: bool,
     underline_offset: Pt,
     underline_thickness: Pt,
     variations: &'a [FontVariationCoord],
@@ -618,8 +621,11 @@ impl LineContext {
             blob_id: face.blob_id,
             face_index: face.face_index,
             font_size: face.font_size,
+            is_rtl: face.is_rtl,
             x: pt_from_f32_or_zero("glyph_run_x", finished.x_f32),
             baseline_y,
+            ascent: face.ascent,
+            descent: face.descent,
             advance: pt_non_negative_or_zero("glyph_run_advance", finished.advance_f32),
             underline_offset: face.underline_offset,
             underline_thickness: face.underline_thickness,
@@ -1044,10 +1050,14 @@ fn extract_shaped_paragraph(
                 run.synthesis(),
                 font_size,
             );
+            let is_rtl = run.is_rtl();
             let face = RunFaceMetrics {
                 blob_id,
                 face_index: parley_font.index,
                 font_size,
+                ascent: pt_non_negative_or_zero("glyph_run_ascent", font_metrics.ascent),
+                descent: pt_non_negative_or_zero("glyph_run_descent", font_metrics.descent),
+                is_rtl,
                 underline_offset: pt_from_f32_or_zero(
                     "underline_offset",
                     -font_metrics.underline_offset,
@@ -1059,7 +1069,6 @@ fn extract_shaped_paragraph(
                 variations: &variations,
             };
 
-            let is_rtl = run.is_rtl();
             let mut active_run: Option<ActiveGlyphRun> = None;
             let mut clusters = run.visual_clusters().peekable();
 

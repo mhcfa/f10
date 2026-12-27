@@ -4,6 +4,7 @@ import {
   builtDocument,
   document,
   flex,
+  fontDir,
   fr,
   grid,
   hRule,
@@ -591,6 +592,7 @@ const dimSumDoc: BuiltDocument = builtDocument({
     "table-stamp-zh": assetFile("assets/table-stamp-zh.svg"),
     scissors: assetFile("assets/scissors.svg"),
   },
+  fonts: [fontDir("fonts")],
 });
 
 export default dimSumDoc;

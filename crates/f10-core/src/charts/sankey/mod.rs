@@ -10,9 +10,10 @@ use crate::charts::legend::{
 };
 use crate::charts::scales::validate_chart_text;
 use crate::charts::scene::{
-    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartSankeyStats, ChartScene,
-    ChartViewport, pt_non_neg_from_f64,
+    ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartSankeyStats,
+    ChartScene, ChartViewport, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartChromeKind, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -160,6 +161,7 @@ pub fn render_sankey(
     let link_count = topo.links.len();
 
     let mut node_colors = Vec::with_capacity(node_count);
+    let mut node_ids: Vec<&str> = Vec::with_capacity(node_count);
     let mut decl_idx = 0_usize;
     for stage in &spec.stages {
         for node in &stage.nodes {
@@ -171,6 +173,7 @@ pub fn render_sankey(
                     .unwrap_or(theme.label_color)
             });
             node_colors.push(color);
+            node_ids.push(node.id.as_str());
             decl_idx += 1;
         }
     }
@@ -355,6 +358,7 @@ pub fn render_sankey(
     let emitted_labels = emit_sankey_headers_and_labels(&SankeyLabelEmitEnv {
         topo: &topo,
         geom: &geom,
+        node_ids: &node_ids,
         headers: &headers,
         node_labels: &node_labels,
         node_label_mode: spec.node_labels,
@@ -370,20 +374,34 @@ pub fn render_sankey(
     let mut primitives = Vec::with_capacity(
         geom.visible_ribbons.len()
             + geom.nodes.len()
-            + emitted_labels.header_primitives.len()
+            + usize::from(!emitted_labels.header_primitives.is_empty())
             + emitted_labels.connector_primitives.len()
             + emitted_labels.backdrop_primitives.len()
             + emitted_labels.text_primitives.len(),
     );
 
     for ribbon in &geom.visible_ribbons {
-        primitives.push(ribbon.build_primitive()?);
+        let Some(link) = spec.links.get(ribbon.link_idx) else {
+            continue;
+        };
+        primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                ChartTarget::SankeyLink {
+                    source_id: link.source.clone(),
+                    target_id: link.target.clone(),
+                },
+                ChartPart::Shape,
+                None,
+            ),
+            ribbon.build_primitive()?,
+        ));
     }
 
     let mut node_bar_boxes = Vec::with_capacity(geom.nodes.len());
     let mut min_node_height: Option<Pt> = None;
     for (idx, &node) in geom.nodes.iter().enumerate() {
-        let (rect_prim, bar_aabb, bar_height) = build_node_rect_primitive(node)?;
+        let node_id = node_ids.get(idx).copied().unwrap_or_default();
+        let (rect_prim, bar_aabb, bar_height) = build_node_rect_primitive(node, node_id)?;
         primitives.push(rect_prim);
         let stage_idx = topo.nodes.get(idx).map_or(0, |n| n.stage_idx);
         node_bar_boxes.push(SankeyNodeBarBox {
@@ -421,7 +439,11 @@ pub fn render_sankey(
         }
     }
 
-    primitives.extend(emitted_labels.header_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::StageHeader),
+        emitted_labels.header_primitives,
+    );
     primitives.extend(emitted_labels.connector_primitives);
     primitives.extend(emitted_labels.backdrop_primitives);
     primitives.extend(emitted_labels.text_primitives);
@@ -460,6 +482,7 @@ pub fn render_sankey(
             plot_box,
             font_families: theme.font_families.clone(),
             primitives,
+            zero_baseline: None,
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -502,6 +525,7 @@ fn too_small_output(
             plot_box,
             font_families: theme.font_families.clone(),
             primitives: Vec::new(),
+            zero_baseline: None,
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,

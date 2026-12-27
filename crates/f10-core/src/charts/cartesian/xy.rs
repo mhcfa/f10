@@ -15,6 +15,7 @@ use crate::charts::scene::{
     ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
     TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartChromeKind, ChartTag};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -281,6 +282,7 @@ where
                 plot_box: solved.plot_box,
                 font_families: theme.font_families.clone(),
                 primitives: Vec::new(),
+                zero_baseline: None,
                 compact_mode: solved.resolved_viewport.compact_mode(),
                 clip_state: ChartClipState::Unclipped,
                 domains: Some(domains),
@@ -477,39 +479,55 @@ where
         width: pt_non_neg_from_f64("axis.width", AXIS_LINE_WIDTH_PT)?,
         style: StrokeStyle::Solid,
     };
+    let mut grid_primitives = Vec::new();
+    let mut spine_primitives = Vec::new();
     emit_horizontal_value_gridlines(
-        &mut primitives,
+        &mut grid_primitives,
         plot_box,
         &solved.y_domain,
         &y_scale,
         grid_stroke,
     )?;
     emit_vertical_value_gridlines(
-        &mut primitives,
+        &mut grid_primitives,
         plot_box,
         &solved.x_domain,
         &x_scale,
         grid_stroke,
     )?;
-    emit_bottom_spine(&mut primitives, plot_box, axis_stroke)?;
-    emit_left_spine(&mut primitives, plot_box, axis_stroke)?;
+    emit_bottom_spine(&mut spine_primitives, plot_box, axis_stroke)?;
+    emit_left_spine(&mut spine_primitives, plot_box, axis_stroke)?;
     emit_horizontal_zero_baseline(
-        &mut primitives,
+        &mut spine_primitives,
         plot_box,
         &solved.y_domain,
         &y_scale,
         axis_stroke,
     )?;
     emit_vertical_zero_baseline(
-        &mut primitives,
+        &mut spine_primitives,
         plot_box,
         &solved.x_domain,
         &x_scale,
         axis_stroke,
     )?;
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Grid),
+        grid_primitives,
+    );
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Axis),
+        spine_primitives,
+    );
 
     // 2. Axis ticks & xAxisLabel / yAxisLabel.
-    primitives.extend(axis_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Axis),
+        axis_primitives,
+    );
 
     // 3. Clipped plot primitives wrapped in ClipRect { rect: plot_box, children }.
     if !ctx.clipped_primitives.is_empty() {
@@ -523,7 +541,11 @@ where
     primitives.extend(ctx.unclipped_primitives);
 
     // 5. Series legend (external or corner card) and inline bubble size legend.
-    primitives.extend(legend_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Legend),
+        legend_primitives,
+    );
 
     let legend = build_cartesian_legend_stats(
         solved.legend_loc,
@@ -537,6 +559,7 @@ where
             plot_box,
             font_families: theme.font_families.clone(),
             primitives,
+            zero_baseline: None,
             compact_mode: solved.resolved_viewport.compact_mode(),
             clip_state: ctx.clip_state,
             domains: Some(domains),

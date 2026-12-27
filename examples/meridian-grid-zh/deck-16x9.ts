@@ -19,6 +19,7 @@ import {
   emph,
   extendTheme,
   flex,
+  fontDir,
   footballField,
   footballFieldRange,
   fr,
@@ -3561,6 +3562,7 @@ const doc: BuiltDocument = builtDocument({
     markLight: assetFile("assets/meridian-mark-light.svg"),
     markDark: assetFile("assets/meridian-mark-dark.svg"),
   },
+  fonts: [fontDir("fonts")],
 });
 
 export default doc;

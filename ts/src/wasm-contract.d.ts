@@ -34,8 +34,23 @@ export class CompiledDocument implements Disposable {
   emitDebugPdf(optionsJson?: string | null): Uint8Array;
   emitPdf(): Uint8Array;
   emitPptx(optionsJson?: string | null): Uint8Array;
+  rasterSession(optionsJson?: string | null): RasterSession;
   summary(): string;
+  targets(): string;
   toMarkdown(view: string, optionsJson?: string | null): string;
+}
+
+export class RasterSession implements Disposable {
+  private constructor();
+  free(): void;
+  [Symbol.dispose](): void;
+  lastFrameHeight(): number;
+  lastFrameWidth(): number;
+  pagePixelSize(pageJson: string): string;
+  renderFrame(pageJson: string, stateJson?: string | null): Uint8Array;
+  renderPng(pageJson: string, stateJson?: string | null): Uint8Array;
+  renderTransition(fromPageJson: string, toPageJson: string, transitionJson: string): Uint8Array;
+  renderTransitionPng(fromPageJson: string, toPageJson: string, transitionJson: string): Uint8Array;
 }
 
 export class FontSet implements Disposable {
@@ -71,6 +86,8 @@ export function formatSignedDelta(value: number, format?: string | null): string
 export function hasBundledFonts(): boolean;
 
 export function hasPptxSupport(): boolean;
+
+export function hasRasterSupport(): boolean;
 
 export function hasSvgSupport(): boolean;
 

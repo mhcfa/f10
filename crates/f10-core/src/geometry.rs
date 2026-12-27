@@ -226,6 +226,14 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub const ZERO: Self = Self::from_origin_size(
+        Point {
+            x: Pt::ZERO,
+            y: Pt::ZERO,
+        },
+        Size::ZERO,
+    );
+
     /// Constructs a `Rect`, rejecting negative `width` or `height`.
     pub fn new(x: Pt, y: Pt, width: Pt, height: Pt) -> Result<Self, GeometryError> {
         let size = Size::new(width, height)?;

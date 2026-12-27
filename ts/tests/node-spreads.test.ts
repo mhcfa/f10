@@ -1,9 +1,17 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   F10Error,
@@ -19,6 +27,7 @@ import {
   doubleBorder,
   extendTheme,
   flex,
+  fontDir,
   fr,
   grid,
   gridItem,
@@ -61,11 +70,13 @@ import {
   loadImageFile,
   saveDebugPdf,
   savePdf,
+  savePng,
   savePptx,
   withFallbackFonts,
 } from "../src/node/index.js";
-import type { SaveDebugPdfOptions, SavePptxOptions } from "../src/node/index.js";
+import type { SaveDebugPdfOptions, SavePngOptions, SavePptxOptions } from "../src/node/index.js";
 import { resolveOutputPath } from "../src/node/output.js";
+import { openRasterSession } from "../src/video/runtime.js";
 import { parseZip } from "./helpers/zip.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -923,6 +934,247 @@ describe("Scenario 6: Node auto-init, disk font/image loaders, and atomic withFa
     );
   });
 
+  it("hydrates BuiltDocument.fonts (assetFile, fontDir, assetBytes) and bundledLatin in Node compile() (Scenario 3)", () => {
+    const fontFixtureRoot = mkdtempSync(join(fixtureDir, "built-fonts-"));
+    const subFontsDir = join(fontFixtureRoot, "fonts");
+    const emptyFontsDir = join(fontFixtureRoot, "empty-fonts");
+    mkdirSync(subFontsDir, { recursive: true });
+    mkdirSync(emptyFontsDir, { recursive: true });
+
+    const regularPath = join(FONTS_DIR, "InstrumentSans-Variable.ttf");
+    const monoPath = join(FONTS_DIR, "JetBrainsMono-Variable.ttf");
+    const serifPath = join(FONTS_DIR, "Newsreader-Variable.ttf");
+
+    copyFileSync(regularPath, join(fontFixtureRoot, "a.ttf"));
+    copyFileSync(monoPath, join(subFontsDir, "JetBrainsMono-Variable.ttf"));
+    writeFileSync(join(subFontsDir, "OFL.txt"), "license\n", "utf8");
+    const serifBytes = new Uint8Array(readFileSync(serifPath));
+
+    const multiFamilySpec = document({
+      defaultPageSize: { width: 320, height: 180 },
+      themes: {
+        light: theme({
+          colors: { ink: "#111827" },
+          fonts: {
+            sans: ["Instrument Sans"],
+            mono: ["JetBrains Mono"],
+            serif: ["Newsreader"],
+          },
+          textStyles: {
+            sans: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+            mono: { fontRole: "mono", size: 10, weight: 400, leading: 14, color: "ink" },
+            serif: { fontRole: "serif", size: 11, weight: 400, leading: 15, color: "ink" },
+          },
+        }),
+      },
+      defaultTheme: "light",
+      pages: [
+        page(
+          {},
+          stack({ gap: 6 }, [
+            text("sans", "Sans from assetFile"),
+            text("mono", "Mono from fontDir"),
+            text("serif", "Serif from assetBytes"),
+          ]),
+        ),
+      ],
+    });
+
+    // Mix assetFile + fontDir + assetBytes with bundledLatin: false relative to baseDir
+    const mixedDoc = builtDocument({
+      spec: multiFamilySpec,
+      fonts: [assetFile("a.ttf"), fontDir("fonts"), assetBytes(serifBytes)],
+      bundledLatin: false,
+    });
+    const fontDisposeSpy = vi.spyOn(FontSet.prototype, "dispose");
+    const imageDisposeSpy = vi.spyOn(ImageAssets.prototype, "dispose");
+    try {
+      {
+        using compiled = compile(mixedDoc, { baseDir: fontFixtureRoot });
+        expect(compiled.hasErrors()).toBe(false);
+        expect(compiled.diagnostics()).toEqual([]);
+        expect(pdfHeaderOf(compiled.emitPdf())).toBe(PDF_HEADER);
+      }
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // bundledLatin: false without serif font fails Pass 2 UNKNOWN_FONT_FAMILY and disposes temporary FontSet
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [assetFile("a.ttf"), fontDir("fonts")],
+              bundledLatin: false,
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "UNKNOWN_FONT_FAMILY",
+        'themes["light"].fonts["serif"][0]',
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Non-file target (directory) on assetFile -> INVALID_FONT (upfront statSync().isFile())
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [assetFile("fonts")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+      // loadFonts / loadFontFile also reject directory path with INVALID_FONT
+      expectF10Error(
+        () => loadFonts(["fonts"], { baseDir: fontFixtureRoot, bundledLatin: false }),
+        "INVALID_FONT",
+      );
+
+      // Non-directory target (regular file) on fontDir -> INVALID_FONT
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [fontDir("a.ttf")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+
+      // Empty directory on fontDir -> INVALID_FONT
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [fontDir("empty-fonts")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+
+      // Missing font file / dir -> INVALID_FONT with cause
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [assetFile("missing.ttf")],
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+        undefined,
+        { expectCause: true },
+      );
+
+      // Corrupt font file inside fontDir -> INVALID_FONT (and temporary FontSet disposed cleanly)
+      const corruptDir = join(fontFixtureRoot, "corrupt-fonts");
+      mkdirSync(corruptDir, { recursive: true });
+      copyFileSync(regularPath, join(corruptDir, "a.ttf"));
+      writeFileSync(join(corruptDir, "z-corrupt.ttf"), "not-a-valid-ttf", "utf8");
+      fontDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: multiFamilySpec,
+              fonts: [fontDir("corrupt-fonts")],
+              bundledLatin: false,
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_FONT",
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+
+      // Corrupt image asset alongside BuiltDocument.fonts -> INVALID_IMAGE_ASSET and both temporary handles disposed
+      writeFileSync(join(fontFixtureRoot, "corrupt.png"), "not-a-png", "utf8");
+      const specWithBadImg = document({
+        defaultPageSize: { width: 240, height: 120 },
+        themes: multiFamilySpec.themes,
+        defaultTheme: "light",
+        pages: [page({}, image("bad", { width: 16, height: 16 }))],
+      });
+      fontDisposeSpy.mockClear();
+      imageDisposeSpy.mockClear();
+      expectF10Error(
+        () =>
+          compile(
+            builtDocument({
+              spec: specWithBadImg,
+              assets: { bad: assetFile("corrupt.png") },
+              fonts: [assetFile("a.ttf"), fontDir("fonts"), assetBytes(serifBytes)],
+              bundledLatin: false,
+            }),
+            { baseDir: fontFixtureRoot },
+          ),
+        "INVALID_IMAGE_ASSET",
+        "pages[0].root.child.key",
+        { expectCause: true },
+      );
+      expect(fontDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(imageDisposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fontDisposeSpy.mockRestore();
+      imageDisposeSpy.mockRestore();
+    }
+
+    // Combining non-empty BuiltDocument.fonts or explicit bundledLatin with options.fonts -> INVALID_VALUE
+    {
+      using externalFonts = FontSet.withBundledLatin();
+      expectF10Error(
+        () => compile(mixedDoc, { baseDir: fontFixtureRoot, fonts: externalFonts }),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: multiFamilySpec, bundledLatin: true }), {
+            baseDir: fontFixtureRoot,
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () =>
+          compile(builtDocument({ spec: multiFamilySpec, fonts: [], bundledLatin: false }), {
+            baseDir: fontFixtureRoot,
+            fonts: externalFonts,
+          }),
+        "INVALID_VALUE",
+      );
+      // Empty fonts: [] with omitted bundledLatin allows options.fonts
+      using ok = compile(builtDocument({ spec: multiFamilySpec, fonts: [] }), {
+        baseDir: fontFixtureRoot,
+        fonts: externalFonts,
+      });
+      expect(ok.hasErrors()).toBe(false);
+    }
+
+    // Invalid spec fails fast before performing disk reads for BuiltDocument.fonts
+    expectF10Error(
+      () =>
+        compile(
+          builtDocument({
+            spec: {
+              ...multiFamilySpec,
+              defaultPageSize: { width: Number.NaN, height: 180 },
+            },
+            fonts: [assetFile("missing-never-read.ttf")],
+          }),
+          { baseDir: fontFixtureRoot },
+        ),
+      "INVALID_VALUE",
+      "defaultPageSize.width",
+    );
+  });
+
   it("resolves disk font and image paths relative to process.cwd() when options.baseDir is omitted", () => {
     const cwdRelativeRegular = relative(
       process.cwd(),
@@ -1776,4 +2028,243 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
       rmSync(outRoot, { recursive: true, force: true });
     }
   });
+
+  it("writes deterministic PNG files via savePng, strips baseDir, supports Scale and Canvas modes, disposes session on error, and enforces validation without premature mkdir", () => {
+    const outRoot = mkdtempSync(join(tmpdir(), "f10-save-png-"));
+    try {
+      const cleanSpec = document({
+        metadata: { title: "Save PNG Clean" },
+        defaultPageSize: { width: 400, height: 240 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page({ id: "p1", fill: "#F8FAFC" }, box({ padding: 20 }, text("body", "PNG page 1"))),
+          page({ id: "p2", fill: "#0F172A" }, box({ padding: 20 }, text("body", "PNG page 2"))),
+        ],
+      });
+      const overflowSpec = document({
+        metadata: { title: "Save PNG Overflow" },
+        defaultPageSize: { width: 200, height: 100 },
+        themes: { light: makeLightTheme() },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1" },
+            box(
+              { padding: 10, height: 24, label: "tight" },
+              text("body", "Overflowing line 1 line 2 line 3 line 4 line 5 line 6 line 7 line 8"),
+            ),
+          ),
+        ],
+      });
+
+      const cleanDoc = compile(cleanSpec);
+      const overflowDoc = compile(overflowSpec);
+      try {
+        // Default savePng with baseDir creates nested parent dirs and matches emitPng() + RasterSession.renderPng().
+        using defaultSess = openRasterSession(cleanDoc);
+        const expectedDefaultP1 = defaultSess.renderPng(1);
+        expect(Buffer.compare(cleanDoc.emitPng(1), expectedDefaultP1)).toBe(0);
+        const emittedFrameP1 = cleanDoc.emitFrame(1);
+        const expectedFrameP1 = defaultSess.renderFrame(1);
+        expect(emittedFrameP1.width).toBe(expectedFrameP1.width);
+        expect(emittedFrameP1.height).toBe(expectedFrameP1.height);
+        expect(Buffer.compare(emittedFrameP1.data, expectedFrameP1.data)).toBe(0);
+        savePng(cleanDoc, 1, "nested/dir/page1.png", { baseDir: outRoot });
+        const writtenP1 = new Uint8Array(readFileSync(join(outRoot, "nested/dir/page1.png")));
+        expect(Buffer.compare(writtenP1, expectedDefaultP1)).toBe(0);
+        expect(writtenP1.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+
+        // Canvas letterboxing options with baseDir stripped cleanly and page selected by ID.
+        const canvasOpts: SavePngOptions = {
+          baseDir: outRoot,
+          size: { type: "canvas", width: 640, height: 360 },
+        };
+        using canvasSess = openRasterSession(cleanDoc, {
+          size: { type: "canvas", width: 640, height: 360 },
+        });
+        const expectedCanvasP2 = canvasSess.renderPng("p2");
+        expect(
+          Buffer.compare(
+            cleanDoc.emitPng("p2", { size: { type: "canvas", width: 640, height: 360 } }),
+            expectedCanvasP2,
+          ),
+        ).toBe(0);
+        savePng(cleanDoc, "p2", "nested/dir/page2-canvas.png", canvasOpts);
+        const writtenCanvasP2 = new Uint8Array(
+          readFileSync(join(outRoot, "nested/dir/page2-canvas.png")),
+        );
+        expect(Buffer.compare(writtenCanvasP2, expectedCanvasP2)).toBe(0);
+
+        // Omitted baseDir resolves relative to process.cwd().
+        const cwdRelPng = relative(process.cwd(), join(outRoot, "cwd-rel/page1.png"));
+        savePng(cleanDoc, 1, cwdRelPng);
+        expect(
+          Buffer.compare(
+            new Uint8Array(readFileSync(join(outRoot, "cwd-rel/page1.png"))),
+            expectedDefaultP1,
+          ),
+        ).toBe(0);
+
+        // Prototype-chain baseDir is ignored and own baseDir getter is read once.
+        const objProto: unknown = Object.getPrototypeOf({});
+        if (typeof objProto === "object" && objProto !== null) {
+          Reflect.defineProperty(objProto, "baseDir", {
+            get(): never {
+              throw new Error("inherited baseDir getter must not be invoked");
+            },
+            configurable: true,
+          });
+          try {
+            const protoSafeRel = relative(process.cwd(), join(outRoot, "proto-safe/page1.png"));
+            savePng(cleanDoc, 1, protoSafeRel, { size: { type: "scale", scale: 2 } });
+            expect(
+              Buffer.compare(
+                new Uint8Array(readFileSync(join(outRoot, "proto-safe/page1.png"))),
+                expectedDefaultP1,
+              ),
+            ).toBe(0);
+          } finally {
+            Reflect.deleteProperty(objProto, "baseDir");
+          }
+        }
+        let pngBaseDirReads = 0;
+        const singleReadOpts: SavePngOptions = {
+          get baseDir(): string {
+            pngBaseDirReads += 1;
+            return outRoot;
+          },
+          size: { type: "scale", scale: 2 },
+        };
+        savePng(cleanDoc, 1, "single-read/page1.png", singleReadOpts);
+        expect(pngBaseDirReads).toBe(1);
+        expect(
+          Buffer.compare(
+            new Uint8Array(readFileSync(join(outRoot, "single-read/page1.png"))),
+            expectedDefaultP1,
+          ),
+        ).toBe(0);
+
+        // Forged non-CompiledDocument fails brand check with TypeError before mkdir.
+        const forgedDir = join(outRoot, "forged-png-dir");
+        expect(() => {
+          Reflect.apply(savePng, undefined, [
+            { emitPng: () => expectedDefaultP1 },
+            1,
+            "forged-png-dir/out.png",
+            { baseDir: outRoot },
+          ]);
+        }).toThrow(TypeError);
+        expect(existsSync(forgedDir)).toBe(false);
+
+        // Invalid paths fail with INVALID_VALUE before rendering or mkdir.
+        for (const badPath of ["", "   ", "\t\n", 123, null, undefined]) {
+          expectF10Error(
+            () =>
+              Reflect.apply(savePng, undefined, [overflowDoc, 1, badPath, { baseDir: outRoot }]),
+            "INVALID_VALUE",
+          );
+        }
+
+        // Non-plain options or bad baseDir fail with INVALID_VALUE before mkdir.
+        for (const badOpt of [
+          "not-obj",
+          42,
+          null,
+          [],
+          new Date(),
+          { baseDir: 123 },
+          { baseDir: "" },
+          { baseDir: "   " },
+        ]) {
+          expectF10Error(
+            () => Reflect.apply(savePng, undefined, [cleanDoc, 1, "bad-png-opt/out.png", badOpt]),
+            "INVALID_VALUE",
+          );
+        }
+        expect(existsSync(join(outRoot, "bad-png-opt"))).toBe(false);
+
+        // Unknown options fail with INVALID_JSON before mkdir.
+        expectF10Error(
+          () =>
+            Reflect.apply(savePng, undefined, [
+              cleanDoc,
+              1,
+              "unknown-png-opt/out.png",
+              { baseDir: outRoot, unknownField: true },
+            ]),
+          "INVALID_JSON",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "unknown-png-opt"))).toBe(false);
+
+        // Invalid RasterOptions fail with INVALID_RASTER_OPTIONS ahead of EMIT_BLOCKED without mkdir.
+        expectF10Error(
+          () =>
+            savePng(overflowDoc, 1, "invalid-raster-opt/out.png", {
+              baseDir: outRoot,
+              size: { type: "scale", scale: 0 },
+            }),
+          "INVALID_RASTER_OPTIONS",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "invalid-raster-opt"))).toBe(false);
+
+        // Hard Pass 3 errors fail with EMIT_BLOCKED without mkdir.
+        expectF10Error(
+          () => savePng(overflowDoc, 1, "blocked-png-dir/out.png", { baseDir: outRoot }),
+          "EMIT_BLOCKED",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "blocked-png-dir"))).toBe(false);
+
+        // Invalid page selector fails without mkdir and keeps CompiledDocument healthy.
+        expectF10Error(
+          () => savePng(cleanDoc, "missing", "bad-page-dir/out.png", { baseDir: outRoot }),
+          "INVALID_PAGE_SELECTOR",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => savePng(cleanDoc, 0, "bad-page-dir/out.png", { baseDir: outRoot }),
+          "INVALID_JSON",
+          undefined,
+          { expectCause: true },
+        );
+        expect(existsSync(join(outRoot, "bad-page-dir"))).toBe(false);
+
+        // Unwritable paths wrap I/O failures as RASTER_EMIT_FAILED preserving cause.
+        const regularFile = join(outRoot, "png-blocker.txt");
+        writeFileSync(regularFile, "not a directory", "utf8");
+        expectF10Error(
+          () => savePng(cleanDoc, 1, "png-blocker.txt/out.png", { baseDir: outRoot }),
+          "RASTER_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+        expectF10Error(
+          () => savePng(cleanDoc, 1, ".", { baseDir: outRoot }),
+          "RASTER_EMIT_FAILED",
+          undefined,
+          { expectCause: true },
+        );
+
+        // Disposed CompiledDocument throws HANDLE_DISPOSED without creating parent dirs.
+        cleanDoc.dispose();
+        expectF10Error(
+          () => savePng(cleanDoc, 1, "disposed-png-dir/out.png", { baseDir: outRoot }),
+          "HANDLE_DISPOSED",
+        );
+        expect(existsSync(join(outRoot, "disposed-png-dir"))).toBe(false);
+      } finally {
+        cleanDoc.dispose();
+        overflowDoc.dispose();
+      }
+    } finally {
+      rmSync(outRoot, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

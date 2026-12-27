@@ -18,6 +18,7 @@ pub(crate) mod scene;
 pub(crate) mod stacked_area;
 pub(crate) mod stacked_horizontal_bars;
 pub(crate) mod stacked_timeline_bars;
+pub(crate) mod tag;
 pub(crate) mod theme;
 pub(crate) mod timeline_bars;
 pub(crate) mod treemap;
@@ -110,6 +111,7 @@ pub(crate) use stacked_horizontal_bars::{
 #[cfg(test)]
 pub(crate) use stacked_timeline_bars::STACKED_TIMELINE_BARS_BAND_PADDING;
 pub(crate) use stacked_timeline_bars::{StackedTimelineBarsInput, render_stacked_timeline_bars};
+pub(crate) use tag::{ChartPart, ChartRole, ChartTag, ChartTarget};
 pub(crate) use theme::{
     ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
 };
@@ -118,7 +120,7 @@ pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;
 pub(crate) use timeline_bars::{TimelineBarsInput, render_timeline_bars};
 pub(crate) use treemap::{
     GroupedTreemapInput, TreemapGroupInput, TreemapInput, TreemapItemInput, render_grouped_treemap,
-    render_treemap,
+    render_treemap, treemap_layout_ranks,
 };
 pub(crate) use variance_bridge::{
     VarianceBridgeInput, VarianceBridgeStepInput, render_variance_bridge,

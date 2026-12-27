@@ -411,6 +411,9 @@ where
             ChartPrimitive::ClipRect { rect, children } => {
                 lower_clip_rect(env, *rect, children, active_clip, out)?;
             }
+            ChartPrimitive::Tagged { tag: _, children } => {
+                lower_primitives(env, children, active_clip, out)?;
+            }
         }
     }
     Ok(())
@@ -2014,6 +2017,7 @@ mod tests {
             plot_box,
             font_families: vec!["Instrument Sans".to_owned()],
             primitives,
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -2132,6 +2136,7 @@ mod tests {
             plot_box,
             font_families: vec!["Instrument Sans".to_owned()],
             primitives,
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -2485,6 +2490,7 @@ mod tests {
             viewport: vp,
             plot_box,
             font_families: vec!["Instrument Sans".to_owned()],
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -2846,6 +2852,7 @@ mod tests {
                     plot_box,
                     font_families: vec!["Instrument Sans".to_owned()],
                     primitives: Vec::new(),
+                    zero_baseline: None,
                     compact_mode: ChartCompactMode::Regular,
                     clip_state: ChartClipState::Unclipped,
                     domains: None,
@@ -2882,6 +2889,7 @@ mod tests {
                         }],
                     }],
                     compact_mode: ChartCompactMode::Regular,
+                    zero_baseline: None,
                     clip_state: ChartClipState::Clipped,
                     domains: None,
                     category_ticks: None,
@@ -2924,6 +2932,7 @@ mod tests {
             viewport: ChartViewport::new(pt(260.0), pt(160.0)).unwrap(),
             plot_box: Rect::new(pt(40.0), pt(40.0), pt(120.0), pt(80.0)).unwrap(),
             font_families: vec!["Instrument Sans".to_owned()],
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Clipped,
             domains: None,
@@ -3416,6 +3425,7 @@ mod tests {
             plot_box: Rect::new(pt(10.0), pt(10.0), pt(240.0), pt(140.0)).unwrap(),
             font_families: families.clone(),
             primitives,
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -3608,6 +3618,7 @@ mod tests {
                 viewport: ChartViewport::new(pt(340.0), pt(340.0)).unwrap(),
                 plot_box: clip_rect,
                 font_families: vec!["Instrument Sans".to_owned()],
+                zero_baseline: None,
                 compact_mode: ChartCompactMode::Regular,
                 clip_state: ChartClipState::Unclipped,
                 domains: None,

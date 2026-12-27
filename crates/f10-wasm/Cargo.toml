@@ -12,10 +12,11 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["bundled-fonts", "svg", "pptx"]
+default = ["bundled-fonts", "svg", "pptx", "raster"]
 bundled-fonts = ["dep:f10-fonts"]
 svg = ["f10-core/svg"]
 pptx = ["f10-core/pptx"]
+raster = ["f10-core/raster"]
 
 [dependencies]
 f10-core.workspace = true

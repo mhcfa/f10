@@ -18,6 +18,7 @@ use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     LabeledRect, TextBoxMetrics, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
 
@@ -44,6 +45,7 @@ impl BandStripOrientation {
 
 pub(super) struct PendingBandLabel<'a> {
     band_idx: usize,
+    mark_index: usize,
     text: &'a str,
     color: Rgba,
     strip_orientation: BandStripOrientation,
@@ -56,6 +58,7 @@ pub(super) struct PendingBandEdge {
     pub(super) edge_pt: Pt,
     pub(super) stroke: ChartStroke,
     pub(super) band_idx: usize,
+    pub(super) mark_index: usize,
 }
 
 fn make_band_edge_point(
@@ -102,18 +105,31 @@ pub(super) fn emit_band_edge_segments<'a>(
         f64::from(edge.stroke.width.get()),
         label_boxes.copied().map(Aabb::from_rect),
     )?;
+    let mut edge_lines = Vec::with_capacity(segments.len());
     for (seg_start, seg_end) in segments {
-        out.push(ChartPrimitive::Line {
+        edge_lines.push(ChartPrimitive::Line {
             start: make_band_edge_point(edge.strip_orientation, edge.edge_pt, seg_start),
             end: make_band_edge_point(edge.strip_orientation, edge.edge_pt, seg_end),
             stroke: edge.stroke,
         });
     }
+    ChartPrimitive::push_tagged(
+        out,
+        ChartTag::target(
+            ChartTarget::Mark {
+                mark_index: edge.mark_index,
+            },
+            ChartPart::Stroke,
+            None,
+        ),
+        edge_lines,
+    );
     Ok(())
 }
 
 pub(super) struct ResolvedBand<'a> {
     pub(super) band_idx: usize,
+    pub(super) mark_index: usize,
     pub(super) strip_orientation: BandStripOrientation,
     pub(super) start_pt: Pt,
     pub(super) end_pt: Pt,
@@ -215,12 +231,21 @@ pub(super) fn emit_resolved_bands_background<'a>(
         let fill_color = scale_rgba_alpha(band.base_color, band.opacity);
         let mut emitted_fill = false;
         if fill_color.a > 0 && fill_rect.width().is_positive() && fill_rect.height().is_positive() {
-            band_fills.push(ChartPrimitive::Rect {
-                rect: fill_rect,
-                radius: Pt::ZERO,
-                fill: Some(fill_color),
-                stroke: None,
-            });
+            band_fills.push(ChartPrimitive::tagged_one(
+                ChartTag::target(
+                    ChartTarget::Mark {
+                        mark_index: band.mark_index,
+                    },
+                    ChartPart::Shape,
+                    None,
+                ),
+                ChartPrimitive::Rect {
+                    rect: fill_rect,
+                    radius: Pt::ZERO,
+                    fill: Some(fill_color),
+                    stroke: None,
+                },
+            ));
             emitted_fill = true;
         }
 
@@ -241,6 +266,7 @@ pub(super) fn emit_resolved_bands_background<'a>(
                     edge_pt: band.start_pt,
                     stroke,
                     band_idx: band.band_idx,
+                    mark_index: band.mark_index,
                 });
                 has_in_domain_edge = true;
             }
@@ -251,6 +277,7 @@ pub(super) fn emit_resolved_bands_background<'a>(
                     edge_pt: band.end_pt,
                     stroke,
                     band_idx: band.band_idx,
+                    mark_index: band.mark_index,
                 });
                 has_in_domain_edge = true;
             }
@@ -261,6 +288,7 @@ pub(super) fn emit_resolved_bands_background<'a>(
         {
             pending_labels.push(PendingBandLabel {
                 band_idx: band.band_idx,
+                mark_index: band.mark_index,
                 text,
                 color: band.base_color,
                 strip_orientation: band.strip_orientation,
@@ -278,7 +306,7 @@ pub(super) fn emit_resolved_bands_background<'a>(
 /// Pass 1: Prepend categorical `band` background fills behind series via `emit_resolved_bands_background`.
 pub(super) fn render_bands_background<'a>(
     ctx: &mut CartesianPlotContext<'_>,
-    bands: &[&'a BandMark],
+    bands: &[(usize, &'a BandMark)],
     env: &MarkRenderEnv<'_>,
     outcome: &mut OverlayMarksOutcome,
 ) -> Result<(Vec<PendingBandLabel<'a>>, Vec<PendingBandEdge>), ChartError> {
@@ -289,7 +317,7 @@ pub(super) fn render_bands_background<'a>(
     let (d_min, d_max) = ctx.value_scale.domain();
     let mut resolved = Vec::with_capacity(bands.len());
 
-    for (band_idx, &band) in bands.iter().enumerate() {
+    for (band_idx, &(mark_index, band)) in bands.iter().enumerate() {
         let strip_orientation = BandStripOrientation::resolve(ctx.orientation, band.span);
         let (start_pt, end_pt, emit_start, emit_end) = match band.span {
             BandSpan::Value { start, end } => {
@@ -336,6 +364,7 @@ pub(super) fn render_bands_background<'a>(
         };
         resolved.push(ResolvedBand {
             band_idx,
+            mark_index,
             strip_orientation,
             start_pt,
             end_pt,
@@ -521,6 +550,7 @@ pub(super) fn render_band_inline_labels(
             canvas,
             env,
             InlineLabelRequest {
+                mark_index: pending.mark_index,
                 text: pending.text,
                 color: InlineLabelColor::Fixed(pending.color),
                 tnum: false,

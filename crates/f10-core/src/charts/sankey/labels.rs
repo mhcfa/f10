@@ -9,6 +9,7 @@ use crate::charts::scene::{
     ChartTextAnchor, ChartTextBaseline, ChartViewport, CollisionDetailList, TextBoxMetrics,
     chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
+use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::{ValueFormatSpec, format_number};
@@ -285,6 +286,7 @@ pub(super) struct EmittedSankeyLabels {
 pub(super) struct SankeyLabelEmitEnv<'a> {
     pub(super) topo: &'a SolvedTopology,
     pub(super) geom: &'a SankeyGeometry,
+    pub(super) node_ids: &'a [&'a str],
     pub(super) headers: &'a PreparedStageHeaders,
     pub(super) node_labels: &'a [Option<PreparedNodeLabel>],
     pub(super) node_label_mode: SankeyNodeLabelMode,
@@ -400,7 +402,7 @@ pub(super) fn emit_sankey_headers_and_labels(
                 top_offset: lbl.top_offset,
                 bottom_offset: lbl.bottom_offset,
             });
-            col_entries.push((*placed, lbl));
+            col_entries.push((node_idx, *placed, lbl));
         }
         if col_entries.is_empty() {
             continue;
@@ -433,9 +435,20 @@ pub(super) fn emit_sankey_headers_and_labels(
             (col_r + env.density.label_gap, ChartTextAnchor::Start)
         };
 
-        for ((placed, lbl), label_cy) in col_entries.into_iter().zip(label_centers) {
-            let raw_aabb =
-                emit_node_label_lines(lbl, label_x, label_cy, anchor, env, &mut text_primitives)?;
+        for ((node_idx, placed, lbl), label_cy) in col_entries.into_iter().zip(label_centers) {
+            let node_id = env.node_ids.get(node_idx).copied().unwrap_or_default();
+            let target = ChartTarget::SankeyNode {
+                node_id: node_id.to_owned(),
+            };
+            let raw_aabb = emit_node_label_lines(
+                lbl,
+                target.clone(),
+                label_x,
+                label_cy,
+                anchor,
+                env,
+                &mut text_primitives,
+            )?;
 
             // Displaced connector when PAV shifts the label center outside `[node.y, node.y + node.h]`.
             if label_cy < placed.y || label_cy > placed.y + placed.h {
@@ -446,11 +459,18 @@ pub(super) fn emit_sankey_headers_and_labels(
                 } else {
                     (placed.right, label_x - env.density.connector_inset)
                 };
-                connector_primitives.push(ChartPrimitive::Line {
-                    start: point_from_f64("sankey.connector.start", node_edge_x, placed.center_y)?,
-                    end: point_from_f64("sankey.connector.end", label_edge_x, label_cy)?,
-                    stroke: connector_stroke,
-                });
+                connector_primitives.push(ChartPrimitive::tagged_one(
+                    ChartTag::target(target.clone(), ChartPart::Leader, None),
+                    ChartPrimitive::Line {
+                        start: point_from_f64(
+                            "sankey.connector.start",
+                            node_edge_x,
+                            placed.center_y,
+                        )?,
+                        end: point_from_f64("sankey.connector.end", label_edge_x, label_cy)?,
+                        stroke: connector_stroke,
+                    },
+                ));
             }
 
             let effective_aabb = if is_interior
@@ -458,7 +478,7 @@ pub(super) fn emit_sankey_headers_and_labels(
             {
                 let pill_rect =
                     expand_label_backdrop(raw_aabb, is_compact).to_rect("sankey.label_backdrop")?;
-                emit_label_backdrop(&mut backdrop_primitives, pill_rect, backdrop_fill)?;
+                emit_label_backdrop(&mut backdrop_primitives, pill_rect, backdrop_fill, target)?;
                 Aabb::from_rect(pill_rect)
             } else {
                 raw_aabb
@@ -517,6 +537,7 @@ fn overlaps_any_visible_ribbon(ribbons: &[PlacedRibbon], aabb: Aabb) -> bool {
 
 fn emit_node_label_lines(
     lbl: &PreparedNodeLabel,
+    target: ChartTarget,
     label_x: f64,
     label_cy: f64,
     anchor: ChartTextAnchor,
@@ -524,6 +545,7 @@ fn emit_node_label_lines(
     text_primitives: &mut Vec<ChartPrimitive>,
 ) -> Result<Aabb, ChartError> {
     let typo = env.resolved.typography;
+    let label_tag = ChartTag::target(target, ChartPart::Label, None);
     match lbl.line2.as_ref() {
         Some(line2) => {
             let union_top = label_cy - lbl.top_offset;
@@ -544,28 +566,34 @@ fn emit_node_label_lines(
             )?;
             let rect2 = chart_text_aabb(pos2, anchor, ChartTextBaseline::CapCenter, line2.metrics)?;
 
-            text_primitives.push(ChartPrimitive::Text(ChartText {
-                content: lbl.line1.text.clone(),
-                position: pos1,
-                anchor,
-                baseline: ChartTextBaseline::CapCenter,
-                size: typo.tick_size,
-                weight: NODE_NAME_WEIGHT,
-                italic: false,
-                tnum: false,
-                color: env.theme.label_color,
-            }));
-            text_primitives.push(ChartPrimitive::Text(ChartText {
-                content: line2.text.clone(),
-                position: pos2,
-                anchor,
-                baseline: ChartTextBaseline::CapCenter,
-                size: typo.value_size,
-                weight: NODE_METRIC_WEIGHT,
-                italic: false,
-                tnum: true,
-                color: env.theme.muted_label_color,
-            }));
+            ChartPrimitive::push_tagged(
+                text_primitives,
+                label_tag,
+                vec![
+                    ChartPrimitive::Text(ChartText {
+                        content: lbl.line1.text.clone(),
+                        position: pos1,
+                        anchor,
+                        baseline: ChartTextBaseline::CapCenter,
+                        size: typo.tick_size,
+                        weight: NODE_NAME_WEIGHT,
+                        italic: false,
+                        tnum: false,
+                        color: env.theme.label_color,
+                    }),
+                    ChartPrimitive::Text(ChartText {
+                        content: line2.text.clone(),
+                        position: pos2,
+                        anchor,
+                        baseline: ChartTextBaseline::CapCenter,
+                        size: typo.value_size,
+                        weight: NODE_METRIC_WEIGHT,
+                        italic: false,
+                        tnum: true,
+                        color: env.theme.muted_label_color,
+                    }),
+                ],
+            );
 
             let a1 = Aabb::from_rect(rect1);
             let a2 = Aabb::from_rect(rect2);
@@ -584,17 +612,20 @@ fn emit_node_label_lines(
                 ChartTextBaseline::CapCenter,
                 lbl.line1.metrics,
             )?;
-            text_primitives.push(ChartPrimitive::Text(ChartText {
-                content: lbl.line1.text.clone(),
-                position: pos1,
-                anchor,
-                baseline: ChartTextBaseline::CapCenter,
-                size: typo.tick_size,
-                weight: NODE_NAME_WEIGHT,
-                italic: false,
-                tnum: false,
-                color: env.theme.label_color,
-            }));
+            text_primitives.push(ChartPrimitive::tagged_one(
+                label_tag,
+                ChartPrimitive::Text(ChartText {
+                    content: lbl.line1.text.clone(),
+                    position: pos1,
+                    anchor,
+                    baseline: ChartTextBaseline::CapCenter,
+                    size: typo.tick_size,
+                    weight: NODE_NAME_WEIGHT,
+                    italic: false,
+                    tnum: false,
+                    color: env.theme.label_color,
+                }),
+            ));
             Ok(Aabb::from_rect(rect1))
         }
     }

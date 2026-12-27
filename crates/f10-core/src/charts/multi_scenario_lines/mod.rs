@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
+    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
     validate_forecast_start,
 };
 use crate::charts::marks::{
@@ -236,6 +236,7 @@ pub fn render_multi_scenario_lines(
         theme,
         fonts,
         &prepared.premeasured_missing_glyphs,
+        ZeroBaselinePolicy::InDomainOnly,
         |ctx| {
             // 1-2. Sparse polylines with exact f64 vertical slab clipping + typed markers.
             let limit_kind = AxisLimitKind::from_explicit(spec.y_lim);

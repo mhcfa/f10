@@ -2,9 +2,14 @@ import { resolve } from "node:path";
 
 import type { DebugPdfOptions, DocumentSummary, MarkdownOptions } from "../../audit.js";
 import { describeError, formatUnknownValue, isF10Error } from "../../errors.js";
-import { compileWithFileResolver } from "../../runtime.js";
-import type { CompiledDocument, FontSet } from "../../runtime.js";
-import { listFontDirFiles, loadFonts } from "../fonts.js";
+import {
+  FontSet,
+  compileWithFileResolver,
+  extractBuiltDocumentInput,
+  resolveFontSourceEntries,
+} from "../../runtime.js";
+import type { CompiledDocument } from "../../runtime.js";
+import { createNodeFontSourceResolver, readFontPathBytes } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { writeOutputBytesToFile } from "../output.js";
 import { initNode } from "../wasm.js";
@@ -14,7 +19,6 @@ import type {
   CheckCommand,
   CheckCommandOutput,
   CheckFormat,
-  CliFontSource,
   GuideCommand,
   RenderCommand,
 } from "./args.js";
@@ -29,8 +33,10 @@ import type { CheckJsonOutput } from "./format.js";
 import { loadDocumentInput } from "./input.js";
 import type { LoadedDocumentInput } from "./input.js";
 import { initAgentSkill, renderGuide } from "./skills.js";
+import { runVideoCommand } from "./video.js";
+import type { PreparedCliDocument, VideoCheckFormat, VideoCheckJsonOutput } from "./video.js";
 
-export type { CheckFormat, CheckJsonOutput };
+export type { CheckFormat, CheckJsonOutput, VideoCheckFormat, VideoCheckJsonOutput };
 
 export interface CliIo {
   readonly cwd: string;
@@ -39,6 +45,9 @@ export interface CliIo {
   readonly writeStdout: (text: string) => void | Promise<void>;
   readonly writeStdoutBytes: (bytes: Uint8Array) => void | Promise<void>;
   readonly writeStderr: (text: string) => void | Promise<void>;
+  readonly stderrIsTty?: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -48,7 +57,10 @@ export class CliIoError extends Error {
   override readonly name = "CliIoError";
 }
 
-function readDefaultStdin(): Promise<string> {
+function readDefaultStdin(signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted === true) {
+    return Promise.reject(new Error("stdin read aborted", { cause: signal.reason }));
+  }
   return new Promise<string>((resolveRead, rejectRead) => {
     const chunks: Uint8Array[] = [];
 
@@ -56,6 +68,7 @@ function readDefaultStdin(): Promise<string> {
       process.stdin.off("data", onData);
       process.stdin.off("end", onEnd);
       process.stdin.off("error", onError);
+      signal?.removeEventListener("abort", onAbort);
     };
 
     const onData = (chunk: unknown): void => {
@@ -76,9 +89,16 @@ function readDefaultStdin(): Promise<string> {
       rejectRead(err);
     };
 
+    const onAbort = (): void => {
+      cleanup();
+      process.stdin.pause();
+      rejectRead(new Error("stdin read aborted", { cause: signal?.reason }));
+    };
+
     process.stdin.on("data", onData);
     process.stdin.once("end", onEnd);
     process.stdin.once("error", onError);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -183,81 +203,114 @@ function writeStreamChunk(
 /**
  * Creates the default Node process-backed `CliIo` adapter with backpressure-aware stream writes.
  */
-export function createDefaultCliIo(): CliIo {
+export function createDefaultCliIo(signal?: AbortSignal): CliIo {
   return {
     get cwd(): string {
       return process.cwd();
     },
-    readStdin: readDefaultStdin,
+    get stderrIsTty(): boolean {
+      const isTty: unknown = process.stderr.isTTY;
+      return isTty === true;
+    },
+    readStdin: (): Promise<string> => readDefaultStdin(signal),
     writeStdout: (text: string): Promise<void> => writeStreamChunk(process.stdout, text, "reject"),
     writeStdoutBytes: (bytes: Uint8Array): Promise<void> =>
       writeStreamChunk(process.stdout, bytes, "reject"),
     writeStderr: (text: string): Promise<void> => writeStreamChunk(process.stderr, text, "absorb"),
+    ...(signal !== undefined ? { signal } : {}),
   };
 }
 
 function buildMarkdownOptions(
   output: Extract<CheckCommandOutput, { readonly format: "layout" }>,
 ): MarkdownOptions | undefined {
-  if (output.pages === undefined && output.wrappers === undefined) {
+  if (output.pages === undefined) {
     return undefined;
   }
-  return {
-    ...(output.pages !== undefined ? { pages: output.pages } : {}),
-    ...(output.wrappers !== undefined ? { wrappers: output.wrappers } : {}),
-  };
+  return { pages: output.pages };
 }
 
 function buildDebugPdfOptions(
   mode: Extract<RenderCommand["mode"], { readonly kind: "debug" }>,
 ): DebugPdfOptions | undefined {
-  if (mode.pages === undefined && mode.wrappers === undefined) {
+  if (mode.pages === undefined) {
     return undefined;
   }
+  return { pages: mode.pages };
+}
+
+/**
+ * Composes `BuiltDocument.bundledLatin ?? true`, `BuiltDocument.fonts` (resolved from
+ * `loaded.baseDir`), and CLI `--font <path>` entries (resolved from `cwd`) additively into one
+ * `FontSet`, returning a stripped document input with `fonts`/`bundledLatin` removed so
+ * `compileWithFileResolver()` / `renderVideoInput()` never trip the programmatic conflict guard.
+ */
+function prepareCliDocument(
+  loaded: LoadedDocumentInput,
+  cliFontPaths: readonly string[],
+  cwd: string,
+): PreparedCliDocument {
+  const extracted = extractBuiltDocumentInput(loaded.document);
+
+  const builtFontBlobs =
+    extracted.fonts !== undefined
+      ? resolveFontSourceEntries(
+          extracted.fonts,
+          createNodeFontSourceResolver(loaded.baseDir),
+          "BuiltDocument.fonts",
+        )
+      : [];
+
+  const cliFontBlobs: Uint8Array[] = [];
+  for (const fontPath of cliFontPaths) {
+    cliFontBlobs.push(...readFontPathBytes(fontPath, cwd));
+  }
+
+  initNode();
+  const useBundledLatin = extracted.bundledLatin ?? true;
+  const fonts = useBundledLatin ? FontSet.withBundledLatin() : new FontSet();
+  try {
+    for (const bytes of builtFontBlobs) {
+      fonts.register(bytes);
+    }
+    for (const bytes of cliFontBlobs) {
+      fonts.register(bytes);
+    }
+  } catch (err: unknown) {
+    fonts.dispose();
+    throw err;
+  }
+
+  const document: unknown = extracted.isBuilt
+    ? extracted.assets !== undefined
+      ? { spec: extracted.spec, assets: extracted.assets }
+      : { spec: extracted.spec }
+    : extracted.spec;
+
   return {
-    ...(mode.pages !== undefined ? { pages: mode.pages } : {}),
-    ...(mode.wrappers !== undefined ? { wrappers: mode.wrappers } : {}),
+    isBuilt: extracted.isBuilt,
+    document,
+    spec: extracted.spec,
+    assets: extracted.assets,
+    fonts,
   };
 }
 
-function loadCliFonts(
-  sources: readonly CliFontSource[],
-  bundledFonts: boolean,
-  cwd: string,
-): FontSet {
-  const paths: string[] = [];
-  for (const source of sources) {
-    switch (source.kind) {
-      case "file":
-        paths.push(source.path);
-        break;
-      case "dir":
-        paths.push(...listFontDirFiles(source.path, cwd));
-        break;
-      default: {
-        const unreachable: never = source;
-        throw new Error(`unexpected font source: ${formatUnknownValue(unreachable)}`);
-      }
-    }
-  }
-  return loadFonts(paths, { bundledLatin: bundledFonts, baseDir: cwd });
-}
-
-function compileLoadedDocument(loaded: LoadedDocumentInput, fonts: FontSet): CompiledDocument {
+function compilePreparedDocument(prepared: PreparedCliDocument, baseDir: string): CompiledDocument {
   initNode();
-  return compileWithFileResolver(loaded.document, { fonts }, (key, filePath) =>
-    readImageFileBytes(key, filePath, loaded.baseDir),
+  return compileWithFileResolver(prepared.document, { fonts: prepared.fonts }, (key, filePath) =>
+    readImageFileBytes(key, filePath, baseDir),
   );
 }
 
 async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
-  const loaded = await loadDocumentInput(cmd.input, cmd.baseDir, io);
+  const loaded = await loadDocumentInput(cmd.input, io);
   let output: string;
   let hasErrors: boolean;
 
-  const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
+  const prepared = prepareCliDocument(loaded, cmd.fontPaths, io.cwd);
   try {
-    const compiled = compileLoadedDocument(loaded, fonts);
+    const compiled = compilePreparedDocument(prepared, loaded.baseDir);
     try {
       switch (cmd.output.format) {
         case "layout":
@@ -279,7 +332,7 @@ async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
       compiled.dispose();
     }
   } finally {
-    fonts.dispose();
+    prepared.fonts.dispose();
   }
 
   await io.writeStdout(output);
@@ -287,13 +340,13 @@ async function runCheck(cmd: CheckCommand, io: CliIo): Promise<number> {
 }
 
 async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
-  const loaded = await loadDocumentInput(cmd.input, cmd.baseDir, io);
+  const loaded = await loadDocumentInput(cmd.input, io);
   let outputBytes: Uint8Array;
   let summary: DocumentSummary;
 
-  const fonts = loadCliFonts(cmd.fontSources, cmd.bundledFonts, io.cwd);
+  const prepared = prepareCliDocument(loaded, cmd.fontPaths, io.cwd);
   try {
-    const compiled = compileLoadedDocument(loaded, fonts);
+    const compiled = compilePreparedDocument(prepared, loaded.baseDir);
     try {
       switch (cmd.mode.kind) {
         case "debug":
@@ -331,7 +384,7 @@ async function runRender(cmd: RenderCommand, io: CliIo): Promise<number> {
       compiled.dispose();
     }
   } finally {
-    fonts.dispose();
+    prepared.fonts.dispose();
   }
 
   const statusLine = formatRenderStatus(cmd.output, outputBytes.byteLength, summary, cmd.mode.kind);
@@ -395,6 +448,12 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
         return await runCheck(cmd, activeIo);
       case "render":
         return await runRender(cmd, activeIo);
+      case "video-check":
+      case "video-render":
+        return await runVideoCommand(cmd, activeIo, {
+          prepareCliDocument,
+          compilePreparedDocument,
+        });
       case "guide":
         return await runGuide(cmd, activeIo);
       case "agent-init":

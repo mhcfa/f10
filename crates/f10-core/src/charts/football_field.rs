@@ -4,13 +4,13 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    HorizontalBarRect, HorizontalLabelPads, HorizontalLabelPlacement, HorizontalPlotBounds,
-    PremeasureHorizontalLabelEntry, PremeasuredLabel, VALUE_LABEL_WEIGHT, bar_label_gap_pt,
-    premeasure_horizontal_bar_labels, resolve_bar_label,
+    HorizontalBarAnchor, HorizontalBarRect, HorizontalLabelPads, HorizontalLabelPlacement,
+    HorizontalPlotBounds, PremeasureHorizontalLabelEntry, PremeasuredLabel, VALUE_LABEL_WEIGHT,
+    bar_label_gap_pt, premeasure_horizontal_bar_labels, resolve_bar_label,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, render_cartesian_frame_with_premeasured,
+    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -29,6 +29,7 @@ use crate::charts::scene::{
     ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb,
     marker_optical_half_extent, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
@@ -294,6 +295,7 @@ fn push_endpoint_text(
     ctx: &mut CartesianPlotContext<'_>,
     content: String,
     cand: LabelCandidate,
+    target: ChartTarget,
     label_boxes: &mut Vec<PrimaryLabelEntry>,
     hard_obstacles: &mut Vec<Aabb>,
 ) {
@@ -303,9 +305,11 @@ fn push_endpoint_text(
         cand.rect,
         text_prim_idx,
         content.clone(),
+        target.clone(),
     ));
-    ctx.unclipped_primitives
-        .push(ChartPrimitive::Text(ChartText {
+    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        ChartTag::target(target, ChartPart::Label, None),
+        ChartPrimitive::Text(ChartText {
             content,
             position: cand.position,
             anchor: cand.anchor,
@@ -315,7 +319,8 @@ fn push_endpoint_text(
             italic: false,
             tnum: true,
             color: cand.color,
-        }));
+        }),
+    ));
 }
 
 struct PreparedFootballFieldRanges {
@@ -441,6 +446,8 @@ fn emit_range_bars(
                     lo: range.low,
                     hi: range.high,
                     color: range.color,
+                    target: ChartTarget::Range { range_index: idx },
+                    anchor: HorizontalBarAnchor::RectCenter,
                 },
                 series_obstacles,
             )?
@@ -483,7 +490,8 @@ fn emit_point_ticks(
     let tick_w_pt = pt_non_neg_from_f64("point_tick.width", tick_w_f64)?;
     let tick_half_w = 0.5 * tick_w_f64;
 
-    for (range, geom) in prepared_ranges.iter().zip(row_geoms.iter_mut()) {
+    for (range_index, (range, geom)) in prepared_ranges.iter().zip(row_geoms.iter_mut()).enumerate()
+    {
         let needs_tick = match tick_policy {
             PointTickPolicy::WithoutMidpointOnly => range.midpoint.is_none(),
             PointTickPolicy::IncludeOmittedMidpoints => true,
@@ -496,18 +504,29 @@ fn emit_point_ticks(
             let x_pt = ctx.value_scale.map(range.low)?;
             let bar_y_f64 = f64::from(geom.bar_y.get());
             let end_y = pt_from_f64("point_tick.y1", bar_y_f64 + bar_h_f64)?;
-            ctx.clipped_primitives.push(ChartPrimitive::Line {
-                start: Point {
-                    x: x_pt,
-                    y: geom.bar_y,
+            let center = Point {
+                x: x_pt,
+                y: geom.bar_cy,
+            };
+            ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(
+                    ChartTarget::Range { range_index },
+                    ChartPart::Shape,
+                    Some(ChartGeometryAnchor::Center(center)),
+                ),
+                ChartPrimitive::Line {
+                    start: Point {
+                        x: x_pt,
+                        y: geom.bar_y,
+                    },
+                    end: Point { x: x_pt, y: end_y },
+                    stroke: ChartStroke {
+                        color: range.color,
+                        width: tick_w_pt,
+                        style: StrokeStyle::Solid,
+                    },
                 },
-                end: Point { x: x_pt, y: end_y },
-                stroke: ChartStroke {
-                    color: range.color,
-                    width: tick_w_pt,
-                    style: StrokeStyle::Solid,
-                },
-            });
+            ));
             let tx = f64::from(x_pt.get());
             series_obstacles.segments.push(Segment2D {
                 x1: tx,
@@ -545,7 +564,8 @@ fn emit_midpoint_diamonds(
         marker_optical_half_extent(ChartMarkerShape::Diamond, f64::from(diamond_r_pt.get()))
             + 0.5 * MIDPOINT_STROKE_WIDTH_PT;
 
-    for (range, geom) in prepared_ranges.iter().zip(row_geoms.iter_mut()) {
+    for (range_index, (range, geom)) in prepared_ranges.iter().zip(row_geoms.iter_mut()).enumerate()
+    {
         let Some(mid) = range.midpoint else {
             continue;
         };
@@ -558,20 +578,28 @@ fn emit_midpoint_diamonds(
         } else {
             resolve_midpoint_colors(explicit_midpoint_color, range.color, ctx.theme)
         };
-        ctx.clipped_primitives.push(marker_primitive(
-            ChartMarkerShape::Diamond,
-            Point {
-                x: mx_pt,
-                y: geom.bar_cy,
-            },
-            diamond_r_pt,
-            fill,
-            Some(ChartStroke {
-                color: stroke_color,
-                width: stroke_w_pt,
-                style: StrokeStyle::Solid,
-            }),
-        )?);
+        let center = Point {
+            x: mx_pt,
+            y: geom.bar_cy,
+        };
+        ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                ChartTarget::Range { range_index },
+                ChartPart::Marker,
+                Some(ChartGeometryAnchor::Center(center)),
+            ),
+            marker_primitive(
+                ChartMarkerShape::Diamond,
+                center,
+                diamond_r_pt,
+                fill,
+                Some(ChartStroke {
+                    color: stroke_color,
+                    width: stroke_w_pt,
+                    style: StrokeStyle::Solid,
+                }),
+            )?,
+        ));
         let mx = f64::from(mx_pt.get());
         let my = f64::from(geom.bar_cy.get());
         let vis_l = (mx - half_extent).clamp(bounds.plot_left, bounds.plot_right);
@@ -773,10 +801,11 @@ fn emit_endpoint_labels(
         tnum: true,
     };
 
-    for ((range, geom), &slot) in prepared_ranges
+    for (range_index, ((range, geom), &slot)) in prepared_ranges
         .iter()
         .zip(row_geoms.iter())
         .zip(label_slots.iter())
+        .enumerate()
     {
         let mut out_left = f64::from(
             ctx.value_scale
@@ -924,6 +953,7 @@ fn emit_endpoint_labels(
                     ctx,
                     low_text,
                     chosen.low,
+                    ChartTarget::Range { range_index },
                     &mut label_boxes,
                     &mut hard_obstacles,
                 );
@@ -932,6 +962,7 @@ fn emit_endpoint_labels(
                     ctx,
                     high_text,
                     chosen.high,
+                    ChartTarget::Range { range_index },
                     &mut label_boxes,
                     &mut hard_obstacles,
                 );
@@ -960,7 +991,14 @@ fn emit_endpoint_labels(
                 )?;
                 let (chosen, chosen_side) =
                     choose_point_label(right_cand, left_cand, &scoring, &hard_obstacles);
-                push_endpoint_text(ctx, text, chosen, &mut label_boxes, &mut hard_obstacles);
+                push_endpoint_text(
+                    ctx,
+                    text,
+                    chosen,
+                    ChartTarget::Range { range_index },
+                    &mut label_boxes,
+                    &mut hard_obstacles,
+                );
                 label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                     bar_rect: BarHostRect::from_option(geom.vis_bar),
                     own_rects: geom.bar_obs,
@@ -1135,6 +1173,7 @@ pub fn render_football_field(
         theme,
         fonts,
         &premeasured_missing_glyphs,
+        ZeroBaselinePolicy::InDomainOnly,
         |ctx| {
             let bounds = HorizontalPlotBounds::from_context(ctx);
             let bar_h = ctx.category_scale.band_width();

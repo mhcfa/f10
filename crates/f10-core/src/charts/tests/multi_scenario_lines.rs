@@ -1,5 +1,6 @@
 use super::{
-    bundled_latin_fonts, clipped_children_for_plot, measure_chart_text_aabb, pt, rgb, sample_theme,
+    bundled_latin_fonts, clipped_children_for_plot, iter_unclipped_leaves, measure_chart_text_aabb,
+    pt, rgb, sample_theme,
 };
 use crate::charts::marks::Aabb;
 use crate::charts::multi_scenario_lines::{
@@ -244,10 +245,12 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
     assert_eq!(gapped_markers.count(), 0);
 
     // Zero Path/marker primitives leak outside ClipRect.
-    assert!(!out.scene.primitives.iter().any(|p| matches!(
-        p,
-        ChartPrimitive::Path { .. } | ChartPrimitive::Circle { .. }
-    )));
+    assert!(
+        !iter_unclipped_leaves(&out.scene.primitives).any(|p| matches!(
+            p,
+            ChartPrimitive::Path { .. } | ChartPrimitive::Circle { .. }
+        ))
+    );
 
     // 3. Extreme out-of-range points under explicit `yLim` clip cleanly in f64 without error or drift.
     let extreme_input = MultiScenarioLinesInput {
@@ -429,8 +432,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     assert!(
         !out_clustered
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Bull Case"))
     );
 
@@ -439,8 +441,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     for expected in ["Bull Case 101.0", "Base Case 100.5", "Bear Case 100.0"] {
         let txt = out_clustered
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == expected => Some(t),
                 _ => None,
@@ -474,10 +475,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     .center(clustered_input.categories.len() - 1)
     .unwrap()
     .get();
-    let connectors: Vec<_> = out_clustered
-        .scene
-        .primitives
-        .iter()
+    let connectors: Vec<_> = iter_unclipped_leaves(&out_clustered.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -507,15 +505,12 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     );
     // Top legend renders series names and line swatches above plot_box.y().
     for name in ["Bull Case", "Base Case", "Bear Case"] {
-        assert!(out_legend.scene.primitives.iter().any(|p| matches!(
+        assert!(out_legend.scene.iter_leaves().any(|p| matches!(
             p,
             ChartPrimitive::Text(t) if t.content == name && t.position.y.get() < out_legend.scene.plot_box.y().get()
         )));
     }
-    let swatch_lines = out_legend
-        .scene
-        .primitives
-        .iter()
+    let swatch_lines = iter_unclipped_leaves(&out_legend.scene.primitives)
         .filter(|p| {
             matches!(
                 p,
@@ -873,8 +868,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
     assert!(out_a.diagnostics.is_empty(), "{:?}", out_a.diagnostics);
     let cons_lbl = out_a
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Consensus $131" => Some(t),
             _ => None,
@@ -953,8 +947,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
     assert!(out_b.diagnostics.is_empty(), "{:?}", out_b.diagnostics);
     let peer_lbl = out_b
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|p| match p {
             ChartPrimitive::Text(t) if t.content == "Peer Avg 46.0%" => Some(t),
             _ => None,
@@ -1015,16 +1008,15 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
         &shaper,
     )
     .unwrap();
-    let early_idx = out_c
-        .scene
-        .primitives
+    let leaves: Vec<_> = iter_unclipped_leaves(&out_c.scene.primitives).collect();
+    let early_idx = leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Early"))
         .expect("expected Early label");
     assert!(
         early_idx > 0
             && matches!(
-                &out_c.scene.primitives[early_idx - 1],
+                leaves[early_idx - 1],
                 ChartPrimitive::Rect { fill, stroke: None, .. } if *fill == Some(theme.callout_fill)
             ),
         "expected callout_fill backdrop Rect behind trapped early-ending label"
@@ -1076,10 +1068,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
     let last_cx = f64::from(band.center(2).unwrap().get());
     let plot_right = f64::from(pb.right().unwrap().get());
 
-    let alpha_conn = out
-        .scene
-        .primitives
-        .iter()
+    let alpha_conn = iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
                 if stroke.color == rgb(30, 58, 138) && stroke.width == pt(0.6) =>
@@ -1096,10 +1085,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
         last_cx + 1.5,
         plot_right + 1.5
     );
-    let beta_conn = out
-        .scene
-        .primitives
-        .iter()
+    let beta_conn = iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
                 if stroke.color == rgb(22, 101, 52) && stroke.width == pt(0.6) =>
@@ -1186,8 +1172,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
     ] {
         let lbl = out_early
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
                 _ => None,
@@ -1256,8 +1241,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
     .unwrap();
     let find_lbl = |name: &str| {
         out.scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
                 _ => None,
@@ -1306,13 +1290,12 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
         &shaper,
     )
     .unwrap();
-    let ceil_idx = out_clamped
-        .scene
-        .primitives
+    let clamped_leaves: Vec<_> = iter_unclipped_leaves(&out_clamped.scene.primitives).collect();
+    let ceil_idx = clamped_leaves
         .iter()
         .position(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Ceiling"))
         .expect("expected Ceiling referenceLine label");
-    let ceil_txt = match &out_clamped.scene.primitives[ceil_idx] {
+    let ceil_txt = match clamped_leaves[ceil_idx] {
         ChartPrimitive::Text(t) => t,
         _ => unreachable!(),
     };
@@ -1320,7 +1303,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
     assert!(
         ceil_idx == 0
             || !matches!(
-                &out_clamped.scene.primitives[ceil_idx - 1],
+                clamped_leaves[ceil_idx - 1],
                 ChartPrimitive::Rect { fill: Some(c), stroke: None, .. } if *c == theme.callout_fill
             ),
         "clamped top-edge Diamond obstacle must not extend above plot_top to force a backdrop pill"
@@ -1394,10 +1377,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         "sanity: expected last_cx + clearance ({}) > conn_x1 ({conn_x1})",
         dense_last_cx + compact_diamond_clearance
     );
-    let dense_conn = out_dense
-        .scene
-        .primitives
-        .iter()
+    let dense_conn = iter_unclipped_leaves(&out_dense.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == c_a => {
                 Some((*start, *end))
@@ -1457,10 +1437,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
             .unwrap()
             .get(),
     );
-    let oob_conn = out_oob
-        .scene
-        .primitives
-        .iter()
+    let oob_conn = iter_unclipped_leaves(&out_oob.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke } if stroke.color == c_b => {
                 Some((*start, *end))
@@ -1541,10 +1518,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
             "{loc:?} early-ending group collided: {:?}",
             out_lower.diagnostics
         );
-        let legend_card = out_lower
-            .scene
-            .primitives
-            .iter()
+        let legend_card = iter_unclipped_leaves(&out_lower.scene.primitives)
             .find_map(|p| match p {
                 ChartPrimitive::Rect {
                     rect,
@@ -1560,8 +1534,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         for name in ["Early Low Alpha", "Early Low Beta"] {
             let lbl = out_lower
                 .scene
-                .primitives
-                .iter()
+                .iter_leaves()
                 .find_map(|p| match p {
                     ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
                     _ => None,
@@ -1640,10 +1613,7 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
         "expected zero diagnostics, got {:?}",
         out.diagnostics
     );
-    let legend_card = out
-        .scene
-        .primitives
-        .iter()
+    let legend_card = iter_unclipped_leaves(&out.scene.primitives)
         .find_map(|p| match p {
             ChartPrimitive::Rect {
                 rect,
@@ -1660,8 +1630,7 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
     for name in ["Early Alpha", "Early Beta"] {
         let lbl = out
             .scene
-            .primitives
-            .iter()
+            .iter_leaves()
             .find_map(|p| match p {
                 ChartPrimitive::Text(t) if t.content == name && t.weight == 500 => Some(t),
                 _ => None,
@@ -1732,8 +1701,7 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
     let plot_right = out_clean.scene.plot_box.right().unwrap().get();
     let high_label_y = out_clean
         .scene
-        .primitives
-        .iter()
+        .iter_leaves()
         .find_map(|prim| {
             if let ChartPrimitive::Text(t) = prim
                 && t.content == "Consolidated Revenue High"

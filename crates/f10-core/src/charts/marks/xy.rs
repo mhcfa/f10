@@ -294,12 +294,12 @@ fn render_xy_overlay_marks(
     let mut ref_lines = Vec::new();
     let mut point_markers = Vec::new();
     let mut callouts = Vec::new();
-    for mark in marks {
+    for (mark_index, mark) in marks.iter().enumerate() {
         match mark {
-            XyChartMark::ReferenceLine(rl) => ref_lines.push(rl),
-            XyChartMark::Band(band) => bands.push(band),
-            XyChartMark::PointMarker(pm) => point_markers.push(pm),
-            XyChartMark::Callout(co) => callouts.push(co),
+            XyChartMark::ReferenceLine(rl) => ref_lines.push((mark_index, rl)),
+            XyChartMark::Band(band) => bands.push((mark_index, band)),
+            XyChartMark::PointMarker(pm) => point_markers.push((mark_index, pm)),
+            XyChartMark::Callout(co) => callouts.push((mark_index, co)),
         }
     }
 
@@ -311,7 +311,7 @@ fn render_xy_overlay_marks(
 
     // 1. Resolve & prepend `band` background fills behind series; record deferred boundary edges.
     let mut resolved_bands = Vec::with_capacity(bands.len());
-    for (band_idx, &band) in bands.iter().enumerate() {
+    for (band_idx, &(mark_index, band)) in bands.iter().enumerate() {
         let (strip_orientation, scale, limit_kind, raw_start, raw_end) = match band.span {
             XyBandSpan::X { start, end } => (
                 BandStripOrientation::VerticalStrip,
@@ -342,6 +342,7 @@ fn render_xy_overlay_marks(
         let vis_end = e.clamp(d_min, d_max);
         resolved_bands.push(ResolvedBand {
             band_idx,
+            mark_index,
             strip_orientation,
             start_pt: scale.map(vis_start)?,
             end_pt: scale.map(vis_end)?,
@@ -362,7 +363,7 @@ fn render_xy_overlay_marks(
 
     // 2. `referenceLine` 4-slot inline labels + segment obstacles; defer clipped segments.
     let mut resolved_ref_lines = Vec::with_capacity(ref_lines.len());
-    for &rl in &ref_lines {
+    for &(mark_index, rl) in &ref_lines {
         let (span_orientation, scale, limit_kind) = match rl.axis {
             XyAxis::X => (AxisSpanOrientation::Vertical, x_scale, limits.x),
             XyAxis::Y => (AxisSpanOrientation::Horizontal, y_scale, limits.y),
@@ -374,6 +375,7 @@ fn render_xy_overlay_marks(
             continue;
         }
         resolved_ref_lines.push(ResolvedReferenceLine {
+            mark_index,
             span_orientation,
             axis_pos_pt: scale.map(val)?,
             color: resolve_reference_line_color(rl.color, canvas.theme),
@@ -403,7 +405,7 @@ fn render_xy_overlay_marks(
 
     // 4. `pointMarker` clipped shapes + 8-slot inline labels.
     let mut resolved_point_markers = Vec::with_capacity(point_markers.len());
-    for &pm in &point_markers {
+    for &(mark_index, pm) in &point_markers {
         let Some((anchor_x_pt, anchor_y_pt)) = resolve_xy_anchor(
             x_scale,
             y_scale,
@@ -416,6 +418,7 @@ fn render_xy_overlay_marks(
             continue;
         };
         resolved_point_markers.push(ResolvedPointMarker {
+            mark_index,
             anchor_x_pt,
             anchor_y_pt,
             shape: pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
@@ -452,7 +455,7 @@ fn render_xy_overlay_marks(
 
     // 6. `callout` unclipped leader -> dot -> card -> text.
     let mut resolved_callouts = Vec::with_capacity(callouts.len());
-    for &co in &callouts {
+    for &(mark_index, co) in &callouts {
         let Some((anchor_x_pt, anchor_y_pt)) = resolve_xy_anchor(
             x_scale,
             y_scale,
@@ -465,6 +468,7 @@ fn render_xy_overlay_marks(
             continue;
         };
         resolved_callouts.push(ResolvedCallout {
+            mark_index,
             anchor_x_pt,
             anchor_y_pt,
             text: &co.text,

@@ -31,9 +31,12 @@ pub(crate) use chart::{
     ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec, XyBandMarkSpec,
     XyCalloutMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
 };
-pub(crate) use color::{ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba};
+pub(crate) use color::{
+    ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba, parse_hex_rgba,
+};
 pub(crate) use id::{
-    AnchorId, AssetKey, ColorId, FontRoleId, PageId, TableStyleId, TextStyleId, ThemeId,
+    AnchorId, AssetKey, ColorId, ElementId, FontRoleId, PageId, SpanId, TableStyleId, TextStyleId,
+    ThemeId,
 };
 pub(crate) use node::{
     Align, ArrowDimensions, ArrowHead, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec,
@@ -41,13 +44,14 @@ pub(crate) use node::{
     EdgesSpec, ElbowBendSpec, FlexItemSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
     GridSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerSpec, ListItemSpec, ListMarkerSpec,
     ListSpec, NodeSpec, PortSide, PortSpec, RowSpec, RuleSpec, SlotSizeSpec, SpanStyleSpec,
-    StackSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec,
+    StackSpec, StrokeSideSpec, TextSpec,
 };
 #[cfg(test)]
 pub(crate) use node::{LayerItemSpec, OffsetSpec};
+pub use node::{StrokeStyle, TextAlign};
+pub use table::TableRowKind;
 pub(crate) use table::{
-    CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableRowKind, TableSpec,
-    TableStyleSpec,
+    CellFillSpec, TableBorderSpec, TableCellSpec, TableColumnWidthSpec, TableSpec, TableStyleSpec,
 };
 #[cfg(test)]
 pub(crate) use table::{TableColumnSpec, TableHeaderRowSpec, TableRowSpec};
@@ -484,6 +488,24 @@ mod tests {
                 "extra": 1
             }))
             .is_err()
+        );
+
+        // Inline::Span supports optional `id` and optional `style` (defaulting to empty).
+        let id_only_span: InlineSpec = serde_json::from_value(json!({
+            "type": "span",
+            "id": "kpi-rev",
+            "runs": [{ "type": "text", "text": "$1.2B" }]
+        }))
+        .unwrap();
+        assert_eq!(
+            id_only_span,
+            InlineSpec::Span {
+                id: Some("kpi-rev".to_owned()),
+                style: SpanStyleSpec::default(),
+                runs: vec![InlineSpec::Text {
+                    text: "$1.2B".to_owned()
+                }],
+            }
         );
 
         // All 9 InlineSpec variants reject unknown fields, including zero-field variants.

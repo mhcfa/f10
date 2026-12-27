@@ -16,6 +16,7 @@ const EXPECTED_SKILL_FILES: readonly string[] = [
   "f10-reporting/references/primitives-and-layout.md",
   "f10-reporting/references/tables-and-charts.md",
   "f10-reporting/references/themes-assets-and-runtime.md",
+  "f10-reporting/references/video-and-storyboards.md",
 ];
 
 interface SkillTree {
@@ -118,7 +119,7 @@ describe("packaged agent skills (S25)", () => {
     }
   });
 
-  it("exposes strictly '.' and './node' package exports with no presets/ or dist/presets/", () => {
+  it("exposes strictly '.', './node', and './video' package exports with no presets/ or dist/presets/", () => {
     const pkg: unknown = JSON.parse(readFileSync(resolve(REPO_ROOT, "package.json"), "utf8"));
     expect(isRecord(pkg)).toBe(true);
     if (!isRecord(pkg)) {
@@ -128,7 +129,7 @@ describe("packaged agent skills (S25)", () => {
     const exportsField = pkg.exports;
     expect(isRecord(exportsField)).toBe(true);
     if (isRecord(exportsField)) {
-      expect(Object.keys(exportsField)).toStrictEqual([".", "./node"]);
+      expect(Object.keys(exportsField)).toStrictEqual([".", "./node", "./video"]);
     }
 
     expect(existsSync(resolve(REPO_ROOT, "presets"))).toBe(false);

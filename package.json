@@ -1,17 +1,19 @@
 {
   "name": "f10-engine",
-  "version": "0.5.0",
-  "description": "Programmatic document compiler with deterministic in-memory layout verification, print-grade PDF, and editable PPTX emission",
+  "version": "0.6.0",
+  "description": "Programmatic document and narrated video compiler with deterministic layout verification, PDF, editable PPTX, PNG, and MP4 output",
   "keywords": [
     "charts",
     "compiler",
     "document",
     "layout",
     "pdf",
+    "png",
     "pptx",
     "reports",
     "slides",
     "typescript",
+    "video",
     "wasm"
   ],
   "homepage": "https://github.com/mhcfa/f10",
@@ -65,10 +67,27 @@
     "./node": {
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js"
+    },
+    "./video": {
+      "browser": {
+        "types": "./dist/video/index.d.ts",
+        "import": "./dist/video/index.js",
+        "default": "./dist/video/index.js"
+      },
+      "node": {
+        "types": "./dist/node/video/index.d.ts",
+        "import": "./dist/node/video/index.js",
+        "default": "./dist/node/video/index.js"
+      },
+      "default": {
+        "types": "./dist/node/video/index.d.ts",
+        "import": "./dist/node/video/index.js",
+        "default": "./dist/node/video/index.js"
+      }
     }
   },
   "scripts": {
-    "typecheck": "tsc -b tsconfig.build.node.json && tsc --noEmit && tsc -p examples/meridian-grid/tsconfig.json --noEmit && tsc -p examples/meridian-grid-zh/tsconfig.json --noEmit && tsc -p examples/client-onboarding-form/tsconfig.json --noEmit && tsc -p examples/red-header-notice-zh/tsconfig.json --noEmit && tsc -p examples/restaurant-menus/tsconfig.json --noEmit && tsc -p examples/boarding-pass/tsconfig.json --noEmit && tsc -p examples/rpg-character-sheet/tsconfig.json --noEmit",
+    "typecheck": "tsc -b tsconfig.build.node.json && tsc --noEmit && tsc -p examples/tsconfig.json --noEmit",
     "lint": "oxlint --type-aware",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",

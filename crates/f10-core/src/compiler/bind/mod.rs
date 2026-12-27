@@ -23,12 +23,12 @@ use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Pt, Size};
 use crate::id::{FontFaceId, NodeId};
-#[cfg(any(feature = "pptx", test))]
+#[cfg(any(feature = "pptx", feature = "raster", test))]
 use crate::images::ImageBytes;
 use crate::images::{DecodedImagePayload, ImageAssets, ImageFormat};
 use crate::spec::{
-    Align, AnchorId, ArrowHead, AssetKey, ColorId, Direction, FontRoleId, ImageFit, PageId, Rgba,
-    StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
+    Align, AnchorId, ArrowHead, AssetKey, ColorId, Direction, ElementId, FontRoleId, ImageFit,
+    PageId, Rgba, SpanId, StrokeStyle, TableStyleId, TextAlign, TextStyleId, ThemeId,
 };
 
 /// Binds static page tokens, scoped theme surfaces, hermetic font stacks, image assets, and flat inline runs.
@@ -62,7 +62,7 @@ pub(crate) struct BoundImageAsset {
     pub format: ImageFormat,
     pub natural_width: f64,
     pub natural_height: f64,
-    #[cfg(any(feature = "pptx", test))]
+    #[cfg(any(feature = "pptx", feature = "raster", test))]
     pub raw_bytes: ImageBytes,
     pub payload: DecodedImagePayload,
 }
@@ -168,6 +168,24 @@ impl BoundDocument {
         }
         None
     }
+
+    /// Walks `parent` links upward starting from `node_id` itself and returns the nearest `ElementId`.
+    pub(crate) fn nearest_named_node_id(&self, node_id: NodeId) -> Option<&ElementId> {
+        let mut current = node_id;
+        let max_steps = self.node_count();
+        for _ in 0..max_steps {
+            let node = self.node(current)?;
+            if let Some(elem_id) = node.element_id.as_ref() {
+                return Some(elem_id);
+            }
+            let next = node.parent?;
+            if next == current {
+                return None;
+            }
+            current = next;
+        }
+        None
+    }
 }
 
 /// Bound theme entry with concrete colors, interned font stacks, bound text styles, bound table styles, and optional chart theme.
@@ -197,6 +215,34 @@ pub(crate) struct BoundTextStyle {
     pub tnum: bool,
 }
 
+/// Owning text-bearing container for a named inline span (`BoundSpan`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundSpanOwner {
+    Text {
+        node_id: NodeId,
+    },
+    ListItem {
+        node_id: NodeId,
+        item_index: usize,
+    },
+    TableCell {
+        node_id: NodeId,
+        raw_row_index: usize,
+        cell_index: usize,
+    },
+}
+
+/// Bound page-unique named inline span referencing UTF-8 byte range `byte_start..byte_end`
+/// inside its owner's `ShapedParagraph.text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundSpan {
+    pub id: SpanId,
+    pub ast_path: String,
+    pub owner: BoundSpanOwner,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
 /// Bound single-spread page with resolved printed `page_number`, optional `bookmark`, and concrete fill.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundPage {
@@ -207,6 +253,9 @@ pub(crate) struct BoundPage {
     pub bookmark: Option<String>,
     pub active_theme: ThemeId,
     pub root: Option<NodeId>,
+    pub node_by_element_id: IndexMap<ElementId, NodeId>,
+    pub spans: Vec<BoundSpan>,
+    pub span_by_id: IndexMap<SpanId, usize>,
 }
 
 /// Bound linear gradient color stop with concrete `Rgba`.
@@ -255,6 +304,7 @@ pub(crate) enum BoundBoxStroke {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundIndexedNode {
     pub id: NodeId,
+    pub element_id: Option<ElementId>,
     pub parent: Option<NodeId>,
     pub page_index: usize,
     pub ast_path: String,
@@ -331,10 +381,11 @@ pub(crate) enum BoundConnector {
     Bus(BoundBusConnector),
 }
 
-/// Bound `diagram` pass-through container with concrete connector strokes.
+/// Bound `diagram` pass-through container with lexical anchors and concrete connector strokes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoundDiagram {
     pub child: NodeId,
+    pub anchors: IndexMap<AnchorId, NodeId>,
     pub connectors: Vec<BoundConnector>,
 }
 

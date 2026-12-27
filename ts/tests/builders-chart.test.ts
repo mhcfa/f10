@@ -3344,4 +3344,63 @@ describe("Strict unknown-key and plain-object/array validation across all chart 
       expect(Object.hasOwn(err, "astPath")).toBe(false);
     }
   });
+
+  it("Scenario 9 (chart & exhibit): preserves unwrapped/wrapped id placement and rejects non-string id", () => {
+    const spec = timelineBars({ categories: ["Q1", "Q2"], values: [10, 20] });
+
+    // chart(spec, { id }) stays ChartNodeSpec (hasBoxWrapperOption ignores id).
+    const leafChart = chart(spec, { id: "rev-chart", label: "Revenue" });
+    expectTypeOf(leafChart).toEqualTypeOf<ChartNodeSpec>();
+    expect(leafChart).toEqual({
+      type: "chart",
+      id: "rev-chart",
+      spec,
+      label: "Revenue",
+    });
+    assertNoUndefinedOwnProperties(leafChart);
+
+    // chart(spec, { id, height }) wraps in BoxSpec carrying id and leaves inner ChartNodeSpec unnamed.
+    const wrappedChart = chart(spec, { id: "rev-wrap", height: 180, label: "Revenue" });
+    expect(wrappedChart).toEqual({
+      type: "box",
+      id: "rev-wrap",
+      height: 180,
+      label: "Revenue",
+      child: { type: "chart", spec },
+    });
+    if (wrappedChart.type === "box" && wrappedChart.child !== undefined) {
+      expect(Object.hasOwn(wrappedChart.child, "id")).toBe(false);
+      expect(Object.hasOwn(wrappedChart.child, "label")).toBe(false);
+    }
+
+    // exhibit({ body, id }) stays StackSpec; exhibit({ body, id, height }) moves id to outer BoxSpec.
+    const body = box({ height: 100 });
+    const unwrappedExhibit = exhibit({ id: "ex-stack", body, label: "Ex 1" });
+    expectTypeOf(unwrappedExhibit).toEqualTypeOf<StackSpec>();
+    expect(unwrappedExhibit.type).toBe("stack");
+    expect(unwrappedExhibit.id).toBe("ex-stack");
+    expect(unwrappedExhibit.label).toBe("Ex 1");
+
+    const wrappedExhibit = exhibit({ id: "ex-box", body, height: 220, label: "Ex 1" });
+    expect(wrappedExhibit.type).toBe("box");
+    expect(wrappedExhibit.id).toBe("ex-box");
+    expect(wrappedExhibit.label).toBe("Ex 1");
+    if (wrappedExhibit.type === "box" && wrappedExhibit.child !== undefined) {
+      expect(wrappedExhibit.child.type).toBe("stack");
+      expect(Object.hasOwn(wrappedExhibit.child, "id")).toBe(false);
+      expect(Object.hasOwn(wrappedExhibit.child, "label")).toBe(false);
+    }
+
+    // Non-string id throws F10Error("INVALID_VALUE", { astPath: "id" }) in both unwrapped & wrapped forms.
+    for (const badId of [42, null, false, {}]) {
+      expectInvalidValueAt(invoke(chart, spec, { id: badId }), "id");
+      expectInvalidValueAt(invoke(chart, spec, { id: badId, height: 180 }), "id");
+      expectInvalidValueAt(invoke(exhibit, { body, id: badId }), "id");
+      expectInvalidValueAt(invoke(exhibit, { body, id: badId, padding: 8 }), "id");
+    }
+
+    // Unknown property alongside id throws INVALID_VALUE.
+    expectInvalidValueAt(invoke(chart, spec, { id: "ok", extra: 1 }), "extra");
+    expectInvalidValueAt(invoke(exhibit, { body, id: "ok", extra: 1 }), "extra");
+  });
 });

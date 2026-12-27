@@ -21,6 +21,7 @@ use crate::charts::scene::{
     ChartTextAnchor, ChartTextBaseline, ChartViewport, LabeledRect, chart_text_aabb,
     pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_fixed_grouped};
 use crate::geometry::{Point, Pt};
@@ -197,6 +198,8 @@ struct PreparedBubblePoint {
 }
 
 struct VisibleBubble<'a> {
+    series_idx: usize,
+    point_idx: usize,
     cx: f64,
     cy: f64,
     cx_pt: Pt,
@@ -467,12 +470,23 @@ pub fn render_bubble(
                     width: stroke_w_pt,
                     style: StrokeStyle::Solid,
                 });
-                ctx.clipped_primitives.push(ChartPrimitive::Circle {
-                    center: Point { x: cx_pt, y: cy_pt },
-                    radius: radius_pt,
-                    fill,
-                    stroke,
-                });
+                let center = Point { x: cx_pt, y: cy_pt };
+                ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                    ChartTag::target(
+                        ChartTarget::XyPoint {
+                            series_index: pt.series_idx,
+                            point_index: pt.point_idx,
+                        },
+                        ChartPart::Shape,
+                        Some(ChartGeometryAnchor::Center(center)),
+                    ),
+                    ChartPrimitive::Circle {
+                        center,
+                        radius: radius_pt,
+                        fill,
+                        stroke,
+                    },
+                ));
 
                 let cx = f64::from(cx_pt.get());
                 let cy = f64::from(cy_pt.get());
@@ -486,6 +500,8 @@ pub fn render_bubble(
                     series_obstacles.rects.push(aabb);
                 }
                 visible_bubbles.push(VisibleBubble {
+                    series_idx: pt.series_idx,
+                    point_idx: pt.point_idx,
                     cx,
                     cy,
                     cx_pt,
@@ -564,6 +580,10 @@ pub fn render_bubble(
                     .iter()
                     .any(|&(ax, ay)| centered_aabb.intersects_circle(ax, ay, callout_dot_r));
 
+                let target = ChartTarget::XyPoint {
+                    series_index: bubble.series_idx,
+                    point_index: bubble.point_idx,
+                };
                 if fits_inside_circle
                     && within_plot
                     && clear_of_hard
@@ -581,8 +601,9 @@ pub fn render_bubble(
                         text: label.text.clone(),
                     });
                     hard_obstacles.push(centered_aabb);
-                    ctx.unclipped_primitives
-                        .push(ChartPrimitive::Text(ChartText {
+                    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+                        ChartTag::target(target, ChartPart::Label, None),
+                        ChartPrimitive::Text(ChartText {
                             content: label.text.clone(),
                             position: center_pos,
                             anchor: ChartTextAnchor::Middle,
@@ -592,7 +613,8 @@ pub fn render_bubble(
                             italic: false,
                             tnum: false,
                             color: text_color,
-                        }));
+                        }),
+                    ));
                 } else {
                     place_perimeter_point_label(
                         ctx,

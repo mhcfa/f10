@@ -157,6 +157,9 @@ fn paint_primitives(
             ChartPrimitive::Text(chart_text) => {
                 paint_chart_text(ctx, origin, families, chart_text, glyph_buf)?;
             }
+            ChartPrimitive::Tagged { tag: _, children } => {
+                paint_primitives(ctx, origin, families, children, glyph_buf)?;
+            }
         }
     }
     Ok(())
@@ -819,6 +822,7 @@ mod tests {
             plot_box: clip_rect,
             font_families: vec!["Instrument Sans".to_owned()],
             primitives,
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Clipped,
             domains: None,
@@ -1097,6 +1101,7 @@ mod tests {
                     tnum: false,
                 }),
             ],
+            zero_baseline: None,
             compact_mode: ChartCompactMode::Regular,
             clip_state: ChartClipState::Unclipped,
             domains: None,

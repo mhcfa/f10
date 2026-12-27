@@ -14,9 +14,10 @@ use crate::charts::legend::{
 use crate::charts::scales::{validate_chart_text, validate_optional_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
-    ChartPolarStats, ChartScene, ChartSliceLabelStats, ChartStroke, ChartViewport,
-    pt_non_neg_from_f64,
+    ChartPolarStats, ChartPrimitive, ChartScene, ChartSliceLabelStats, ChartStroke, ChartViewport,
+    point_from_f64, pt_non_neg_from_f64,
 };
+use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -464,6 +465,11 @@ fn render_polar(
         style: StrokeStyle::Solid,
     };
 
+    let circle_center = point_from_f64(
+        "polar.center",
+        solved_circle.circle.cx,
+        solved_circle.circle.cy,
+    )?;
     let mut primitives = Vec::with_capacity(slice_count * 4);
     for slice in &prepared_slices {
         let wedge = WedgeSpec {
@@ -480,7 +486,16 @@ fn render_polar(
             None => build_pie_wedge_primitive(wedge)?,
             Some(r_inner) => build_donut_wedge_primitive(wedge, r_inner)?,
         };
-        primitives.push(prim);
+        primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(
+                ChartTarget::Slice {
+                    slice_index: slice.idx,
+                },
+                ChartPart::Shape,
+                Some(ChartGeometryAnchor::Center(circle_center)),
+            ),
+            prim,
+        ));
     }
 
     let emitted_labels = emit_polar_labels(&PolarLabelEmitEnv {
@@ -541,7 +556,11 @@ fn render_polar(
 
     primitives.extend(emitted_labels.leader_primitives);
     primitives.extend(emitted_labels.text_primitives);
-    primitives.extend(legend_primitives);
+    ChartPrimitive::push_tagged(
+        &mut primitives,
+        ChartTag::Chrome(ChartChromeKind::Legend),
+        legend_primitives,
+    );
 
     Ok(ChartOutput {
         scene: ChartScene {
@@ -549,6 +568,7 @@ fn render_polar(
             plot_box,
             font_families: theme.font_families.clone(),
             primitives,
+            zero_baseline: None,
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,
@@ -591,6 +611,7 @@ fn too_small_output(
             plot_box,
             font_families: theme.font_families.clone(),
             primitives: Vec::new(),
+            zero_baseline: None,
             compact_mode: resolved_viewport.compact_mode(),
             clip_state: ChartClipState::Unclipped,
             domains: None,

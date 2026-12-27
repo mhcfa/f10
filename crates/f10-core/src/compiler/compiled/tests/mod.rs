@@ -1,5 +1,7 @@
 //! Comprehensive unit tests for `CompiledDocument::summary()` and `CompiledDocument::to_markdown()` (S13).
 
+mod targets;
+
 use std::num::NonZeroU32;
 
 use f10_fonts::DEFAULT_LATIN_FONTS;
@@ -4220,6 +4222,132 @@ fn diagram_markdown_inline_connector_overflow_and_label_label_cues() {
         lbl1.ends_with("| !CONNECTOR_COLLISION"),
         "expected inline !CONNECTOR_COLLISION on conn 2 label 1: {lbl1}"
     );
+}
+
+#[test]
+fn element_id_prevents_wrapper_collapse_and_renders_id_segment_in_markdown_and_debug_pdf() {
+    use crate::DebugPdfOptions;
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Unpainted, unlabeled, unanchored, diagnostic-free single-child `box` WITHOUT `id` collapses.
+    let without_id_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 120.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Plain content" }]
+                }
+            }
+        }]
+    });
+    let compiled_without_id = compile_value(&without_id_spec, &fonts, &images);
+    let md_without_id = compiled_without_id
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    assert!(
+        !md_without_id.contains("`box`"),
+        "wrapper without id should collapse:\n{md_without_id}"
+    );
+    assert!(!md_without_id.contains("| id="));
+    let debug_without_id = compiled_without_id
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+
+    // Same box WITH `id: "callout-wrap"` and theme switch must NOT collapse and renders `| id=` before `| theme=`.
+    let with_id_spec = json!({
+        "defaultPageSize": { "width": 300.0, "height": 120.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "id": "callout-wrap",
+                "theme": "dark",
+                "child": {
+                    "type": "text",
+                    "id": "callout-text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Plain content" }]
+                }
+            }
+        }]
+    });
+    let compiled_with_id = compile_value(&with_id_spec, &fonts, &images);
+    let md_with_id = compiled_with_id
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let box_line = md_with_id
+        .lines()
+        .find(|l| l.starts_with("- `box` ["))
+        .unwrap_or_else(|| panic!("expected uncollapsed box with id in:\n{md_with_id}"));
+    let id_pos = box_line
+        .find("| id=callout-wrap")
+        .unwrap_or_else(|| panic!("missing `| id=callout-wrap` in: {box_line}"));
+    let theme_pos = box_line
+        .find("| theme=dark")
+        .unwrap_or_else(|| panic!("missing `| theme=dark` in: {box_line}"));
+    assert!(
+        id_pos < theme_pos,
+        "expected `| id=` before `| theme=` in: {box_line}"
+    );
+    assert!(
+        md_with_id.contains("`text` [") && md_with_id.contains("| id=callout-text"),
+        "expected child text id in:\n{md_with_id}"
+    );
+
+    // Same wrapper without theme switch (child text carries `label` so leaf border is identical
+    // between Collapsed and Expanded): verify `emit_debug_pdf(collapsed)` uncollapses the `id` box.
+    let make_debug_spec = |with_id: bool| {
+        let mut root = json!({
+            "type": "box",
+            "child": {
+                "type": "text",
+                "label": "inner-text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Plain content" }]
+            }
+        });
+        if with_id {
+            root["id"] = json!("callout-wrap");
+        }
+        json!({
+            "defaultPageSize": { "width": 300.0, "height": 120.0 },
+            "themes": standard_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": root
+            }]
+        })
+    };
+    let compiled_plain = compile_value(&make_debug_spec(false), &fonts, &images);
+    let compiled_with_id_only = compile_value(&make_debug_spec(true), &fonts, &images);
+    let debug_plain_collapsed = compiled_plain
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let debug_with_id_collapsed = compiled_with_id_only
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let debug_plain_expanded = compiled_plain
+        .emit_debug_pdf(&DebugPdfOptions {
+            pages: None,
+            wrappers: WrapperDisplay::Expanded,
+        })
+        .unwrap();
+    // Uncollapsing the id-bearing box in debug PDF matches Expanded rendering of the same tree
+    // (proving uncollapse without extra pills/leaf borders) and differs from collapsed without id.
+    assert_eq!(debug_with_id_collapsed, debug_plain_expanded);
+    assert_ne!(debug_with_id_collapsed, debug_plain_collapsed);
+    assert!(!debug_without_id.is_empty());
 }
 
 mod charts;

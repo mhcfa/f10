@@ -5,8 +5,12 @@ use std::collections::BTreeSet;
 use std::env;
 use std::error::Error;
 use std::fs;
+#[cfg(feature = "raster")]
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(feature = "svg", feature = "raster"))]
+use f10_core::PageSelector;
 use f10_core::{
     DebugPdfOptions, DiagnosticCode, ErrorCode, FontSet, ImageAssets, MarkdownOptions,
     MarkdownView, compile,
@@ -17,7 +21,16 @@ use serde_json::{Value, json};
 #[cfg(feature = "pptx")]
 use f10_core::PptxOptions;
 #[cfg(feature = "svg")]
-use f10_core::{PageSelector, WrapperDisplay};
+use f10_core::WrapperDisplay;
+#[cfg(feature = "raster")]
+use f10_core::raster::{
+    CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
+    FrameState, FrameTarget, RasterOptions, RasterSize, SlideDirection, SpotlightCutout,
+    SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeBounds, WipeReveal,
+};
+#[cfg(feature = "raster")]
+use f10_core::{ChartPart, ChartRole, ChartTarget, CompiledDocument};
 #[cfg(feature = "pptx")]
 use indexmap::IndexMap;
 
@@ -93,6 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     write_raster_fixture(&fixtures_dir.join("raster"), &fonts, &raster_images)?;
+    write_animation_fixture(&fixtures_dir.join("animation"), &fonts)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -102,6 +116,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         serde_json::to_string(&svg_only_spec)?,
     )?;
 
+    Ok(())
+}
+
+#[cfg(feature = "raster")]
+fn write_raster_oracle(
+    dir: &Path,
+    compiled: &CompiledDocument,
+    prefix: &str,
+    page: &PageSelector,
+    options: &RasterOptions,
+) -> Result<(), Box<dyn Error>> {
+    let mut session = compiled.raster_session(options)?;
+    let (width, height) = session.page_pixel_size(page)?;
+    let frame = session.render_frame(page, None)?;
+    if frame.width() != width || frame.height() != height {
+        return Err(format!(
+            "raster oracle {prefix}: size mismatch ({}x{} vs {width}x{height})",
+            frame.width(),
+            frame.height()
+        )
+        .into());
+    }
+    let png = session.render_png(page, None)?;
+    fs::write(
+        dir.join(format!("{prefix}_size.json")),
+        format!(r#"{{"width":{width},"height":{height}}}"#),
+    )?;
+    fs::write(dir.join(format!("{prefix}.rgba")), frame.pixels())?;
+    fs::write(dir.join(format!("{prefix}.png")), &png)?;
     Ok(())
 }
 
@@ -162,6 +205,43 @@ fn write_clean_fixture(
         &debug_filtered_options_json,
     )?;
     fs::write(dir.join("debug_filtered.pdf"), &debug_filtered)?;
+
+    #[cfg(feature = "raster")]
+    {
+        let p1 = PageSelector::Number(NonZeroU32::MIN);
+        let exhibit = PageSelector::Id("exhibit".to_owned());
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_cover_scale1",
+            &p1,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_cover_canvas",
+            &p1,
+            &RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 960,
+                    height: 540,
+                },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_scale1",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+    }
+
     Ok(())
 }
 
@@ -200,6 +280,439 @@ fn write_raster_fixture(
         dir.join("debug_default.pdf"),
         compiled.emit_debug_pdf(&DebugPdfOptions::default())?,
     )?;
+
+    #[cfg(feature = "raster")]
+    {
+        let p1 = PageSelector::Number(NonZeroU32::MIN);
+        let exhibit = PageSelector::Id("exhibit".to_owned());
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_cover_scale1",
+            &p1,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_canvas",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 640,
+                    height: 480,
+                },
+            },
+        )?;
+    }
+
+    Ok(())
+}
+
+fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let mut themes = standard_themes();
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981", "#f59e0b"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#16a34a",
+        "negativeColor": "#dc2626",
+        "mutedBarColor": "#94a3b8",
+        "axisColor": "ink",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "surface",
+        "legendCardFill": "bg",
+        "legendCardBorder": "border",
+        "calloutFill": "surface",
+        "referenceLineColor": "#dc2626",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 200.0, "shortHeight": 120.0 },
+        "minPlotSize": { "width": 60.0, "height": 40.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        light.insert("chart".to_owned(), chart_theme);
+    }
+
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "scene1",
+                "fill": { "type": "solid", "color": "#f8fafc" },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 18.0, "right": 18.0, "bottom": 18.0, "left": 18.0 },
+                    "child": {
+                        "type": "stack",
+                        "gap": 12.0,
+                        "children": [
+                            {
+                                "node": {
+                                    "type": "text",
+                                    "id": "headline",
+                                    "textStyle": "heading",
+                                    "runs": [{ "type": "text", "text": "Quarterly Revenue Growth" }]
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "rule",
+                                    "id": "sep",
+                                    "direction": "horizontal",
+                                    "weight": 2.0,
+                                    "color": "accent",
+                                    "style": "dashed",
+                                    "endArrow": "triangle"
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "width": 580.0,
+                                    "height": 200.0,
+                                    "child": {
+                                        "type": "chart",
+                                        "id": "rev-chart",
+                                        "spec": {
+                                            "type": "timelineBars",
+                                            "categories": ["Q1", "Q2", "Q3", "Q4"],
+                                            "values": [40.0, 65.0, 55.0, 90.0],
+                                            "showValues": true,
+                                            "marks": [{
+                                                "type": "referenceLine",
+                                                "value": 60.0,
+                                                "lineStyle": "dashed"
+                                            }]
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "node": {
+                                    "type": "box",
+                                    "id": "caption-slot",
+                                    "width": 580.0,
+                                    "height": 48.0,
+                                    "padding": { "top": 8.0, "right": 16.0, "bottom": 8.0, "left": 16.0 },
+                                    "align": "center",
+                                    "valign": "center",
+                                    "radius": 6.0,
+                                    "fill": { "type": "solid", "color": "#111827" },
+                                    "child": {
+                                        "type": "text",
+                                        "textStyle": "body",
+                                        "align": "center",
+                                        "runs": [{ "type": "text", "text": "" }]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "scene2",
+                "fill": { "type": "solid", "color": "#0f172a" },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 32.0, "right": 32.0, "bottom": 32.0, "left": 32.0 },
+                    "child": {
+                        "type": "box",
+                        "id": "summary-card",
+                        "width": 576.0,
+                        "height": 296.0,
+                        "radius": 8.0,
+                        "fill": { "type": "solid", "color": "#1e293b" },
+                        "padding": { "top": 24.0, "right": 24.0, "bottom": 24.0, "left": 24.0 },
+                        "child": {
+                            "type": "text",
+                            "id": "closing",
+                            "textStyle": "heading",
+                            "runs": [{ "type": "span", "style": { "color": "#f8fafc" }, "runs": [{ "type": "text", "text": "FY26 Outlook Summary" }] }]
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let spec_json = serde_json::to_string(&spec)?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "animation fixture produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    #[cfg(feature = "raster")]
+    {
+        let p1 = PageSelector::Number(NonZeroU32::MIN);
+        let p2 = PageSelector::Id("scene2".to_owned());
+        let mut session = compiled.raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 640,
+                height: 360,
+            },
+        })?;
+
+        let frame_state = FrameState {
+            overrides: vec![
+                TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "headline".to_owned(),
+                    },
+                    opacity: Some(0.85),
+                    transform: Some(Transform2D {
+                        translate_y: -4.0,
+                        ..Default::default()
+                    }),
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "sep".to_owned(),
+                    },
+                    opacity: None,
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: Some(StrokeReveal {
+                        progress: 0.6,
+                        fill_mode: None,
+                        order: None,
+                    }),
+                },
+                TargetOverride {
+                    target: FrameTarget::ChartRole {
+                        id: "rev-chart".to_owned(),
+                        role: ChartRole::Data,
+                    },
+                    opacity: Some(0.3),
+                    transform: None,
+                    wipe: Some(WipeReveal {
+                        progress: 0.85,
+                        bounds: WipeBounds::Target,
+                    }),
+                    stroke_reveal: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::Chart {
+                        id: "rev-chart".to_owned(),
+                        target: ChartTarget::Bar { category_index: 3 },
+                        part: Some(ChartPart::Shape),
+                    },
+                    opacity: Some(1.0),
+                    transform: Some(Transform2D {
+                        scale_y: 0.75,
+                        anchor: TransformAnchor::Baseline {},
+                        ..Default::default()
+                    }),
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+            ],
+            emphasis_boxes: vec![EmphasisBox {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Chart {
+                        id: "rev-chart".to_owned(),
+                        target: ChartTarget::Bar { category_index: 3 },
+                        part: None,
+                    },
+                },
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#dc2626".to_owned()),
+                stroke_width: 2.0,
+                fill_color: None,
+                fill_blend: EmphasisFillBlend::Auto,
+                padding: 4.0,
+                radius: 4.0,
+                progress: 1.0,
+                opacity: 1.0,
+            }],
+            spotlight: Some(SpotlightSpec {
+                cutouts: vec![
+                    SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "rev-chart".to_owned(),
+                            },
+                        },
+                        padding: 4.0,
+                        radius: 6.0,
+                        weight: 1.0,
+                    },
+                    SpotlightCutout {
+                        region: EmphasisBoxRegion::Rect {
+                            x: 20.0,
+                            y: 16.0,
+                            width: 240.0,
+                            height: 36.0,
+                        },
+                        padding: 2.0,
+                        radius: 4.0,
+                        weight: 0.5,
+                    },
+                ],
+                dim_opacity: 0.25,
+                opacity: 1.0,
+            }),
+            camera: None,
+        };
+        let state_json = serde_json::to_string(&frame_state)?;
+        let anim_frame = session.render_frame(&p1, Some(&frame_state))?;
+        let anim_png = session.render_png(&p1, Some(&frame_state))?;
+        fs::write(dir.join("frame_state.json"), &state_json)?;
+        fs::write(
+            dir.join("anim_frame_size.json"),
+            format!(
+                r#"{{"width":{},"height":{}}}"#,
+                anim_frame.width(),
+                anim_frame.height()
+            ),
+        )?;
+        fs::write(dir.join("anim_frame.rgba"), anim_frame.pixels())?;
+        fs::write(dir.join("anim_frame.png"), &anim_png)?;
+
+        let fade_spec = TransitionSpec {
+            kind: TransitionKind::Fade {},
+            progress: 0.5,
+            from_state: Some(FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "headline".to_owned(),
+                    },
+                    opacity: Some(0.8),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                emphasis_boxes: Vec::new(),
+                spotlight: None,
+                camera: None,
+            }),
+            to_state: Some(FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "summary-card".to_owned(),
+                    },
+                    opacity: Some(0.9),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                emphasis_boxes: Vec::new(),
+                spotlight: None,
+                camera: None,
+            }),
+        };
+        let fade_json = serde_json::to_string(&fade_spec)?;
+        let fade_frame = session.render_transition(&p1, &p2, &fade_spec)?;
+        let fade_png = session.render_transition_png(&p1, &p2, &fade_spec)?;
+        fs::write(dir.join("transition_fade.json"), &fade_json)?;
+        fs::write(dir.join("transition_fade.rgba"), fade_frame.pixels())?;
+        fs::write(dir.join("transition_fade.png"), &fade_png)?;
+
+        let slide_spec = TransitionSpec {
+            kind: TransitionKind::Slide {
+                direction: SlideDirection::Left,
+            },
+            progress: 0.5,
+            from_state: None,
+            to_state: None,
+        };
+        let slide_json = serde_json::to_string(&slide_spec)?;
+        let slide_frame = session.render_transition(&p1, &p2, &slide_spec)?;
+        let slide_png = session.render_transition_png(&p1, &p2, &slide_spec)?;
+        fs::write(dir.join("transition_slide.json"), &slide_json)?;
+        fs::write(dir.join("transition_slide.rgba"), slide_frame.pixels())?;
+        fs::write(dir.join("transition_slide.png"), &slide_png)?;
+
+        let camera_state = FrameState {
+            overrides: Vec::new(),
+            emphasis_boxes: vec![EmphasisBox {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Chart {
+                        id: "rev-chart".to_owned(),
+                        target: ChartTarget::Bar { category_index: 3 },
+                        part: None,
+                    },
+                },
+                style: EmphasisStyle::Box,
+                stroke_color: Some("#dc2626".to_owned()),
+                stroke_width: 2.0,
+                fill_color: None,
+                fill_blend: EmphasisFillBlend::Auto,
+                padding: 4.0,
+                radius: 4.0,
+                progress: 1.0,
+                opacity: 1.0,
+            }],
+            spotlight: Some(SpotlightSpec {
+                cutouts: vec![SpotlightCutout {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "rev-chart".to_owned(),
+                        },
+                    },
+                    padding: 4.0,
+                    radius: 4.0,
+                    weight: 1.0,
+                }],
+                dim_opacity: 0.25,
+                opacity: 1.0,
+            }),
+            camera: Some(CameraSpec {
+                rect: CameraRect {
+                    x: 240.0,
+                    y: 40.0,
+                    width: 320.0,
+                    height: 180.0,
+                },
+            }),
+        };
+        let camera_state_json = serde_json::to_string(&camera_state)?;
+        let camera_frame = session.render_frame(&p1, Some(&camera_state))?;
+        let camera_png = session.render_png(&p1, Some(&camera_state))?;
+        fs::write(dir.join("camera_state.json"), &camera_state_json)?;
+        fs::write(dir.join("camera_frame.rgba"), camera_frame.pixels())?;
+        fs::write(dir.join("camera_frame.png"), &camera_png)?;
+
+        let cam_fade_spec = TransitionSpec {
+            kind: TransitionKind::Fade {},
+            progress: 0.4,
+            from_state: Some(camera_state),
+            to_state: None,
+        };
+        let cam_fade_json = serde_json::to_string(&cam_fade_spec)?;
+        let cam_fade_frame = session.render_transition(&p1, &p2, &cam_fade_spec)?;
+        let cam_fade_png = session.render_transition_png(&p1, &p2, &cam_fade_spec)?;
+        fs::write(dir.join("transition_camera_fade.json"), &cam_fade_json)?;
+        fs::write(
+            dir.join("transition_camera_fade.rgba"),
+            cam_fade_frame.pixels(),
+        )?;
+        fs::write(dir.join("transition_camera_fade.png"), &cam_fade_png)?;
+    }
+
     Ok(())
 }
 
@@ -240,6 +753,17 @@ fn write_failing_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Erro
             return Err(format!(
                 "expected EmitBlocked on failing fixture PPTX, got {:?}",
                 other.map(|bytes| bytes.len())
+            )
+            .into());
+        }
+    }
+
+    #[cfg(feature = "raster")]
+    match compiled.raster_session(&RasterOptions::default()) {
+        Err(err) if err.code() == ErrorCode::EmitBlocked => {}
+        other => {
+            return Err(format!(
+                "expected EmitBlocked on failing fixture raster_session, got {other:?}"
             )
             .into());
         }
@@ -829,6 +1353,33 @@ fn write_pptx_fixture(
     fs::write(dir.join("output.pptx"), &pptx)?;
     fs::write(dir.join("mapped_options.json"), &mapped_options_json)?;
     fs::write(dir.join("output_mapped.pptx"), &pptx_mapped)?;
+
+    #[cfg(feature = "raster")]
+    {
+        let exhibit = PageSelector::Id("exhibit".to_owned());
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_scale1",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_exhibit_canvas",
+            &exhibit,
+            &RasterOptions {
+                size: RasterSize::Canvas {
+                    width: 800,
+                    height: 450,
+                },
+            },
+        )?;
+    }
+
     Ok(())
 }
 

@@ -26,12 +26,12 @@ use crate::id::NodeId;
 use crate::spec::{
     AnchorId, AssetKey, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec, ColorId,
     ColorSpec, ConnectorLabelSpec, ConnectorSpec, DiagramSpec, DocumentMetadata, DocumentSpec,
-    EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, FillSpec, FlexItemSpec, FontRoleId,
-    GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec,
-    GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec, ListSpec, NodeSpec,
-    PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, Rgba, RowSpec, RuleSpec,
-    SlotSizeSpec, SpanStyleSpec, StackSpec, StrokeSideSpec, TableStyleId, TextSpec, TextStyleId,
-    TextStyleSpec, ThemeId, ThemeSpec,
+    EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, ElementId, FillSpec, FlexItemSpec,
+    FontRoleId, GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec,
+    GridRowTrackSpec, GridSpec, ImageSpec, InlineSpec, LayerSpec, ListItemSpec, ListMarkerSpec,
+    ListSpec, NodeSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, Rgba,
+    RowSpec, RuleSpec, SlotSizeSpec, SpanId, SpanStyleSpec, StackSpec, StrokeSideSpec,
+    TableStyleId, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, parse_hex_rgba,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,18 @@ enum PortSideRelation {
     Same,
     Opposite,
     Perpendicular,
+}
+
+pub(crate) struct PageSpanRegistry<'a> {
+    pub(crate) page: NonZeroU32,
+    pub(crate) seen: &'a mut IndexSet<SpanId>,
+}
+
+fn page_number_1based(page_index: usize) -> NonZeroU32 {
+    u32::try_from(page_index + 1)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .unwrap_or(NonZeroU32::MIN)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -113,6 +125,8 @@ pub(super) fn validate_document(spec: &DocumentSpec) -> Result<ValidatedDocument
         themes: &themes,
         page_index_by_id: &page_index_by_id,
         anchor_scopes: Vec::new(),
+        page_element_ids: IndexMap::new(),
+        page_span_ids: IndexSet::new(),
         next_node_index: Some(0),
         nodes: Vec::new(),
     };
@@ -143,6 +157,8 @@ struct IngestBuilder<'a> {
     themes: &'a IndexMap<ThemeId, ValidatedTheme>,
     page_index_by_id: &'a IndexMap<PageId, usize>,
     anchor_scopes: Vec<IndexMap<AnchorId, NodeId>>,
+    page_element_ids: IndexMap<ElementId, NodeId>,
+    page_span_ids: IndexSet<SpanId>,
     next_node_index: Option<usize>,
     nodes: Vec<IndexedNode>,
 }
@@ -214,6 +230,9 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
+        self.page_element_ids.clear();
+        self.page_span_ids.clear();
+
         let root = match &page.root {
             Some(root_spec) => Some(self.validate_node(
                 root_spec,
@@ -225,6 +244,8 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
+        let node_by_element_id = std::mem::take(&mut self.page_element_ids);
+
         Ok(ValidatedPage {
             id,
             size,
@@ -233,6 +254,7 @@ impl<'a> IngestBuilder<'a> {
             bookmark,
             active_theme: active_theme.id.clone(),
             root,
+            node_by_element_id,
         })
     }
 
@@ -245,6 +267,22 @@ impl<'a> IngestBuilder<'a> {
         scope: NodeValidationScope,
     ) -> Result<NodeId, F10Error> {
         let id = self.allocate_node_id()?;
+
+        let element_id = match node_raw_id(node) {
+            Some(raw_id) => {
+                let id_path = format!("{ast_path}.id");
+                let validated_id = validate_element_id(raw_id, &id_path)?;
+                if self.page_element_ids.contains_key(validated_id.as_str()) {
+                    return Err(F10Error::DuplicateNodeId {
+                        ast_path: id_path,
+                        node_id: raw_id.to_owned(),
+                    });
+                }
+                self.page_element_ids.insert(validated_id.clone(), id);
+                Some(validated_id)
+            }
+            None => None,
+        };
 
         let (label, active_theme, kind) = match node {
             NodeSpec::Box(box_spec) => {
@@ -308,7 +346,7 @@ impl<'a> IngestBuilder<'a> {
             }
             NodeSpec::Text(text_spec) => {
                 let (label, validated_text) =
-                    self.validate_text(text_spec, &ast_path, parent_theme)?;
+                    self.validate_text(text_spec, page_index, &ast_path, parent_theme)?;
                 (
                     label,
                     parent_theme.id.clone(),
@@ -317,7 +355,7 @@ impl<'a> IngestBuilder<'a> {
             }
             NodeSpec::List(list_spec) => {
                 let (label, validated_list) =
-                    self.validate_list(list_spec, &ast_path, parent_theme)?;
+                    self.validate_list(list_spec, page_index, &ast_path, parent_theme)?;
                 (
                     label,
                     parent_theme.id.clone(),
@@ -325,12 +363,17 @@ impl<'a> IngestBuilder<'a> {
                 )
             }
             NodeSpec::Table(table_spec) => {
+                let mut span_registry = PageSpanRegistry {
+                    page: page_number_1based(page_index),
+                    seen: &mut self.page_span_ids,
+                };
                 let (label, validated_table) = validate_table(
                     table_spec,
                     &ast_path,
                     parent_theme.id,
                     parent_theme.theme,
                     self.page_index_by_id,
+                    &mut span_registry,
                 )?;
                 (
                     label,
@@ -366,6 +409,7 @@ impl<'a> IngestBuilder<'a> {
 
         self.nodes.push(IndexedNode {
             id,
+            element_id,
             page_index,
             ast_path,
             label,
@@ -888,7 +932,14 @@ impl<'a> IngestBuilder<'a> {
             connectors.push(validated_connector);
         }
 
-        Ok((label, ValidatedDiagram { child, connectors }))
+        Ok((
+            label,
+            ValidatedDiagram {
+                child,
+                anchors: local_anchors,
+                connectors,
+            },
+        ))
     }
 
     fn validate_edge(
@@ -1045,8 +1096,9 @@ impl<'a> IngestBuilder<'a> {
     }
 
     fn validate_text(
-        &self,
+        &mut self,
         spec: &TextSpec,
+        page_index: usize,
         ast_path: &str,
         active_theme: ActiveTheme<'a>,
     ) -> Result<(Option<String>, ValidatedText), F10Error> {
@@ -1067,11 +1119,16 @@ impl<'a> IngestBuilder<'a> {
             None => None,
         };
 
+        let mut span_registry = PageSpanRegistry {
+            page: page_number_1based(page_index),
+            seen: &mut self.page_span_ids,
+        };
         let runs = validate_inlines(
             &spec.runs,
             &format!("{ast_path}.runs"),
             active_theme,
             self.page_index_by_id,
+            &mut span_registry,
         )?;
 
         Ok((
@@ -1086,8 +1143,9 @@ impl<'a> IngestBuilder<'a> {
     }
 
     fn validate_list(
-        &self,
+        &mut self,
         spec: &ListSpec,
+        page_index: usize,
         ast_path: &str,
         active_theme: ActiveTheme<'a>,
     ) -> Result<(Option<String>, ValidatedList), F10Error> {
@@ -1134,8 +1192,12 @@ impl<'a> IngestBuilder<'a> {
             validate_non_negative_pt(spec.sub_indent, &format!("{ast_path}.subIndent"))?;
         let item_gap = validate_non_negative_pt(spec.item_gap, &format!("{ast_path}.itemGap"))?;
 
-        let items =
-            self.validate_list_items(&spec.items, &format!("{ast_path}.items"), active_theme)?;
+        let items = self.validate_list_items(
+            &spec.items,
+            page_index,
+            &format!("{ast_path}.items"),
+            active_theme,
+        )?;
 
         Ok((
             label,
@@ -1154,22 +1216,31 @@ impl<'a> IngestBuilder<'a> {
     }
 
     fn validate_list_items(
-        &self,
+        &mut self,
         items: &[ListItemSpec],
+        page_index: usize,
         items_path: &str,
         active_theme: ActiveTheme<'a>,
     ) -> Result<Vec<ValidatedListItem>, F10Error> {
         let mut validated = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
             let item_path = format!("{items_path}[{idx}]");
-            let runs = validate_inlines(
-                &item.runs,
-                &format!("{item_path}.runs"),
-                active_theme,
-                self.page_index_by_id,
-            )?;
+            let runs = {
+                let mut span_registry = PageSpanRegistry {
+                    page: page_number_1based(page_index),
+                    seen: &mut self.page_span_ids,
+                };
+                validate_inlines(
+                    &item.runs,
+                    &format!("{item_path}.runs"),
+                    active_theme,
+                    self.page_index_by_id,
+                    &mut span_registry,
+                )?
+            };
             let children = self.validate_list_items(
                 &item.children,
+                page_index,
                 &format!("{item_path}.children"),
                 active_theme,
             )?;
@@ -1184,12 +1255,14 @@ pub(super) fn validate_inlines(
     runs_path: &str,
     active_theme: ActiveTheme<'_>,
     page_index_by_id: &IndexMap<PageId, usize>,
+    span_registry: &mut PageSpanRegistry<'_>,
 ) -> Result<Vec<ValidatedInline>, F10Error> {
     validate_inlines_inner(
         runs,
         runs_path,
         active_theme,
         page_index_by_id,
+        span_registry,
         InlineAncestors::default(),
     )
 }
@@ -1199,6 +1272,7 @@ fn validate_inlines_inner(
     runs_path: &str,
     active_theme: ActiveTheme<'_>,
     page_index_by_id: &IndexMap<PageId, usize>,
+    span_registry: &mut PageSpanRegistry<'_>,
     ancestors: InlineAncestors,
 ) -> Result<Vec<ValidatedInline>, F10Error> {
     let mut validated = Vec::with_capacity(runs.len());
@@ -1219,6 +1293,7 @@ fn validate_inlines_inner(
                     &format!("{run_path}.runs"),
                     active_theme,
                     page_index_by_id,
+                    span_registry,
                     ancestors,
                 )?)
             }
@@ -1227,6 +1302,7 @@ fn validate_inlines_inner(
                 &format!("{run_path}.runs"),
                 active_theme,
                 page_index_by_id,
+                span_registry,
                 ancestors,
             )?),
             InlineSpec::Sup { runs: child_runs } => {
@@ -1245,6 +1321,7 @@ fn validate_inlines_inner(
                     &format!("{run_path}.runs"),
                     active_theme,
                     page_index_by_id,
+                    span_registry,
                     next_ancestors,
                 )?)
             }
@@ -1261,11 +1338,11 @@ fn validate_inlines_inner(
                 let href_path = format!("{run_path}.href");
                 check_control_chars(href, NewlinePolicy::Forbid, &href_path)?;
                 let target = if let Some(raw_target) = href.strip_prefix('#') {
-                    check_page_id_syntax(raw_target).map_err(|reason| {
+                    check_strict_id_syntax(raw_target, "page id").map_err(|reason| {
                         F10Error::InvalidLinkUrl {
                             ast_path: href_path.clone(),
                             href: href.clone(),
-                            reason: reason.to_owned(),
+                            reason,
                         }
                     })?;
                     let Some(&target_page_index) = page_index_by_id.get(raw_target) else {
@@ -1291,6 +1368,7 @@ fn validate_inlines_inner(
                     &format!("{run_path}.runs"),
                     active_theme,
                     page_index_by_id,
+                    span_registry,
                     next_ancestors,
                 )?;
                 ValidatedInline::Link {
@@ -1299,9 +1377,25 @@ fn validate_inlines_inner(
                 }
             }
             InlineSpec::Span {
+                id,
                 style,
                 runs: child_runs,
             } => {
+                let validated_id = match id {
+                    Some(raw_id) => {
+                        let id_path = format!("{run_path}.id");
+                        let span_id = validate_span_id(raw_id, &id_path)?;
+                        if !span_registry.seen.insert(span_id.clone()) {
+                            return Err(F10Error::DuplicateSpanId {
+                                ast_path: id_path,
+                                page: span_registry.page,
+                                id: raw_id.clone(),
+                            });
+                        }
+                        Some(span_id)
+                    }
+                    None => None,
+                };
                 let validated_style =
                     validate_span_style(style, active_theme, &format!("{run_path}.style"))?;
                 let validated_children = validate_inlines_inner(
@@ -1309,9 +1403,11 @@ fn validate_inlines_inner(
                     &format!("{run_path}.runs"),
                     active_theme,
                     page_index_by_id,
+                    span_registry,
                     ancestors,
                 )?;
                 ValidatedInline::Span {
+                    id: validated_id,
                     style: validated_style,
                     runs: validated_children,
                 }
@@ -1442,6 +1538,8 @@ pub(super) fn test_allocate_at_u32_max() -> (Result<NodeId, F10Error>, Result<No
         themes: &themes,
         page_index_by_id: &page_index_by_id,
         anchor_scopes: Vec::new(),
+        page_element_ids: IndexMap::new(),
+        page_span_ids: IndexSet::new(),
         next_node_index: Some(u32::MAX as usize),
         nodes: Vec::new(),
     };
@@ -1923,48 +2021,59 @@ fn validate_color_id(raw: &str, ast_path: &str) -> Result<ColorId, F10Error> {
     Ok(ColorId::new_unchecked(raw.to_owned()))
 }
 
-fn check_page_id_syntax(raw: &str) -> Result<(), &'static str> {
+fn node_raw_id(node: &NodeSpec) -> Option<&str> {
+    match node {
+        NodeSpec::Box(spec) => spec.id.as_deref(),
+        NodeSpec::Stack(spec) => spec.id.as_deref(),
+        NodeSpec::Row(spec) => spec.id.as_deref(),
+        NodeSpec::Grid(spec) => spec.id.as_deref(),
+        NodeSpec::Layer(spec) => spec.id.as_deref(),
+        NodeSpec::Diagram(spec) => spec.id.as_deref(),
+        NodeSpec::Text(spec) => spec.id.as_deref(),
+        NodeSpec::List(spec) => spec.id.as_deref(),
+        NodeSpec::Table(spec) => spec.id.as_deref(),
+        NodeSpec::Image(spec) => spec.id.as_deref(),
+        NodeSpec::Chart(spec) => spec.id.as_deref(),
+        NodeSpec::Rule(spec) => spec.id.as_deref(),
+    }
+}
+
+fn check_strict_id_syntax(raw: &str, kind_label: &str) -> Result<(), String> {
     if raw.is_empty() {
-        return Err("page id must not be empty");
+        return Err(format!("{kind_label} must not be empty"));
     }
     if raw.contains('#') {
-        return Err("page id must not contain '#'");
+        return Err(format!("{kind_label} must not contain '#'"));
     }
     if raw.chars().any(char::is_whitespace) {
-        return Err("page id must not contain whitespace");
+        return Err(format!("{kind_label} must not contain whitespace"));
     }
     Ok(())
+}
+
+fn validate_strict_id(raw: &str, kind_label: &str, ast_path: &str) -> Result<String, F10Error> {
+    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
+    check_strict_id_syntax(raw, kind_label).map_err(|reason| F10Error::InvalidIdentifier {
+        ast_path: ast_path.to_owned(),
+        reason,
+    })?;
+    Ok(raw.to_owned())
 }
 
 fn validate_page_id(raw: &str, ast_path: &str) -> Result<PageId, F10Error> {
-    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
-    check_page_id_syntax(raw).map_err(|reason| F10Error::InvalidIdentifier {
-        ast_path: ast_path.to_owned(),
-        reason: reason.to_owned(),
-    })?;
-    Ok(PageId::new_unchecked(raw.to_owned()))
-}
-
-fn check_anchor_id_syntax(raw: &str) -> Result<(), &'static str> {
-    if raw.is_empty() {
-        return Err("anchor id must not be empty");
-    }
-    if raw.contains('#') {
-        return Err("anchor id must not contain '#'");
-    }
-    if raw.chars().any(char::is_whitespace) {
-        return Err("anchor id must not contain whitespace");
-    }
-    Ok(())
+    validate_strict_id(raw, "page id", ast_path).map(PageId::new_unchecked)
 }
 
 fn validate_anchor_id(raw: &str, ast_path: &str) -> Result<AnchorId, F10Error> {
-    check_control_chars(raw, NewlinePolicy::Forbid, ast_path)?;
-    check_anchor_id_syntax(raw).map_err(|reason| F10Error::InvalidIdentifier {
-        ast_path: ast_path.to_owned(),
-        reason: reason.to_owned(),
-    })?;
-    Ok(AnchorId::new_unchecked(raw.to_owned()))
+    validate_strict_id(raw, "anchor id", ast_path).map(AnchorId::new_unchecked)
+}
+
+fn validate_element_id(raw: &str, ast_path: &str) -> Result<ElementId, F10Error> {
+    validate_strict_id(raw, "node id", ast_path).map(ElementId::new_unchecked)
+}
+
+fn validate_span_id(raw: &str, ast_path: &str) -> Result<SpanId, F10Error> {
+    validate_strict_id(raw, "span id", ast_path).map(SpanId::new_unchecked)
 }
 
 fn validate_port(
@@ -2169,39 +2278,6 @@ pub(super) fn validate_color_spec(
         });
     }
     Ok(ColorSpec::Token(ColorId::new_unchecked(raw.to_owned())))
-}
-
-fn parse_hex_rgba(raw: &str) -> Option<Rgba> {
-    let hex = raw.strip_prefix('#')?;
-    let bytes = hex.as_bytes();
-    match bytes {
-        [r1, r2, g1, g2, b1, b2] => Some(Rgba {
-            r: parse_hex_byte(*r1, *r2)?,
-            g: parse_hex_byte(*g1, *g2)?,
-            b: parse_hex_byte(*b1, *b2)?,
-            a: 255,
-        }),
-        [r1, r2, g1, g2, b1, b2, a1, a2] => Some(Rgba {
-            r: parse_hex_byte(*r1, *r2)?,
-            g: parse_hex_byte(*g1, *g2)?,
-            b: parse_hex_byte(*b1, *b2)?,
-            a: parse_hex_byte(*a1, *a2)?,
-        }),
-        _ => None,
-    }
-}
-
-fn parse_hex_byte(hi: u8, lo: u8) -> Option<u8> {
-    Some((hex_nibble(hi)? << 4) | hex_nibble(lo)?)
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 pub(super) fn check_control_chars(
