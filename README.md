@@ -6,6 +6,10 @@ Similar concept as my other repo [f8](https://github.com/mhcfa/f8), which compil
 
 I built `f10` to make code the single source of truth for presentations, briefs, reports, tearsheets, and narrated video briefings—giving both humans and AI agents a deterministic layout compiler instead of blind visual trial and error.
 
+https://github.com/user-attachments/assets/a38a23d8-0c0a-423d-9fe2-8c0eeec15d08
+
+<sub><em>Promo video compiled from TypeScript by <code>f10</code>.</em></sub>
+
 ## How f10 works
 
 - **Simple, predictable building blocks:** `f10` is designed from scratch for fixed pages using just 6 layout containers (including composable diagrams with anchored connectors) and 6 content blocks (text, lists, tables, images, charts, and dividers), making it small and strict enough for humans and AI agents to master reliably.
