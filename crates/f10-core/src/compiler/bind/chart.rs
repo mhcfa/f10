@@ -15,7 +15,8 @@ use crate::charts::{
     ScatterPointInput, ScatterSeriesInput, StackedAreaInput, StackedHorizontalBarsInput,
     StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput, TreemapInput, TreemapItemInput,
     VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark,
-    XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    XyChartMark, XyLinePointInput, XyLineSeriesInput, XyLinesInput, XyPointMarkerMark,
+    XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -662,6 +663,47 @@ pub(super) fn bind_chart(
                 fill_opacity: bb.fill_opacity,
                 legend_loc: bb.legend_loc,
                 legend_ncol: bb.legend_ncol,
+                marks,
+            })
+        }
+        ValidatedChartSpec::XyLines(xl) => {
+            let series_path = spec_path.field("series");
+            let mut series = Vec::with_capacity(xl.series.len());
+            for (idx, s) in xl.series.into_iter().enumerate() {
+                let color = resolve_optional_color(
+                    s.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    series_path.index(idx).field("color"),
+                )?;
+                let points = s
+                    .points
+                    .into_iter()
+                    .map(|pt| XyLinePointInput { x: pt.x, y: pt.y })
+                    .collect();
+                series.push(XyLineSeriesInput {
+                    name: s.name,
+                    points,
+                    color,
+                    line_style: s.line_style,
+                    marker: s.marker,
+                });
+            }
+            let marks =
+                bind_xy_chart_marks(xl.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
+            ChartRenderSpec::XyLines(XyLinesInput {
+                series,
+                x_axis_label: xl.x_axis_label,
+                y_axis_label: xl.y_axis_label,
+                x_value_fmt: xl.x_value_fmt,
+                y_value_fmt: xl.y_value_fmt,
+                x_lim: xl.x_lim,
+                y_lim: xl.y_lim,
+                x_domain_mode: xl.x_domain_mode,
+                y_domain_mode: xl.y_domain_mode,
+                end_labels: xl.end_labels,
+                legend_loc: xl.legend_loc,
+                legend_ncol: xl.legend_ncol,
                 marks,
             })
         }

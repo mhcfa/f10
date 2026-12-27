@@ -304,7 +304,7 @@ fn render_xy_overlay_marks(
     }
 
     let (mut hard_obstacles, hard_ranges) = canvas.collect_hard_obstacles(
-        primary_label_boxes,
+        primary_label_boxes.iter().map(|entry| entry.rect),
         ref_lines.len() + bands.len() + point_markers.len() + callouts.len(),
     );
     let mut outcome = OverlayMarksOutcome::default();

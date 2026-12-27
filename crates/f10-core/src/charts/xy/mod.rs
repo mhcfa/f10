@@ -1,6 +1,7 @@
-//! Shared dual-linear XY chart engine supporting `scatter` and `bubble` presets.
+//! Shared dual-linear XY chart engine supporting `scatter`, `bubble`, and `xyLines` presets.
 
 pub mod bubble;
+pub mod lines;
 pub mod scatter;
 
 use std::cmp::Ordering;

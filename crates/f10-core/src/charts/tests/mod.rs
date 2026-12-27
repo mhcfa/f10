@@ -18,6 +18,7 @@ mod timeline_bars;
 mod treemap;
 mod variance_bridge;
 mod xy;
+mod xy_lines;
 
 use std::cell::RefCell;
 

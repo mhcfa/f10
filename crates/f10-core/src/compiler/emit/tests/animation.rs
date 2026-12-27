@@ -10330,3 +10330,163 @@ fn football_field_diverging_pdf_pptx_targets_and_raster_animation_seam() {
         "uniform footballField must remain pixel-identical under Baseline vs Center"
     );
 }
+
+#[test]
+fn xy_lines_frame_target_validation_and_progressive_stroke_reveal_with_along_stroke_markers() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 220.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p-xy-lines-anim",
+            "root": {
+                "type": "box",
+                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                "child": {
+                    "type": "chart",
+                    "id": "xl-chart",
+                    "spec": {
+                        "type": "xyLines",
+                        "series": [
+                            {
+                                "name": "CurveA",
+                                "points": [
+                                    { "x": 0.0, "y": 10.0 },
+                                    { "x": 5.0, "y": 40.0 },
+                                    { "x": 14.0, "y": 65.0 },
+                                    { "x": 19.0, "y": 85.0 }
+                                ],
+                                "color": "#2563eb",
+                                "marker": "circle"
+                            },
+                            {
+                                "name": "CurveB",
+                                "points": [
+                                    { "x": 0.0, "y": 20.0 },
+                                    { "x": 10.0, "y": 50.0 },
+                                    { "x": 19.0, "y": 84.5 }
+                                ],
+                                "color": "#10b981",
+                                "lineStyle": "dashed",
+                                "marker": "square"
+                            }
+                        ],
+                        "xLim": { "min": 0.0, "max": 20.0 },
+                        "yLim": { "min": 0.0, "max": 100.0 },
+                        "endLabels": "name",
+                        "marks": [
+                            { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "Mid" }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(
+        !compiled.has_errors(),
+        "expected zero diagnostics, got {:?}",
+        compiled.diagnostics()
+    );
+
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Frame validation rejects incompatible ChartTargets (XyPoint, Bar) and out-of-bounds Series/Mark.
+    for bad_target in [
+        ChartTarget::XyPoint {
+            series_index: 0,
+            point_index: 0,
+        },
+        ChartTarget::Bar { category_index: 0 },
+        ChartTarget::Series { series_index: 2 },
+        ChartTarget::Mark { mark_index: 1 },
+    ] {
+        let err = session
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        opacity: Some(0.5),
+                        ..ov(FrameTarget::Chart {
+                            id: "xl-chart".to_owned(),
+                            target: bad_target,
+                            part: None,
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+    }
+
+    // Valid Series and Mark targets animate cleanly: resting == progress 1.0, progress 0.0 hides
+    // plot-box stroke/markers, progress 0.4 reveals left half + reached markers while right half stays blank.
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let is_blue = |p: [u8; 4]| p[2] > 180 && p[0] < 90 && p[1] < 140;
+    let render_s0 =
+        |session: &mut crate::raster::RasterSession, progress: f32, hide_markers: bool| {
+            let mut overrides = vec![TargetOverride {
+                stroke_reveal: Some(stroke_rev(progress)),
+                ..ov(FrameTarget::Chart {
+                    id: "xl-chart".to_owned(),
+                    target: ChartTarget::Series { series_index: 0 },
+                    part: None,
+                })
+            }];
+            if hide_markers {
+                overrides.push(TargetOverride {
+                    opacity: Some(0.0),
+                    ..ov(FrameTarget::Chart {
+                        id: "xl-chart".to_owned(),
+                        target: ChartTarget::Series { series_index: 0 },
+                        part: Some(ChartPart::Marker),
+                    })
+                });
+            }
+            session
+                .render_frame(
+                    &p1(),
+                    Some(&FrameState {
+                        overrides,
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+        };
+
+    let f0 = render_s0(&mut session, 0.0, false);
+    let f40 = render_s0(&mut session, 0.4, false);
+    let f40_no_markers = render_s0(&mut session, 0.4, true);
+    let f100 = render_s0(&mut session, 1.0, false);
+    assert_eq!(f100, resting);
+
+    // Plot-box interior roughly x in 35..280, y in 15..185 (excluding right-edge "CurveA" label).
+    assert_eq!(
+        count_color_in_rect(&f0, 35, 15, 280, 185, is_blue),
+        0,
+        "xyLines series 0 at p=0.0 must draw zero plot-box blue pixels"
+    );
+    assert!(
+        count_color_in_rect(&f40, 35, 15, 160, 185, is_blue)
+            > count_color_in_rect(&f40_no_markers, 35, 15, 160, 185, is_blue),
+        "xyLines AlongStroke must reveal reached markers at p=0.4"
+    );
+    assert_eq!(
+        count_color_in_rect(&f40, 220, 15, 280, 185, is_blue),
+        0,
+        "xyLines right segment beyond p=0.4 must remain unrevealed"
+    );
+    assert!(
+        count_color_in_rect(&f100, 220, 15, 280, 185, is_blue) > 20,
+        "xyLines right segment at p=1.0 must be fully revealed"
+    );
+}

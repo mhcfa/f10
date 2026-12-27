@@ -34,8 +34,8 @@ use super::legend::{
     external_legend_origin_x_for_width,
 };
 use super::{
-    AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, COMPACT_MAX_TICKS, ChartLegendLoc, REGULAR_MAX_TICKS,
-    TICK_WEIGHT, ValueDomainMode, solve_value_domain,
+    AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, ChartLegendLoc, TICK_WEIGHT, ValueDomainMode,
+    max_ticks_for_compact, solve_value_domain,
 };
 
 const SIZE_LEGEND_TITLE_WEIGHT: u16 = 500;
@@ -585,16 +585,8 @@ fn solve_xy_plot_box_internal(
     let resolved_viewport = theme.resolve_viewport(viewport)?;
     validate_xy_frame_spec(spec)?;
 
-    let x_max_ticks = if resolved_viewport.is_narrow {
-        COMPACT_MAX_TICKS
-    } else {
-        REGULAR_MAX_TICKS
-    };
-    let y_max_ticks = if resolved_viewport.is_short {
-        COMPACT_MAX_TICKS
-    } else {
-        REGULAR_MAX_TICKS
-    };
+    let x_max_ticks = max_ticks_for_compact(resolved_viewport.is_narrow);
+    let y_max_ticks = max_ticks_for_compact(resolved_viewport.is_short);
 
     let x_domain = solve_value_domain(
         &spec.x_domain_values,

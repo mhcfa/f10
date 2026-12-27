@@ -767,6 +767,36 @@ export interface BubbleSpec {
   readonly marks?: readonly XyChartMarkSpec[];
 }
 
+export interface XyLinePointSpec {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface XyLineSeriesSpec {
+  readonly name: string;
+  readonly points: readonly XyLinePointSpec[];
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+}
+
+export interface XyLinesSpec {
+  readonly type: "xyLines";
+  readonly series: readonly XyLineSeriesSpec[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly yLim?: AxisLimitsSpec;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly endLabels?: EndLabelMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly XyChartMarkSpec[];
+}
+
 export type PieLegendLoc = "right" | "bottom" | "top" | "none";
 
 export type SliceLabelMode = "percent" | "value" | "nameAndPercent" | "nameAndValue" | "none";
@@ -902,6 +932,7 @@ export type ChartSpec =
   | FootballFieldSpec
   | ScatterSpec
   | BubbleSpec
+  | XyLinesSpec
   | PieSpec
   | DonutSpec
   | SankeySpec

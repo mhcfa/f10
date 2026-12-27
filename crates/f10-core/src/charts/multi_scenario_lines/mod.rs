@@ -13,10 +13,10 @@ use crate::charts::cartesian::{
     validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault,
-    PrimaryOverlayContext, apply_growth_arrow_frame_pads, collect_mark_domain_values,
-    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, has_secondary_line_overlay,
-    resolve_chart_legend, validate_marks,
+    AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PlotCanvas,
+    PresetLegendDefault, PrimaryOverlayContext, apply_growth_arrow_frame_pads,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    has_secondary_line_overlay, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
@@ -28,10 +28,11 @@ use crate::geometry::Pt;
 use crate::spec::{EndLabelMode, LineGapMode, Rgba, SeriesMarker, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
-use self::labels::{EarlyEndLabelParams, emit_early_ending_labels, partition_end_labels};
+use self::labels::partition_end_labels;
 pub(crate) use self::labels::{
-    PavLabelInput, RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak,
-    cap_center_offsets, emit_right_edge_end_labels, solve_pav_1d,
+    EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams, PavLabelInput,
+    RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak, cap_center_offsets,
+    emit_early_ending_labels, emit_right_edge_end_labels, solve_pav_1d,
 };
 #[cfg(test)]
 pub(crate) use self::series::clip_segment_to_value_slab;
@@ -252,32 +253,35 @@ pub fn render_multi_scenario_lines(
             // 3. Endpoint labels (right-edge 1D PAV + connectors, and early-ending labels).
             let mut partitioned =
                 partition_end_labels(ctx, &prepared.series, last_cat_idx, marker_radius_f64)?;
+            let last_cat_x_f64 = f64::from(category_center(ctx, last_cat_idx)?.get());
             let mut primary_labels = Vec::new();
-            end_label_stats = emit_right_edge_end_labels(
-                ctx,
-                &mut partitioned.right_edge,
-                RightEdgeLabelParams {
-                    last_cat_idx,
-                    end_label_gap: prepared.end_label_gap,
-                    min_gap,
-                    max_right_top_offset: prepared.max_right_top_offset,
-                    max_right_bot_offset: prepared.max_right_bot_offset,
-                    end_label_tnum,
-                    tie_break: RightEdgeTieBreak::SeriesIndexAscending,
-                },
-                &mut primary_labels,
-            )?;
-            emit_early_ending_labels(
-                ctx,
-                partitioned.early_groups,
-                &series_obstacles,
-                EarlyEndLabelParams {
-                    min_gap,
-                    marker_radius_f64,
-                    end_label_tnum,
-                },
-                &mut primary_labels,
-            )?;
+            {
+                let mut canvas = PlotCanvas::from_cartesian(ctx);
+                end_label_stats = emit_right_edge_end_labels(
+                    &mut canvas,
+                    &mut partitioned.right_edge,
+                    RightEdgeLabelParams {
+                        anchor_x_f64: last_cat_x_f64,
+                        end_label_gap: prepared.end_label_gap,
+                        min_gap,
+                        max_right_top_offset: prepared.max_right_top_offset,
+                        max_right_bot_offset: prepared.max_right_bot_offset,
+                        end_label_tnum,
+                        tie_break: RightEdgeTieBreak::SeriesIndexAscending,
+                    },
+                    &mut primary_labels,
+                )?;
+                emit_early_ending_labels(
+                    &mut canvas,
+                    partitioned.early_groups,
+                    &series_obstacles,
+                    EarlyEndLabelParams {
+                        min_gap,
+                        end_label_tnum,
+                    },
+                    &mut primary_labels,
+                )?;
+            }
 
             // 4. Shared overlay marks (`band`, `lineOverlay`, `referenceLine`, `pointMarker`,
             //    `growthArrow`, `callout`) & unified collision diagnostics.

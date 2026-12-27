@@ -35,9 +35,8 @@ pub(crate) use self::bar_label::{
 };
 pub(crate) use self::callout::callout_dot_outer_radius_pt;
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
-use self::common::PlotCanvas;
 pub(crate) use self::common::{
-    collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
+    PlotCanvas, collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;

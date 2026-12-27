@@ -24,7 +24,7 @@ use self::vertical::{
     validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_area,
     validate_stacked_timeline_bars, validate_timeline_bars, validate_variance_bridge,
 };
-use self::xy::{validate_bubble, validate_scatter};
+use self::xy::{validate_bubble, validate_scatter, validate_xy_lines};
 use crate::charts::{ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
@@ -552,6 +552,41 @@ pub(crate) struct ValidatedBubble {
     pub marks: Vec<ValidatedXyChartMark>,
 }
 
+/// Validated Pass 1 `(x, y)` datum inside `ValidatedXyLineSeries`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ValidatedXyLinePoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Validated Pass 1 numeric-X line series inside `ValidatedXyLines`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyLineSeries {
+    pub name: String,
+    pub points: Vec<ValidatedXyLinePoint>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+    pub marker: SeriesMarker,
+}
+
+/// Validated Pass 1 `xyLines` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyLines {
+    pub series: Vec<ValidatedXyLineSeries>,
+    pub x_axis_label: Option<String>,
+    pub y_axis_label: Option<String>,
+    pub x_value_fmt: Option<ValueFormatSpec>,
+    pub y_value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub y_lim: Option<(f64, f64)>,
+    pub x_domain_mode: Option<ValueDomainMode>,
+    pub y_domain_mode: Option<ValueDomainMode>,
+    pub end_labels: EndLabelMode,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub marks: Vec<ValidatedXyChartMark>,
+}
+
 /// Validated Pass 1 slice inside `ValidatedPie` and `ValidatedDonut`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedPieSlice {
@@ -680,6 +715,7 @@ pub(crate) enum ValidatedChartSpec {
     FootballField(ValidatedFootballField),
     Scatter(ValidatedScatter),
     Bubble(ValidatedBubble),
+    XyLines(ValidatedXyLines),
     Pie(ValidatedPie),
     Donut(ValidatedDonut),
     Sankey(ValidatedSankey),
@@ -747,6 +783,9 @@ pub(super) fn validate_chart(
         }
         ChartSpec::Bubble(bb) => {
             ValidatedChartSpec::Bubble(validate_bubble(bb, &spec_path, active_theme)?)
+        }
+        ChartSpec::XyLines(xl) => {
+            ValidatedChartSpec::XyLines(validate_xy_lines(xl, &spec_path, active_theme)?)
         }
         ChartSpec::Pie(pie) => {
             ValidatedChartSpec::Pie(validate_pie(pie, &spec_path, active_theme)?)

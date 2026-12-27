@@ -129,6 +129,9 @@ pub(crate) use variance_bridge::{
 #[cfg(test)]
 pub(crate) use xy::bubble::DEFAULT_BUBBLE_FILL_OPACITY;
 pub(crate) use xy::bubble::{BubbleInput, BubblePointInput, BubbleSeriesInput, render_bubble};
+#[cfg(test)]
+pub(crate) use xy::lines::clip_segment_2d;
+pub(crate) use xy::lines::{XyLinePointInput, XyLineSeriesInput, XyLinesInput, render_xy_lines};
 pub(crate) use xy::scatter::{ScatterInput, ScatterPointInput, ScatterSeriesInput, render_scatter};
 
 /// Bound chart preset union dispatched by `render_chart`.
@@ -146,6 +149,7 @@ pub enum ChartRenderSpec {
     FootballField(FootballFieldInput),
     Scatter(ScatterInput),
     Bubble(BubbleInput),
+    XyLines(XyLinesInput),
     Pie(PieInput),
     Donut(DonutInput),
     Sankey(SankeyInput),
@@ -169,6 +173,7 @@ impl ChartRenderSpec {
             Self::FootballField(_) => "footballField",
             Self::Scatter(_) => "scatter",
             Self::Bubble(_) => "bubble",
+            Self::XyLines(_) => "xyLines",
             Self::Pie(_) => "pie",
             Self::Donut(_) => "donut",
             Self::Sankey(_) => "sankey",
@@ -212,6 +217,7 @@ pub fn render_chart(
         }
         ChartRenderSpec::Scatter(input) => render_scatter(input, viewport, theme, fonts),
         ChartRenderSpec::Bubble(input) => render_bubble(input, viewport, theme, fonts),
+        ChartRenderSpec::XyLines(input) => render_xy_lines(input, viewport, theme, fonts),
         ChartRenderSpec::Pie(input) => render_pie(input, viewport, theme, fonts),
         ChartRenderSpec::Donut(input) => render_donut(input, viewport, theme, fonts),
         ChartRenderSpec::Sankey(input) => render_sankey(input, viewport, theme, fonts),

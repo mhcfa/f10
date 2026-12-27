@@ -780,6 +780,15 @@ fn extract_chart_targets(
                 .collect();
             populate_xy_targets(&mut targets, &series, &point_labels, &presence, &bboxes);
         }
+        ChartRenderSpec::XyLines(spec) => {
+            series = spec.series.iter().map(|s| s.name.clone()).collect();
+            marks = extract_xy_marks(&spec.marks);
+            for (series_index, name) in series.iter().enumerate() {
+                let target = ChartTarget::Series { series_index };
+                let p = direct_presence(&presence, &target);
+                push_target_entry(&mut targets, target, Some(name.clone()), p, &bboxes);
+            }
+        }
         ChartRenderSpec::Pie(spec) => {
             categories = spec.slices.iter().map(|s| s.label.clone()).collect();
             for (slice_index, slice) in spec.slices.iter().enumerate() {

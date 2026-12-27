@@ -1059,6 +1059,59 @@ pub struct BubbleSpec {
     pub marks: Vec<XyChartMarkSpec>,
 }
 
+/// Single `(x, y)` datum inside `XyLineSeriesSpec`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyLinePointSpec {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Single named numeric-X line series inside `XyLinesSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyLineSeriesSpec {
+    pub name: String,
+    pub points: Vec<XyLinePointSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<StrokeStyle>,
+    #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
+    pub marker: SeriesMarker,
+}
+
+/// Canonical `xyLines` dual-linear numeric-X multi-series line chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyLinesSpec {
+    pub series: Vec<XyLineSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_domain_mode: Option<ValueDomainMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
+    pub end_labels: EndLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<XyChartMarkSpec>,
+}
+
 /// Placement of the external legend on polar (`pie` / `donut`) charts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1440,6 +1493,7 @@ pub enum ChartSpec {
     FootballField(FootballFieldSpec),
     Scatter(ScatterSpec),
     Bubble(BubbleSpec),
+    XyLines(XyLinesSpec),
     Pie(PieSpec),
     Donut(DonutSpec),
     Sankey(SankeySpec),

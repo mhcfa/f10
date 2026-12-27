@@ -147,6 +147,33 @@ function makeAllPresetsTargets(): DocumentTargets {
             },
           },
           {
+            id: "xylines",
+            kind: "chart",
+            astPath: "xylines",
+            rect: r,
+            detail: {
+              type: "chart",
+              preset: "xyLines",
+              categories: [],
+              series: ["Vintage 24", "Baseline"],
+              marks: [],
+              targets: [
+                {
+                  target: { kind: "series", seriesIndex: 0 },
+                  label: "Vintage 24",
+                  hasShape: true,
+                  hasLabel: true,
+                },
+                {
+                  target: { kind: "series", seriesIndex: 1 },
+                  label: "Baseline",
+                  hasShape: true,
+                  hasLabel: true,
+                },
+              ],
+            },
+          },
+          {
             id: "area",
             kind: "chart",
             astPath: "area",
@@ -505,11 +532,11 @@ function makeAllPresetsTargets(): DocumentTargets {
   };
 }
 
-describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-stage timing, and auto-late-fade marks (Scenarios 5–6)", () => {
+describe("polymorphic revealChart kinematics across all 18 presets, Sankey skip-stage timing, and auto-late-fade marks (Scenarios 5–6)", () => {
   const allTargets = makeAllPresetsTargets();
   const fps20 = { widthPx: 1280, heightPx: 720, fps: 20 };
 
-  it("emits exact per-preset kinematics for stackedArea, lines, footballField, scatter, bubble, pie, donut, treemap, and groupedTreemap and settles to {}", () => {
+  it("emits exact per-preset kinematics for stackedArea, lines, xyLines, footballField, scatter, bubble, pie, donut, treemap, and groupedTreemap and settles to {}", () => {
     const sb = storyboard({
       scenes: [
         scene({
@@ -540,6 +567,12 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
                 {
                   effect: "revealChart",
                   target: target.node("lines"),
+                  durationSec: 0.5,
+                  staggerSec: 0.1,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("xylines"),
                   durationSec: 0.5,
                   staggerSec: 0.1,
                 },
@@ -715,27 +748,39 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
         )?.opacity,
       ).toBe(0);
 
-      // multiScenarioLines: strokeReveal on stroke, lateFade on leader/label/backdrop
-      expect(
-        m.get(
-          frameTargetKey({
-            type: "chart",
-            id: "lines",
-            target: { kind: "series", seriesIndex: 0 },
-            part: "stroke",
-          }),
-        )?.strokeReveal?.progress,
-      ).toBeCloseTo(easeOutCubic(0.4), 10);
-      expect(
-        m.get(
-          frameTargetKey({
-            type: "chart",
-            id: "lines",
-            target: { kind: "series", seriesIndex: 0 },
-            part: "backdrop",
-          }),
-        )?.opacity,
-      ).toBe(0);
+      // multiScenarioLines & xyLines: strokeReveal on stroke, lateFade on leader/label/backdrop
+      for (const chartId of ["lines", "xylines"] as const) {
+        expect(
+          m.get(
+            frameTargetKey({
+              type: "chart",
+              id: chartId,
+              target: { kind: "series", seriesIndex: 0 },
+              part: "stroke",
+            }),
+          )?.strokeReveal?.progress,
+        ).toBeCloseTo(easeOutCubic(0.4), 10);
+        expect(
+          m.get(
+            frameTargetKey({
+              type: "chart",
+              id: chartId,
+              target: { kind: "series", seriesIndex: 0 },
+              part: "leader",
+            }),
+          )?.opacity,
+        ).toBe(0);
+        expect(
+          m.get(
+            frameTargetKey({
+              type: "chart",
+              id: chartId,
+              target: { kind: "series", seriesIndex: 0 },
+              part: "backdrop",
+            }),
+          )?.opacity,
+        ).toBe(0);
+      }
 
       // footballField: Range 0 at u = 0.5 -> shape scaleX (baseline anchor: center in uniform, midpoint in diverging),
       // marker scaled [0.35, 1.0]; Range 1 at u = 0.25 (< 0.35) -> marker opacity 0!

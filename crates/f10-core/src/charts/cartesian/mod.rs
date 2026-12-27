@@ -50,6 +50,15 @@ pub(super) const COMPACT_MAX_TICKS: usize = 5;
 /// Cartesian max tick counts used at runtime for compact and regular chart viewports.
 pub(crate) const CARTESIAN_MAX_TICK_COUNTS: [usize; 2] = [COMPACT_MAX_TICKS, REGULAR_MAX_TICKS];
 
+/// Returns the tick-budget cap for a single Cartesian axis given whether that axis is compact.
+pub(crate) const fn max_ticks_for_compact(is_compact_axis: bool) -> usize {
+    if is_compact_axis {
+        COMPACT_MAX_TICKS
+    } else {
+        REGULAR_MAX_TICKS
+    }
+}
+
 pub(super) const AXIS_LABEL_WEIGHT: u16 = 500;
 pub(super) const TICK_WEIGHT: u16 = 400;
 pub(super) const FORECAST_TICK_WEIGHT: u16 = 500;

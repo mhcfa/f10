@@ -95,7 +95,7 @@ Runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`, `f10 video`
 
 ## 5. Editable PPTX Export Contracts
 
-- **Geometry & grouping:** Requires uniform page sizes in `72..=4032pt`. Containers emit flat in z-order (painted single-child `box -> text` merges when geometry allows); `chart` nodes emit as grouped shapes so all 17 presets and 11 marks stay click-through editable.
+- **Geometry & grouping:** Requires uniform page sizes in `72..=4032pt`. Containers emit flat in z-order (painted single-child `box -> text` merges when geometry allows); `chart` nodes emit as grouped shapes so all 18 presets and 11 marks stay click-through editable.
 - **Diagrams vs SVGs:** `diagram` nodes emit flat editable cards/labels (respecting `fontMap`), unglued `straightConnector1` shapes for arrowed rules/straight edges/bus segments, and open `<a:custGeom>` polylines for multi-segment `elbow`/`corridor` routes (never connector glue).
   - Pure-vector `SVG`/`SVGZ` embeds with a 2x fallback PNG; SVGs containing `<text>`, embedded `WebP`, or nested `SVG` rasterize to PNG (capped at `2048px` max edge).
 - **Fonts & host metric behavior:** `f10` does not embed fonts inside `.pptx`; PowerPoint resolves family names (after case-insensitive `fontMap`) on the host OS.

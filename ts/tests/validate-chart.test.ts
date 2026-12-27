@@ -40,6 +40,9 @@ import {
   normalizeVarianceBridgeStep,
   normalizeXyBandSpan,
   normalizeXyChartMark,
+  normalizeXyLinePoint,
+  normalizeXyLineSeries,
+  normalizeXyLinesSpec,
 } from "../src/validate-chart.js";
 import {
   assertFiniteDocumentSpec,
@@ -3914,5 +3917,158 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       expect(serialized).toContain('"gap_mode":"connect"');
       expect(serialized).toContain('"gapMode":"connect"');
     }
+  });
+
+  it("normalizes xyLines f64 points/xLim/yLim/marks, supports order-independent walking, preserves unknown keys, and rejects sparse/cycles", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "xyLines",
+          series: [
+            {
+              name: "Vintage",
+              points: [
+                { x: -0, y: 1e100 },
+                { x: 1e100, y: -0 },
+              ],
+              color: "accent",
+              lineStyle: "dashed",
+              marker: "diamond",
+            },
+          ],
+          xLim: { min: -2e100, max: 2e100 },
+          yLim: { min: -1e100, max: 3e100 },
+          legendNcol: -0,
+          marks: [
+            { type: "referenceLine", axis: "x", value: -0, label: "Origin" },
+            { type: "band", span: { type: "y", start: -1e100, end: 1e100 } },
+            { type: "callout", x: 1e100, y: -0, text: "End" },
+          ],
+        },
+      },
+    });
+
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+    const root = norm.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "xyLines"
+    ) {
+      expect(Object.is(root.child.spec.series[0]?.points[0]?.x, 0)).toBe(true);
+      expect(root.child.spec.series[0]?.points[0]?.y).toBe(1e100);
+      expect(Object.is(root.child.spec.series[0]?.points[1]?.y, 0)).toBe(true);
+      expect(Object.is(root.child.spec.legendNcol, 0)).toBe(true);
+      const m0 = root.child.spec.marks?.[0];
+      expect(Object.is(m0?.type === "referenceLine" ? m0.value : undefined, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > xyLines");
+    }
+
+    // Order-independent `series` before `type` still walks points as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "S", points: [{ x: 2e100, y: -3e100 }] }],
+              xLim: { min: 0, max: 4e100 },
+              type: "xyLines",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("2e+100");
+      expect(serialized).toContain("-3e+100");
+    }
+
+    // Non-finite point x/y and f32 overflow on legendNcol fail with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [{ name: "S", points: [{ x: Number.NaN, y: 1 }] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].points[0].x",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [{ name: "S", points: [{ x: 0, y: Number.POSITIVE_INFINITY }] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].points[0].y",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [{ name: "S", points: [{ x: 0, y: 1 }] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Focused normalizers enforce canonical Rust field order, sparse holes, and cycle guards.
+    expect(Object.keys(normalizeXyLinePoint({ y: 2, x: -0 }, "pt"))).toEqual(["x", "y"]);
+    expect(
+      Object.keys(
+        normalizeXyLineSeries(
+          {
+            marker: "square",
+            lineStyle: "dotted",
+            color: "ink",
+            points: [{ x: 0, y: 1 }],
+            name: "S",
+          },
+          "s",
+        ),
+      ),
+    ).toEqual(["name", "points", "color", "lineStyle", "marker"]);
+
+    const sparsePoints: unknown[] = [];
+    sparsePoints[1] = { x: 1, y: 2 };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyLinesSpec, undefined, [
+          { series: [{ name: "S", points: sparsePoints }] },
+          "spec",
+        ]),
+      "spec.series[0].points[0]",
+    );
+
+    const cyclicXy: { type: "xyLines"; series: unknown[] } = { type: "xyLines", series: [] };
+    cyclicXy.series.push(cyclicXy);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicXy, "spec"]),
+        "spec.series[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
   });
 });

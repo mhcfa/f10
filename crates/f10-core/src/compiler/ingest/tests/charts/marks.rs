@@ -1421,6 +1421,7 @@ fn category_line_scenario_2_pass1_validation_across_presets_and_xy_rejection() {
             ValidatedChartSpec::FootballField(s) => &s.marks,
             ValidatedChartSpec::Scatter(_)
             | ValidatedChartSpec::Bubble(_)
+            | ValidatedChartSpec::XyLines(_)
             | ValidatedChartSpec::Pie(_)
             | ValidatedChartSpec::Donut(_)
             | ValidatedChartSpec::Sankey(_)

@@ -85,6 +85,9 @@ import type {
   XyBandSpanSpec,
   XyCalloutMarkSpec,
   XyChartMarkSpec,
+  XyLinePointSpec,
+  XyLineSeriesSpec,
+  XyLinesSpec,
   XyPointMarkerMarkSpec,
   XyReferenceLineMarkSpec,
 } from "./spec.js";
@@ -106,6 +109,7 @@ import {
   TIMELINE_BARS_KEYS,
   TREEMAP_KEYS,
   VARIANCE_BRIDGE_KEYS,
+  XY_LINES_KEYS,
   normalizeBandSpan,
   normalizeBarSeries,
   normalizeBubbleFields,
@@ -139,6 +143,8 @@ import {
   normalizeVarianceBridgeFields,
   normalizeVarianceBridgeStep,
   normalizeXyBandSpan,
+  normalizeXyLineSeries,
+  normalizeXyLinesFields,
 } from "./validate-chart.js";
 import {
   assertAllowedKeys,
@@ -441,6 +447,12 @@ export interface BubbleSeriesOptions {
   readonly color?: string;
 }
 
+export interface XyLineSeriesOptions {
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+}
+
 export interface ScatterOptions {
   readonly series: readonly Maybe<ScatterSeriesSpec>[];
   readonly xAxisLabel?: string;
@@ -451,6 +463,22 @@ export interface ScatterOptions {
   readonly yLim?: AxisLimitsInput;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly Maybe<XyChartMarkSpec>[];
+}
+
+export interface XyLinesOptions {
+  readonly series: readonly Maybe<XyLineSeriesSpec>[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsInput;
+  readonly yLim?: AxisLimitsInput;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<XyChartMarkSpec>[];
@@ -691,6 +719,11 @@ const SCATTER_SERIES_OPTIONS_KEYS = keysOf<ScatterSeriesOptions>({
   shape: true,
 });
 const BUBBLE_SERIES_OPTIONS_KEYS = keysOf<BubbleSeriesOptions>({ color: true });
+const XY_LINE_SERIES_OPTIONS_KEYS = keysOf<XyLineSeriesOptions>({
+  color: true,
+  lineStyle: true,
+  marker: true,
+});
 const PIE_SLICE_OPTIONS_KEYS = keysOf<PieSliceOptions>({ color: true });
 const SANKEY_NODE_OPTIONS_KEYS = keysOf<SankeyNodeOptions>({ color: true, value: true });
 const SANKEY_STAGE_OPTIONS_KEYS = keysOf<SankeyStageOptions>({ label: true });
@@ -1099,6 +1132,24 @@ export function bubbleSeries(
   );
 }
 
+export function xyLineSeries(
+  name: string,
+  points: readonly XyLinePointSpec[],
+  options?: XyLineSeriesOptions,
+): XyLineSeriesSpec {
+  assertOptionalObjectWithKeys(options, XY_LINE_SERIES_OPTIONS_KEYS, "xyLineSeries", "");
+  return normalizeXyLineSeries(
+    {
+      name,
+      points,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.lineStyle !== undefined ? { lineStyle: options.lineStyle } : {}),
+      ...(options?.marker !== undefined ? { marker: options.marker } : {}),
+    },
+    "",
+  );
+}
+
 export function pieSlice(label: string, value: number, options?: PieSliceOptions): PieSliceSpec {
   assertOptionalObjectWithKeys(options, PIE_SLICE_OPTIONS_KEYS, "pieSlice", "");
   return normalizePieSlice(
@@ -1424,6 +1475,25 @@ export function bubble(options: BubbleOptions): BubbleSpec {
     assertArrayInput(options.series, "series");
 
     return normalizeBubbleFields(
+      {
+        ...options,
+        series: compactMaybe(options.series),
+        marks: compactOptionalMarks(options.marks),
+      },
+      "",
+      seen,
+      normalizeAxisLimitsInput,
+    );
+  });
+}
+
+export function xyLines(options: XyLinesOptions): XyLinesSpec {
+  const seen = new Set<object>();
+  return withObjectCycleGuard(options, "", seen, () => {
+    assertAllowedKeys(options, XY_LINES_KEYS.options, "xyLines", "");
+    assertArrayInput(options.series, "series");
+
+    return normalizeXyLinesFields(
       {
         ...options,
         series: compactMaybe(options.series),

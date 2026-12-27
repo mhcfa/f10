@@ -21,6 +21,7 @@ import { beatKey } from "../text.js";
 import { checkAndExpandAction } from "./actions.js";
 import { resolveTargetSelector } from "./selectors.js";
 import {
+  LINE_DRAW_PRESETS,
   STACKED_BAR_PRESETS,
   actionResolvedTargets,
   assertExhaustive,
@@ -47,6 +48,7 @@ import type {
 } from "./types.js";
 
 export {
+  LINE_DRAW_PRESETS,
   STACKED_BAR_PRESETS,
   actionResolvedTargets,
   chartTargetKey,

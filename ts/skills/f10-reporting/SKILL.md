@@ -62,7 +62,7 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 Load only the references needed for the current task:
 
 - `references/primitives-and-layout.md`: Document/page shell, node/span `id`, shorthands, 6 containers (`diagram`), 4 leaves, `BoxConstraints` law, and Pass 1 bounds.
-- `references/tables-and-charts.md`: `table` styling and column solver, all 17 chart presets, categorical/XY marks, `ValueFormatSpec`, and `exhibit`.
+- `references/tables-and-charts.md`: `table` styling and column solver, all 18 chart presets, categorical/XY marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled fonts, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder guards.
 - `references/diagnostics-and-cli.md`: `CompiledDocument` API (`targets()`, `emitPng()`, `emitFrame()`), layout maps, `DiagnosticCode`/`ErrorCode` catalogs, CLI flags, and PPTX export.
 - `references/video-and-storyboards.md`: `"f10-engine/video"` storyboards, canvas presets, `target` selectors, 7 motion actions, local WAV audio/music mastering, `.srt`/`.vtt` sidecars, diagnostics, `VideoError`, and `f10 video` CLI.

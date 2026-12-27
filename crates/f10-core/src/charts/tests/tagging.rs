@@ -21,11 +21,12 @@ use crate::charts::{
     ScatterSeriesInput, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
     StackMode, StackedAreaInput, StackedHorizontalBarsInput, StackedTimelineBarsInput,
     TimelineBarsInput, TreemapGroupInput, TreemapInput, TreemapItemInput, TreemapLabelMode,
-    TreemapLegendLoc, TreemapSort, VarianceBridgeInput, VarianceBridgeStepInput, render_bubble,
-    render_donut, render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
-    render_grouped_treemap, render_horizontal_bars, render_multi_scenario_lines, render_pie,
-    render_sankey, render_scatter, render_stacked_area, render_stacked_horizontal_bars,
-    render_stacked_timeline_bars, render_timeline_bars, render_treemap, render_variance_bridge,
+    TreemapLegendLoc, TreemapSort, VarianceBridgeInput, VarianceBridgeStepInput, XyLinePointInput,
+    XyLineSeriesInput, XyLinesInput, render_bubble, render_donut, render_football_field,
+    render_grouped_bars, render_grouped_horizontal_bars, render_grouped_treemap,
+    render_horizontal_bars, render_multi_scenario_lines, render_pie, render_sankey, render_scatter,
+    render_stacked_area, render_stacked_horizontal_bars, render_stacked_timeline_bars,
+    render_timeline_bars, render_treemap, render_variance_bridge, render_xy_lines,
 };
 use crate::format::ValueFormatSpec;
 use crate::spec::{BridgeStepKind, StrokeStyle, XyAxis};
@@ -2180,5 +2181,144 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 ) if *mark_index == idx && t.content == expected_text
             )
         }));
+    }
+
+    // 6. `xyLines` semantic tagging: Stroke, Marker (with Center anchor), PAV Leader, Label,
+    //    early-ending Backdrop, XY Marks, zero empty Tagged wrappers, and zero_baseline == None.
+    let xl = XyLinesInput {
+        series: vec![
+            XyLineSeriesInput {
+                name: "Early".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 50.0 },
+                    XyLinePointInput { x: 10.0, y: 50.0 },
+                ],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+            },
+            XyLineSeriesInput {
+                name: "CrossA".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 40.0 },
+                    XyLinePointInput { x: 10.0, y: 50.0 },
+                    XyLinePointInput { x: 19.0, y: 50.0 },
+                ],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+            XyLineSeriesInput {
+                name: "CrossB".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 53.0 },
+                    XyLinePointInput { x: 10.0, y: 53.0 },
+                    XyLinePointInput { x: 19.0, y: 50.5 },
+                ],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+            XyLineSeriesInput {
+                name: "CrossC".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 47.0 },
+                    XyLinePointInput { x: 10.0, y: 47.0 },
+                    XyLinePointInput { x: 19.0, y: 49.5 },
+                ],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+            },
+        ],
+        x_axis_label: Some("Lag".to_owned()),
+        y_axis_label: Some("Rate".to_owned()),
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 20.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            XyChartMark::ReferenceLine(XyReferenceLineMark {
+                axis: XyAxis::X,
+                value: 15.0,
+                label: Some("Cutoff".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: None,
+                line_style: None,
+            }),
+            XyChartMark::Band(XyBandMark {
+                span: XyBandSpan::Y {
+                    start: 10.0,
+                    end: 30.0,
+                },
+                label: None,
+                label_placement: None,
+                color: None,
+                opacity: Some(0.12),
+                edge_style: None,
+            }),
+            XyChartMark::PointMarker(XyPointMarkerMark {
+                x: 5.0,
+                y: 80.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: Some("RefPt".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: None,
+            }),
+            XyChartMark::Callout(XyCalloutMark {
+                x: 10.0,
+                y: 25.0,
+                text: "Note".to_owned(),
+                color: None,
+            }),
+        ],
+    };
+    let out_xl = render_xy_lines(&xl, vp, &theme, &shaper).unwrap();
+    let leaves_xl = audit_scene_tagging("xyLines", &out_xl.scene);
+    assert_eq!(out_xl.scene.zero_baseline, None);
+    assert!(has_chrome(&leaves_xl, ChartChromeKind::Grid));
+    assert!(has_chrome(&leaves_xl, ChartChromeKind::Axis));
+    assert!(has_target_part(
+        &leaves_xl,
+        &ChartTarget::Series { series_index: 0 },
+        ChartPart::Stroke
+    ));
+    assert!(leaves_xl.iter().any(|(tag, _)| matches!(
+        tag,
+        ChartTag::Target {
+            target: ChartTarget::Series { series_index: 0 },
+            part: ChartPart::Marker,
+            anchor: Some(ChartGeometryAnchor::Center(_)),
+        }
+    )));
+    assert!(has_target_part(
+        &leaves_xl,
+        &ChartTarget::Series { series_index: 0 },
+        ChartPart::Backdrop
+    ));
+    assert!(leaves_xl.iter().any(|(tag, _)| matches!(
+        tag,
+        ChartTag::Target {
+            target: ChartTarget::Series { .. },
+            part: ChartPart::Leader,
+            anchor: None,
+        }
+    )));
+    for mark_index in 0..4 {
+        assert!(
+            leaves_xl.iter().any(|(tag, _)| matches!(
+                tag,
+                ChartTag::Target {
+                    target: ChartTarget::Mark { mark_index: idx },
+                    ..
+                } if *idx == mark_index
+            )),
+            "expected tagged primitives for xyLines mark {mark_index}"
+        );
     }
 }

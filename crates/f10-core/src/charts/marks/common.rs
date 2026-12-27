@@ -29,32 +29,33 @@ const MARK_LABEL_WEIGHT: u16 = 500;
 /// Contiguous block boundaries inside `hard_obstacles` (`[0..legend_end)` = legend,
 /// `[legend_end..axis_end)` = axis/frame labels, `[axis_end..)` = primary/mark/callout labels).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct HardObstacleRanges {
+pub(crate) struct HardObstacleRanges {
     pub(super) legend_end: usize,
     pub(super) axis_end: usize,
 }
 
-/// Frame-agnostic mutable plot view shared by categorical and dual-linear XY marks & collisions.
-pub(super) struct PlotCanvas<'a> {
-    pub(super) plot_box: Rect,
-    pub(super) resolved_viewport: ResolvedChartViewport,
+/// Frame-agnostic mutable plot view shared by categorical and dual-linear XY marks, end labels,
+/// and collisions.
+pub(crate) struct PlotCanvas<'a> {
+    pub(crate) plot_box: Rect,
+    pub(crate) resolved_viewport: ResolvedChartViewport,
     pub(super) primary_axis_label_box: Option<Rect>,
     pub(super) secondary_axis_label_box: Option<Rect>,
-    pub(super) legend_card_box: Option<Rect>,
-    pub(super) external_legend_boxes: &'a [ExternalLegendBox],
-    pub(super) frame_label_boxes: &'a [Rect],
+    pub(crate) legend_card_box: Option<Rect>,
+    pub(crate) external_legend_boxes: &'a [ExternalLegendBox],
+    pub(crate) frame_label_boxes: &'a [Rect],
     pub(super) category_tick_boxes: &'a [LabeledRect],
-    pub(super) theme: &'a ChartTheme,
+    pub(crate) theme: &'a ChartTheme,
     pub(super) fonts: &'a dyn FontMeasurer,
     pub(super) clipped_primitives: &'a mut Vec<ChartPrimitive>,
-    pub(super) unclipped_primitives: &'a mut Vec<ChartPrimitive>,
+    pub(crate) unclipped_primitives: &'a mut Vec<ChartPrimitive>,
     pub(super) clip_state: &'a mut ChartClipState,
     pub(super) diagnostics: &'a mut Vec<ChartDiagnostic>,
     pub(super) missing_glyphs: &'a mut Vec<MissingGlyph>,
 }
 
 impl<'a> PlotCanvas<'a> {
-    pub(super) fn from_cartesian(ctx: &'a mut CartesianPlotContext<'_>) -> Self {
+    pub(crate) fn from_cartesian(ctx: &'a mut CartesianPlotContext<'_>) -> Self {
         Self {
             plot_box: ctx.plot_box,
             resolved_viewport: ctx.resolved_viewport,
@@ -74,7 +75,7 @@ impl<'a> PlotCanvas<'a> {
         }
     }
 
-    pub(super) fn from_xy(ctx: &'a mut XyPlotContext<'_>) -> Self {
+    pub(crate) fn from_xy(ctx: &'a mut XyPlotContext<'_>) -> Self {
         Self {
             plot_box: ctx.plot_box,
             resolved_viewport: ctx.resolved_viewport,
@@ -94,16 +95,16 @@ impl<'a> PlotCanvas<'a> {
         }
     }
 
-    pub(super) fn collect_hard_obstacles(
+    pub(crate) fn collect_hard_obstacles(
         &self,
-        primary_label_boxes: &[LabeledRect],
+        primary_label_rects: impl ExactSizeIterator<Item = Rect>,
         extra_capacity: usize,
     ) -> (Vec<Aabb>, HardObstacleRanges) {
         collect_hard_obstacles_from_parts(
             self.legend_card_box,
             self.external_legend_boxes,
             self.frame_label_boxes,
-            primary_label_boxes.iter().map(|entry| entry.rect),
+            primary_label_rects,
             extra_capacity,
         )
     }

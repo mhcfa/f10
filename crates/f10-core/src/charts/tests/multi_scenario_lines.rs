@@ -1335,9 +1335,11 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
     let c_a = rgb(30, 58, 138);
     let c_b = rgb(22, 101, 52);
 
-    // 1. Connector start clamps to `conn_x1` when `last_cat_x + clearance > conn_x1`
-    //    (compact mode: `conn_x1 = plot_right + 6.0 - 1.5 = plot_right + 4.5`, Diamond clearance
-    //    `= 2.5 * 1.15 + 0.375 + 1.5 = 4.75`, so `0.5 * step < 0.25` triggers `.min(conn_x1)`).
+    // 1. Connector start clamps visible marker extent to `plot_right` (then `+ 1.5pt`, capped at
+    //    `conn_x1`) when a dense last slot pushes `last_cat_x + marker_clearance > plot_right`
+    //    (compact mode: `conn_x1 = plot_right + 6.0 - 1.5 = plot_right + 4.5`, Diamond half-extent
+    //    `= 2.5 * 1.15 + 0.375 = 3.25`, so the marker clips at `plot_right` and the leader starts
+    //    cleanly at `plot_right + 1.5` rather than collapsing onto `conn_x1` or reversing).
     let dense_cats: Vec<String> = (0..400).map(|i| format!("D{i}")).collect();
     let dense_vals_a: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
     let dense_vals_b: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
@@ -1386,11 +1388,13 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
     )
     .unwrap();
     let dense_last_cx = f64::from(dense_band.center(399).unwrap().get());
-    let conn_x1 = f64::from(dense_pb.right().unwrap().get()) + 6.0 - 1.5;
-    let compact_diamond_clearance = 2.5 * 1.15 + 0.375 + 1.5;
+    let plot_right = f64::from(dense_pb.right().unwrap().get());
+    let conn_x0_expected = plot_right + 1.5;
+    let conn_x1 = plot_right + 6.0 - 1.5;
+    let compact_diamond_clearance = 2.5 * 1.15 + 0.375;
     assert!(
-        dense_last_cx + compact_diamond_clearance > conn_x1,
-        "sanity: expected last_cx + clearance ({}) > conn_x1 ({conn_x1})",
+        dense_last_cx + compact_diamond_clearance > plot_right,
+        "sanity: expected last_cx + marker_clearance ({}) > plot_right ({plot_right})",
         dense_last_cx + compact_diamond_clearance
     );
     let dense_conn = iter_unclipped_leaves(&out_dense.scene.primitives)
@@ -1402,9 +1406,9 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         })
         .expect("expected clamped connector line");
     assert!(
-        (f64::from(dense_conn.0.x.get()) - conn_x1).abs() < 1e-2
+        (f64::from(dense_conn.0.x.get()) - conn_x0_expected).abs() < 1e-2
             && (f64::from(dense_conn.1.x.get()) - conn_x1).abs() < 1e-2,
-        "expected connector clamped to conn_x1={conn_x1}, got {dense_conn:?}"
+        "expected connector from plot_right+1.5={conn_x0_expected} to conn_x1={conn_x1}, got {dense_conn:?}"
     );
 
     // 2. Out-of-range right-edge endpoint with explicit Circle marker draws NO marker (`drew_marker == None`),

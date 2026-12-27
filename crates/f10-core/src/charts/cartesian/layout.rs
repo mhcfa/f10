@@ -13,10 +13,9 @@ use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::legend::compute_corner_legend_card;
 use super::{
-    AXIS_LABEL_WEIGHT, COMPACT_MAX_TICKS, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
-    FORECAST_TICK_WEIGHT, REGULAR_MAX_TICKS, SolvedPlotBox, TICK_WEIGHT,
-    effective_category_tick_step, should_render_category_tick, solve_value_domain,
-    validate_forecast_start,
+    AXIS_LABEL_WEIGHT, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, FORECAST_TICK_WEIGHT,
+    SolvedPlotBox, TICK_WEIGHT, effective_category_tick_step, max_ticks_for_compact,
+    should_render_category_tick, solve_value_domain, validate_forecast_start,
 };
 
 #[derive(Debug, Clone)]
@@ -49,20 +48,8 @@ pub(super) fn solve_plot_box_internal(
     validate_frame_spec(spec)?;
 
     let max_ticks = match spec.orientation {
-        ChartOrientation::Vertical => {
-            if resolved_viewport.is_short {
-                COMPACT_MAX_TICKS
-            } else {
-                REGULAR_MAX_TICKS
-            }
-        }
-        ChartOrientation::Horizontal => {
-            if resolved_viewport.is_narrow {
-                COMPACT_MAX_TICKS
-            } else {
-                REGULAR_MAX_TICKS
-            }
-        }
+        ChartOrientation::Vertical => max_ticks_for_compact(resolved_viewport.is_short),
+        ChartOrientation::Horizontal => max_ticks_for_compact(resolved_viewport.is_narrow),
     };
 
     let domain = solve_value_domain(

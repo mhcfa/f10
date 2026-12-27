@@ -1,5 +1,5 @@
 //! Integration tests for Pass 4 resting-state rasterization (`RasterSession`, PNG output,
-//! Scenarios 1–9 including all 12 node types, all 17 chart presets + 11 marks, and feature gates).
+//! Scenarios 1–9 including all 12 node types, all 18 chart presets + 11 marks, and feature gates).
 
 #[cfg(feature = "raster")]
 use std::num::NonZeroU32;
@@ -1512,7 +1512,7 @@ fn scenario_4_cover_fit_and_svg_clip_path_without_enclosing_box_clip() {
 
 #[cfg(feature = "raster")]
 #[test]
-fn scenario_5_all_17_chart_presets_and_11_marks_render_and_cache_chart_text() {
+fn scenario_5_all_18_chart_presets_and_11_marks_render_and_cache_chart_text() {
     let fonts = default_latin_fonts();
     let images = ImageAssets::new();
     let themes = full_chart_themes();
@@ -1705,6 +1705,38 @@ fn scenario_5_all_17_chart_presets_and_11_marks_render_and_cache_chart_text() {
             }),
         ),
         (
+            "xyLines",
+            json!({
+                "type": "xyLines",
+                "series": [
+                    {
+                        "name": "Vintage 24",
+                        "points": [
+                            { "x": 0.0, "y": 0.0 },
+                            { "x": 4.0, "y": 0.14 },
+                            { "x": 13.0, "y": 0.31 },
+                            { "x": 19.0, "y": 0.42 }
+                        ]
+                    },
+                    {
+                        "name": "Baseline",
+                        "points": [
+                            { "x": 0.0, "y": 0.0 },
+                            { "x": 4.0, "y": 0.05 },
+                            { "x": 13.0, "y": 0.02 },
+                            { "x": 19.0, "y": 0.0 }
+                        ],
+                        "lineStyle": "dashed"
+                    }
+                ],
+                "xValueFmt": "{:.0f} mo",
+                "yValueFmt": "{:.1%}",
+                "marks": [
+                    { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "1Y" }
+                ]
+            }),
+        ),
+        (
             "sankey",
             json!({
                 "type": "sankey",
@@ -1719,7 +1751,7 @@ fn scenario_5_all_17_chart_presets_and_11_marks_render_and_cache_chart_text() {
             }),
         ),
     ];
-    assert_eq!(presets.len(), 17);
+    assert_eq!(presets.len(), 18);
 
     let pages: Vec<Value> = presets
         .iter()
@@ -1749,7 +1781,7 @@ fn scenario_5_all_17_chart_presets_and_11_marks_render_and_cache_chart_text() {
     let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
     assert!(
         !compiled.has_errors(),
-        "expected zero hard errors across all 17 presets, got {:?}",
+        "expected zero hard errors across all 18 presets, got {:?}",
         compiled.diagnostics()
     );
 
@@ -1777,8 +1809,8 @@ fn scenario_5_all_17_chart_presets_and_11_marks_render_and_cache_chart_text() {
 
     let stats_after_first_pass = session.cache_stats();
     assert_eq!(
-        stats_after_first_pass.3, 17,
-        "all 17 chart nodes must cache pre-shaped ChartText entries"
+        stats_after_first_pass.3, 18,
+        "all 18 chart nodes must cache pre-shaped ChartText entries"
     );
 
     // Re-render page 1 and confirm chart-text cache is reused without growing.

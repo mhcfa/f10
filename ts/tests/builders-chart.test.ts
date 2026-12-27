@@ -47,6 +47,8 @@ import {
   xBand,
   xReferenceLine,
   xyCallout,
+  xyLineSeries,
+  xyLines,
   xyPointMarker,
   yBand,
   yReferenceLine,
@@ -3192,12 +3194,13 @@ describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => 
 });
 
 describe("Strict unknown-key and plain-object/array validation across all chart builders and sub-specs", () => {
-  it("rejects unknown keys (including type and undefined-valued keys) across all 17 chart presets, chart(), exhibit(), marks, and series/item builders", () => {
+  it("rejects unknown keys (including type and undefined-valued keys) across all 18 chart presets, chart(), exhibit(), marks, and series/item builders", () => {
     const bs = barSeries("S", [1, 2]);
     const as0 = areaSeries("S", [1, 2]);
     const ls = lineSeries("S", [1, 2]);
     const ss = scatterSeries("S", [{ x: 1, y: 2 }]);
     const bbs = bubbleSeries("S", [{ x: 1, y: 2, size: 3 }]);
+    const xls = xyLineSeries("S", [{ x: 0, y: 1 }]);
     const ff = footballFieldRange("DCF", 10, 20);
     const sl = pieSlice("A", 50);
     const sn1 = sankeyNode("a", "A");
@@ -3208,7 +3211,7 @@ describe("Strict unknown-key and plain-object/array validation across all chart 
     const ti = treemapItem("A", 10);
     const tg = treemapGroup("G", [ti]);
 
-    // All 17 preset builders forbid `type` and unknown keys (including undefined-valued unknown keys).
+    // All 18 preset builders forbid `type` and unknown keys (including undefined-valued unknown keys).
     const presetCalls: readonly (readonly [() => unknown, string])[] = [
       [invoke(timelineBars, { categories: ["A"], values: [1], type: "timelineBars" }), "type"],
       [invoke(timelineBars, { categories: ["A"], values: [1], bogus: 1 }), "bogus"],
@@ -3242,6 +3245,8 @@ describe("Strict unknown-key and plain-object/array validation across all chart 
       [invoke(footballField, { ranges: [ff], type: "footballField" }), "type"],
       [invoke(scatter, { series: [ss], extra: 1 }), "extra"],
       [invoke(bubble, { series: [bbs], type: "bubble" }), "type"],
+      [invoke(xyLines, { series: [xls], type: "xyLines" }), "type"],
+      [invoke(xyLines, { series: [xls], gapMode: "connect" }), "gapMode"],
       [invoke(pie, { slices: [sl], marks: [] }), "marks"],
       [invoke(donut, { slices: [sl], type: "donut" }), "type"],
       [invoke(treemap, { items: [ti], marks: [] }), "marks"],
@@ -3344,6 +3349,8 @@ describe("Strict unknown-key and plain-object/array validation across all chart 
       [invoke(scatterSeries, "S", [{ x: 1, y: 2, extra: 1 }]), "points[0].extra"],
       [invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3 }], { shape: "circle" }), "shape"],
       [invoke(bubbleSeries, "S", [{ x: 1, y: 2, size: 3, extra: 1 }]), "points[0].extra"],
+      [invoke(xyLineSeries, "S", [{ x: 0, y: 1 }], { shape: "circle" }), "shape"],
+      [invoke(xyLineSeries, "S", [{ x: 0, y: 1, label: "no" }]), "points[0].label"],
       [invoke(footballFieldRange, "A", 1, 2, { low: 0 }), "low"],
       [invoke(pieSlice, "A", 1, { value: 2 }), "value"],
       [invoke(sankeyNode, "a", "A", { id: "dup" }), "id"],
@@ -3568,6 +3575,74 @@ describe("Strict unknown-key and plain-object/array validation across all chart 
         gapMode: "connect",
       }),
       "gapMode",
+    );
+  });
+
+  it("builds, normalizes, and strictly validates xyLineSeries() and xyLines()", () => {
+    const s0 = xyLineSeries(
+      "Vintage 24",
+      [
+        { x: -0, y: -0 },
+        { x: 4, y: 0.14 },
+        { x: 13, y: 0.31 },
+        { x: 19, y: 0.42 },
+      ],
+      { color: "accent", lineStyle: "dashed", marker: "diamond" },
+    );
+    expect(Object.is(s0.points[0]?.x, 0)).toBe(true);
+    expect(Object.is(s0.points[0]?.y, 0)).toBe(true);
+    expect(s0).toEqual({
+      name: "Vintage 24",
+      points: [
+        { x: 0, y: 0 },
+        { x: 4, y: 0.14 },
+        { x: 13, y: 0.31 },
+        { x: 19, y: 0.42 },
+      ],
+      color: "accent",
+      lineStyle: "dashed",
+      marker: "diamond",
+    });
+
+    const built = xyLines({
+      series: [s0, null, undefined],
+      xAxisLabel: "Lag Months",
+      yAxisLabel: "Loss Rate",
+      xValueFmt: "{:.0f} mo",
+      yValueFmt: "{:.1%}",
+      xLim: [0, 20],
+      yLim: [-0, 0.5],
+      xDomainMode: "zeroAnchored",
+      yDomainMode: "autoFit",
+      endLabels: "name",
+      legendLoc: "top",
+      legendNcol: 2,
+      marks: [xReferenceLine(12, { label: "1Y" }), yBand(0.1, 0.3), null],
+    });
+    expect(built.type).toBe("xyLines");
+    expect(built.series).toHaveLength(1);
+    expect(built.xLim).toEqual({ min: 0, max: 20 });
+    expect(built.yLim).toEqual({ min: 0, max: 0.5 });
+    expect(Object.is(built.yLim?.min, 0)).toBe(true);
+    expect(built.endLabels).toBe("name");
+    expect(built.marks).toHaveLength(2);
+
+    // Canonical chart(spec) accepts xyLines and rejects categorical marks.
+    const node = chart(built, { id: "lag-chart" });
+    expect(node.type).toBe("chart");
+    expect(node.spec).toEqual(built);
+
+    expectInvalidValueAt(
+      invoke(xyLines, {
+        series: [s0],
+        marks: [categoryLine(0)],
+      }),
+      "marks[0].type",
+    );
+    expectInvalidValueAt(invoke(xyLineSeries, "Bad", [{ x: Number.NaN, y: 1 }]), "points[0].x");
+    expectInvalidValueAt(
+      invoke(xyLineSeries, "Bad", [{ x: 1, y: Number.POSITIVE_INFINITY }]),
+      "points[0].y",
     );
   });
 });

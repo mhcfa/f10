@@ -250,6 +250,118 @@ fn c08_scenario_10_pass1_fail_fast_error_codes_and_ast_paths() {
         "pages[0].root.spec.sizeFmt",
     );
 
+    // xyLines Pass 1 validation: empty series, empty points, invalid x/y valueFmt, xLim/yLim ordering,
+    // legendNcol == 0, non-finite values, -0.0 normalization, and 0% auto-domain headroom.
+    let valid_xy_lines = json!({
+        "type": "xyLines",
+        "series": [
+            {
+                "name": "Curve A",
+                "points": [
+                    { "x": -0.0, "y": -0.0 },
+                    { "x": 4.0, "y": 0.14 },
+                    { "x": 13.0, "y": 0.31 },
+                    { "x": 19.0, "y": 0.42 }
+                ],
+                "color": "accent",
+                "lineStyle": "dashed",
+                "marker": "diamond"
+            }
+        ],
+        "xAxisLabel": "Lag Months",
+        "yAxisLabel": "Loss Rate",
+        "xValueFmt": "{:.0f} mo",
+        "yValueFmt": "{:.1%}",
+        "endLabels": "nameAndValue",
+        "legendNcol": 2,
+        "marks": [
+            { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "1Y" }
+        ]
+    });
+    let validated_xl =
+        ingest_json(&serde_json::to_string(&scatter_doc(valid_xy_lines.clone())).unwrap()).unwrap();
+    let ValidatedNode::Chart(xl_chart) = &validated_xl.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::XyLines(ref xl) = xl_chart.spec else {
+        panic!("expected ValidatedChartSpec::XyLines");
+    };
+    assert!(xl.series[0].points[0].x.is_sign_positive() && xl.series[0].points[0].x == 0.0);
+    assert!(xl.series[0].points[0].y.is_sign_positive() && xl.series[0].points[0].y == 0.0);
+
+    let mut xl_empty_series = valid_xy_lines.clone();
+    xl_empty_series["series"] = json!([]);
+    assert_ingest_err(
+        &scatter_doc(xl_empty_series),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.series",
+    );
+
+    let mut xl_empty_pts = valid_xy_lines.clone();
+    xl_empty_pts["series"][0]["points"] = json!([]);
+    assert_ingest_err(
+        &scatter_doc(xl_empty_pts),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.series[0].points",
+    );
+
+    let mut xl_bad_xfmt = valid_xy_lines.clone();
+    xl_bad_xfmt["xValueFmt"] = json!("bad");
+    assert_ingest_err(
+        &scatter_doc(xl_bad_xfmt),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.xValueFmt",
+    );
+
+    let mut xl_bad_yfmt = valid_xy_lines.clone();
+    xl_bad_yfmt["yValueFmt"] = json!("{:.2d}");
+    assert_ingest_err(
+        &scatter_doc(xl_bad_yfmt),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.yValueFmt",
+    );
+
+    let mut xl_bad_xlim = valid_xy_lines.clone();
+    xl_bad_xlim["xLim"] = json!({ "min": 20.0, "max": 10.0 });
+    assert_ingest_err(
+        &scatter_doc(xl_bad_xlim),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.xLim",
+    );
+
+    let mut xl_bad_ncol = valid_xy_lines.clone();
+    xl_bad_ncol["legendNcol"] = json!(0);
+    assert_ingest_err(
+        &scatter_doc(xl_bad_ncol),
+        ErrorCode::InvalidValue,
+        "pages[0].root.spec.legendNcol",
+    );
+
+    let mut xl_blank_name = valid_xy_lines.clone();
+    xl_blank_name["series"][0]["name"] = json!("   ");
+    assert_ingest_err(
+        &scatter_doc(xl_blank_name),
+        ErrorCode::InvalidValue,
+        "pages[0].root.spec.series[0].name",
+    );
+
+    // Programmatic non-finite x/y fails fast with INVALID_VALUE at exact astPath.
+    let mut doc_nan: DocumentSpec = serde_json::from_value(scatter_doc(valid_xy_lines)).unwrap();
+    let PageEntrySpec::Page(ref mut p0) = doc_nan.pages[0];
+    let Some(NodeSpec::Chart(ref mut cn)) = p0.root else {
+        panic!("expected Chart");
+    };
+    let ChartSpec::XyLines(ref mut xl_spec) = cn.spec else {
+        panic!("expected XyLines");
+    };
+    xl_spec.series[0].points[1].x = f64::NAN;
+    let err_nan = validate_document(&doc_nan).unwrap_err();
+    assert_eq!(err_nan.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err_nan.ast_path(),
+        Some("pages[0].root.spec.series[0].points[1].x")
+    );
+
     // Percentage format overflow on values and sizeMax.
     let mut pct_x = valid_scatter_spec();
     pct_x["xValueFmt"] = json!("{:.0%}");

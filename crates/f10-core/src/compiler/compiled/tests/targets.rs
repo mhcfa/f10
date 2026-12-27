@@ -2675,3 +2675,174 @@ fn scenario_1_and_2_chart_target_rects_families_containers_parity_and_omission()
         );
     }
 }
+
+#[test]
+fn xy_lines_targets_and_markdown_audit_telemetry() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let doc = json!({
+        "metadata": { "title": "XY Lines Audit" },
+        "defaultPageSize": { "width": 520.0, "height": 320.0 },
+        "themes": {
+            "light": {
+                "colors": {
+                    "bg": "#ffffff",
+                    "ink": "#0f172a",
+                    "muted": "#64748b",
+                    "grid": "#e2e8f0",
+                    "accent": "#2563eb"
+                },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["accent", "#10b981"],
+                    "actualColor": "accent",
+                    "forecastColor": "#93c5fd",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991b1b",
+                    "mutedBarColor": "#a1a1a1",
+                    "axisColor": "ink",
+                    "gridColor": "grid",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "muted",
+                    "forecastZoneFill": "#f1f5f9b4",
+                    "legendCardFill": "#ffffffeb",
+                    "legendCardBorder": "grid",
+                    "calloutFill": "bg",
+                    "referenceLineColor": "muted",
+                    "markerHaloColor": "bg",
+                    "compactThresholds": { "narrowWidth": 260.0, "shortHeight": 160.0 },
+                    "minPlotSize": { "width": 80.0, "height": 50.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                    }
+                }
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-xy-lines",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "id": "vintage-curves",
+                        "spec": {
+                            "type": "xyLines",
+                            "series": [
+                                {
+                                    "name": "Cohort 24",
+                                    "points": [
+                                        { "x": 0.0, "y": 0.0 },
+                                        { "x": 4.0, "y": 0.14 },
+                                        { "x": 13.0, "y": 0.31 },
+                                        { "x": 19.0, "y": 0.42 }
+                                    ]
+                                },
+                                {
+                                    "name": "Baseline",
+                                    "points": [
+                                        { "x": 0.0, "y": 0.0 },
+                                        { "x": 4.0, "y": 0.05 },
+                                        { "x": 13.0, "y": 0.02 },
+                                        { "x": 19.0, "y": 0.0 }
+                                    ]
+                                }
+                            ],
+                            "xValueFmt": "{:.0f} mo",
+                            "yValueFmt": "{:.1%}",
+                            "marks": [
+                                { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "1Y" },
+                                { "type": "band", "span": { "type": "y", "start": 0.1, "end": 0.2 }, "label": "Band", "labelPlacement": "legend" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-xy-clipped",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "id": "clipped-curves",
+                        "spec": {
+                            "type": "xyLines",
+                            "series": [
+                                {
+                                    "name": "Diag",
+                                    "points": [
+                                        { "x": -100.0, "y": -100.0 },
+                                        { "x": 200.0, "y": 200.0 }
+                                    ]
+                                }
+                            ],
+                            "xLim": { "min": 0.0, "max": 100.0 },
+                            "yLim": { "min": 0.0, "max": 100.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = crate::compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "expected clean compile, got {:?}",
+        compiled.diagnostics()
+    );
+
+    let targets = compiled.targets();
+    let chart_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "vintage-curves")
+        .expect("expected vintage-curves node");
+    let Some(TargetNodeDetail::Chart(ct)) = &chart_node.detail else {
+        panic!("expected Chart target detail");
+    };
+    assert_eq!(ct.preset, "xyLines");
+    assert!(ct.categories.is_empty());
+    assert_eq!(ct.series, vec!["Cohort 24", "Baseline"]);
+    assert_eq!(ct.marks.len(), 2);
+    assert_eq!(ct.marks[0].kind, ChartMarkKind::ReferenceLine);
+    assert_eq!(ct.marks[1].kind, ChartMarkKind::Band);
+    assert_eq!(ct.targets.len(), 4);
+    for (idx, name) in [(0, "Cohort 24"), (1, "Baseline")] {
+        let entry = &ct.targets[idx];
+        assert_eq!(entry.target, ChartTarget::Series { series_index: idx });
+        assert_eq!(entry.label.as_deref(), Some(name));
+        assert!(entry.has_shape && entry.has_label);
+        assert!(entry.rect.is_some());
+    }
+    assert_eq!(ct.targets[2].target, ChartTarget::Mark { mark_index: 0 });
+    assert!(ct.targets[2].rect.is_some());
+    assert_eq!(ct.targets[3].target, ChartTarget::Mark { mark_index: 1 });
+    assert!(ct.targets[3].rect.is_some());
+
+    let md = compiled
+        .to_markdown(
+            crate::MarkdownView::Layout,
+            &crate::MarkdownOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        md.contains("| xyLines | plotBox:") && md.contains("| endLabels: 2"),
+        "expected xyLines plotBox and endLabels telemetry in layout markdown:\n{md}"
+    );
+    assert!(
+        md.contains("| clipped"),
+        "expected `| clipped` cue for clipped xyLines chart in layout markdown:\n{md}"
+    );
+}

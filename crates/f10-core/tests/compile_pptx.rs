@@ -5668,9 +5668,48 @@ mod enabled {
                     ]
                 }),
             ),
+            (
+                "xyLines_with_xlim_ylim_and_marks",
+                json!({
+                    "type": "xyLines",
+                    "series": [
+                        {
+                            "name": "Cohort 24",
+                            "points": [
+                                { "x": 0.0, "y": 0.0 },
+                                { "x": 4.0, "y": 14.0 },
+                                { "x": 13.0, "y": 31.0 },
+                                { "x": 19.0, "y": 42.0 }
+                            ],
+                            "marker": "circle"
+                        },
+                        {
+                            "name": "Baseline",
+                            "points": [
+                                { "x": 0.0, "y": 0.0 },
+                                { "x": 4.0, "y": 5.0 },
+                                { "x": 13.0, "y": 2.0 },
+                                { "x": 19.0, "y": 0.0 }
+                            ],
+                            "lineStyle": "dashed",
+                            "marker": "square"
+                        }
+                    ],
+                    "xAxisLabel": "Lag Months",
+                    "yAxisLabel": "Loss (%)",
+                    "xValueFmt": "{:.0f} mo",
+                    "yValueFmt": "{:.0f}%",
+                    "xLim": { "min": 0.0, "max": 20.0 },
+                    "yLim": { "min": 0.0, "max": 50.0 },
+                    "marks": [
+                        { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "1Y" },
+                        { "type": "band", "span": { "type": "y", "start": 10.0, "end": 25.0 }, "opacity": 0.1 }
+                    ]
+                }),
+            ),
         ];
 
-        assert_eq!(presets.len(), 11);
+        assert_eq!(presets.len(), 12);
 
         let pages: Vec<Value> = presets
             .iter()
@@ -5703,7 +5742,7 @@ mod enabled {
         let doc = compile_ok(&doc_spec, &fonts, &images);
         assert!(
             !doc.has_errors(),
-            "unexpected hard diagnostics across 11 presets: {:?}",
+            "unexpected hard diagnostics across 12 presets: {:?}",
             doc.diagnostics()
         );
 

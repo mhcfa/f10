@@ -1842,6 +1842,116 @@ fn c08_scenario_10_scatter_and_bubble_lexical_theme_binding() {
 }
 
 #[test]
+fn xy_lines_pass2_lexical_theme_binding() {
+    use crate::charts::{
+        ChartLegendLoc, ChartRenderSpec, EndLabelMode, SeriesMarker, XyAxis, XyChartMark,
+    };
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "xyLines",
+                                "series": [{
+                                    "name": "LightCurve",
+                                    "points": [{ "x": 0.0, "y": 1.0 }, { "x": 10.0, "y": 5.0 }],
+                                    "color": "lightOnly",
+                                    "lineStyle": "dashed",
+                                    "marker": "diamond"
+                                }],
+                                "endLabels": "name",
+                                "legendLoc": "top",
+                                "marks": [
+                                    { "type": "referenceLine", "axis": "x", "value": 5.0, "color": "accent" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "xyLines",
+                                    "series": [{
+                                        "name": "DarkCurve",
+                                        "points": [{ "x": 0.0, "y": 2.0 }, { "x": 12.0, "y": 8.0 }],
+                                        "color": "darkOnly"
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = |grid_token: &str| {
+        json!({
+            "fontRole": "sans",
+            "series": ["accent", "#10b981"],
+            "actualColor": "accent",
+            "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
+            "axisColor": "ink",
+            "gridColor": grid_token,
+            "labelColor": "ink",
+            "mutedLabelColor": "#475569",
+            "forecastZoneFill": "#f1f5f9b4",
+            "legendCardFill": "#ffffffeb",
+            "legendCardBorder": "#cbd5e1",
+            "calloutFill": "bg",
+            "referenceLineColor": "ink",
+            "markerHaloColor": "bg",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        })
+    };
+    doc["themes"]["light"]["chart"] = chart_theme("lightOnly");
+    doc["themes"]["dark"]["chart"] = chart_theme("darkOnly");
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light xyLines chart");
+    };
+    let ChartRenderSpec::XyLines(ref l_xl) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::XyLines");
+    };
+    assert_eq!(l_xl.series[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(l_xl.series[0].marker, SeriesMarker::Diamond);
+    assert_eq!(l_xl.end_labels, EndLabelMode::Name);
+    assert_eq!(l_xl.legend_loc, Some(ChartLegendLoc::Top));
+    assert!(matches!(
+        &l_xl.marks[0],
+        XyChartMark::ReferenceLine(rl) if rl.axis == XyAxis::X && rl.color == Some(rgba(0x25, 0x63, 0xeb, 0xff))
+    ));
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark xyLines chart");
+    };
+    let ChartRenderSpec::XyLines(ref d_xl) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::XyLines");
+    };
+    assert_eq!(d_xl.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(d_xl.end_labels, EndLabelMode::NameAndValue);
+}
+
+#[test]
 fn stacked_horizontal_and_timeline_bars_scenario_4_pass2_theme_binding_and_segment_labels() {
     use std::sync::Arc;
 

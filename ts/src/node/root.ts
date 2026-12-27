@@ -50,6 +50,8 @@ export {
   xBand,
   xReferenceLine,
   xyCallout,
+  xyLineSeries,
+  xyLines,
   xyPointMarker,
   yBand,
   yReferenceLine,

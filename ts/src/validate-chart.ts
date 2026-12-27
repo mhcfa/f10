@@ -76,6 +76,9 @@ import type {
   XyBandSpanSpec,
   XyCalloutMarkSpec,
   XyChartMarkSpec,
+  XyLinePointSpec,
+  XyLineSeriesSpec,
+  XyLinesSpec,
   XyPointMarkerMarkSpec,
   XyReferenceLineMarkSpec,
   YBandSpanSpec,
@@ -253,6 +256,14 @@ const SCATTER_SERIES_KEYS = keysOf<ScatterSeriesSpec>({
 });
 const BUBBLE_POINT_KEYS = keysOf<BubblePointSpec>({ x: true, y: true, size: true, label: true });
 const BUBBLE_SERIES_KEYS = keysOf<BubbleSeriesSpec>({ name: true, points: true, color: true });
+const XY_LINE_POINT_KEYS = keysOf<XyLinePointSpec>({ x: true, y: true });
+const XY_LINE_SERIES_KEYS = keysOf<XyLineSeriesSpec>({
+  name: true,
+  points: true,
+  color: true,
+  lineStyle: true,
+  marker: true,
+});
 const PIE_SLICE_KEYS = keysOf<PieSliceSpec>({ label: true, value: true, color: true });
 const SANKEY_NODE_KEYS = keysOf<SankeyNodeSpec>({
   id: true,
@@ -453,6 +464,21 @@ export const BUBBLE_KEYS = taggedKeys<BubbleSpec>({
   sizeMax: true,
   sizeLegendLoc: true,
   fillOpacity: true,
+  legendLoc: true,
+  legendNcol: true,
+  marks: true,
+});
+export const XY_LINES_KEYS = taggedKeys<XyLinesSpec>({
+  series: true,
+  xAxisLabel: true,
+  yAxisLabel: true,
+  xValueFmt: true,
+  yValueFmt: true,
+  xLim: true,
+  yLim: true,
+  xDomainMode: true,
+  yDomainMode: true,
+  endLabels: true,
   legendLoc: true,
   legendNcol: true,
   marks: true,
@@ -2120,6 +2146,109 @@ export function normalizeBubbleSpec(
   return normalizeBubbleFields(spec, astPath, seen, normalizeAxisLimitsSpec, mode);
 }
 
+export function normalizeXyLinePoint(
+  point: XyLinePointSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): XyLinePointSpec {
+  return withObjectCycleGuard(point, astPath, seen, () => {
+    assertAllowedKeys(point, XY_LINE_POINT_KEYS, "xyLines point", astPath);
+    return {
+      x: normalizeDenseF64(point.x, joinAstPath(astPath, "x")),
+      y: normalizeDenseF64(point.y, joinAstPath(astPath, "y")),
+    };
+  });
+}
+
+export function normalizeXyLineSeries(
+  series: XyLineSeriesSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): XyLineSeriesSpec {
+  return withObjectCycleGuard(series, astPath, seen, () => {
+    assertAllowedKeys(series, XY_LINE_SERIES_KEYS, "xyLines series", astPath);
+    const points = normalizeDenseObjectArray(
+      series.points,
+      joinAstPath(astPath, "points"),
+      seen,
+      normalizeXyLinePoint,
+    );
+    const out: {
+      name: string;
+      points: readonly XyLinePointSpec[];
+      color?: string;
+      lineStyle?: StrokeStyle;
+      marker?: SeriesMarker;
+    } = {
+      name: series.name,
+      points,
+    };
+    if (series.color !== undefined) out.color = series.color;
+    if (series.lineStyle !== undefined) out.lineStyle = series.lineStyle;
+    if (series.marker !== undefined) out.marker = series.marker;
+    return out;
+  });
+}
+
+export function normalizeXyLinesFields<TLimits>(
+  spec: Omit<XyLinesSpec, "type" | "xLim" | "yLim"> & {
+    readonly xLim?: TLimits;
+    readonly yLim?: TLimits;
+  },
+  astPath: string,
+  seen: Set<object>,
+  normalizeLimits: AxisLimitsNormalizer<TLimits>,
+  mode: KeyMode = "options",
+): XyLinesSpec {
+  return withObjectCycleGuard(spec, astPath, seen, () => {
+    assertAllowedKeys(
+      spec,
+      mode === "spec" ? XY_LINES_KEYS.spec : XY_LINES_KEYS.options,
+      "xyLines",
+      astPath,
+    );
+    const series = normalizeDenseObjectArray(
+      spec.series,
+      joinAstPath(astPath, "series"),
+      seen,
+      normalizeXyLineSeries,
+    );
+    const out: {
+      type: "xyLines";
+      series: readonly XyLineSeriesSpec[];
+      xAxisLabel?: string;
+      yAxisLabel?: string;
+      xValueFmt?: string;
+      yValueFmt?: string;
+      xLim?: AxisLimitsSpec;
+      yLim?: AxisLimitsSpec;
+      xDomainMode?: ValueDomainMode;
+      yDomainMode?: ValueDomainMode;
+      endLabels?: EndLabelMode;
+      legendLoc?: ChartLegendLoc;
+      legendNcol?: number;
+      marks?: readonly XyChartMarkSpec[];
+    } = {
+      type: "xyLines",
+      series,
+    };
+
+    assignXyChartAxes(out, spec, astPath, seen, normalizeLimits);
+    if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
+    assignLegendAndMarks(out, spec, astPath, seen, normalizeXyChartMark);
+    return out;
+  });
+}
+
+export function normalizeXyLinesSpec(
+  spec: Omit<XyLinesSpec, "type">,
+  astPath: string,
+  seen: Set<object> = new Set(),
+  mode: KeyMode = "options",
+): XyLinesSpec {
+  return normalizeXyLinesFields(spec, astPath, seen, normalizeAxisLimitsSpec, mode);
+}
+
 export function normalizePieSlice(
   slice: PieSliceSpec,
   astPath: string,
@@ -2536,6 +2665,8 @@ export function normalizeChartSpec(
       return normalizeScatterSpec(spec, astPath, seen, "spec");
     case "bubble":
       return normalizeBubbleSpec(spec, astPath, seen, "spec");
+    case "xyLines":
+      return normalizeXyLinesSpec(spec, astPath, seen, "spec");
     case "pie":
       return normalizePieSpec(spec, astPath, seen, "spec");
     case "donut":

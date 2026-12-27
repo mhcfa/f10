@@ -1,4 +1,5 @@
-//! Pass 1 validation for dual-linear XY chart presets (`scatter` and `bubble`) and `XyChartMarkSpec`.
+//! Pass 1 validation for dual-linear XY chart presets (`scatter`, `bubble`, and `xyLines`) and
+//! `XyChartMarkSpec`.
 
 use super::common::{
     AutoDomainInputs, check_formatted_value, validate_auto_domain_with_mark_attribution,
@@ -9,8 +10,8 @@ use super::marks::validate_mark_label_and_placement;
 use super::{
     ValidatedBubble, ValidatedBubblePoint, ValidatedBubbleSeries, ValidatedScatter,
     ValidatedScatterPoint, ValidatedScatterSeries, ValidatedXyBandMark, ValidatedXyBandSpan,
-    ValidatedXyCalloutMark, ValidatedXyChartMark, ValidatedXyPointMarkerMark,
-    ValidatedXyReferenceLineMark,
+    ValidatedXyCalloutMark, ValidatedXyChartMark, ValidatedXyLinePoint, ValidatedXyLineSeries,
+    ValidatedXyLines, ValidatedXyPointMarkerMark, ValidatedXyReferenceLineMark,
 };
 use crate::charts::ValueDomainMode;
 use crate::charts::xy::bubble::{compute_bubble_size_legend_samples, format_bubble_size_samples};
@@ -21,7 +22,7 @@ use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    AxisLimitsSpec, BubbleSpec, ScatterSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec,
+    AxisLimitsSpec, BubbleSpec, ScatterSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, XyLinesSpec,
 };
 
 struct XyAxisLimitValidation<'a> {
@@ -30,7 +31,7 @@ struct XyAxisLimitValidation<'a> {
     domain_values: &'a [f64],
     mark_values: &'a [f64],
     domain_mode: ValueDomainMode,
-    pad_fraction: f64,
+    pad_fraction: Option<f64>,
     value_fmt: Option<&'a ValueFormatSpec>,
     series_path: &'a str,
     spec_path: &'a str,
@@ -47,16 +48,19 @@ fn validate_xy_axis_limit(args: XyAxisLimitValidation<'_>) -> Result<Option<(f64
             args.spec_path,
         )?)),
         None => {
-            let headroom = compute_xy_auto_headroom(
-                args.domain_values,
-                args.domain_mode,
-                args.pad_fraction,
-                "series",
-            )
-            .map_err(|err| F10Error::InvalidChart {
-                ast_path: args.series_path.to_owned(),
-                reason: err.to_string(),
-            })?;
+            let headroom = match args.pad_fraction {
+                Some(pad_fraction) => compute_xy_auto_headroom(
+                    args.domain_values,
+                    args.domain_mode,
+                    pad_fraction,
+                    "series",
+                )
+                .map_err(|err| F10Error::InvalidChart {
+                    ast_path: args.series_path.to_owned(),
+                    reason: err.to_string(),
+                })?,
+                None => Vec::new(),
+            };
             validate_auto_domain_with_mark_attribution(
                 AutoDomainInputs {
                     domain_values: args.domain_values,
@@ -360,7 +364,7 @@ pub(super) fn validate_scatter(
         domain_values: &x_values,
         mark_values: &mark_x,
         domain_mode: effective_x_mode,
-        pad_fraction: SCATTER_AUTO_PAD_FRACTION,
+        pad_fraction: Some(SCATTER_AUTO_PAD_FRACTION),
         value_fmt: x_value_fmt.as_ref(),
         series_path: &series_path,
         spec_path,
@@ -371,7 +375,7 @@ pub(super) fn validate_scatter(
         domain_values: &y_values,
         mark_values: &mark_y,
         domain_mode: effective_y_mode,
-        pad_fraction: SCATTER_AUTO_PAD_FRACTION,
+        pad_fraction: Some(SCATTER_AUTO_PAD_FRACTION),
         value_fmt: y_value_fmt.as_ref(),
         series_path: &series_path,
         spec_path,
@@ -600,7 +604,7 @@ pub(super) fn validate_bubble(
         domain_values: &x_values,
         mark_values: &mark_x,
         domain_mode: effective_x_mode,
-        pad_fraction: BUBBLE_AUTO_PAD_FRACTION,
+        pad_fraction: Some(BUBBLE_AUTO_PAD_FRACTION),
         value_fmt: x_value_fmt.as_ref(),
         series_path: &series_path,
         spec_path,
@@ -611,7 +615,7 @@ pub(super) fn validate_bubble(
         domain_values: &y_values,
         mark_values: &mark_y,
         domain_mode: effective_y_mode,
-        pad_fraction: BUBBLE_AUTO_PAD_FRACTION,
+        pad_fraction: Some(BUBBLE_AUTO_PAD_FRACTION),
         value_fmt: y_value_fmt.as_ref(),
         series_path: &series_path,
         spec_path,
@@ -634,6 +638,141 @@ pub(super) fn validate_bubble(
         size_max,
         size_legend_loc: spec.size_legend_loc,
         fill_opacity,
+        legend_loc: spec.legend_loc,
+        legend_ncol,
+        marks,
+    })
+}
+
+pub(super) fn validate_xy_lines(
+    spec: &XyLinesSpec,
+    spec_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<ValidatedXyLines, F10Error> {
+    let series_path = format!("{spec_path}.series");
+    if spec.series.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: series_path,
+            reason: "xyLines `series` must not be empty".to_owned(),
+        });
+    }
+
+    let mut validated_series = Vec::with_capacity(spec.series.len());
+    let mut x_values = Vec::new();
+    let mut y_values = Vec::new();
+    for (s_idx, s) in spec.series.iter().enumerate() {
+        let s_path = format!("{series_path}[{s_idx}]");
+        validate_non_blank_text(&s.name, "series name", &format!("{s_path}.name"))?;
+        let points_path = format!("{s_path}.points");
+        if s.points.is_empty() {
+            return Err(F10Error::InvalidChart {
+                ast_path: points_path,
+                reason: format!("xyLines `series[{s_idx}].points` must not be empty"),
+            });
+        }
+        let mut points = Vec::with_capacity(s.points.len());
+        for (p_idx, pt) in s.points.iter().enumerate() {
+            let p_path = format!("{points_path}[{p_idx}]");
+            let x = validate_finite_f64(pt.x, &format!("{p_path}.x"))?;
+            let y = validate_finite_f64(pt.y, &format!("{p_path}.y"))?;
+            x_values.push(x);
+            y_values.push(y);
+            points.push(ValidatedXyLinePoint { x, y });
+        }
+        let color =
+            validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
+        validated_series.push(ValidatedXyLineSeries {
+            name: s.name.clone(),
+            points,
+            color,
+            line_style: s.line_style,
+            marker: s.marker,
+        });
+    }
+
+    let x_axis_label = validate_optional_non_blank_text(
+        spec.x_axis_label.as_deref(),
+        "xAxisLabel",
+        &format!("{spec_path}.xAxisLabel"),
+    )?;
+    let y_axis_label = validate_optional_non_blank_text(
+        spec.y_axis_label.as_deref(),
+        "yAxisLabel",
+        &format!("{spec_path}.yAxisLabel"),
+    )?;
+
+    let x_value_fmt = validate_optional_value_fmt(
+        spec.x_value_fmt.as_deref(),
+        "xValueFmt",
+        spec_path,
+        |parsed| {
+            for (s_idx, s) in validated_series.iter().enumerate() {
+                for (p_idx, pt) in s.points.iter().enumerate() {
+                    check_formatted_value(parsed.format(pt.x), "xValueFmt", || {
+                        format!("{series_path}[{s_idx}].points[{p_idx}].x")
+                    })?;
+                }
+            }
+            Ok(())
+        },
+    )?;
+    let y_value_fmt = validate_optional_value_fmt(
+        spec.y_value_fmt.as_deref(),
+        "yValueFmt",
+        spec_path,
+        |parsed| {
+            for (s_idx, s) in validated_series.iter().enumerate() {
+                for (p_idx, pt) in s.points.iter().enumerate() {
+                    check_formatted_value(parsed.format(pt.y), "yValueFmt", || {
+                        format!("{series_path}[{s_idx}].points[{p_idx}].y")
+                    })?;
+                }
+            }
+            Ok(())
+        },
+    )?;
+
+    let marks = validate_xy_marks(&spec.marks, spec_path, active_theme)?;
+    let (mark_x, mark_y) = collect_validated_xy_mark_values(&marks);
+
+    let effective_x_mode = spec.x_domain_mode.unwrap_or(ValueDomainMode::AutoFit);
+    let effective_y_mode = spec.y_domain_mode.unwrap_or(ValueDomainMode::AutoFit);
+    let x_lim = validate_xy_axis_limit(XyAxisLimitValidation {
+        explicit_lim: spec.x_lim,
+        lim_field: "xLim",
+        domain_values: &x_values,
+        mark_values: &mark_x,
+        domain_mode: effective_x_mode,
+        pad_fraction: None,
+        value_fmt: x_value_fmt.as_ref(),
+        series_path: &series_path,
+        spec_path,
+    })?;
+    let y_lim = validate_xy_axis_limit(XyAxisLimitValidation {
+        explicit_lim: spec.y_lim,
+        lim_field: "yLim",
+        domain_values: &y_values,
+        mark_values: &mark_y,
+        domain_mode: effective_y_mode,
+        pad_fraction: None,
+        value_fmt: y_value_fmt.as_ref(),
+        series_path: &series_path,
+        spec_path,
+    })?;
+
+    let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
+
+    Ok(ValidatedXyLines {
+        series: validated_series,
+        x_axis_label,
+        y_axis_label,
+        x_value_fmt,
+        y_value_fmt,
+        x_lim,
+        y_lim,
+        x_domain_mode: spec.x_domain_mode,
+        y_domain_mode: spec.y_domain_mode,
+        end_labels: spec.end_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,
         marks,

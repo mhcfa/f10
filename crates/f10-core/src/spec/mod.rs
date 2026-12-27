@@ -21,7 +21,7 @@ pub(crate) use chart::{
     SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
     StackedTimelineBarsSpec, TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc,
     TreemapSort, TreemapSpec, ValueDomainMode, VarianceBridgeSpec, XyAxis, XyBandSpanSpec,
-    XyChartMarkSpec, resolve_marker_cycle,
+    XyChartMarkSpec, XyLinesSpec, resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
@@ -30,7 +30,8 @@ pub(crate) use chart::{
     GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
     PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec, SankeyStageSpec,
     ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec, XyBandMarkSpec,
-    XyCalloutMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
+    XyCalloutMarkSpec, XyLinePointSpec, XyLineSeriesSpec, XyPointMarkerMarkSpec,
+    XyReferenceLineMarkSpec,
 };
 pub(crate) use color::{
     ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba, parse_hex_rgba,
@@ -4955,5 +4956,124 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn xy_lines_serde_roundtrip_defaults_and_strict_rejections() {
+        use super::{
+            XyAxis, XyLinePointSpec, XyLineSeriesSpec, XyLinesSpec, XyReferenceLineMarkSpec,
+        };
+
+        let full = json!({
+            "type": "xyLines",
+            "series": [
+                {
+                    "name": "Cohort A",
+                    "points": [
+                        { "x": 0.0, "y": 1.0 },
+                        { "x": 4.0, "y": 0.72 },
+                        { "x": 13.0, "y": 0.41 },
+                        { "x": 19.0, "y": 0.28 }
+                    ],
+                    "color": "accent",
+                    "lineStyle": "dashed",
+                    "marker": "diamond"
+                }
+            ],
+            "xAxisLabel": "Lag Months",
+            "yAxisLabel": "Retention",
+            "xValueFmt": "{:.0f} mo",
+            "yValueFmt": "{:.1%}",
+            "xLim": { "min": 0.0, "max": 24.0 },
+            "yLim": { "min": 0.0, "max": 1.0 },
+            "xDomainMode": "zeroAnchored",
+            "yDomainMode": "autoFit",
+            "endLabels": "name",
+            "legendLoc": "top",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "1Y" }
+            ]
+        });
+
+        let parsed: ChartSpec = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(
+            parsed,
+            ChartSpec::XyLines(XyLinesSpec {
+                series: vec![XyLineSeriesSpec {
+                    name: "Cohort A".to_owned(),
+                    points: vec![
+                        XyLinePointSpec { x: 0.0, y: 1.0 },
+                        XyLinePointSpec { x: 4.0, y: 0.72 },
+                        XyLinePointSpec { x: 13.0, y: 0.41 },
+                        XyLinePointSpec { x: 19.0, y: 0.28 },
+                    ],
+                    color: Some("accent".to_owned()),
+                    line_style: Some(StrokeStyle::Dashed),
+                    marker: SeriesMarker::Diamond,
+                }],
+                x_axis_label: Some("Lag Months".to_owned()),
+                y_axis_label: Some("Retention".to_owned()),
+                x_value_fmt: Some("{:.0f} mo".to_owned()),
+                y_value_fmt: Some("{:.1%}".to_owned()),
+                x_lim: Some(AxisLimitsSpec {
+                    min: 0.0,
+                    max: 24.0
+                }),
+                y_lim: Some(AxisLimitsSpec { min: 0.0, max: 1.0 }),
+                x_domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                y_domain_mode: Some(ValueDomainMode::AutoFit),
+                end_labels: EndLabelMode::Name,
+                legend_loc: Some(ChartLegendLoc::Top),
+                legend_ncol: Some(2),
+                marks: vec![super::XyChartMarkSpec::ReferenceLine(
+                    XyReferenceLineMarkSpec {
+                        axis: XyAxis::X,
+                        value: 12.0,
+                        label: Some("1Y".to_owned()),
+                        label_placement: None,
+                        color: None,
+                        line_style: None,
+                    }
+                )],
+            })
+        );
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), full);
+
+        // Minimal spec omits default `marker: "auto"`, `endLabels: "nameAndValue"`, and empty `marks`.
+        let minimal: ChartSpec = serde_json::from_value(json!({
+            "type": "xyLines",
+            "series": [{ "name": "Curve", "points": [{ "x": 0.0, "y": 1.0 }] }]
+        }))
+        .unwrap();
+        let minimal_json = serde_json::to_string(&minimal).unwrap();
+        assert_eq!(
+            minimal_json,
+            r#"{"type":"xyLines","series":[{"name":"Curve","points":[{"x":0.0,"y":1.0}]}]}"#
+        );
+
+        // Strict rejections: unknown keys on spec/series/point, categorical marks on xyLines, snake_case.
+        for bad in [
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }], "extra": 1 }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }], "extra": 1 }] }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0, "label": "no" }] }] }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }], "end_labels": "none" }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }], "gapMode": "connect" }),
+            json!({
+                "type": "xyLines",
+                "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }],
+                "marks": [{ "type": "categoryLine", "categoryIndex": 0 }]
+            }),
+            json!({
+                "type": "xyLines",
+                "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }],
+                "marks": [{ "type": "referenceLine", "value": 0.5 }]
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
     }
 }

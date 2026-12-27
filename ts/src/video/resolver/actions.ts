@@ -12,6 +12,7 @@ import type { ActionSpec } from "../spec.js";
 import {
   DRAW_STROKE_MARKS,
   GROUPED_OR_STACKED_BAR_PRESETS,
+  LINE_DRAW_PRESETS,
   ZOOMABLE_SELECTOR_TYPES,
   assertExhaustive,
   describeTargetSelector,
@@ -708,7 +709,8 @@ export function checkAndExpandAction(
             case "multiScenarioLines":
             case "stackedArea":
             case "scatter":
-            case "bubble": {
+            case "bubble":
+            case "xyLines": {
               if (chart.series.length === 0) {
                 return { ok: false, message: `revealChart "${owner.id}" has no series` };
               }
@@ -1046,7 +1048,7 @@ export function checkAndExpandAction(
           if (
             owner.kind === "chart" &&
             owner.detail?.type === "chart" &&
-            owner.detail.preset === "multiScenarioLines"
+            LINE_DRAW_PRESETS.has(owner.detail.preset)
           ) {
             if (owner.detail.series.length === 0) {
               return {
@@ -1066,7 +1068,7 @@ export function checkAndExpandAction(
                 ownerNodeId: owner.id,
                 staggerSlot: slot,
                 targetIndex,
-                chartPreset: "multiScenarioLines",
+                chartPreset: owner.detail.preset,
               });
               slot += 1;
             }
@@ -1105,14 +1107,14 @@ export function checkAndExpandAction(
           }
           return {
             ok: false,
-            message: `draw on a node requires "rule", SVG "image", "multiScenarioLines" chart, or "diagram" (got "${owner.kind}")`,
+            message: `draw on a node requires "rule", SVG "image", "multiScenarioLines" or "xyLines" chart, or "diagram" (got "${owner.kind}")`,
           };
         }
 
         if (ft.type === "chart" && owner.detail?.type === "chart") {
           if (
             ft.target.kind === "series" &&
-            owner.detail.preset === "multiScenarioLines" &&
+            LINE_DRAW_PRESETS.has(owner.detail.preset) &&
             (ft.part === undefined || ft.part === "stroke")
           ) {
             items.push({

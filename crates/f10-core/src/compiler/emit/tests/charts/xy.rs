@@ -1,4 +1,4 @@
-//! Pass 4 PDF & debug X-ray determinism tests for `scatter` and `bubble` (Scenario 11).
+//! Pass 4 PDF & debug X-ray determinism tests for `scatter`, `bubble`, and `xyLines` (Scenario 11).
 
 use super::*;
 use crate::{DebugPdfOptions, MarkdownOptions, MarkdownView};
@@ -118,6 +118,49 @@ fn c08_scenario_11_scatter_and_bubble_pdf_debug_and_bit_exact_determinism() {
                         }
                     }
                 }
+            },
+            {
+                "type": "page",
+                "id": "xy-lines-light",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "xl-light",
+                        "spec": {
+                            "type": "xyLines",
+                            "series": [
+                                {
+                                    "name": "Cohort 24",
+                                    "points": [
+                                        { "x": 0.0, "y": 0.0 },
+                                        { "x": 4.0, "y": 0.14 },
+                                        { "x": 13.0, "y": 0.31 },
+                                        { "x": 19.0, "y": 0.42 }
+                                    ]
+                                },
+                                {
+                                    "name": "Baseline",
+                                    "points": [
+                                        { "x": 0.0, "y": 0.0 },
+                                        { "x": 4.0, "y": 0.05 },
+                                        { "x": 13.0, "y": 0.02 },
+                                        { "x": 19.0, "y": 0.0 }
+                                    ],
+                                    "lineStyle": "dashed"
+                                }
+                            ],
+                            "xAxisLabel": "Lag Months",
+                            "yAxisLabel": "Cumulative Loss",
+                            "xValueFmt": "{:.0f} mo",
+                            "yValueFmt": "{:.1%}",
+                            "marks": [
+                                { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "12m" }
+                            ]
+                        }
+                    }
+                }
             }
         ]
     });
@@ -136,6 +179,8 @@ fn c08_scenario_11_scatter_and_bubble_pdf_debug_and_bit_exact_determinism() {
         .unwrap();
     assert!(md.contains("| scatter | plotBox:"));
     assert!(md.contains("| bubble | plotBox:"));
+    assert!(md.contains("| xyLines | plotBox:"));
+    assert!(md.contains("| endLabels: 2"));
 
     let pdf_a = compiled_a.emit_pdf().unwrap();
     let pdf_b = compiled_b.emit_pdf().unwrap();

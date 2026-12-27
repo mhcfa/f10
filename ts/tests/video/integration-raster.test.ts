@@ -66,6 +66,10 @@ import {
   timelineBars,
   treemap,
   varianceBridge,
+  xReferenceLine,
+  xyLineSeries,
+  xyLines,
+  yBand,
 } from "../../src/index.js";
 import { compile, initNode } from "../../src/node/index.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
@@ -1804,7 +1808,7 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
     expect(rootNodeSrc).not.toContain("../video/");
   });
 
-  it("animates all 17 chart presets via polymorphic revealChart in real WASM RasterSession pixels (Scenarios 5–6)", () => {
+  it("animates all 18 chart presets via polymorphic revealChart in real WASM RasterSession pixels (Scenarios 5–6)", () => {
     const lightTheme = theme({
       colors: {
         bg: "#FFFFFF",
@@ -2046,6 +2050,40 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
             { id: "c-bubble" },
           ),
         ),
+        // 12b. xyLines (18th preset)
+        makeRevealChartPage(
+          "p-xylines",
+          chart(
+            xyLines({
+              series: [
+                xyLineSeries(
+                  "Vintage 24",
+                  [
+                    { x: 0, y: 0 },
+                    { x: 4, y: 0.14 },
+                    { x: 13, y: 0.31 },
+                    { x: 19, y: 0.42 },
+                  ],
+                  { color: "#2563EB", marker: "circle" },
+                ),
+                xyLineSeries(
+                  "Baseline",
+                  [
+                    { x: 0, y: 0 },
+                    { x: 4, y: 0.05 },
+                    { x: 13, y: 0.02 },
+                    { x: 19, y: 0 },
+                  ],
+                  { color: "#16A34A", lineStyle: "dashed", marker: "square" },
+                ),
+              ],
+              xValueFmt: "{:.0f} mo",
+              yValueFmt: "{:.1%}",
+              marks: [xReferenceLine(12, { label: "1Y" }), yBand(0.1, 0.2)],
+            }),
+            { id: "c-xylines" },
+          ),
+        ),
         // 13. pie (small slices force outside leader lines!)
         makeRevealChartPage(
           "p-pie",
@@ -2184,6 +2222,7 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       { pageId: "p-ff", chartId: "c-ff", midFrame: 5 },
       { pageId: "p-scatter", chartId: "c-scatter", midFrame: 4 },
       { pageId: "p-bubble", chartId: "c-bubble", midFrame: 4 },
+      { pageId: "p-xylines", chartId: "c-xylines", midFrame: 5 },
       { pageId: "p-pie", chartId: "c-pie", midFrame: 4 },
       { pageId: "p-donut-center", chartId: "c-donut-center", midFrame: 5 },
       { pageId: "p-donut-plain", chartId: "c-donut-plain", midFrame: 4 },
@@ -4238,3 +4277,224 @@ function readRgbPixel(
   const idx = (y * width + x) * 4;
   return [data[idx] ?? 0, data[idx + 1] ?? 0, data[idx + 2] ?? 0];
 }
+
+describe("xyLines end-to-end compile, PDF/PPTX/PNG emit, and full video choreography", () => {
+  it("renders xyLines across PDF/PPTX/PNG and choreographs draw, highlight, emphasisBox, and zoom in real WASM pixels", () => {
+    const t = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#0F172A",
+        muted: "#64748B",
+        border: "#E2E8F0",
+        accent: "#2563EB",
+        green: "#16A34A",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+      tableStyles: {},
+      chart: {
+        fontRole: "sans",
+        series: ["accent", "green"],
+        actualColor: "accent",
+        forecastColor: "#93C5FD",
+        positiveColor: "green",
+        negativeColor: "#DC2626",
+        mutedBarColor: "#94A3B8",
+        axisColor: "#64748B",
+        gridColor: "border",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "#F1F5F9",
+        legendCardFill: "#FFFFFFEE",
+        legendCardBorder: "border",
+        calloutFill: "#FFFFFF",
+        referenceLineColor: "#DC2626",
+        markerHaloColor: "bg",
+        compactThresholds: { narrowWidth: 220, shortHeight: 140 },
+        minPlotSize: { width: 80, height: 50 },
+        typography: {
+          regular: { tickSize: 8.5, axisLabelSize: 9, valueSize: 8.5, legendSize: 8.5 },
+          compact: { tickSize: 7.5, axisLabelSize: 8, valueSize: 7.5, legendSize: 7.5 },
+        },
+      },
+    });
+
+    const doc = document({
+      defaultPageSize: { width: 480, height: 270 },
+      themes: { light: t },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-xy" },
+          box(
+            { padding: 14 },
+            chart(
+              xyLines({
+                series: [
+                  xyLineSeries(
+                    "Cohort 24",
+                    [
+                      { x: 0, y: 0 },
+                      { x: 4, y: 0.14 },
+                      { x: 13, y: 0.31 },
+                      { x: 19, y: 0.42 },
+                    ],
+                    { color: "#2563EB", marker: "circle" },
+                  ),
+                  xyLineSeries(
+                    "Baseline",
+                    [
+                      { x: 0, y: 0 },
+                      { x: 4, y: 0.05 },
+                      { x: 13, y: 0.02 },
+                      { x: 19, y: 0 },
+                    ],
+                    { color: "#16A34A", lineStyle: "dashed", marker: "square" },
+                  ),
+                ],
+                xAxisLabel: "Lag Months",
+                yAxisLabel: "Loss Rate",
+                xValueFmt: "{:.0f} mo",
+                yValueFmt: "{:.1%}",
+                marks: [xReferenceLine(12, { label: "1Y" }), yBand(0.1, 0.25)],
+              }),
+              { id: "lag-chart" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const md = compiled.toMarkdown("layout");
+    expect(md).toContain("| xyLines | plotBox:");
+    expect(md).toContain("| endLabels: 2");
+
+    // Deterministic PDF / PPTX / PNG emission
+    expect(compiled.emitPdf()).toEqual(compiled.emitPdf());
+    expect(compiled.emitPptx()).toEqual(compiled.emitPptx());
+    expect(compiled.emitPng("p-xy")).toEqual(compiled.emitPng("p-xy"));
+
+    // Targets contract
+    const targets = compiled.targets();
+    const node = targets.pages[0]?.nodes.find((n) => n.id === "lag-chart");
+    expect(node?.detail?.type).toBe("chart");
+    if (node?.detail?.type === "chart") {
+      expect(node.detail.preset).toBe("xyLines");
+      expect(node.detail.categories).toEqual([]);
+      expect(node.detail.series).toEqual(["Cohort 24", "Baseline"]);
+      expect(node.detail.targets).toHaveLength(4);
+      for (const entry of node.detail.targets) {
+        expect(entry.rect).toBeDefined();
+      }
+    }
+
+    // Full video choreography: draw + highlight + emphasisBox + zoom
+    const video = { widthPx: 480, heightPx: 270, fps: 10 };
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p-xy",
+          beats: [
+            beat({
+              durationSec: 1.5,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "draw",
+                  target: target.node("lag-chart"),
+                  durationSec: 0.6,
+                  staggerSec: 0.2,
+                },
+              ],
+            }),
+            beat({
+              durationSec: 1.2,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.series("lag-chart", "Cohort 24"),
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "emphasisBox",
+                  target: target.series("lag-chart", "Cohort 24"),
+                  style: "box",
+                },
+                {
+                  effect: "zoom",
+                  target: target.series("lag-chart", "Cohort 24"),
+                  durationSec: 0.4,
+                },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const audit = auditVideoTimeline({ storyboard: sb, targets, video });
+    expect(audit.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+    // Verify draw emits strokeReveal + late-fade leader/label/backdrop on xyLines series 0
+    const midDrawState = tl.stateAt(3);
+    const drawOverrides = midDrawState.type === "frame" ? (midDrawState.state.overrides ?? []) : [];
+    expect(
+      drawOverrides.some(
+        (o) =>
+          o.target.type === "chart" &&
+          o.target.id === "lag-chart" &&
+          o.target.target.kind === "series" &&
+          o.target.target.seriesIndex === 0 &&
+          o.target.part === "stroke" &&
+          (o.strokeReveal?.progress ?? 0) > 0 &&
+          (o.strokeReveal?.progress ?? 1) < 1,
+      ),
+    ).toBe(true);
+    expect(
+      drawOverrides.some(
+        (o) =>
+          o.target.type === "chart" &&
+          o.target.id === "lag-chart" &&
+          o.target.target.kind === "series" &&
+          o.target.target.seriesIndex === 0 &&
+          o.target.part === "leader" &&
+          o.opacity === 0,
+      ),
+    ).toBe(true);
+
+    // Render keyframes across draw, highlight, emphasisBox, and zoom in real WASM RasterSession
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+    const resting = session.renderFrame("p-xy");
+    const drawStart = tl.stateAt(0);
+    const drawMid = tl.stateAt(3);
+    const drawDone = tl.stateAt(14);
+    const focusMid = tl.stateAt(21);
+    expect(drawStart.type).toBe("frame");
+    expect(drawMid.type).toBe("frame");
+    expect(drawDone.type).toBe("frame");
+    expect(focusMid.type).toBe("frame");
+    if (
+      drawStart.type === "frame" &&
+      drawMid.type === "frame" &&
+      drawDone.type === "frame" &&
+      focusMid.type === "frame"
+    ) {
+      const fStart = session.renderFrame("p-xy", drawStart.state);
+      const fMid = session.renderFrame("p-xy", drawMid.state);
+      const fDone = session.renderFrame("p-xy", drawDone.state);
+      const fFocus = session.renderFrame("p-xy", focusMid.state);
+      expect(diffRgbPixels(fStart.data, fMid.data)).toBeGreaterThan(50);
+      expect(diffRgbPixels(fMid.data, fDone.data)).toBeGreaterThan(50);
+      expect(fDone.data).toEqual(resting.data);
+      expect(diffRgbPixels(fFocus.data, resting.data)).toBeGreaterThan(500);
+    }
+  });
+});

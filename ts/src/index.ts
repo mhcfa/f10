@@ -91,6 +91,8 @@ export {
   xBand,
   xReferenceLine,
   xyCallout,
+  xyLineSeries,
+  xyLines,
   xyPointMarker,
   yBand,
   yReferenceLine,
@@ -143,6 +145,8 @@ export type {
   TreemapOptions,
   VarianceBridgeOptions,
   XyCalloutOptions,
+  XyLineSeriesOptions,
+  XyLinesOptions,
   XyPointMarkerOptions,
 } from "./builders-chart.js";
 
@@ -472,6 +476,9 @@ export type {
   XyBandSpanSpec,
   XyCalloutMarkSpec,
   XyChartMarkSpec,
+  XyLinePointSpec,
+  XyLineSeriesSpec,
+  XyLinesSpec,
   XyPointMarkerMarkSpec,
   XyReferenceLineMarkSpec,
   YBandSpanSpec,

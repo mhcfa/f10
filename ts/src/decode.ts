@@ -441,6 +441,7 @@ const CHART_PRESETS: Readonly<Record<ChartPreset, true>> = {
   footballField: true,
   scatter: true,
   bubble: true,
+  xyLines: true,
   pie: true,
   donut: true,
   sankey: true,

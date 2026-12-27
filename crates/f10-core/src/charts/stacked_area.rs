@@ -13,8 +13,8 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     AreaTrapezoid, AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
-    MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, PrimaryOverlayContext, Segment2D,
-    SeriesObstacles, apply_growth_arrow_frame_pads, collect_mark_domain_values,
+    MIN_VISIBLE_BAND_SWATCH_OPACITY, PlotCanvas, PresetLegendDefault, PrimaryOverlayContext,
+    Segment2D, SeriesObstacles, apply_growth_arrow_frame_pads, collect_mark_domain_values,
     extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, has_secondary_line_overlay,
     resolve_chart_legend, scale_rgba_alpha, validate_marks,
 };
@@ -694,11 +694,13 @@ pub fn render_stacked_area(
                         marker_clearance_pt: 0.0,
                     });
                 }
+                let last_cat_x_f64 = f64::from(category_center(ctx, last_cat_idx)?.get());
+                let mut canvas = PlotCanvas::from_cartesian(ctx);
                 end_label_stats = emit_right_edge_end_labels(
-                    ctx,
+                    &mut canvas,
                     &mut right_edge_items,
                     RightEdgeLabelParams {
-                        last_cat_idx,
+                        anchor_x_f64: last_cat_x_f64,
                         end_label_gap: prepared_end_labels.end_label_gap,
                         min_gap,
                         max_right_top_offset: prepared_end_labels.max_right_top_offset,

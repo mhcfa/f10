@@ -1,6 +1,6 @@
 # Tables and Charts Reference
 
-Presentation `table` contracts, all 17 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit` composition. Inspect full TypeScript option types in `node_modules/f10-engine/dist/builders.d.ts`, `dist/builders-chart.d.ts`, and `dist/spec.d.ts`.
+Presentation `table` contracts, all 18 chart presets, categorical and XY overlay marks, `ValueFormatSpec`, and `exhibit` composition. Inspect full TypeScript option types in `node_modules/f10-engine/dist/builders.d.ts`, `dist/builders-chart.d.ts`, and `dist/spec.d.ts`.
 
 ## 1. Tables (`table`)
 
@@ -39,7 +39,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - Distributes `colSpan > 1` deficits proportionally across spanned `auto` columns only, then reserves `pt` widths, `colRule` gaps, and a minimum `fr` pool so `auto` cannot starve `fr`.
   - Tables with `fr` fill `Tight`/`Loose` width (`UNBOUNDED_SIZE` if unbounded); no-`fr` tables shrink-wrap under `Loose`. Emits at most one horizontal `OVERFLOW`, vertical `OVERFLOW`, and deduplicated `MISSING_GLYPH`; empty cells add `0pt` text height.
 
-## 2. Charts (17 Presets & Overlay Marks)
+## 2. Charts (18 Presets & Overlay Marks)
 
 ### `chart(spec, options?)` & Shared Chart Rules
 
@@ -57,7 +57,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - `segmentLabels: "fit"` (`stackedTimelineBars`, `stackedHorizontalBars`): Centers WCAG-contrasting labels inside segments that fit and clear legends/markers/callouts. Rendered segment labels add a `calloutFill` backdrop when crossed by a `lineOverlay`, while non-fitting or occluded segments omit silently without `CHART_LABEL_COLLISION`.
   - `legendNcol`: Defaults to `1` on `"right"` (`pie`, `donut`, `treemap`, `groupedTreemap`) and auto-wraps on `"top"`/`"bottom"`.
 
-### Preset Capability Overview (17 Presets)
+### Preset Capability Overview (18 Presets)
 
 | Preset family                                                      | Axis / limits      | `domainMode`   | `forecastStart` | `categoryTickStep` | Marks       |
 | :----------------------------------------------------------------- | :----------------- | :------------- | :-------------- | :----------------- | :---------- |
@@ -66,7 +66,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 | `multiScenarioLines`                                               | Vertical `yLim`    | `autoFit`*     | Yes             | Yes                | Categorical |
 | `horizontalBars`, `groupedHorizontalBars`, `stackedHorizontalBars` | Horiz `xLim`       | `zeroAnchored` | No              | No                 | Categorical |
 | `footballField`                                                    | Horiz `xLim`       | `autoFit`*     | No              | No                 | Categorical |
-| `scatter`, `bubble`                                                | Dual `xLim`/`yLim` | `autoFit`*     | No              | No                 | XY only     |
+| `scatter`, `bubble`, `xyLines`                                     | Dual `xLim`/`yLim` | `autoFit`*     | No              | No                 | XY only     |
 | `pie`, `donut`, `treemap`, `groupedTreemap`, `sankey`              | Non-Cartesian      | None           | No              | No                 | None        |
 
 \*Default `"autoFit"`; supports `"zeroAnchored"`.
@@ -105,12 +105,13 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - `showValues` defaults `true`, placing `(low, left)` + `(high, right)` outside (flipping inside with WCAG contrast when crossing reference lines/legends/obstacles; under `"diverging"`, each endpoint flips strictly within its own `[low, midpoint]` or `[midpoint, high]` half using that half's resolved color); `low == high` picks `(low, right)` and flips left if right hits viewport, obstacles, or reference lines.
   - Preset legend entries are opt-in (defaulting `legendLoc` to `"top"` when non-empty): `"uniform"` emits `[rangeLabel, midpointLabel]` (emitting `midpointLabel` only when at least one range sets `midpoint`); `"diverging"` emits `[lowLabel, highLabel, midpointLabel]` filtered to present raw data spans (`low < midpoint` / `midpoint < high`), always showing `midpointLabel` when set.
 
-### XY Presets (`scatter` & `bubble`)
+### XY Presets (`scatter`, `bubble` & `xyLines`)
 
-- Use `scatterSeries(name, points, { color?, shape? })` and `bubbleSeries(name, points, { color? })` (both require non-empty `series` and non-empty `points` per series). Omitted `xLim`/`yLim` add `5%` (`scatter`) or `12%` (`bubble`) headroom; explicit limits add none and omit out-of-range points/labels. Series legend defaults `"top"` (`1..N` series).
-- **`scatter`:** `shape` cycles 6 `ChartMarkerShape` variants (no `"none"`). Optional `point.label` places around the marker perimeter (with `calloutFill` backdrop if crossing geometry).
-- **`bubble`:** Every `point.size` must be `> 0`; optional `sizeMax` must be `> 0` and `>=` max `point.size` across all points including clipped ones so zooming does not rescale radii. Draws largest bubbles first (`fillOpacity` default `0.72`); `point.label` prefers centered inside-circle placement when fitting cleanly.
+- Use `scatterSeries(name, points, { color?, shape? })`, `bubbleSeries(name, points, { color? })`, and `xyLineSeries(name, points, { color?, lineStyle?, marker? })` (all require non-empty `series` and non-empty `points` per series). Omitted `xLim`/`yLim` add `5%` (`scatter`), `12%` (`bubble`), or `0%` (`xyLines`) headroom; explicit limits add none and clip/omit out-of-range geometry.
+- **`scatter`:** `shape` cycles 6 `ChartMarkerShape` variants (no `"none"`). Optional `point.label` places around the marker perimeter (with `calloutFill` backdrop if crossing geometry). Series legend defaults `"top"` (`1..N` series).
+- **`bubble`:** Every `point.size` must be `> 0`; optional `sizeMax` must be `> 0` and `>=` max `point.size` across all points including clipped ones so zooming does not rescale radii. Draws largest bubbles first (`fillOpacity` default `0.72`); `point.label` prefers centered inside-circle placement when fitting cleanly. Series legend defaults `"top"` (`1..N` series).
 - **`bubble` size legend (`sizeLegendLoc`: `"bottom"` default | `"top"` | `"none"`):** When sharing `"top"` or `"bottom"` with `legendLoc` and both fit on one row, series (left) and size (right) render side-by-side on one shared row; when stacked, `"bottom"` puts size legend outside (below) and `"top"` puts it inside (below) the series legend.
+- **`xyLines`:** Plots multi-series lines in authored point order (`points: [{ x, y }]`, supporting irregular numeric X spacing and phase trajectories) with `0%` auto-domain headroom and overflow-free 2D slab clipping under explicit `xLim`/`yLim`. `marker` defaults `"auto"` (cycling 6 shapes, or `"none"`); `endLabels` defaults `"nameAndValue"` (`"name"` | `"none"`, formatting raw terminal `y` via `yValueFmt`), promoting rightmost terminal series within `15%` of `x_domain.max` (when equal to the rightmost in-X-range plotted point) to outside right-edge 1D PAV labels with connectors, routing earlier or wide-gap/looping terminals inline, and omitting end labels whose terminal `x` falls outside `[x_min, x_max]`. Omitted `legendLoc` suppresses series entries while `endLabels != "none"` (same rule as `multiScenarioLines`).
 
 ### Non-Cartesian Presets (`pie`/`donut`, `treemap`/`groupedTreemap`, `sankey`)
 
@@ -143,7 +144,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - Primary value-bearing marks (excluding secondary `lineOverlay`) feed omitted primary auto-domains. Under explicit `yLim`/`xLim`, out-of-range marks and `growthArrow`s with either endpoint outside omit; partial `value` bands clamp and drop clamped edges; `lineOverlay` clips per axis.
   - Legend-contributing marks append in declaration order (persisting when clipped) and auto-show a marks-only `"top"` legend when the preset hides its own legend (`legendLoc: "none"` hides all). Cartesian layers paint `band`s behind series and finish with `-> legend` on top.
 
-### Dual-Numeric XY Overlay Marks (`scatter` & `bubble` Only)
+### Dual-Numeric XY Overlay Marks (`scatter`, `bubble` & `xyLines` Only)
 
 Rejects all categorical `ChartMarkSpec` shapes (`INVALID_VALUE` in TS builders, `INVALID_JSON` in raw JSON), using separate XY constructors: `xReferenceLine`/`yReferenceLine`, `xBand`/`yBand` (`start < end`), `xyPointMarker({ x, y, ... })`, and `xyCallout({ x, y, text, color? })`. X/Y marks feed their respective omitted auto-domains without headroom and clip independently per axis (`pointMarker`/`callout` omit if outside either axis).
 
@@ -152,7 +153,7 @@ Rejects all categorical `ChartMarkSpec` shapes (`INVALID_VALUE` in TS builders, 
 - **Compact mode:** Activates `typography.compact` when `viewport.width < narrowWidth` or `viewport.height < shortHeight`; max axis ticks drop `6 -> 5` on the corresponding constrained axis.
 - **`clipped` cue (`toMarkdown("layout")`):**
   - Fires only when explicit `yLim`/`xLim` (or secondary `lineOverlay.axis.yLim`) clips drawn data or marks (`v < min || v > max`; exact boundary equality is unclipped).
-  - Zero-anchored presets also check `0.0` (truncated non-zero baselines report `clipped`); `footballField`, `multiScenarioLines`, `scatter`, and `bubble` exclude `0.0`. Category marks and non-Cartesian presets never report `clipped`.
+  - Zero-anchored presets also check `0.0` (truncated non-zero baselines report `clipped`); `footballField`, `multiScenarioLines`, `scatter`, `bubble`, and `xyLines` exclude `0.0`. Category marks and non-Cartesian presets never report `clipped`.
 
 ## 3. `ValueFormatSpec` & Standalone Formatters
 
