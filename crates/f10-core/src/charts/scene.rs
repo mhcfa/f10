@@ -9,7 +9,7 @@ use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub(crate) use crate::spec::ChartMarkerShape;
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{Rgba, StrokeStyle, TreemapTiling};
 use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine};
 
 /// Line-to-line visual gap ratio (`line_gap = 0.20 * font_size`) between consecutive lines
@@ -1009,31 +1009,51 @@ impl ChartTreemapLabelBreakdown {
     }
 }
 
+/// Construction inputs for `ChartTreemapStats::new`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartTreemapStatsInput {
+    pub tiling: TreemapTiling,
+    pub groups: Option<usize>,
+    pub groups_drawn: Option<usize>,
+    pub tiles: usize,
+    pub tiles_drawn: usize,
+    pub group_labels: Option<ChartTreemapLabelBreakdown>,
+    pub tile_labels: Option<ChartTreemapLabelBreakdown>,
+    pub group_totals: Option<(usize, usize)>,
+    pub min_tile_dim: Option<Pt>,
+}
+
 /// Solved group/tile drawn counts, progressive label breakdowns, and minimum tile dimension for
 /// rendered `treemap` and `groupedTreemap` charts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChartTreemapStats {
+    tiling: TreemapTiling,
     groups: Option<usize>,
     groups_drawn: Option<usize>,
     tiles: usize,
     tiles_drawn: usize,
     group_labels: Option<ChartTreemapLabelBreakdown>,
     tile_labels: Option<ChartTreemapLabelBreakdown>,
+    group_totals: Option<(usize, usize)>,
     min_tile_dim: Option<Pt>,
 }
 
 impl ChartTreemapStats {
     /// Constructs validated treemap telemetry enforcing non-empty tile count, drawn bounds,
-    /// label tier totals matching group/tile counts, and `min_tile_dim` presence iff `tiles_drawn > 0`.
-    pub fn new(
-        groups: Option<usize>,
-        groups_drawn: Option<usize>,
-        tiles: usize,
-        tiles_drawn: usize,
-        group_labels: Option<ChartTreemapLabelBreakdown>,
-        tile_labels: Option<ChartTreemapLabelBreakdown>,
-        min_tile_dim: Option<Pt>,
-    ) -> Result<Self, ChartError> {
+    /// label tier totals matching group/tile counts, `group_totals` invariants, and `min_tile_dim`
+    /// presence iff `tiles_drawn > 0`.
+    pub fn new(input: ChartTreemapStatsInput) -> Result<Self, ChartError> {
+        let ChartTreemapStatsInput {
+            tiling,
+            groups,
+            groups_drawn,
+            tiles,
+            tiles_drawn,
+            group_labels,
+            tile_labels,
+            group_totals,
+            min_tile_dim,
+        } = input;
         if tiles == 0 {
             return Err(ChartError::InvalidInput {
                 field: "treemap.tiles",
@@ -1069,11 +1089,47 @@ impl ChartTreemapStats {
                     });
                 }
             }
-            (None, None) => {}
+            (None, None) => {
+                if tiling != TreemapTiling::Squarified {
+                    return Err(ChartError::InvalidInput {
+                        field: "treemap.tiling",
+                        message: "tiling = Columns requires groups and groups_drawn to be Some"
+                            .to_owned(),
+                    });
+                }
+            }
             (Some(_), None) | (None, Some(_)) => {
                 return Err(ChartError::InvalidInput {
                     field: "treemap.groups_drawn",
                     message: "groups_drawn must be Some iff groups is Some".to_owned(),
+                });
+            }
+        }
+        if let Some((fitted, total)) = group_totals {
+            let (Some(g), Some(gd)) = (groups, groups_drawn) else {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_totals",
+                    message: "group_totals requires groups and groups_drawn to be Some".to_owned(),
+                });
+            };
+            if tiling != TreemapTiling::Columns {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_totals",
+                    message: "group_totals requires tiling = Columns".to_owned(),
+                });
+            }
+            if total != g {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_totals",
+                    message: format!("group_totals total ({total}) must equal groups ({g})"),
+                });
+            }
+            if fitted > gd {
+                return Err(ChartError::InvalidInput {
+                    field: "treemap.group_totals",
+                    message: format!(
+                        "group_totals fitted ({fitted}) must not exceed groups_drawn ({gd})"
+                    ),
                 });
             }
         }
@@ -1151,14 +1207,20 @@ impl ChartTreemapStats {
             }
         }
         Ok(Self {
+            tiling,
             groups,
             groups_drawn,
             tiles,
             tiles_drawn,
             group_labels,
             tile_labels,
+            group_totals,
             min_tile_dim,
         })
+    }
+
+    pub const fn tiling(&self) -> TreemapTiling {
+        self.tiling
     }
 
     pub const fn groups(&self) -> Option<usize> {
@@ -1183,6 +1245,10 @@ impl ChartTreemapStats {
 
     pub fn tile_labels(&self) -> Option<&ChartTreemapLabelBreakdown> {
         self.tile_labels.as_ref()
+    }
+
+    pub const fn group_totals(&self) -> Option<(usize, usize)> {
+        self.group_totals
     }
 
     pub const fn min_tile_dim(&self) -> Option<Pt> {
@@ -1935,13 +2001,14 @@ mod tests {
         ChartPrimitive, ChartResolvedDomains, ChartSankeyDisplacedStats, ChartSankeyStats,
         ChartScene, ChartSegmentLabelStats, ChartSliceLabelStats, ChartStackedAreaStats,
         ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle,
-        ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel, ChartTreemapStats, ChartViewport,
-        CollisionDetailList, MAX_COLLISION_TEXT_CHARS, MeasuredMultilineText, chart_text_aabb,
-        chart_text_block_aabb, format_collision_details, layout_multiline_text, marker_primitive,
-        measure_multiline_text, quote_collision_text, resolve_baseline_y, truncate_inline_text,
+        ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel, ChartTreemapStats,
+        ChartTreemapStatsInput, ChartViewport, CollisionDetailList, MAX_COLLISION_TEXT_CHARS,
+        MeasuredMultilineText, chart_text_aabb, chart_text_block_aabb, format_collision_details,
+        layout_multiline_text, marker_primitive, measure_multiline_text, quote_collision_text,
+        resolve_baseline_y, truncate_inline_text,
     };
     use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
-    use crate::spec::{Rgba, StrokeStyle};
+    use crate::spec::{Rgba, StrokeStyle, TreemapTiling};
     use crate::text::TextMeasureStyle;
 
     fn pt(v: f32) -> Pt {
@@ -2628,51 +2695,66 @@ mod tests {
         )
         .unwrap();
 
+        let treemap_stats =
+            |groups, groups_drawn, tiles, tiles_drawn, group_labels, tile_labels, min_tile_dim| {
+                ChartTreemapStats::new(ChartTreemapStatsInput {
+                    tiling: TreemapTiling::Squarified,
+                    groups,
+                    groups_drawn,
+                    tiles,
+                    tiles_drawn,
+                    group_labels,
+                    group_totals: None,
+                    tile_labels,
+                    min_tile_dim,
+                })
+            };
+
         // ChartTreemapStats invalid combinations.
         assert!(matches!(
-            ChartTreemapStats::new(None, None, 0, 0, None, None, None),
+            treemap_stats(None, None, 0, 0, None, None, None),
             Err(ChartError::InvalidInput {
                 field: "treemap.tiles",
                 ..
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(None, None, 4, 5, None, None, Some(pt(4.0))),
+            treemap_stats(None, None, 4, 5, None, None, Some(pt(4.0))),
             Err(ChartError::InvalidInput {
                 field: "treemap.tiles_drawn",
                 ..
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(Some(2), None, 4, 4, None, None, Some(pt(4.0))),
+            treemap_stats(Some(2), None, 4, 4, None, None, Some(pt(4.0))),
             Err(ChartError::InvalidInput {
                 field: "treemap.groups_drawn",
                 ..
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(None, Some(2), 4, 4, None, None, Some(pt(4.0))),
+            treemap_stats(None, Some(2), 4, 4, None, None, Some(pt(4.0))),
             Err(ChartError::InvalidInput {
                 field: "treemap.groups_drawn",
                 ..
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(Some(0), Some(0), 4, 0, None, None, None),
+            treemap_stats(Some(0), Some(0), 4, 0, None, None, None),
             Err(ChartError::InvalidInput {
                 field: "treemap.groups",
                 ..
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(Some(5), Some(5), 4, 4, None, None, Some(pt(4.0))),
+            treemap_stats(Some(5), Some(5), 4, 4, None, None, Some(pt(4.0))),
             Err(ChartError::InvalidInput {
                 field: "treemap.groups",
                 ..
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(Some(2), Some(3), 4, 4, None, None, Some(pt(4.0))),
+            treemap_stats(Some(2), Some(3), 4, 4, None, None, Some(pt(4.0))),
             Err(ChartError::InvalidInput {
                 field: "treemap.groups_drawn",
                 ..
@@ -2680,7 +2762,7 @@ mod tests {
         ));
         // groups_drawn == Some(0) && tiles_drawn > 0 is rejected.
         assert!(matches!(
-            ChartTreemapStats::new(Some(2), Some(0), 4, 1, None, None, Some(pt(4.0))),
+            treemap_stats(Some(2), Some(0), 4, 1, None, None, Some(pt(4.0))),
             Err(ChartError::InvalidInput {
                 field: "treemap.tiles_drawn",
                 ..
@@ -2688,7 +2770,7 @@ mod tests {
         ));
         // group_labels without groups or mismatched total/drawn.
         assert!(matches!(
-            ChartTreemapStats::new(
+            treemap_stats(
                 None,
                 None,
                 4,
@@ -2703,7 +2785,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(
+            treemap_stats(
                 Some(3),
                 Some(3),
                 4,
@@ -2718,7 +2800,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(
+            treemap_stats(
                 Some(2),
                 Some(1),
                 4,
@@ -2734,7 +2816,7 @@ mod tests {
         ));
         // tile_labels mismatched total or fitted > tiles_drawn.
         assert!(matches!(
-            ChartTreemapStats::new(
+            treemap_stats(
                 None,
                 None,
                 4,
@@ -2749,7 +2831,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(
+            treemap_stats(
                 None,
                 None,
                 4,
@@ -2765,21 +2847,21 @@ mod tests {
         ));
         // min_tile_dim presence and positivity.
         assert!(matches!(
-            ChartTreemapStats::new(None, None, 4, 4, None, None, None),
+            treemap_stats(None, None, 4, 4, None, None, None),
             Err(ChartError::InvalidInput {
                 field: "treemap.min_tile_dim",
                 ..
             })
         ));
         assert!(matches!(
-            ChartTreemapStats::new(None, None, 4, 0, None, None, Some(pt(1.0))),
+            treemap_stats(None, None, 4, 0, None, None, Some(pt(1.0))),
             Err(ChartError::InvalidInput {
                 field: "treemap.min_tile_dim",
                 ..
             })
         ));
         assert_eq!(
-            ChartTreemapStats::new(None, None, 4, 4, None, None, Some(Pt::ZERO)),
+            treemap_stats(None, None, 4, 4, None, None, Some(Pt::ZERO)),
             Err(ChartError::Geometry(GeometryError {
                 field: "treemap.min_tile_dim",
                 value: 0.0,
@@ -2787,8 +2869,92 @@ mod tests {
             }))
         );
 
+        // Columns tiling & group_totals invariants.
+        assert!(matches!(
+            ChartTreemapStats::new(ChartTreemapStatsInput {
+                tiling: TreemapTiling::Columns,
+                groups: None,
+                groups_drawn: None,
+                tiles: 4,
+                tiles_drawn: 4,
+                group_labels: None,
+                group_totals: None,
+                tile_labels: None,
+                min_tile_dim: Some(pt(4.0)),
+            }),
+            Err(ChartError::InvalidInput {
+                field: "treemap.tiling",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(ChartTreemapStatsInput {
+                tiling: TreemapTiling::Squarified,
+                groups: Some(2),
+                groups_drawn: Some(2),
+                tiles: 4,
+                tiles_drawn: 4,
+                group_labels: None,
+                group_totals: Some((2, 2)),
+                tile_labels: None,
+                min_tile_dim: Some(pt(4.0)),
+            }),
+            Err(ChartError::InvalidInput {
+                field: "treemap.group_totals",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(ChartTreemapStatsInput {
+                tiling: TreemapTiling::Columns,
+                groups: Some(2),
+                groups_drawn: Some(2),
+                tiles: 4,
+                tiles_drawn: 4,
+                group_labels: None,
+                group_totals: Some((2, 3)),
+                tile_labels: None,
+                min_tile_dim: Some(pt(4.0)),
+            }),
+            Err(ChartError::InvalidInput {
+                field: "treemap.group_totals",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChartTreemapStats::new(ChartTreemapStatsInput {
+                tiling: TreemapTiling::Columns,
+                groups: Some(2),
+                groups_drawn: Some(1),
+                tiles: 4,
+                tiles_drawn: 2,
+                group_labels: None,
+                group_totals: Some((2, 2)),
+                tile_labels: None,
+                min_tile_dim: Some(pt(4.0)),
+            }),
+            Err(ChartError::InvalidInput {
+                field: "treemap.group_totals",
+                ..
+            })
+        ));
+        let cols_stats = ChartTreemapStats::new(ChartTreemapStatsInput {
+            tiling: TreemapTiling::Columns,
+            groups: Some(3),
+            groups_drawn: Some(2),
+            tiles: 5,
+            tiles_drawn: 4,
+            group_labels: None,
+            group_totals: Some((2, 3)),
+            tile_labels: None,
+            min_tile_dim: Some(pt(6.0)),
+        })
+        .unwrap();
+        assert_eq!(cols_stats.tiling(), TreemapTiling::Columns);
+        assert_eq!(cols_stats.group_totals(), Some((2, 3)));
+
         // Valid: 1-ULP sliver groups where groups_drawn > tiles_drawn (tiles_drawn == 0, min_tile_dim == None).
-        let sliver = ChartTreemapStats::new(
+        let sliver = treemap_stats(
             Some(2),
             Some(1),
             4,
@@ -2798,6 +2964,8 @@ mod tests {
             None,
         )
         .unwrap();
+        assert_eq!(sliver.tiling(), TreemapTiling::Squarified);
+        assert_eq!(sliver.group_totals(), None);
         assert_eq!(sliver.groups(), Some(2));
         assert_eq!(sliver.groups_drawn(), Some(1));
         assert_eq!(sliver.tiles(), 4);
@@ -2805,7 +2973,7 @@ mod tests {
         assert_eq!(sliver.min_tile_dim(), None);
 
         // Valid flat treemap with capped omitted preview.
-        let flat = ChartTreemapStats::new(
+        let flat = treemap_stats(
             None,
             None,
             8,
@@ -2816,8 +2984,7 @@ mod tests {
         )
         .unwrap();
         let flat_copy =
-            ChartTreemapStats::new(None, None, 8, 6, None, Some(bd_capped), Some(pt(12.5)))
-                .unwrap();
+            treemap_stats(None, None, 8, 6, None, Some(bd_capped), Some(pt(12.5))).unwrap();
         assert_eq!(flat, flat_copy);
         assert_eq!(hash_of(&flat), hash_of(&flat_copy));
         assert_eq!(flat.min_tile_dim(), Some(pt(12.5)));

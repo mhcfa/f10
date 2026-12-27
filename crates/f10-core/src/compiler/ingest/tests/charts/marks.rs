@@ -741,6 +741,7 @@ fn c07_scenario_2_and_3_pass1_line_overlay_validation_and_multi_scenario_end_lab
             panic!();
         };
         tb_mut.marks = vec![ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(10.0), None, Some(bad_val)],
             axis: LineOverlayAxisSpec::Primary {},
             label: None,
@@ -929,6 +930,7 @@ fn c07_scenario_2_and_3_pass1_line_overlay_validation_and_multi_scenario_end_lab
             panic!();
         };
         tb_mut.marks = vec![ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(0.2), Some(0.3), Some(0.4)],
             axis: LineOverlayAxisSpec::Secondary {
                 axis_label: None,

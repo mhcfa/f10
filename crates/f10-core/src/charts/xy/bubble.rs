@@ -7,9 +7,9 @@ use crate::charts::cartesian::{
     ValueDomainMode, XyCartesianFrameSpec, XyChrome, render_xy_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, SeriesObstacles,
-    XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt, callout_has_anchor_visual,
-    collect_xy_hard_obstacles, collect_xy_mark_domain_values,
+    Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, Segment2D,
+    SeriesObstacles, XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt,
+    callout_has_anchor_visual, collect_xy_hard_obstacles, collect_xy_mark_domain_values,
     finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
     scale_rgba_alpha, validate_xy_marks,
 };
@@ -26,13 +26,14 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_fixed_grouped};
 use crate::geometry::{Point, Pt};
-use crate::spec::{BubbleSizeLegendLoc, Rgba, StrokeStyle};
+use crate::spec::{BubbleSizeLegendLoc, BubbleSizeLegendStyle, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::{
-    BUBBLE_AUTO_PAD_FRACTION, POINT_LABEL_WEIGHT, PointLabelEnv, PreparedPointLabel,
-    XY_COLLISION_PREFIX, build_xy_extra_domain_values, check_point_in_bounds, clamp_marker_aabb,
-    place_perimeter_point_label, premeasure_point_label, resolve_series_color, validate_xy_coord,
+    BUBBLE_AUTO_PAD_FRACTION, POINT_LABEL_WEIGHT, PointLabelEnv, PointLabelPlacement,
+    PreparedPointLabel, XY_COLLISION_PREFIX, build_xy_extra_domain_values, check_point_in_bounds,
+    clamp_marker_aabb, place_perimeter_point_label, premeasure_point_label, resolve_series_color,
+    validate_xy_coord,
 };
 
 /// Default fill alpha multiplier for `bubble` circles when `fill_opacity` is omitted.
@@ -82,6 +83,7 @@ pub struct BubbleInput {
     pub size_fmt: Option<ValueFormatSpec>,
     pub size_max: Option<f64>,
     pub size_legend_loc: Option<BubbleSizeLegendLoc>,
+    pub size_legend_style: Option<BubbleSizeLegendStyle>,
     pub fill_opacity: Option<f32>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -226,6 +228,12 @@ pub fn render_bubble(
         });
     }
     validate_optional_chart_text("size_label", spec.size_label.as_deref())?;
+    if spec.size_legend_style.is_some() && spec.size_legend_loc == Some(BubbleSizeLegendLoc::None) {
+        return Err(ChartError::InvalidInput {
+            field: "size_legend_style",
+            message: "size_legend_style cannot be set when size_legend_loc is None".to_owned(),
+        });
+    }
     validate_xy_marks(&spec.marks)?;
 
     let fill_opacity = match spec.fill_opacity {
@@ -367,6 +375,9 @@ pub fn render_bubble(
             }
             Some(BubbleSizeLegendSpec {
                 loc: size_legend_loc,
+                style: spec
+                    .size_legend_style
+                    .unwrap_or(BubbleSizeLegendStyle::Inline),
                 title: spec.size_label.clone(),
                 stroke_width: stroke_w_pt,
                 samples: legend_samples,
@@ -519,124 +530,137 @@ pub fn render_bubble(
             let labeled_visible = visible_bubbles.iter().filter(|b| b.label.is_some()).count();
             let mut hard_obstacles = collect_xy_hard_obstacles(ctx, &[], labeled_visible);
             let mut primary_label_boxes = Vec::with_capacity(labeled_visible);
-            let label_env = PointLabelEnv {
-                plot_aabb,
-                viewport_aabb,
-                series_obstacles: &series_obstacles,
-            };
+            let mut placed_leaders: Vec<Segment2D> = Vec::new();
+            {
+                let label_env = PointLabelEnv {
+                    plot_aabb,
+                    viewport_aabb,
+                    series_obstacles: &series_obstacles,
+                };
 
-            // Collect mapped in-domain `xyCallout` anchors without mutating `ctx.clip_state`
-            // (clipping ownership stays solely in `render_xy_overlay_marks`).
-            let (x_min, x_max) = ctx.x_scale.domain();
-            let (y_min, y_max) = ctx.y_scale.domain();
-            let mut callout_anchors: Vec<(f64, f64)> = Vec::new();
-            for mark in &spec.marks {
-                match mark {
-                    XyChartMark::Callout(co) => {
-                        if !callout_has_anchor_visual(co.style, co.pointer) {
-                            continue;
+                // Collect mapped in-domain `xyCallout` anchors without mutating `ctx.clip_state`
+                // (clipping ownership stays solely in `render_xy_overlay_marks`).
+                let (x_min, x_max) = ctx.x_scale.domain();
+                let (y_min, y_max) = ctx.y_scale.domain();
+                let mut callout_anchors: Vec<(f64, f64)> = Vec::new();
+                for mark in &spec.marks {
+                    match mark {
+                        XyChartMark::Callout(co) => {
+                            if !callout_has_anchor_visual(co.style, co.pointer) {
+                                continue;
+                            }
+                            let x = normalize_f64_zero(co.x);
+                            let y = normalize_f64_zero(co.y);
+                            if x >= x_min && x <= x_max && y >= y_min && y <= y_max {
+                                let ax = f64::from(ctx.x_scale.map(x)?.get());
+                                let ay = f64::from(ctx.y_scale.map(y)?.get());
+                                callout_anchors.push((ax, ay));
+                            }
                         }
-                        let x = normalize_f64_zero(co.x);
-                        let y = normalize_f64_zero(co.y);
-                        if x >= x_min && x <= x_max && y >= y_min && y <= y_max {
-                            let ax = f64::from(ctx.x_scale.map(x)?.get());
-                            let ay = f64::from(ctx.y_scale.map(y)?.get());
-                            callout_anchors.push((ax, ay));
-                        }
+                        XyChartMark::ReferenceLine(_)
+                        | XyChartMark::Band(_)
+                        | XyChartMark::PointMarker(_) => {}
                     }
-                    XyChartMark::ReferenceLine(_)
-                    | XyChartMark::Band(_)
-                    | XyChartMark::PointMarker(_) => {}
                 }
-            }
-            let callout_dot_r = callout_dot_outer_radius_pt(is_compact);
+                let callout_dot_r = callout_dot_outer_radius_pt(is_compact);
 
-            for (idx, bubble) in visible_bubbles.iter().enumerate() {
-                let Some(label) = bubble.label else {
-                    continue;
-                };
-                let center_pos = Point {
-                    x: bubble.cx_pt,
-                    y: bubble.cy_pt,
-                };
-                let centered_rect = chart_text_block_aabb(
-                    center_pos,
-                    ChartTextAnchor::Middle,
-                    ChartTextBaseline::CapCenter,
-                    label.measured.block,
-                )?;
-                let centered_aabb = Aabb::from_rect(centered_rect);
-                let text_w = f64::from(label.measured.block.width.get());
-                let text_h = f64::from(centered_rect.height().get());
-                let half_w = 0.5 * text_w + BUBBLE_INSIDE_LABEL_PAD_PT;
-                let half_h = 0.5 * text_h + BUBBLE_INSIDE_LABEL_PAD_PT;
-                let inner_r = bubble.radius - 0.5 * stroke_w;
-                let fits_inside_circle =
-                    inner_r > 0.0 && (half_w * half_w + half_h * half_h) <= inner_r * inner_r;
-                let within_plot = !centered_aabb.exceeds(plot_aabb);
-                let clear_of_hard = !hard_obstacles
-                    .iter()
-                    .any(|&obs| centered_aabb.overlaps(obs));
-                let covered_by_later = visible_bubbles.get(idx + 1..).is_some_and(|later_slice| {
-                    later_slice.iter().any(|later| {
-                        centered_aabb.intersects_circle(later.cx, later.cy, later.obstacle_r)
-                    })
-                });
-                let hit_by_callout_dot = callout_anchors
-                    .iter()
-                    .any(|&(ax, ay)| centered_aabb.intersects_circle(ax, ay, callout_dot_r));
-
-                let target = ChartTarget::XyPoint {
-                    series_index: bubble.series_idx,
-                    point_index: bubble.point_idx,
-                };
-                if fits_inside_circle
-                    && within_plot
-                    && clear_of_hard
-                    && !covered_by_later
-                    && !hit_by_callout_dot
-                {
-                    let text_color = choose_contrasting_color(
-                        bubble.fill_color,
-                        ctx.theme.marker_halo_color,
-                        ctx.theme.label_color,
-                        ctx.theme.marker_halo_color,
-                    );
-                    primary_label_boxes.push(LabeledRect {
-                        rect: centered_rect,
-                        text: label.measured.text.clone(),
-                    });
-                    hard_obstacles.push(centered_aabb);
-                    let (leaves, _) = layout_multiline_text(
-                        &label.measured,
+                for (idx, bubble) in visible_bubbles.iter().enumerate() {
+                    let Some(label) = bubble.label else {
+                        continue;
+                    };
+                    let center_pos = Point {
+                        x: bubble.cx_pt,
+                        y: bubble.cy_pt,
+                    };
+                    let centered_rect = chart_text_block_aabb(
                         center_pos,
                         ChartTextAnchor::Middle,
                         ChartTextBaseline::CapCenter,
-                        ChartTextRenderStyle {
-                            size: value_size,
-                            weight: POINT_LABEL_WEIGHT,
-                            italic: false,
-                            tnum: false,
-                            color: text_color,
-                        },
+                        label.measured.block,
                     )?;
-                    ChartPrimitive::push_tagged(
-                        &mut ctx.unclipped_primitives,
-                        ChartTag::target(target, ChartPart::Label, None),
-                        leaves,
-                    );
-                } else {
-                    place_perimeter_point_label(
-                        ctx,
-                        label,
-                        (bubble.cx, bubble.cy),
-                        bubble.obstacle_r + label_gap,
-                        label_env,
-                        &mut hard_obstacles,
-                        &mut primary_label_boxes,
-                    )?;
+                    let centered_aabb = Aabb::from_rect(centered_rect);
+                    let text_w = f64::from(label.measured.block.width.get());
+                    let text_h = f64::from(centered_rect.height().get());
+                    let half_w = 0.5 * text_w + BUBBLE_INSIDE_LABEL_PAD_PT;
+                    let half_h = 0.5 * text_h + BUBBLE_INSIDE_LABEL_PAD_PT;
+                    let inner_r = bubble.radius - 0.5 * stroke_w;
+                    let fits_inside_circle =
+                        inner_r > 0.0 && (half_w * half_w + half_h * half_h) <= inner_r * inner_r;
+                    let within_plot = !centered_aabb.exceeds(plot_aabb);
+                    let clear_of_hard = !hard_obstacles
+                        .iter()
+                        .any(|&obs| centered_aabb.overlaps(obs));
+                    let covered_by_later =
+                        visible_bubbles.get(idx + 1..).is_some_and(|later_slice| {
+                            later_slice.iter().any(|later| {
+                                centered_aabb.intersects_circle(
+                                    later.cx,
+                                    later.cy,
+                                    later.obstacle_r,
+                                )
+                            })
+                        });
+                    let hit_by_callout_dot = callout_anchors
+                        .iter()
+                        .any(|&(ax, ay)| centered_aabb.intersects_circle(ax, ay, callout_dot_r));
+
+                    let target = ChartTarget::XyPoint {
+                        series_index: bubble.series_idx,
+                        point_index: bubble.point_idx,
+                    };
+                    if fits_inside_circle
+                        && within_plot
+                        && clear_of_hard
+                        && !covered_by_later
+                        && !hit_by_callout_dot
+                    {
+                        let text_color = choose_contrasting_color(
+                            bubble.fill_color,
+                            ctx.theme.marker_halo_color,
+                            ctx.theme.label_color,
+                            ctx.theme.marker_halo_color,
+                        );
+                        primary_label_boxes.push(LabeledRect {
+                            rect: centered_rect,
+                            text: label.measured.text.clone(),
+                        });
+                        hard_obstacles.push(centered_aabb);
+                        let (leaves, _) = layout_multiline_text(
+                            &label.measured,
+                            center_pos,
+                            ChartTextAnchor::Middle,
+                            ChartTextBaseline::CapCenter,
+                            ChartTextRenderStyle {
+                                size: value_size,
+                                weight: POINT_LABEL_WEIGHT,
+                                italic: false,
+                                tnum: false,
+                                color: text_color,
+                            },
+                        )?;
+                        ChartPrimitive::push_tagged(
+                            &mut ctx.unclipped_primitives,
+                            ChartTag::target(target, ChartPart::Label, None),
+                            leaves,
+                        );
+                    } else {
+                        place_perimeter_point_label(
+                            ctx,
+                            label,
+                            PointLabelPlacement {
+                                anchor: (bubble.cx, bubble.cy),
+                                anchor_r: bubble.obstacle_r,
+                                label_gap,
+                                env: label_env,
+                            },
+                            &mut hard_obstacles,
+                            &mut placed_leaders,
+                            &mut primary_label_boxes,
+                        )?;
+                    }
                 }
             }
+            series_obstacles.segments.extend(placed_leaders);
 
             finalize_xy_overlay_marks_and_collisions(
                 ctx,

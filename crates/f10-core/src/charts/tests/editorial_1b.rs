@@ -1136,6 +1136,7 @@ fn scenario_4_multiline_text_across_presets_horizontal_tick_collision_and_legend
     //    treemap (+ legend flattening), and sankey stages + nodes.
     let ff = render_football_field(
         &FootballFieldInput {
+            style: crate::spec::FootballFieldStyle::Bar,
             mode: FootballFieldMode::Uniform {
                 ranges: vec![FootballFieldRangeInput {
                     label: "EV / EBITDA\n(NTM)".to_owned(),
@@ -1209,6 +1210,7 @@ fn scenario_4_multiline_text_across_presets_horizontal_tick_collision_and_legend
 
     let bb = render_bubble(
         &BubbleInput {
+            size_legend_style: None,
             series: vec![BubbleSeriesInput {
                 name: "Tier 1".to_owned(),
                 points: vec![BubblePointInput {
@@ -1374,6 +1376,9 @@ fn scenario_4_multiline_text_across_presets_horizontal_tick_collision_and_legend
     // Grouped treemap rejects `\n` in group label while allowing `\n` in item label.
     let gtm_bad_group = render_grouped_treemap(
         &GroupedTreemapInput {
+            tiling: crate::spec::TreemapTiling::Squarified,
+            tile_percent_base: crate::spec::TreemapPercentBase::Total,
+            show_group_totals: false,
             groups: vec![TreemapGroupInput {
                 label: "Bad\nGroup".to_owned(),
                 items: vec![TreemapItemInput {
@@ -1586,6 +1591,7 @@ fn scenario_5_multiline_bar_overrides_headroom_guard_relocation_and_backdrop() {
             legend_ncol: None,
             chrome: CartesianChrome::default(),
             marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(87.0), Some(87.0), Some(87.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -1682,6 +1688,7 @@ fn scenario_5_multiline_bar_overrides_headroom_guard_relocation_and_backdrop() {
     //    verbatim delta override (no auto `+`).
     let stb = render_stacked_timeline_bars(
         &StackedTimelineBarsInput {
+            end_labels: crate::spec::EndLabelMode::None,
             categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
             series: vec![
                 BarSeriesInput {
@@ -1842,6 +1849,7 @@ fn scenario_6_borderless_callout_curved_cubic_and_pointers_cartesian_and_xy() {
             for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
                 let out = render_multi_scenario_lines(
                     &MultiScenarioLinesInput {
+                        interpolation: crate::spec::LineInterpolation::Linear,
                         categories: ["Q1", "Q2", "Q3", "Q4"]
                             .into_iter()
                             .map(str::to_owned)
@@ -2038,6 +2046,7 @@ fn scenario_6_borderless_callout_curved_cubic_and_pointers_cartesian_and_xy() {
     let make_bubble_co = |style: CalloutStyle| {
         render_bubble(
             &BubbleInput {
+                size_legend_style: None,
                 series: vec![BubbleSeriesInput {
                     name: "B".to_owned(),
                     points: vec![BubblePointInput {
@@ -2581,6 +2590,7 @@ fn scenario_2_and_5_pass_b_shrink_chained_relocation_backdrop_and_fixed_inside_i
 
     let dark_crossed = render_timeline_bars(
         &build_dark_fixed_inside(vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(35.0), Some(40.0), Some(45.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -2707,6 +2717,7 @@ fn scenario_2_and_5_pass_b_shrink_chained_relocation_backdrop_and_fixed_inside_i
 
     // Move 1 only: lineOverlay marker hits initial outside label at (0, 56) -> moves into bar 0 crown.
     let lo_mark = ChartMark::LineOverlay(LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values: vec![Some(56.0), Some(10.0)],
         axis: LineOverlayAxis::Primary,
         label: None,

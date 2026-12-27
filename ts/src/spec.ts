@@ -43,9 +43,13 @@ export type EndLabelMode = "nameAndValue" | "name" | "none";
 
 export type LineGapMode = "break" | "connect";
 
+export type LineInterpolation = "linear" | "smooth";
+
 export type BarColorMode = "uniform" | "bySign";
 
 export type FootballFieldColorMode = "uniform" | "diverging";
+
+export type FootballFieldStyle = "bar" | "dumbbell";
 
 export type SegmentLabelMode = "none" | "fit";
 
@@ -480,6 +484,7 @@ export interface LineOverlayMarkSpec {
   readonly label?: string;
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
+  readonly interpolation?: LineInterpolation;
   readonly marker?: SeriesMarker;
   readonly emphasis?: SeriesEmphasis;
   readonly markerPlacement?: MarkerPlacement;
@@ -563,6 +568,7 @@ export interface StackedTimelineBarsSpec extends CartesianChromeOptions {
   readonly showTotals?: boolean;
   readonly totalLabels?: readonly (string | null)[];
   readonly segmentLabels?: SegmentLabelMode;
+  readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -594,6 +600,7 @@ export interface MultiScenarioLinesSpec extends CartesianChromeOptions {
   readonly yLim?: AxisLimitsSpec;
   readonly domainMode?: ValueDomainMode;
   readonly gapMode?: LineGapMode;
+  readonly interpolation?: LineInterpolation;
   readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
@@ -705,6 +712,7 @@ export interface FootballFieldRangeSpec {
 export interface FootballFieldSpec extends HorizontalCartesianChromeOptions {
   readonly type: "footballField";
   readonly ranges: readonly FootballFieldRangeSpec[];
+  readonly style?: FootballFieldStyle;
   readonly colorMode?: FootballFieldColorMode;
   readonly barColor?: string;
   readonly lowColor?: string;
@@ -789,6 +797,8 @@ export type XyChartMarkSpec =
 
 export type BubbleSizeLegendLoc = "bottom" | "top" | "none";
 
+export type BubbleSizeLegendStyle = "inline" | "nested";
+
 export interface ScatterPointSpec {
   readonly x: number;
   readonly y: number;
@@ -846,6 +856,7 @@ export interface BubbleSpec extends XyChromeOptions {
   readonly sizeFmt?: string;
   readonly sizeMax?: number;
   readonly sizeLegendLoc?: BubbleSizeLegendLoc;
+  readonly sizeLegendStyle?: BubbleSizeLegendStyle;
   readonly fillOpacity?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -878,6 +889,7 @@ export interface XyLinesSpec extends XyChromeOptions {
   readonly yLim?: AxisLimitsSpec;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly interpolation?: LineInterpolation;
   readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -962,6 +974,10 @@ export interface SankeySpec {
 
 export type TreemapSort = "descending" | "none";
 
+export type TreemapTiling = "squarified" | "columns";
+
+export type TreemapPercentBase = "total" | "group";
+
 export type TreemapLabelMode =
   | "nameAndPercent"
   | "nameAndValue"
@@ -997,11 +1013,14 @@ export interface TreemapSpec {
 export interface GroupedTreemapSpec {
   readonly type: "groupedTreemap";
   readonly groups: readonly TreemapGroupSpec[];
+  readonly tiling?: TreemapTiling;
   readonly sort?: TreemapSort;
   readonly valueFmt?: string;
   readonly percentFmt?: string;
   readonly tileLabels?: TreemapLabelMode;
+  readonly tilePercentBase?: TreemapPercentBase;
   readonly groupLabels?: TreemapLabelMode;
+  readonly showGroupTotals?: boolean;
   readonly legendLoc?: TreemapLegendLoc;
   readonly legendNcol?: number;
 }

@@ -754,6 +754,10 @@ pub fn render_stacked_area(
                     let target_y = f64::from(ctx.value_scale.map(mid_val)?.get());
                     right_edge_items.push(RightEdgeEndLabelItem {
                         series_idx: s_idx,
+                        target: ChartTarget::Series {
+                            series_index: s_idx,
+                        },
+                        tie_key: -(s_idx as isize),
                         text: &label.text,
                         color: s.color,
                         emphasis: SeriesEmphasis::Secondary,

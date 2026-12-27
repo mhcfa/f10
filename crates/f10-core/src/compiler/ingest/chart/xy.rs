@@ -24,8 +24,8 @@ use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    AxisLimitsSpec, BubbleSpec, ScatterSpec, TickUnitMode, XyAxis, XyBandSpanSpec, XyChartMarkSpec,
-    XyLinesSpec,
+    AxisLimitsSpec, BubbleSizeLegendLoc, BubbleSpec, LineInterpolation, ScatterSpec, TickUnitMode,
+    XyAxis, XyBandSpanSpec, XyChartMarkSpec, XyLinesSpec,
 };
 
 struct XyAxisLimitValidation<'a> {
@@ -535,6 +535,14 @@ pub(super) fn validate_bubble(
         None => None,
     };
 
+    if spec.size_legend_style.is_some() && spec.size_legend_loc == Some(BubbleSizeLegendLoc::None) {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{spec_path}.sizeLegendStyle"),
+            reason: "bubble `sizeLegendStyle` cannot be set when `sizeLegendLoc: \"none\"`"
+                .to_owned(),
+        });
+    }
+
     let fill_opacity = match spec.fill_opacity {
         Some(raw) => Some(validate_unit_interval(
             raw,
@@ -685,6 +693,7 @@ pub(super) fn validate_bubble(
         size_fmt,
         size_max,
         size_legend_loc: spec.size_legend_loc,
+        size_legend_style: spec.size_legend_style,
         fill_opacity,
         legend_loc: spec.legend_loc,
         legend_ncol,
@@ -727,6 +736,23 @@ pub(super) fn validate_xy_lines(
             x_values.push(x);
             y_values.push(y);
             points.push(ValidatedXyLinePoint { x, y });
+        }
+        if spec.interpolation == LineInterpolation::Smooth {
+            for (p_idx, pair) in points.windows(2).enumerate() {
+                if let [prev, next] = *pair
+                    && prev.x >= next.x
+                {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: format!("{points_path}[{}].x", p_idx + 1),
+                        reason: format!(
+                            "xyLines `interpolation: \"smooth\"` requires strictly increasing `x` values per series (series[{s_idx}].points[{p_idx}].x = {} >= points[{}].x = {})",
+                            prev.x,
+                            p_idx + 1,
+                            next.x
+                        ),
+                    });
+                }
+            }
         }
         validate_marker_placement(s.marker, s.marker_placement, &s_path)?;
         let color =
@@ -841,6 +867,7 @@ pub(super) fn validate_xy_lines(
         y_lim,
         x_domain_mode: spec.x_domain_mode,
         y_domain_mode: spec.y_domain_mode,
+        interpolation: spec.interpolation,
         end_labels: spec.end_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,

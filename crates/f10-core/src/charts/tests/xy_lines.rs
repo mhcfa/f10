@@ -64,6 +64,7 @@ fn scenario_1_irregular_numeric_x_proportional_zero_headroom_and_bottom_right_ti
     let c1 = rgb(16, 185, 129);
 
     let input = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             XyLineSeriesInput {
                 name: "Vintage 24".to_owned(),
@@ -216,6 +217,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
 
     // (a) Early-ending series at x=13, two tightly clustered right-edge series at x=19, and all 4 XY marks.
     let spec_a = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             XyLineSeriesInput {
                 name: "Short".to_owned(),
@@ -353,6 +355,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
     // (b1) Wide right-side gap (`xLim: [0, 30]` with data ending at `x = 19`):
     //      label stays inline and reserves zero right_pad.
     let wide_gap = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![XyLineSeriesInput {
             name: "Series".to_owned(),
             points: vec![
@@ -399,6 +402,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
     // (b2) Looping phase trajectory peaking at x=19 and returning to x=2:
     //      terminal x != rightmost plotted x -> stays inline, zero right_pad.
     let phase = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![XyLineSeriesInput {
             name: "Cycle".to_owned(),
             points: vec![
@@ -441,6 +445,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
     // (b3) Proximity threshold check: 11 in [0, 12.5] (12% <= 15%) promotes to right-edge PAV,
     //      whereas 11 in [0, 15] (26.7% > 15%) stays inline.
     let make_prox = |x_max: f64| XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![XyLineSeriesInput {
             name: "Curve".to_owned(),
             points: vec![
@@ -487,6 +492,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
     // (c) Negative + positive early-ending terminal X coordinates order left-to-right by `total_cmp`
     //     (verifying negative IEEE-754 bits are not reversed after positives).
     let neg_early = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             XyLineSeriesInput {
                 name: "NegA".to_owned(),
@@ -627,6 +633,7 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
     let diag_color = rgb(37, 99, 235);
 
     let spec = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             // Extreme diagonal + terminal outside xLim -> stroke clips cleanly to (0,0)->(100,100),
             // out-of-bounds markers omitted, out-of-X-range end label omitted (never measured).
@@ -772,6 +779,7 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
     // ClampedY's right-edge label emitted, while 0.0 exclusion on positive explicit yLim does NOT set Clipped.
     let _ = find_unclipped_text(&out.scene, "ClampedY");
     let positive_only = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![XyLineSeriesInput {
             name: "Pos".to_owned(),
             points: vec![
@@ -816,6 +824,7 @@ fn right_edge_pav_clamps_against_overlapping_wide_y_axis_label_without_corruptin
     // Very wide yAxisLabel extends horizontally past plot_right + end_label_gap, sitting above plot_top;
     // top-right series sits at y = 100 (plot_top), bottom-right series sits at y = 0 (plot_bottom).
     let spec = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             XyLineSeriesInput {
                 name: "TopSeries".to_owned(),
@@ -962,6 +971,7 @@ fn right_edge_pav_lifts_clear_of_compact_large_hanging_x_tick_above_plot_bottom(
     let vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
 
     let spec = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             XyLineSeriesInput {
                 name: "Top".to_owned(),
@@ -1057,6 +1067,7 @@ fn editorial_tier_1a_xy_lines_top_x_axis_bottom_pad_emphasis_and_marker_placemen
         },
     ] {
         let spec = XyLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             series: vec![
                 XyLineSeriesInput {
                     name: "TopEnd".to_owned(),
@@ -1118,6 +1129,7 @@ fn editorial_tier_1a_xy_lines_top_x_axis_bottom_pad_emphasis_and_marker_placemen
     let c_mut = rgb(140, 140, 140); // dimmed at 0.50 alpha fails 3:1 over #FFFFFF -> muted_label_color
     let c_sec = rgb(13, 115, 119);
     let emph_spec = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             XyLineSeriesInput {
                 name: "Primary".to_owned(),

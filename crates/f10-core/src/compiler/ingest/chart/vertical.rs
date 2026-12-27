@@ -249,6 +249,7 @@ pub(super) fn validate_stacked_timeline_bars(
             axis_label: spec.axis_label.as_deref(),
             value_fmt: spec.value_fmt.as_deref(),
             segment_labels: spec.segment_labels,
+            end_labels: spec.end_labels,
         },
         spec_path,
         active_theme,
@@ -288,6 +289,12 @@ pub(super) fn validate_stacked_timeline_bars(
             active_theme,
         },
     )?;
+    if spec.end_labels != EndLabelMode::None && has_validated_secondary_line_overlay(&marks) {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{spec_path}.endLabels"),
+            reason: "stackedTimelineBars cannot combine a secondary `lineOverlay` with `endLabels` other than `\"none\"`".to_owned(),
+        });
+    }
     let mark_values = collect_validated_mark_values(&marks);
 
     let headroom = if spec.show_totals {
@@ -332,6 +339,7 @@ pub(super) fn validate_stacked_timeline_bars(
         show_totals: spec.show_totals,
         total_labels,
         segment_labels: spec.segment_labels,
+        end_labels: spec.end_labels,
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
@@ -590,6 +598,7 @@ pub(super) fn validate_multi_scenario_lines(
         y_lim,
         domain_mode: spec.domain_mode,
         gap_mode: spec.gap_mode,
+        interpolation: spec.interpolation,
         end_labels: spec.end_labels,
         category_tick_step,
         legend_loc: spec.legend_loc,

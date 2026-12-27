@@ -1467,6 +1467,7 @@ fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
         / f64::from(pb_a.height().get());
     let mut with_overlay = neg_near_zero;
     with_overlay.marks = vec![ChartMark::LineOverlay(LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values: vec![Some(10.0), Some(10.0), Some(marker_val), Some(10.0)],
         axis: LineOverlayAxis::Primary,
         label: None,

@@ -254,6 +254,7 @@ pub(super) fn bind_chart(
                 show_totals: stb.show_totals,
                 total_labels: stb.total_labels,
                 segment_labels: stb.segment_labels,
+                end_labels: stb.end_labels,
                 category_tick_step: stb.category_tick_step,
                 legend_loc: stb.legend_loc,
                 legend_ncol: stb.legend_ncol,
@@ -316,6 +317,7 @@ pub(super) fn bind_chart(
                 y_lim: msl.y_lim,
                 domain_mode: msl.domain_mode,
                 gap_mode: msl.gap_mode,
+                interpolation: msl.interpolation,
                 end_labels: msl.end_labels,
                 category_tick_step: msl.category_tick_step,
                 legend_loc: msl.legend_loc,
@@ -601,6 +603,7 @@ pub(super) fn bind_chart(
             let marks =
                 bind_chart_marks(ff.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::FootballField(FootballFieldInput {
+                style: ff.style,
                 mode,
                 midpoint_color,
                 midpoint_label: ff.midpoint_label,
@@ -701,6 +704,7 @@ pub(super) fn bind_chart(
                 size_fmt: bb.size_fmt,
                 size_max: bb.size_max,
                 size_legend_loc: bb.size_legend_loc,
+                size_legend_style: bb.size_legend_style,
                 fill_opacity: bb.fill_opacity,
                 legend_loc: bb.legend_loc,
                 legend_ncol: bb.legend_ncol,
@@ -745,6 +749,7 @@ pub(super) fn bind_chart(
                 y_lim: xl.y_lim,
                 x_domain_mode: xl.x_domain_mode,
                 y_domain_mode: xl.y_domain_mode,
+                interpolation: xl.interpolation,
                 end_labels: xl.end_labels,
                 legend_loc: xl.legend_loc,
                 legend_ncol: xl.legend_ncol,
@@ -881,11 +886,14 @@ pub(super) fn bind_chart(
             }
             ChartRenderSpec::GroupedTreemap(GroupedTreemapInput {
                 groups,
+                tiling: gtm.tiling,
                 sort: gtm.sort,
                 value_fmt: gtm.value_fmt,
                 percent_fmt: gtm.percent_fmt,
                 tile_labels: gtm.tile_labels,
+                tile_percent_base: gtm.tile_percent_base,
                 group_labels: gtm.group_labels,
+                show_group_totals: gtm.show_group_totals,
                 legend_loc: gtm.legend_loc,
                 legend_ncol: gtm.legend_ncol,
             })
@@ -1134,6 +1142,7 @@ fn bind_chart_marks(
                     marker: lo.marker,
                     emphasis: lo.emphasis,
                     marker_placement: lo.marker_placement,
+                    interpolation: lo.interpolation,
                     show_values: lo.show_values,
                 }));
             }

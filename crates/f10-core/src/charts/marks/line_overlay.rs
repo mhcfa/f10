@@ -537,6 +537,7 @@ pub(super) fn render_line_overlays(
                 line_style: style.line_style,
                 marker: style.marker,
                 marker_placement: style.marker_placement,
+                interpolation: lo.interpolation,
                 target: &target,
             };
             match emit_sparse_polyline(
@@ -568,6 +569,7 @@ pub(super) fn render_line_overlays(
                 line_style: style.line_style,
                 marker: style.marker,
                 marker_placement: style.marker_placement,
+                interpolation: lo.interpolation,
                 target: &target,
             };
             emit_sparse_markers(

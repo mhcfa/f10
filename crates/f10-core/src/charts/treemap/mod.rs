@@ -16,23 +16,29 @@ use crate::charts::scales::{
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
     ChartPrimitive, ChartScene, ChartStroke, ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel,
-    ChartTreemapStats, ChartViewport, CollisionDetailList, MAX_TREEMAP_OMITTED_PREVIEW,
-    pt_non_neg_from_f64, quote_collision_text, rect_center,
+    ChartTreemapStats, ChartTreemapStatsInput, ChartViewport, CollisionDetailList,
+    MAX_TREEMAP_OMITTED_PREVIEW, pt_non_neg_from_f64, quote_collision_text, rect_center,
 };
 use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Pt, Rect};
-use crate::spec::{Rgba, StrokeStyle, TreemapLabelMode, TreemapLegendLoc, TreemapSort};
+use crate::spec::{
+    Rgba, StrokeStyle, TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort,
+    TreemapTiling,
+};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message};
 
 use self::labels::{
-    LabelMeasureEnv, TileLabelEnv, TreemapDensity, TreemapLabelOutcome, premeasure_group_headers,
-    premeasure_tile_labels, try_emit_group_header, try_emit_tile_label,
+    FittedColumnHeader, LABEL_QUANT_MARGIN_PT, LabelMeasureEnv, MeasuredCandidate, TileLabelEnv,
+    TreemapDensity, TreemapLabelOutcome, column_candidate_fits_width, emit_column_group_header,
+    emit_column_group_total, fit_column_group_header, premeasure_column_group_totals,
+    premeasure_group_headers, premeasure_tile_labels, try_emit_group_header, try_emit_tile_label,
 };
 use self::squarify::{
-    RectF64, SquarifyItem, inset_interior_gutters, quantize_rect_inward, squarify,
+    OuterEdges, RectF64, SquarifyItem, SquarifyTile, inset_interior_gutters, quantize_rect_inward,
+    quantize_span_inward, squarify,
 };
 
 const MIN_GROUP_BORDER_DIM_PT: f64 = 2.0;
@@ -69,11 +75,14 @@ pub struct TreemapInput {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupedTreemapInput {
     pub groups: Vec<TreemapGroupInput>,
+    pub tiling: TreemapTiling,
     pub sort: TreemapSort,
     pub value_fmt: Option<ValueFormatSpec>,
     pub percent_fmt: Option<ValueFormatSpec>,
     pub tile_labels: TreemapLabelMode,
+    pub tile_percent_base: TreemapPercentBase,
     pub group_labels: TreemapLabelMode,
+    pub show_group_totals: bool,
     pub legend_loc: Option<TreemapLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
 }
@@ -434,15 +443,17 @@ pub fn render_treemap(
                 .map(|(outcome, (item, &share))| (outcome, item.label.as_str(), share)),
         )?)
     };
-    let treemap_stats = Some(ChartTreemapStats::new(
-        None,
-        None,
-        spec.items.len(),
+    let treemap_stats = Some(ChartTreemapStats::new(ChartTreemapStatsInput {
+        tiling: TreemapTiling::Squarified,
+        groups: None,
+        groups_drawn: None,
+        tiles: spec.items.len(),
         tiles_drawn,
-        None,
+        group_labels: None,
         tile_labels,
+        group_totals: None,
         min_tile_dim,
-    )?);
+    })?);
     let legend_stats = measured_legend.as_ref().map(ExternalEdgeLegend::stats);
 
     // Paint order: tile Rects -> tile Texts -> external legend.
@@ -489,6 +500,13 @@ pub fn render_grouped_treemap(
     fonts: &dyn FontMeasurer,
 ) -> Result<ChartOutput, ChartError> {
     let resolved_viewport = theme.resolve_viewport(viewport)?;
+
+    if spec.show_group_totals && spec.tiling != TreemapTiling::Columns {
+        return Err(ChartError::InvalidInput {
+            field: "show_group_totals",
+            message: "show_group_totals = true requires tiling = Columns".to_owned(),
+        });
+    }
 
     if spec.groups.is_empty() {
         return Err(ChartError::InvalidInput {
@@ -636,13 +654,27 @@ pub fn render_grouped_treemap(
         &mut missing_glyphs,
     )?;
 
+    let measured_group_totals: Option<Vec<MeasuredCandidate>> = if spec.show_group_totals {
+        Some(premeasure_column_group_totals(
+            &accumulated.group_sums,
+            &label_env,
+            &mut missing_glyphs,
+        )?)
+    } else {
+        None
+    };
+
     let mut measured_tile_labels_by_group = Vec::with_capacity(spec.groups.len());
     for (g_idx, group) in spec.groups.iter().enumerate() {
+        let item_shares = match spec.tile_percent_base {
+            TreemapPercentBase::Total => &accumulated.grand_total_item_shares[g_idx],
+            TreemapPercentBase::Group => &accumulated.within_group_shares[g_idx],
+        };
         let item_inputs: Vec<(&str, f64, f64)> = group
             .items
             .iter()
-            .zip(&accumulated.grand_total_item_shares[g_idx])
-            .map(|(item, &grand_share)| (item.label.as_str(), item.value, grand_share))
+            .zip(item_shares)
+            .map(|(item, &share)| (item.label.as_str(), item.value, share))
             .collect();
         measured_tile_labels_by_group.push(premeasure_tile_labels(
             &item_inputs,
@@ -652,32 +684,13 @@ pub fn render_grouped_treemap(
         )?);
     }
 
-    let (plot_box, maybe_too_small) = solve_treemap_plot_box(
-        viewport,
-        measured_legend.as_ref(),
-        spacing,
-        resolved_viewport,
-        theme,
-        &missing_glyphs,
-    )?;
-    if let Some(early) = maybe_too_small {
-        return Ok(early);
-    }
-
     let group_order = sort_indices(&accumulated.group_sums, spec.sort);
-    let sq_groups: Vec<SquarifyItem> = group_order
-        .iter()
-        .map(|&g_idx| SquarifyItem {
-            index: g_idx,
-            share: accumulated.group_shares[g_idx],
-        })
-        .collect();
-
-    let laid_out_groups = squarify(RectF64::from_rect(plot_box), &sq_groups);
-    let border_stroke = ChartStroke {
-        color: theme.grid_color,
-        width: pt_non_neg_from_f64("treemap.group_border_w", density.group_border_w)?,
-        style: StrokeStyle::Solid,
+    let tile_label_env = TileLabelEnv {
+        typo,
+        density,
+        theme,
+        family_refs: &family_refs,
+        fonts,
     };
 
     let mut rect_primitives = Vec::with_capacity(spec.groups.len() + total_tiles);
@@ -692,176 +705,459 @@ pub fn render_grouped_treemap(
         .iter()
         .map(|g| vec![TreemapLabelOutcome::Omitted; g.items.len()])
         .collect();
+    let mut group_totals_stats: Option<(usize, usize)> = None;
 
-    let tile_label_env = TileLabelEnv {
-        typo,
-        density,
-        theme,
-        family_refs: &family_refs,
-        fonts,
-    };
-    for sq_group in laid_out_groups {
-        let group_inset = inset_interior_gutters(sq_group, density.group_gap);
-        let Some(group_rect) = quantize_rect_inward(group_inset)? else {
-            continue;
-        };
-        groups_drawn += 1;
-
-        let g_idx = sq_group.index;
-        let group_target = ChartTarget::TreemapGroup { group_index: g_idx };
-        let gx = f64::from(group_rect.x().get());
-        let gy = f64::from(group_rect.y().get());
-        let gw = f64::from(group_rect.width().get());
-        let gh = f64::from(group_rect.height().get());
-
-        // Group card Rect: inset by 0.5 * group_border_w when w >= 2pt && h >= 2pt so stroke stays
-        // strictly inside group bounds; otherwise omit only the border stroke and emit fill-only.
-        if gw >= MIN_GROUP_BORDER_DIM_PT && gh >= MIN_GROUP_BORDER_DIM_PT {
-            let half_border = 0.5 * density.group_border_w;
-            let card_inset = RectF64 {
-                left: gx + half_border,
-                top: gy + half_border,
-                right: gx + gw - half_border,
-                bottom: gy + gh - half_border,
-            };
-            if let Some(card_rect) = quantize_rect_inward(card_inset)? {
-                rect_primitives.push(ChartPrimitive::tagged_one(
-                    ChartTag::target(
-                        group_target.clone(),
-                        ChartPart::Shape,
-                        Some(ChartGeometryAnchor::Center(rect_center(
-                            "treemap.group.center",
-                            card_rect,
-                        )?)),
-                    ),
-                    ChartPrimitive::Rect {
-                        rect: card_rect,
-                        radius: Pt::ZERO,
-                        fill: Some(theme.forecast_zone_fill),
-                        stroke: Some(border_stroke),
-                    },
-                ));
-            }
-        } else {
-            rect_primitives.push(ChartPrimitive::tagged_one(
-                ChartTag::target(
-                    group_target.clone(),
-                    ChartPart::Shape,
-                    Some(ChartGeometryAnchor::Center(rect_center(
-                        "treemap.group.center",
-                        group_rect,
-                    )?)),
-                ),
-                ChartPrimitive::Rect {
-                    rect: group_rect,
-                    radius: Pt::ZERO,
-                    fill: Some(theme.forecast_zone_fill),
-                    stroke: None,
-                },
-            ));
-        }
-
-        let header_outcome = match measured_headers.headers[g_idx].as_ref() {
-            Some(prepared_hdr) => try_emit_group_header(
-                group_rect,
-                prepared_hdr,
-                measured_headers.header_h,
-                typo,
-                density,
+    let plot_box = match spec.tiling {
+        TreemapTiling::Squarified => {
+            let (plot_box, maybe_too_small) = solve_treemap_plot_box(
+                viewport,
+                measured_legend.as_ref(),
+                spacing,
+                resolved_viewport,
                 theme,
-                &mut header_text_primitives,
-            )?,
-            None => TreemapLabelOutcome::Omitted,
-        };
-        if let Some(slot) = group_outcomes.get_mut(g_idx) {
-            *slot = header_outcome;
-        }
-        let header_reserved = match header_outcome {
-            TreemapLabelOutcome::Full | TreemapLabelOutcome::NameOnly => true,
-            TreemapLabelOutcome::Omitted => false,
-        };
-
-        let body_bounds = if header_reserved {
-            RectF64 {
-                left: gx + density.group_pad,
-                top: gy + measured_headers.header_h,
-                right: gx + gw - density.group_pad,
-                bottom: gy + gh - density.group_pad,
+                &missing_glyphs,
+            )?;
+            if let Some(early) = maybe_too_small {
+                return Ok(early);
             }
-        } else {
-            let pad_x = density.group_pad.min(0.25 * gw);
-            let pad_y = density.group_pad.min(0.25 * gh);
-            RectF64 {
-                left: gx + pad_x,
-                top: gy + pad_y,
-                right: gx + gw - pad_x,
-                bottom: gy + gh - pad_y,
-            }
-        };
 
-        let group = &spec.groups[g_idx];
-        let group_color = group_colors[g_idx];
-        let item_order = sort_indices(&owned_group_values[g_idx], spec.sort);
-        let sq_items: Vec<SquarifyItem> = item_order
-            .iter()
-            .map(|&i_idx| SquarifyItem {
-                index: i_idx,
-                share: accumulated.within_group_shares[g_idx][i_idx],
-            })
-            .collect();
+            let sq_groups: Vec<SquarifyItem> = group_order
+                .iter()
+                .map(|&g_idx| SquarifyItem {
+                    index: g_idx,
+                    share: accumulated.group_shares[g_idx],
+                })
+                .collect();
 
-        let laid_out_items = squarify(body_bounds, &sq_items);
-        for sq_item in laid_out_items {
-            let item_inset = inset_interior_gutters(sq_item, density.tile_gap);
-            let Some(tile_rect) = quantize_rect_inward(item_inset)? else {
-                continue;
+            let laid_out_groups = squarify(RectF64::from_rect(plot_box), &sq_groups);
+            let border_stroke = ChartStroke {
+                color: theme.grid_color,
+                width: pt_non_neg_from_f64("treemap.group_border_w", density.group_border_w)?,
+                style: StrokeStyle::Solid,
             };
-            tiles_drawn += 1;
-            let dim = tile_rect.width().min(tile_rect.height());
-            min_tile_dim = Some(match min_tile_dim {
-                Some(cur) => cur.min(dim),
-                None => dim,
-            });
-            let i_idx = sq_item.index;
-            let tile_color = group.items[i_idx].color.unwrap_or(group_color);
-            let tile_target = ChartTarget::Tile {
-                group_index: Some(g_idx),
-                item_index: i_idx,
-            };
-            rect_primitives.push(ChartPrimitive::tagged_one(
-                ChartTag::target(
-                    tile_target.clone(),
-                    ChartPart::Shape,
-                    Some(ChartGeometryAnchor::Center(rect_center(
-                        "treemap.tile.center",
-                        tile_rect,
-                    )?)),
-                ),
-                ChartPrimitive::Rect {
-                    rect: tile_rect,
-                    radius: Pt::ZERO,
-                    fill: Some(tile_color),
-                    stroke: None,
-                },
-            ));
-            if let Some(prepared) = measured_tile_labels_by_group[g_idx][i_idx].as_ref() {
-                let outcome = try_emit_tile_label(
-                    tile_rect,
-                    tile_color,
-                    prepared,
-                    tile_target,
-                    &tile_label_env,
-                    &mut tile_text_primitives,
-                )?;
-                if let Some(slot) = tile_outcomes
-                    .get_mut(g_idx)
-                    .and_then(|row| row.get_mut(i_idx))
-                {
-                    *slot = outcome;
+
+            for sq_group in laid_out_groups {
+                let group_inset = inset_interior_gutters(sq_group, density.group_gap);
+                let Some(group_rect) = quantize_rect_inward(group_inset)? else {
+                    continue;
+                };
+                groups_drawn += 1;
+
+                let g_idx = sq_group.index;
+                let group_target = ChartTarget::TreemapGroup { group_index: g_idx };
+                let gx = f64::from(group_rect.x().get());
+                let gy = f64::from(group_rect.y().get());
+                let gw = f64::from(group_rect.width().get());
+                let gh = f64::from(group_rect.height().get());
+
+                // Group card Rect: inset by 0.5 * group_border_w when w >= 2pt && h >= 2pt so stroke stays
+                // strictly inside group bounds; otherwise omit only the border stroke and emit fill-only.
+                if gw >= MIN_GROUP_BORDER_DIM_PT && gh >= MIN_GROUP_BORDER_DIM_PT {
+                    let half_border = 0.5 * density.group_border_w;
+                    let card_inset = RectF64 {
+                        left: gx + half_border,
+                        top: gy + half_border,
+                        right: gx + gw - half_border,
+                        bottom: gy + gh - half_border,
+                    };
+                    if let Some(card_rect) = quantize_rect_inward(card_inset)? {
+                        rect_primitives.push(ChartPrimitive::tagged_one(
+                            ChartTag::target(
+                                group_target.clone(),
+                                ChartPart::Shape,
+                                Some(ChartGeometryAnchor::Center(rect_center(
+                                    "treemap.group.center",
+                                    card_rect,
+                                )?)),
+                            ),
+                            ChartPrimitive::Rect {
+                                rect: card_rect,
+                                radius: Pt::ZERO,
+                                fill: Some(theme.forecast_zone_fill),
+                                stroke: Some(border_stroke),
+                            },
+                        ));
+                    }
+                } else {
+                    rect_primitives.push(ChartPrimitive::tagged_one(
+                        ChartTag::target(
+                            group_target.clone(),
+                            ChartPart::Shape,
+                            Some(ChartGeometryAnchor::Center(rect_center(
+                                "treemap.group.center",
+                                group_rect,
+                            )?)),
+                        ),
+                        ChartPrimitive::Rect {
+                            rect: group_rect,
+                            radius: Pt::ZERO,
+                            fill: Some(theme.forecast_zone_fill),
+                            stroke: None,
+                        },
+                    ));
+                }
+
+                let header_outcome = match measured_headers.headers[g_idx].as_ref() {
+                    Some(prepared_hdr) => try_emit_group_header(
+                        group_rect,
+                        prepared_hdr,
+                        measured_headers.header_h,
+                        typo,
+                        density,
+                        theme,
+                        &mut header_text_primitives,
+                    )?,
+                    None => TreemapLabelOutcome::Omitted,
+                };
+                if let Some(slot) = group_outcomes.get_mut(g_idx) {
+                    *slot = header_outcome;
+                }
+                let header_reserved = match header_outcome {
+                    TreemapLabelOutcome::Full | TreemapLabelOutcome::NameOnly => true,
+                    TreemapLabelOutcome::Omitted => false,
+                };
+
+                let body_bounds = if header_reserved {
+                    RectF64 {
+                        left: gx + density.group_pad,
+                        top: gy + measured_headers.header_h,
+                        right: gx + gw - density.group_pad,
+                        bottom: gy + gh - density.group_pad,
+                    }
+                } else {
+                    let pad_x = density.group_pad.min(0.25 * gw);
+                    let pad_y = density.group_pad.min(0.25 * gh);
+                    RectF64 {
+                        left: gx + pad_x,
+                        top: gy + pad_y,
+                        right: gx + gw - pad_x,
+                        bottom: gy + gh - pad_y,
+                    }
+                };
+
+                let group = &spec.groups[g_idx];
+                let group_color = group_colors[g_idx];
+                let item_order = sort_indices(&owned_group_values[g_idx], spec.sort);
+                let sq_items: Vec<SquarifyItem> = item_order
+                    .iter()
+                    .map(|&i_idx| SquarifyItem {
+                        index: i_idx,
+                        share: accumulated.within_group_shares[g_idx][i_idx],
+                    })
+                    .collect();
+
+                let laid_out_items = squarify(body_bounds, &sq_items);
+                for sq_item in laid_out_items {
+                    let item_inset = inset_interior_gutters(sq_item, density.tile_gap);
+                    let Some(tile_rect) = quantize_rect_inward(item_inset)? else {
+                        continue;
+                    };
+                    tiles_drawn += 1;
+                    let dim = tile_rect.width().min(tile_rect.height());
+                    min_tile_dim = Some(match min_tile_dim {
+                        Some(cur) => cur.min(dim),
+                        None => dim,
+                    });
+                    let i_idx = sq_item.index;
+                    let tile_color = group.items[i_idx].color.unwrap_or(group_color);
+                    let tile_target = ChartTarget::Tile {
+                        group_index: Some(g_idx),
+                        item_index: i_idx,
+                    };
+                    rect_primitives.push(ChartPrimitive::tagged_one(
+                        ChartTag::target(
+                            tile_target.clone(),
+                            ChartPart::Shape,
+                            Some(ChartGeometryAnchor::Center(rect_center(
+                                "treemap.tile.center",
+                                tile_rect,
+                            )?)),
+                        ),
+                        ChartPrimitive::Rect {
+                            rect: tile_rect,
+                            radius: Pt::ZERO,
+                            fill: Some(tile_color),
+                            stroke: None,
+                        },
+                    ));
+                    if let Some(prepared) = measured_tile_labels_by_group[g_idx][i_idx].as_ref() {
+                        let outcome = try_emit_tile_label(
+                            tile_rect,
+                            tile_color,
+                            prepared,
+                            tile_target,
+                            &tile_label_env,
+                            &mut tile_text_primitives,
+                        )?;
+                        if let Some(slot) = tile_outcomes
+                            .get_mut(g_idx)
+                            .and_then(|row| row.get_mut(i_idx))
+                        {
+                            *slot = outcome;
+                        }
+                    }
                 }
             }
+
+            plot_box
         }
-    }
+        TreemapTiling::Columns => {
+            let vw = f64::from(viewport.width().get());
+            let vh = f64::from(viewport.height().get());
+            let mut margins = ExternalEdgeLegend::frame_margins(measured_legend.as_ref(), spacing);
+            let horiz_left = margins.left;
+            let horiz_right = (vw - margins.right).max(horiz_left);
+            let horiz_w = horiz_right - horiz_left;
+            let header_gap = density.group_gap;
+
+            struct PlannedColumn {
+                g_idx: usize,
+                col_x: Pt,
+                col_w: Pt,
+                header: Option<FittedColumnHeader>,
+                total_fits: bool,
+            }
+
+            let n_groups = group_order.len();
+            let mut planned_columns = Vec::with_capacity(n_groups);
+            let mut cum_share = 0.0_f64;
+            let mut cursor_x = horiz_left;
+            let mut max_header_h = 0.0_f64;
+            let mut any_header_fitted = false;
+            let mut max_total_h = 0.0_f64;
+            let mut total_fitted_count = 0_usize;
+
+            for (col_idx, &g_idx) in group_order.iter().enumerate() {
+                cum_share += accumulated.group_shares[g_idx];
+                let x1 = if col_idx + 1 == n_groups {
+                    horiz_right
+                } else {
+                    (horiz_left + horiz_w * cum_share.clamp(0.0, 1.0)).clamp(cursor_x, horiz_right)
+                };
+                let col_tile = SquarifyTile {
+                    index: g_idx,
+                    raw_rect: RectF64 {
+                        left: cursor_x,
+                        top: 0.0,
+                        right: x1,
+                        bottom: 1.0,
+                    },
+                    outer_edges: OuterEdges {
+                        left: col_idx == 0,
+                        right: col_idx + 1 == n_groups,
+                        top: true,
+                        bottom: true,
+                    },
+                };
+                cursor_x = x1;
+                let inset = inset_interior_gutters(col_tile, density.group_gap);
+                let Some((col_x_f32, col_w_f32)) =
+                    quantize_span_inward("treemap.col_x", inset.left, inset.right)?
+                else {
+                    continue;
+                };
+                let col_x = Pt::new("treemap.col_x", col_x_f32)?;
+                let col_w = Pt::non_negative("treemap.col_w", col_w_f32)?;
+                let col_x_f64 = f64::from(col_x_f32);
+                let col_w_f64 = f64::from(col_w_f32);
+
+                let (fitted_header, outcome) = match measured_headers.headers[g_idx].as_ref() {
+                    Some(prepared_hdr) => fit_column_group_header(
+                        col_x_f64,
+                        col_w_f64,
+                        prepared_hdr,
+                        &tile_label_env,
+                    )?,
+                    None => (None, TreemapLabelOutcome::Omitted),
+                };
+                if let Some(slot) = group_outcomes.get_mut(g_idx) {
+                    *slot = outcome;
+                }
+                if let Some(ref fitted) = fitted_header {
+                    any_header_fitted = true;
+                    max_header_h = max_header_h.max(fitted.reserved_height());
+                }
+
+                let total_fits = if let Some(totals) = measured_group_totals.as_ref()
+                    && let Some(total_cand) = totals.get(g_idx)
+                    && column_candidate_fits_width(col_x_f64, col_w_f64, total_cand)?
+                {
+                    max_total_h =
+                        max_total_h.max(total_cand.line_height() + 2.0 * LABEL_QUANT_MARGIN_PT);
+                    total_fitted_count += 1;
+                    true
+                } else {
+                    false
+                };
+
+                planned_columns.push(PlannedColumn {
+                    g_idx,
+                    col_x,
+                    col_w,
+                    header: fitted_header,
+                    total_fits,
+                });
+            }
+
+            if any_header_fitted {
+                margins.top += max_header_h + header_gap;
+            }
+            if total_fitted_count > 0 {
+                margins.bottom += max_total_h + header_gap;
+            }
+
+            let (plot_box, raw_plot_w, raw_plot_h, plot_too_small) =
+                clamp_plot_box(vw, vh, margins, theme)?;
+            let right_legend_too_tall_msg = measured_legend
+                .as_ref()
+                .and_then(|legend| legend.right_too_tall_message(viewport, spacing));
+            if plot_too_small || right_legend_too_tall_msg.is_some() {
+                let message = if plot_too_small {
+                    format_chart_too_small_message(plot_box, raw_plot_w, raw_plot_h, theme)
+                } else {
+                    right_legend_too_tall_msg.unwrap_or_default()
+                };
+                return Ok(too_small_output(
+                    viewport,
+                    plot_box,
+                    resolved_viewport,
+                    theme,
+                    message,
+                    &missing_glyphs,
+                ));
+            }
+
+            let plot_top = f64::from(plot_box.y().get());
+            let plot_h = f64::from(plot_box.height().get());
+            let plot_bottom = plot_top + plot_h;
+
+            for col in planned_columns {
+                groups_drawn += 1;
+                let g_idx = col.g_idx;
+                let col_x_f64 = f64::from(col.col_x.get());
+                let col_w_f64 = f64::from(col.col_w.get());
+
+                if let Some(ref fitted_header) = col.header {
+                    emit_column_group_header(
+                        col_x_f64,
+                        plot_top,
+                        header_gap,
+                        fitted_header,
+                        typo,
+                        theme,
+                        &mut header_text_primitives,
+                    )?;
+                }
+                if col.total_fits
+                    && let Some(total_cand) =
+                        measured_group_totals.as_ref().and_then(|v| v.get(g_idx))
+                {
+                    emit_column_group_total(
+                        col_x_f64,
+                        plot_bottom + header_gap,
+                        g_idx,
+                        total_cand,
+                        typo,
+                        theme,
+                        &mut header_text_primitives,
+                    )?;
+                }
+
+                let group = &spec.groups[g_idx];
+                let group_color = group_colors[g_idx];
+                let item_order = sort_indices(&owned_group_values[g_idx], spec.sort);
+                let item_count = item_order.len();
+                let mut cum_y_share = 0.0_f64;
+                let mut cursor_y = plot_top;
+
+                for (k, &i_idx) in item_order.iter().enumerate() {
+                    cum_y_share += accumulated.within_group_shares[g_idx][i_idx];
+                    let y1 = if k + 1 == item_count {
+                        plot_bottom
+                    } else {
+                        (plot_top + plot_h * cum_y_share.clamp(0.0, 1.0))
+                            .clamp(cursor_y, plot_bottom)
+                    };
+                    let item_tile = SquarifyTile {
+                        index: i_idx,
+                        raw_rect: RectF64 {
+                            left: col_x_f64,
+                            top: cursor_y,
+                            right: col_x_f64 + col_w_f64,
+                            bottom: y1,
+                        },
+                        outer_edges: OuterEdges {
+                            left: true,
+                            right: true,
+                            top: k == 0,
+                            bottom: k + 1 == item_count,
+                        },
+                    };
+                    cursor_y = y1;
+                    let item_inset = inset_interior_gutters(item_tile, density.tile_gap);
+                    let Some((tile_y_f32, tile_h_f32)) =
+                        quantize_span_inward("treemap.y", item_inset.top, item_inset.bottom)?
+                    else {
+                        continue;
+                    };
+                    let tile_rect = Rect::new(
+                        col.col_x,
+                        Pt::new("treemap.y", tile_y_f32)?,
+                        col.col_w,
+                        Pt::non_negative("treemap.height", tile_h_f32)?,
+                    )?;
+                    tiles_drawn += 1;
+                    let dim = tile_rect.width().min(tile_rect.height());
+                    min_tile_dim = Some(match min_tile_dim {
+                        Some(cur) => cur.min(dim),
+                        None => dim,
+                    });
+                    let tile_color = group.items[i_idx].color.unwrap_or(group_color);
+                    let tile_target = ChartTarget::Tile {
+                        group_index: Some(g_idx),
+                        item_index: i_idx,
+                    };
+                    rect_primitives.push(ChartPrimitive::tagged_one(
+                        ChartTag::target(
+                            tile_target.clone(),
+                            ChartPart::Shape,
+                            Some(ChartGeometryAnchor::Center(rect_center(
+                                "treemap.tile.center",
+                                tile_rect,
+                            )?)),
+                        ),
+                        ChartPrimitive::Rect {
+                            rect: tile_rect,
+                            radius: Pt::ZERO,
+                            fill: Some(tile_color),
+                            stroke: None,
+                        },
+                    ));
+                    if let Some(prepared) = measured_tile_labels_by_group[g_idx][i_idx].as_ref() {
+                        let outcome = try_emit_tile_label(
+                            tile_rect,
+                            tile_color,
+                            prepared,
+                            tile_target,
+                            &tile_label_env,
+                            &mut tile_text_primitives,
+                        )?;
+                        if let Some(slot) = tile_outcomes
+                            .get_mut(g_idx)
+                            .and_then(|row| row.get_mut(i_idx))
+                        {
+                            *slot = outcome;
+                        }
+                    }
+                }
+            }
+
+            if spec.show_group_totals {
+                group_totals_stats = Some((total_fitted_count, spec.groups.len()));
+            }
+            plot_box
+        }
+    };
 
     let mut legend_primitives = Vec::new();
     let mut external_legend_boxes = Vec::new();
@@ -904,15 +1200,17 @@ pub fn render_grouped_treemap(
                 }),
         )?)
     };
-    let treemap_stats = Some(ChartTreemapStats::new(
-        Some(spec.groups.len()),
-        Some(groups_drawn),
-        total_tiles,
+    let treemap_stats = Some(ChartTreemapStats::new(ChartTreemapStatsInput {
+        tiling: spec.tiling,
+        groups: Some(spec.groups.len()),
+        groups_drawn: Some(groups_drawn),
+        tiles: total_tiles,
         tiles_drawn,
         group_labels,
         tile_labels,
+        group_totals: group_totals_stats,
         min_tile_dim,
-    )?);
+    })?);
     let legend_stats = measured_legend.as_ref().map(ExternalEdgeLegend::stats);
 
     // Paint order: group & child tile Rects -> group header Texts -> tile Texts -> external legend.

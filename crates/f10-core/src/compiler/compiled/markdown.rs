@@ -32,7 +32,9 @@ use crate::error::F10Error;
 use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
-use crate::spec::{Align, ArrowHead, Direction, ImageFit, Justify, PortSide, StrokeStyle, ThemeId};
+use crate::spec::{
+    Align, ArrowHead, Direction, ImageFit, Justify, PortSide, StrokeStyle, ThemeId, TreemapTiling,
+};
 use crate::text::ShapedParagraph;
 
 const MAX_PREVIEW_CHARS: usize = 48;
@@ -631,6 +633,13 @@ impl<'a> RenderContext<'a> {
                         }
                     }
                     if let Some(treemap) = &scene.treemap {
+                        match treemap.tiling() {
+                            TreemapTiling::Squarified => {}
+                            TreemapTiling::Columns => out.push_str(" | tiling: columns"),
+                        }
+                        if let Some((fitted, total)) = treemap.group_totals() {
+                            let _ = write!(out, " | groupTotals: {fitted}/{total}");
+                        }
                         if let (Some(groups), Some(groups_drawn)) =
                             (treemap.groups(), treemap.groups_drawn())
                         {

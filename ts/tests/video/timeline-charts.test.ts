@@ -1533,4 +1533,395 @@ describe("polymorphic revealChart kinematics across all 18 presets, Sankey skip-
       ).toBe(false);
     }
   });
+
+  it("syncs ChartPart::Leader entrances for stackedTimelineBars (category & series order), scatter, and bubble without emitting leader overrides on timelineBars or groupedBars (Tier 2a Scenario 10)", () => {
+    const t2aTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          spans: [],
+          nodes: [
+            {
+              id: "stb",
+              kind: "chart",
+              astPath: "stb",
+              rect: { x: 20, y: 20, width: 300, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "stackedTimelineBars",
+                categories: ["Q1", "Q2"],
+                series: ["Core", "Cloud", "AI"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "stackCategory", categoryIndex: 0 },
+                    rect: { x: 40, y: 40, width: 60, height: 120 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "stackCategory", categoryIndex: 1 },
+                    rect: { x: 140, y: 40, width: 60, height: 120 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  ...[0, 1, 2].map((seriesIndex) => ({
+                    target: { kind: "series" as const, seriesIndex },
+                    rect: { x: 40, y: 40, width: 160, height: 120 },
+                    hasShape: true,
+                    hasLabel: true,
+                  })),
+                ],
+              },
+            },
+            {
+              id: "tb",
+              kind: "chart",
+              astPath: "tb",
+              rect: { x: 340, y: 20, width: 300, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1", "Q2"],
+                series: [],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    rect: { x: 360, y: 40, width: 60, height: 120 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    rect: { x: 460, y: 40, width: 60, height: 120 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "gb",
+              kind: "chart",
+              astPath: "gb",
+              rect: { x: 660, y: 20, width: 280, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "groupedBars",
+                categories: ["Q1"],
+                series: ["A", "B"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
+                    rect: { x: 680, y: 40, width: 40, height: 100 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 1 },
+                    rect: { x: 730, y: 40, width: 40, height: 100 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "scat",
+              kind: "chart",
+              astPath: "scat",
+              rect: { x: 20, y: 260, width: 280, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "scatter",
+                categories: [],
+                series: ["Peers"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "series", seriesIndex: 0 },
+                    rect: { x: 40, y: 280, width: 200, height: 150 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "bub",
+              kind: "chart",
+              astPath: "bub",
+              rect: { x: 340, y: 260, width: 280, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "bubble",
+                categories: [],
+                series: ["Peers"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "series", seriesIndex: 0 },
+                    rect: { x: 360, y: 280, width: 200, height: 150 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "ff-db",
+              kind: "chart",
+              astPath: "ff-db",
+              rect: { x: 660, y: 260, width: 140, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "footballField",
+                categories: ["DCF"],
+                series: [],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "range", rangeIndex: 0 },
+                    rect: { x: 680, y: 320, width: 100, height: 24 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "gtm-cols",
+              kind: "chart",
+              astPath: "gtm-cols",
+              rect: { x: 810, y: 260, width: 140, height: 200 },
+              detail: {
+                type: "chart",
+                preset: "groupedTreemap",
+                categories: [],
+                series: [],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "treemapGroup", groupIndex: 0 },
+                    rect: { x: 820, y: 280, width: 60, height: 160 },
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                  },
+                  {
+                    target: { kind: "tile", groupIndex: 0, itemIndex: 0 },
+                    rect: { x: 820, y: 280, width: 60, height: 160 },
+                    hasShape: true,
+                    hasLabel: true,
+                    layoutOrder: 0,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    // 1. `stackedTimelineBars` order="category", `timelineBars`, `groupedBars`, `scatter`, `bubble`, `footballField`, `groupedTreemap`
+    const sbCat = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              durationSec: 1.5,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.node("stb"),
+                  order: "category",
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("tb"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("gb"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("scat"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("bub"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("ff-db"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("gtm-cols"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const tlCat = solveVideoTimeline({ storyboard: sbCat, targets: t2aTargets, video: fps20 });
+    const f16 = tlCat.stateAt(16); // t = 0.8s -> u = 0.8 -> lateFade(0.8, 0.6, 1.0) = 0.5
+    expect(f16.type).toBe("frame");
+    if (f16.type === "frame") {
+      const m = new Map((f16.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      // stackedTimelineBars emits synced `leader` === `label` === 0.5!
+      const stbCat1Lbl = m.get(
+        frameTargetKey({
+          type: "chart",
+          id: "stb",
+          target: { kind: "stackCategory", categoryIndex: 1 },
+          part: "label",
+        }),
+      );
+      const stbCat1Ldr = m.get(
+        frameTargetKey({
+          type: "chart",
+          id: "stb",
+          target: { kind: "stackCategory", categoryIndex: 1 },
+          part: "leader",
+        }),
+      );
+      expect(stbCat1Lbl?.opacity).toBeCloseTo(0.5, 10);
+      expect(stbCat1Ldr?.opacity).toBeCloseTo(0.5, 10);
+
+      // timelineBars & groupedBars must NOT emit any `leader` overrides!
+      expect(
+        (f16.state.overrides ?? []).some(
+          (o) =>
+            o.target.type === "chart" &&
+            (o.target.id === "tb" || o.target.id === "gb") &&
+            o.target.part === "leader",
+        ),
+      ).toBe(false);
+
+      // scatter & bubble emit synced `leader` === `label` === 0.5!
+      for (const id of ["scat", "bub"] as const) {
+        const lbl = m.get(
+          frameTargetKey({
+            type: "chart",
+            id,
+            target: { kind: "series", seriesIndex: 0 },
+            part: "label",
+          }),
+        );
+        const ldr = m.get(
+          frameTargetKey({
+            type: "chart",
+            id,
+            target: { kind: "series", seriesIndex: 0 },
+            part: "leader",
+          }),
+        );
+        expect(lbl?.opacity).toBeCloseTo(0.5, 10);
+        expect(ldr?.opacity).toBeCloseTo(0.5, 10);
+      }
+
+      // footballField dumbbell & groupedTreemap columns animate shape/marker/label cleanly.
+      expect(
+        m.get(
+          frameTargetKey({
+            type: "chart",
+            id: "ff-db",
+            target: { kind: "range", rangeIndex: 0 },
+            part: "marker",
+          }),
+        )?.transform?.scaleX,
+      ).toBeGreaterThan(0);
+      expect(
+        m.get(
+          frameTargetKey({
+            type: "chart",
+            id: "gtm-cols",
+            target: { kind: "treemapGroup", groupIndex: 0 },
+            part: "label",
+          }),
+        )?.opacity,
+      ).toBeGreaterThan(0);
+    }
+
+    // 2. `stackedTimelineBars` order="series" (3 series, stagger=0.5, dur=0.5):
+    //    Series 0: [0.0, 0.5], Series 1: [0.5, 1.0], Series 2 (final): [1.0, 1.5].
+    //    At t = 0.45s (Series 0 late-fade u=0.9 -> lblFade=0.75), StackCategory `leader` MUST stay 0
+    //    so Series 0..S-2 end-label leaders do NOT leak early!
+    //    At t = 1.40s (Series 2 u=0.8 -> finalFade=0.5), StackCategory `leader` === `label` === 0.5!
+    const sbSeries = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              durationSec: 2.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.node("stb"),
+                  order: "series",
+                  staggerSec: 0.5,
+                  durationSec: 0.5,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const tlSer = solveVideoTimeline({ storyboard: sbSeries, targets: t2aTargets, video: fps20 });
+    const f9 = tlSer.stateAt(9); // t = 0.45s
+    const f28 = tlSer.stateAt(28); // t = 1.40s
+    const f34 = tlSer.stateAt(34); // t = 1.70s (resting `{}`)
+    expect(f9.type).toBe("frame");
+    expect(f28.type).toBe("frame");
+    expect(f34.type).toBe("frame");
+    if (f9.type === "frame" && f28.type === "frame" && f34.type === "frame") {
+      const m9 = new Map((f9.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const cat1LeaderKey = frameTargetKey({
+        type: "chart",
+        id: "stb",
+        target: { kind: "stackCategory", categoryIndex: 1 },
+        part: "leader",
+      });
+      const cat1LabelKey = frameTargetKey({
+        type: "chart",
+        id: "stb",
+        target: { kind: "stackCategory", categoryIndex: 1 },
+        part: "label",
+      });
+      expect(m9.get(cat1LeaderKey)?.opacity).toBe(0);
+      expect(m9.get(cat1LabelKey)?.opacity).toBe(0);
+
+      const m28 = new Map((f28.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(m28.get(cat1LeaderKey)?.opacity).toBeCloseTo(0.5, 10);
+      expect(m28.get(cat1LabelKey)?.opacity).toBeCloseTo(0.5, 10);
+
+      expect(f34.state).toEqual({});
+    }
+  });
 });

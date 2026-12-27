@@ -629,6 +629,7 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
 
     // FootballField with reverse growthArrow + compact viewport.
     let ff = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -733,6 +734,7 @@ fn c06_scenario_5_football_field_point_range_midpoint_diamond_tip_clearance() {
     let theme = sample_theme();
 
     let ff = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -1876,6 +1878,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
 
     // 2. stackedTimelineBars
     let stb_yes = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![
             BarSeriesInput {
@@ -1993,6 +1996,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
 
     // 5. multiScenarioLines
     let msl_yes = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -2069,6 +2073,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
 
     // 8. footballField
     let ff_yes = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -2186,6 +2191,7 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
         marks: vec![
             arrow(0, 6, 150.0, 750.0, "+30.8% CAGR", None),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![
                     Some(0.32),
                     Some(0.34),
@@ -2332,6 +2338,7 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
     let vp = ChartViewport::new(pt(583.0), pt(310.0)).unwrap();
 
     let spec = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -3011,6 +3018,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
             vec![
                 arrow(0, 3, 200.0, 260.0, "+30%", None),
                 ChartMark::LineOverlay(LineOverlayMark {
+                    interpolation: crate::spec::LineInterpolation::Linear,
                     values: ov_vals,
                     axis,
                     label: None,
@@ -3092,6 +3100,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
 
     // (g) `multiScenarioLines` with an early-ending series near peak + High growthArrow.
     let msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Y1", "Y2", "Y3", "Y4"]
             .into_iter()
             .map(str::to_owned)
@@ -3603,6 +3612,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
             vec![
                 arrow(0, 3, 100.0, 160.0, "+60%", None),
                 ChartMark::LineOverlay(LineOverlayMark {
+                    interpolation: crate::spec::LineInterpolation::Linear,
                     values: vec![Some(0.84), Some(0.88), Some(0.86), Some(0.87)],
                     axis: LineOverlayAxis::Secondary {
                         axis_label: Some("Margin".to_owned()),
@@ -3676,6 +3686,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
     );
 
     let stb_base = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["A".to_owned(), "B".to_owned()],
         series: vec![
             BarSeriesInput {
@@ -3964,6 +3975,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
         Some((0.0, 200.0)),
         vec![
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(85.0), Some(85.0), Some(85.0), Some(85.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -4024,6 +4036,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
 
     // 3. multiScenarioLines series marker right on start stem (slot 0, value 85).
     let msl_spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -4077,6 +4090,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
     // 4. Horizontal footballField growthArrow anchored inside a wide range bar rect:
     // stem MUST NOT break against bar rect (single continuous 4-command [MoveTo, LineTo, LineTo, LineTo] path).
     let ff_spec = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -4532,6 +4546,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
             );
 
             let sb = StackedTimelineBarsInput {
+                end_labels: crate::spec::EndLabelMode::None,
                 categories: cats.clone(),
                 series: vec![BarSeriesInput {
                     name: "S0".to_owned(),

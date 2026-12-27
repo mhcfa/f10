@@ -114,6 +114,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
     // and default referenceLine uses Dashed + theme.reference_line_color (`0.75pt` in compact viewport).
     let compact_vp = ChartViewport::new(pt(280.0), pt(175.0)).unwrap();
     let msl_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Core".to_owned(),
@@ -232,6 +233,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     // `UpperRight` `legend_card_box` shifts to open `LeftAbove` (`Start`, `Alphabetic`), and flips
     // to `RightBelow` (`End`, `Hanging`) when `LeftAbove` is also obstructed by series geometry.
     let base_ref_flip = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Series Alpha".to_owned(),
@@ -360,6 +362,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
 
     // (b) `multiScenarioLines` explicit `domain_mode: Some(ValueDomainMode::ZeroAnchored)` vs default `AutoFit`.
     let autofit_spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY23", "FY24", "FY25"]
             .into_iter()
             .map(str::to_owned)
@@ -479,6 +482,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
     // 2. Ascending multiScenarioLines: right side of y=700 crosses Bull/Base polylines;
     // left side is open -> chooses LeftAbove.
     let ascending_lines = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -1458,6 +1462,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     // Place a pointMarker anchored at y=50 on a referenceLine at y=50 so its inline label crosses
     // adjacent reference lines, verifying deferred gap-breaking AND z-order before pointMarker shape.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![LineSeriesInput {
             name: "S".to_owned(),
@@ -1605,6 +1610,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let ref_bot = rgb(160, 70, 20);
     let ref_b = rgb(30, 90, 190);
     let band_ref_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![LineSeriesInput {
             name: "S".to_owned(),

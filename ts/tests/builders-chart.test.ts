@@ -4259,4 +4259,107 @@ describe("Editorial Tier 1a Scenario 9: Chrome, emphasis, markerPlacement, highl
     );
     expectInvalidValueAt(invoke(barSeries, "S", [1], { valueLabels: [123] }), "valueLabels[0]");
   });
+
+  it("supports Increment 3 (Tier 2a) options in canonical order and rejects invalid/snake_case keys", () => {
+    const stb = stackedTimelineBars({
+      categories: ["FY22", "FY23"],
+      series: [barSeries("Core", [60, 70])],
+      endLabels: "nameAndValue",
+    });
+    expect(stb.endLabels).toBe("nameAndValue");
+
+    const ff = footballField({
+      ranges: [footballFieldRange("DCF", 20, 80, { midpoint: 50 })],
+      style: "dumbbell",
+      colorMode: "diverging",
+    });
+    expect(Object.keys(ff)).toEqual(["type", "ranges", "style", "colorMode"]);
+
+    const gtm = groupedTreemap({
+      groups: [treemapGroup("NA", [treemapItem("Cloud", 60), treemapItem("Ops", 40)])],
+      tiling: "columns",
+      tilePercentBase: "group",
+      showGroupTotals: true,
+    });
+    expect(Object.keys(gtm)).toEqual([
+      "type",
+      "groups",
+      "tiling",
+      "tilePercentBase",
+      "showGroupTotals",
+    ]);
+
+    const bub = bubble({
+      series: [bubbleSeries("Peers", [{ x: 1, y: 2, size: 10 }])],
+      sizeLegendLoc: "top",
+      sizeLegendStyle: "nested",
+    });
+    expect(bub.sizeLegendStyle).toBe("nested");
+
+    const msl = multiScenarioLines({
+      categories: ["Q1", "Q2", "Q3"],
+      series: [lineSeries("Base", [10, 30, 20])],
+      interpolation: "smooth",
+      marks: [
+        lineOverlay({
+          values: [5, 15, 25],
+          axis: { type: "primary" },
+          interpolation: "smooth",
+        }),
+      ],
+    });
+    expect(msl.interpolation).toBe("smooth");
+    expect(msl.marks?.[0]?.type === "lineOverlay" && msl.marks[0].interpolation).toBe("smooth");
+
+    const xy = xyLines({
+      series: [
+        xyLineSeries("Curve", [
+          { x: 0, y: 1 },
+          { x: 5, y: 8 },
+          { x: 10, y: 3 },
+        ]),
+      ],
+      interpolation: "smooth",
+    });
+    expect(xy.interpolation).toBe("smooth");
+
+    // Reject snake_case and unsupported-preset keys.
+    expectInvalidValueAt(
+      invoke(stackedTimelineBars, {
+        categories: ["Q1"],
+        series: [barSeries("A", [1])],
+        end_labels: "name",
+      }),
+      "end_labels",
+    );
+    expectInvalidValueAt(
+      invoke(treemap, {
+        items: [treemapItem("A", 1)],
+        tiling: "columns",
+      }),
+      "tiling",
+    );
+    expectInvalidValueAt(
+      invoke(treemap, {
+        items: [treemapItem("A", 1)],
+        tilePercentBase: "group",
+      }),
+      "tilePercentBase",
+    );
+    expectInvalidValueAt(
+      invoke(bubble, {
+        series: [bubbleSeries("S", [{ x: 1, y: 2, size: 3 }])],
+        size_legend_style: "nested",
+      }),
+      "size_legend_style",
+    );
+    expectInvalidValueAt(
+      invoke(stackedArea, {
+        categories: ["Q1", "Q2"],
+        series: [areaSeries("A", [1, 2])],
+        interpolation: "smooth",
+      }),
+      "interpolation",
+    );
+  });
 });

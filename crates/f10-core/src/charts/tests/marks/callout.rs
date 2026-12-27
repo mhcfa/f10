@@ -115,6 +115,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
     let accent_red = rgb(220, 38, 38);
     let msl_callouts = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"]
             .into_iter()
             .map(str::to_owned)
@@ -268,6 +269,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     // with the line while its `N` leader ray WOULD cross the line, the solver must steer away
     // from `N` (e.g. `E`/`W`/`S`) to achieve `leader_crossings == 0`!
     let ray_test_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Barrier".to_owned(),
@@ -424,6 +426,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
 
     // 4. Deduplicated MISSING_GLYPH across series names, referenceLine label, and callout text.
     let cjk_msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![LineSeriesInput {
             name: "乐观".to_owned(),
@@ -681,6 +684,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
     // ties at 1 and cuts through the label; with `(hard, series)` precedence, the leader crosses a
     // series line instead of readable text.
     let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -944,6 +948,7 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
     // axis_label creating headroom above plot_top so the callout card and its leader exit plot_box
     // cleanly across plot_top.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -1056,6 +1061,7 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
     let accent = rgb(192, 57, 43);
 
     let make_input = |marks: Vec<ChartMark>| MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         // Keep series far at bottom so NO series obstacle sits near y=50..70.
         series: vec![LineSeriesInput {
@@ -1187,6 +1193,7 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
     // ray so diagonal `NE` (2nd in CalloutDirection::ALL) is preferred at Tier 0 (`dist = 14pt`)
     // with 0 bogus self-crossings against the optically-scaled (1.15x) Diamond pointMarker corner.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Flat".to_owned(),
@@ -1602,6 +1609,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
     // contrast selects dark `theme.label_color` on the outermost segment rather than light text.
     let light_top = rgb(226, 232, 240);
     let stacked_pos = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["FY23", "FY24", "FY25", "FY26"]
             .into_iter()
             .map(str::to_owned)
@@ -2142,6 +2150,7 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     let make_flanked_ff =
         |mid_range: FootballFieldRangeInput, callout_val: f64, callout_text: &str| {
             FootballFieldInput {
+                style: crate::spec::FootballFieldStyle::Bar,
                 mode: FootballFieldMode::Uniform {
                     ranges: vec![
                         FootballFieldRangeInput {
@@ -2707,6 +2716,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
                 edge_style: Some(StrokeStyle::Dashed),
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![
                     Some(outside_mid_val),
                     Some(outside_mid_val),
@@ -2832,6 +2842,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
     let blocked_crown_spec = TimelineBarsInput {
         marks: vec![
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(80.0), Some(crown_ref_val), Some(80.0), Some(80.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -2970,6 +2981,7 @@ fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
     // Bar width fits one inside label cleanly, but placing BOTH inside would leave < 3.5pt gap.
     // Callout 0 moves `"40"` inside; Callout 1 must reject Stage 1 and lift via Stage 2.
     let spec = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -3100,6 +3112,7 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
     // relocated inside-crown `"65"` label (with zero orphaned gap at the vacated outside spot)
     // while keeping `growthArrow` primitives strictly before `callout` primitives in z-order.
     let spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["2026", "2027", "2028", "2029"]
             .into_iter()
             .map(str::to_owned)
@@ -3251,6 +3264,7 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
         assert_eq!(resolved_vp.is_compact, expect_compact);
 
         let overlay_mark = ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(40.0), Some(overlay_val), Some(40.0), Some(40.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -3577,6 +3591,7 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
     with_seg.marks.insert(
         0,
         ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(seg_val); 8],
             axis: LineOverlayAxis::Primary,
             label: None,

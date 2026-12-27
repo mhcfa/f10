@@ -464,6 +464,7 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
     // `xyCallout` anchored at `(50, 50)`, `"A"` falls back to perimeter placement and resolves
     // cleanly with 0 diagnostics and zero dot/leader-vs-label intersections!
     let bubble_base = BubbleInput {
+        size_legend_style: None,
         series: vec![BubbleSeriesInput {
             name: "Cohort".to_owned(),
             points: vec![

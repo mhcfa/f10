@@ -34,7 +34,7 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{FootballFieldStyle, Rgba, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_height = step * (1 - 0.34)`).
@@ -44,6 +44,12 @@ const MIDPOINT_RADIUS_REGULAR_PT: f64 = 3.25;
 const MIDPOINT_RADIUS_COMPACT_PT: f64 = 2.5;
 const MIDPOINT_STROKE_WIDTH_PT: f64 = 0.75;
 const MIDPOINT_MAX_HEIGHT_RATIO: f64 = 0.45;
+
+const DUMBBELL_STEM_WIDTH_REGULAR_PT: f64 = 1.5;
+const DUMBBELL_STEM_WIDTH_COMPACT_PT: f64 = 1.25;
+const DUMBBELL_DOT_RADIUS_REGULAR_PT: f64 = 4.0;
+const DUMBBELL_DOT_RADIUS_COMPACT_PT: f64 = 3.25;
+const DUMBBELL_DOT_STROKE_WIDTH_PT: f64 = 0.75;
 
 const POINT_TICK_WIDTH_REGULAR_PT: f64 = 1.5;
 const POINT_TICK_WIDTH_COMPACT_PT: f64 = 1.25;
@@ -95,6 +101,7 @@ pub enum FootballFieldMode {
 /// Bound, theme-token-free input for the `footballField` chart preset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FootballFieldInput {
+    pub style: FootballFieldStyle,
     pub mode: FootballFieldMode,
     pub midpoint_color: Option<Rgba>,
     pub midpoint_label: Option<String>,
@@ -198,6 +205,8 @@ struct RowGeometry {
     high_obs: BarObstacleSpan,
     tick_vis_x: Option<(f64, f64)>,
     diamond_vis_x: Option<(f64, f64)>,
+    low_dot_vis_x: Option<(f64, f64)>,
+    high_dot_vis_x: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,6 +326,24 @@ fn resolve_midpoint_diamond_radius(
     pt_non_neg_from_f64("midpoint.radius", f64::from(r_f32))
 }
 
+fn resolve_dumbbell_dot_radius(
+    resolved_vp: ResolvedChartViewport,
+    bar_h: Pt,
+) -> Result<Pt, ChartError> {
+    let base_r = if resolved_vp.is_compact {
+        DUMBBELL_DOT_RADIUS_COMPACT_PT
+    } else {
+        DUMBBELL_DOT_RADIUS_REGULAR_PT
+    };
+    let cap_extent = MIDPOINT_MAX_HEIGHT_RATIO * f64::from(bar_h.get());
+    let max_r = (cap_extent - 0.5 * DUMBBELL_DOT_STROKE_WIDTH_PT).max(0.0);
+    let mut r_f32 = base_r.min(max_r) as f32;
+    if r_f32 > 0.0 && f64::from(r_f32) + 0.5 * DUMBBELL_DOT_STROKE_WIDTH_PT > cap_extent {
+        r_f32 = r_f32.next_down().max(0.0);
+    }
+    pt_non_neg_from_f64("dumbbell.dot_radius", f64::from(r_f32))
+}
+
 fn build_legend_entries(
     spec: &FootballFieldInput,
     prepared_ranges: &[PreparedRange],
@@ -332,15 +359,29 @@ fn build_legend_entries(
             let has_any_midpoint = prepared_ranges.iter().any(|r| r.midpoint().is_some());
             let mut entries = Vec::with_capacity(2);
             if let Some(range_label) = range_label {
+                let swatch = match spec.style {
+                    FootballFieldStyle::Bar => LegendSwatch::Box,
+                    FootballFieldStyle::Dumbbell => LegendSwatch::Line {
+                        style: StrokeStyle::Solid,
+                        marker: Some(ChartMarkerShape::Circle),
+                        emphasis: SeriesEmphasis::Secondary,
+                    },
+                };
                 entries.push(LegendEntry {
                     label: range_label.clone(),
                     color: default_bar_color,
-                    swatch: LegendSwatch::Box,
+                    swatch,
                 });
             }
             if has_any_midpoint && let Some(midpoint_label) = &spec.midpoint_label {
-                let (fill, stroke) =
-                    resolve_midpoint_colors(spec.midpoint_color, default_bar_color, theme);
+                let (fill, stroke) = match spec.style {
+                    FootballFieldStyle::Bar => {
+                        resolve_midpoint_colors(spec.midpoint_color, default_bar_color, theme)
+                    }
+                    FootballFieldStyle::Dumbbell => {
+                        resolve_diverging_midpoint_colors(spec.midpoint_color, theme)
+                    }
+                };
                 entries.push(LegendEntry {
                     label: midpoint_label.clone(),
                     color: fill,
@@ -369,19 +410,26 @@ fn build_legend_entries(
                 PreparedRangeStyle::Diverging { midpoint, .. } => midpoint < r.high,
                 PreparedRangeStyle::Uniform { .. } => false,
             });
+            let endpoint_swatch = match spec.style {
+                FootballFieldStyle::Bar => LegendSwatch::Box,
+                FootballFieldStyle::Dumbbell => LegendSwatch::Marker {
+                    shape: ChartMarkerShape::Circle,
+                    stroke: Some(theme.marker_halo_color),
+                },
+            };
             let mut entries = Vec::with_capacity(3);
             if has_low_span && let Some(low_label) = low_label {
                 entries.push(LegendEntry {
                     label: low_label.clone(),
                     color: chart_low_color,
-                    swatch: LegendSwatch::Box,
+                    swatch: endpoint_swatch,
                 });
             }
             if has_high_span && let Some(high_label) = high_label {
                 entries.push(LegendEntry {
                     label: high_label.clone(),
                     color: chart_high_color,
-                    swatch: LegendSwatch::Box,
+                    swatch: endpoint_swatch,
                 });
             }
             if let Some(midpoint_label) = &spec.midpoint_label {
@@ -817,10 +865,266 @@ fn emit_range_bars(
             high_obs,
             tick_vis_x: None,
             diamond_vis_x: None,
+            low_dot_vis_x: None,
+            high_dot_vis_x: None,
         });
     }
 
     Ok(row_geoms)
+}
+
+fn emit_dumbbell_stems(
+    ctx: &mut CartesianPlotContext<'_>,
+    prepared_ranges: &[PreparedRange],
+    bounds: HorizontalPlotBounds,
+    explicit_xlim: Option<(f64, f64)>,
+    series_obstacles: &mut SeriesObstacles,
+) -> Result<Vec<RowGeometry>, ChartError> {
+    let has_explicit_xlim = explicit_xlim.is_some();
+    let stem_w_f64 = if ctx.resolved_viewport.is_compact {
+        DUMBBELL_STEM_WIDTH_COMPACT_PT
+    } else {
+        DUMBBELL_STEM_WIDTH_REGULAR_PT
+    };
+    let stem_w_pt = pt_non_neg_from_f64("dumbbell.stem_width", stem_w_f64)?;
+    let mut row_geoms = Vec::with_capacity(prepared_ranges.len());
+
+    for (idx, range) in prepared_ranges.iter().enumerate() {
+        let bar_y = ctx
+            .category_scale
+            .start(idx)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "ranges",
+                message: format!("range index {idx} out of band scale bounds"),
+            })?;
+        let bar_cy = ctx
+            .category_scale
+            .center(idx)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "ranges",
+                message: format!("range index {idx} out of band scale bounds"),
+            })?;
+        let cy_f64 = f64::from(bar_cy.get());
+
+        if has_explicit_xlim && (range.low < bounds.d_min || range.high > bounds.d_max) {
+            ctx.clip_state = ChartClipState::Clipped;
+        }
+
+        match range.style {
+            PreparedRangeStyle::Uniform { color, .. } => {
+                let vis_lo = range.low.clamp(bounds.d_min, bounds.d_max);
+                let vis_hi = range.high.clamp(bounds.d_min, bounds.d_max);
+                if vis_hi > vis_lo {
+                    let x0 = ctx.value_scale.map(vis_lo)?;
+                    let x1 = ctx.value_scale.map(vis_hi)?;
+                    let x0_f64 = f64::from(x0.get());
+                    let x1_f64 = f64::from(x1.get());
+                    let mid_pt = Point {
+                        x: pt_from_f64("dumbbell.stem.mid_x", 0.5 * (x0_f64 + x1_f64))?,
+                        y: bar_cy,
+                    };
+                    ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                        ChartTag::target(
+                            ChartTarget::Range { range_index: idx },
+                            ChartPart::Shape,
+                            Some(ChartGeometryAnchor::Center(mid_pt)),
+                        ),
+                        ChartPrimitive::Line {
+                            start: Point { x: x0, y: bar_cy },
+                            end: Point { x: x1, y: bar_cy },
+                            stroke: ChartStroke {
+                                color,
+                                width: stem_w_pt,
+                                style: StrokeStyle::Solid,
+                            },
+                        },
+                    ));
+                    series_obstacles.segments.push(Segment2D {
+                        x1: x0_f64,
+                        y1: cy_f64,
+                        x2: x1_f64,
+                        y2: cy_f64,
+                    });
+                }
+            }
+            PreparedRangeStyle::Diverging {
+                midpoint,
+                low_color,
+                high_color,
+            } => {
+                let x_mid_clamped = ctx
+                    .value_scale
+                    .map(midpoint.clamp(bounds.d_min, bounds.d_max))?;
+                let mut half_prims = Vec::with_capacity(2);
+
+                let low_lo = range.low.clamp(bounds.d_min, bounds.d_max);
+                let low_hi = midpoint.clamp(bounds.d_min, bounds.d_max);
+                if low_hi > low_lo {
+                    let x0 = ctx.value_scale.map(low_lo)?;
+                    let x1 = ctx.value_scale.map(low_hi)?;
+                    half_prims.push(ChartPrimitive::Line {
+                        start: Point { x: x0, y: bar_cy },
+                        end: Point { x: x1, y: bar_cy },
+                        stroke: ChartStroke {
+                            color: low_color,
+                            width: stem_w_pt,
+                            style: StrokeStyle::Solid,
+                        },
+                    });
+                    series_obstacles.segments.push(Segment2D {
+                        x1: f64::from(x0.get()),
+                        y1: cy_f64,
+                        x2: f64::from(x1.get()),
+                        y2: cy_f64,
+                    });
+                }
+
+                let high_lo = midpoint.clamp(bounds.d_min, bounds.d_max);
+                let high_hi = range.high.clamp(bounds.d_min, bounds.d_max);
+                if high_hi > high_lo {
+                    let x0 = ctx.value_scale.map(high_lo)?;
+                    let x1 = ctx.value_scale.map(high_hi)?;
+                    half_prims.push(ChartPrimitive::Line {
+                        start: Point { x: x0, y: bar_cy },
+                        end: Point { x: x1, y: bar_cy },
+                        stroke: ChartStroke {
+                            color: high_color,
+                            width: stem_w_pt,
+                            style: StrokeStyle::Solid,
+                        },
+                    });
+                    series_obstacles.segments.push(Segment2D {
+                        x1: f64::from(x0.get()),
+                        y1: cy_f64,
+                        x2: f64::from(x1.get()),
+                        y2: cy_f64,
+                    });
+                }
+
+                ChartPrimitive::push_tagged(
+                    &mut ctx.clipped_primitives,
+                    ChartTag::target(
+                        ChartTarget::Range { range_index: idx },
+                        ChartPart::Shape,
+                        Some(ChartGeometryAnchor::BaselineX(x_mid_clamped)),
+                    ),
+                    half_prims,
+                );
+            }
+        }
+
+        row_geoms.push(RowGeometry {
+            bar_y,
+            bar_cy,
+            low_vis_bar: None,
+            low_obs: BarObstacleSpan::default(),
+            high_vis_bar: None,
+            high_obs: BarObstacleSpan::default(),
+            tick_vis_x: None,
+            diamond_vis_x: None,
+            low_dot_vis_x: None,
+            high_dot_vis_x: None,
+        });
+    }
+
+    Ok(row_geoms)
+}
+
+fn emit_dumbbell_dots(
+    ctx: &mut CartesianPlotContext<'_>,
+    prepared_ranges: &[PreparedRange],
+    row_geoms: &mut [RowGeometry],
+    bounds: HorizontalPlotBounds,
+    dot_r_pt: Pt,
+    explicit_midpoint_color: Option<Rgba>,
+    series_obstacles: &mut SeriesObstacles,
+) -> Result<(), ChartError> {
+    if !dot_r_pt.is_positive() {
+        return Ok(());
+    }
+
+    let plot_top = f64::from(ctx.plot_box.y().get());
+    let plot_bottom = plot_top + f64::from(ctx.plot_box.height().get());
+    let halo_stroke = ChartStroke {
+        color: ctx.theme.marker_halo_color,
+        width: pt_non_neg_from_f64("dumbbell.dot_stroke_width", DUMBBELL_DOT_STROKE_WIDTH_PT)?,
+        style: StrokeStyle::Solid,
+    };
+    let outer_r = f64::from(dot_r_pt.get()) + 0.5 * DUMBBELL_DOT_STROKE_WIDTH_PT;
+
+    for (range_index, (range, geom)) in prepared_ranges.iter().zip(row_geoms.iter_mut()).enumerate()
+    {
+        let obs_start = series_obstacles.rects.len();
+        let emit_one = |ctx: &mut CartesianPlotContext<'_>,
+                        val: f64,
+                        fill_color: Rgba,
+                        obs: &mut SeriesObstacles|
+         -> Result<Option<(f64, f64)>, ChartError> {
+            if val < bounds.d_min || val > bounds.d_max {
+                return Ok(None);
+            }
+            let cx_pt = ctx.value_scale.map(val)?;
+            let center = Point {
+                x: cx_pt,
+                y: geom.bar_cy,
+            };
+            ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(
+                    ChartTarget::Range { range_index },
+                    ChartPart::Marker,
+                    Some(ChartGeometryAnchor::Center(center)),
+                ),
+                ChartPrimitive::Circle {
+                    center,
+                    radius: dot_r_pt,
+                    fill: Some(fill_color),
+                    stroke: Some(halo_stroke),
+                },
+            ));
+            let cx = f64::from(cx_pt.get());
+            let cy = f64::from(geom.bar_cy.get());
+            let vis_l = (cx - outer_r).clamp(bounds.plot_left, bounds.plot_right);
+            let vis_r = (cx + outer_r).clamp(bounds.plot_left, bounds.plot_right);
+            let vis_t = (cy - outer_r).clamp(plot_top, plot_bottom);
+            let vis_b = (cy + outer_r).clamp(plot_top, plot_bottom);
+            if vis_r > vis_l && vis_b > vis_t {
+                obs.rects.push(Aabb::from_ltrb(vis_l, vis_t, vis_r, vis_b));
+            }
+            Ok(Some((vis_l, vis_r)))
+        };
+
+        if range.low == range.high {
+            if geom.diamond_vis_x.is_none() {
+                let fill_color = match range.style {
+                    PreparedRangeStyle::Uniform { color, .. } => color,
+                    PreparedRangeStyle::Diverging { .. } => {
+                        resolve_diverging_midpoint_colors(explicit_midpoint_color, ctx.theme).0
+                    }
+                };
+                let span = emit_one(ctx, range.low, fill_color, series_obstacles)?;
+                geom.low_dot_vis_x = span;
+                geom.high_dot_vis_x = span;
+            }
+        } else {
+            let mid_drew_at_low =
+                geom.diamond_vis_x.is_some() && range.midpoint() == Some(range.low);
+            let mid_drew_at_high =
+                geom.diamond_vis_x.is_some() && range.midpoint() == Some(range.high);
+            if !mid_drew_at_low {
+                geom.low_dot_vis_x = emit_one(ctx, range.low, range.low_color(), series_obstacles)?;
+            }
+            if !mid_drew_at_high {
+                geom.high_dot_vis_x =
+                    emit_one(ctx, range.high, range.high_color(), series_obstacles)?;
+            }
+        }
+
+        let dot_obs = BarObstacleSpan::new(obs_start, series_obstacles.rects.len());
+        geom.low_obs = dot_obs;
+        geom.high_obs = dot_obs;
+    }
+
+    Ok(())
 }
 
 fn emit_point_ticks(
@@ -899,15 +1203,24 @@ fn emit_point_ticks(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MidpointDiamondConfig {
+    style: FootballFieldStyle,
+    diamond_r_pt: Pt,
+    explicit_color: Option<Rgba>,
+}
+
 fn emit_midpoint_diamonds(
     ctx: &mut CartesianPlotContext<'_>,
     prepared_ranges: &[PreparedRange],
     row_geoms: &mut [RowGeometry],
     bounds: HorizontalPlotBounds,
-    diamond_r_pt: Pt,
-    explicit_midpoint_color: Option<Rgba>,
+    config: MidpointDiamondConfig,
     series_obstacles: &mut SeriesObstacles,
 ) -> Result<(), ChartError> {
+    let style = config.style;
+    let diamond_r_pt = config.diamond_r_pt;
+    let explicit_midpoint_color = config.explicit_color;
     if !diamond_r_pt.is_positive() {
         return Ok(());
     }
@@ -926,11 +1239,17 @@ fn emit_midpoint_diamonds(
                 midpoint: Some(mid),
                 color,
             } => {
-                let (fill, stroke) = if range.low == range.high && explicit_midpoint_color.is_none()
-                {
-                    (color, ctx.theme.marker_halo_color)
-                } else {
-                    resolve_midpoint_colors(explicit_midpoint_color, color, ctx.theme)
+                let (fill, stroke) = match style {
+                    FootballFieldStyle::Dumbbell => {
+                        resolve_diverging_midpoint_colors(explicit_midpoint_color, ctx.theme)
+                    }
+                    FootballFieldStyle::Bar => {
+                        if range.low == range.high && explicit_midpoint_color.is_none() {
+                            (color, ctx.theme.marker_halo_color)
+                        } else {
+                            resolve_midpoint_colors(explicit_midpoint_color, color, ctx.theme)
+                        }
+                    }
                 };
                 (mid, fill, stroke)
             }
@@ -1192,6 +1511,14 @@ fn emit_endpoint_labels(
             out_left = out_left.min(dl);
             out_right = out_right.max(dr);
         }
+        if let Some((dl, dr)) = geom.low_dot_vis_x {
+            out_left = out_left.min(dl);
+            out_right = out_right.max(dr);
+        }
+        if let Some((dl, dr)) = geom.high_dot_vis_x {
+            out_left = out_left.min(dl);
+            out_right = out_right.max(dr);
+        }
         out_left = out_left.clamp(bounds.plot_left, bounds.plot_right);
         out_right = out_right.clamp(bounds.plot_left, bounds.plot_right);
 
@@ -1386,7 +1713,7 @@ fn emit_endpoint_labels(
                 );
                 label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
                     bar_rect: BarHostRect::Absent,
-                    own_rects: BarObstacleSpan::default(),
+                    own_rects: geom.low_obs,
                     bar_color: range.point_tick_color(spec.midpoint_color, ctx.theme),
                     placement: BarLabelPlacement::Horizontal {
                         placement: chosen_side,
@@ -1576,38 +1903,78 @@ pub fn render_football_field(
             let bar_h = ctx.category_scale.band_width();
             let mut series_obstacles = SeriesObstacles::default();
 
-            let mut row_geoms = emit_range_bars(
-                ctx,
-                &prepared_ranges,
-                bounds,
-                bar_h,
-                spec.x_lim,
-                &mut series_obstacles,
-            )?;
             let diamond_r_pt = resolve_midpoint_diamond_radius(ctx.resolved_viewport, bar_h)?;
-            let tick_policy = if diamond_r_pt.is_positive() {
-                PointTickPolicy::WithoutMidpointOnly
-            } else {
-                PointTickPolicy::IncludeOmittedMidpoints
+            let row_geoms = match spec.style {
+                FootballFieldStyle::Bar => {
+                    let mut geoms = emit_range_bars(
+                        ctx,
+                        &prepared_ranges,
+                        bounds,
+                        bar_h,
+                        spec.x_lim,
+                        &mut series_obstacles,
+                    )?;
+                    let tick_policy = if diamond_r_pt.is_positive() {
+                        PointTickPolicy::WithoutMidpointOnly
+                    } else {
+                        PointTickPolicy::IncludeOmittedMidpoints
+                    };
+                    emit_point_ticks(
+                        ctx,
+                        &prepared_ranges,
+                        &mut geoms,
+                        bounds,
+                        tick_policy,
+                        spec.midpoint_color,
+                        &mut series_obstacles,
+                    )?;
+                    emit_midpoint_diamonds(
+                        ctx,
+                        &prepared_ranges,
+                        &mut geoms,
+                        bounds,
+                        MidpointDiamondConfig {
+                            style: spec.style,
+                            diamond_r_pt,
+                            explicit_color: spec.midpoint_color,
+                        },
+                        &mut series_obstacles,
+                    )?;
+                    geoms
+                }
+                FootballFieldStyle::Dumbbell => {
+                    let mut geoms = emit_dumbbell_stems(
+                        ctx,
+                        &prepared_ranges,
+                        bounds,
+                        spec.x_lim,
+                        &mut series_obstacles,
+                    )?;
+                    emit_midpoint_diamonds(
+                        ctx,
+                        &prepared_ranges,
+                        &mut geoms,
+                        bounds,
+                        MidpointDiamondConfig {
+                            style: spec.style,
+                            diamond_r_pt,
+                            explicit_color: spec.midpoint_color,
+                        },
+                        &mut series_obstacles,
+                    )?;
+                    let dot_r_pt = resolve_dumbbell_dot_radius(ctx.resolved_viewport, bar_h)?;
+                    emit_dumbbell_dots(
+                        ctx,
+                        &prepared_ranges,
+                        &mut geoms,
+                        bounds,
+                        dot_r_pt,
+                        spec.midpoint_color,
+                        &mut series_obstacles,
+                    )?;
+                    geoms
+                }
             };
-            emit_point_ticks(
-                ctx,
-                &prepared_ranges,
-                &mut row_geoms,
-                bounds,
-                tick_policy,
-                spec.midpoint_color,
-                &mut series_obstacles,
-            )?;
-            emit_midpoint_diamonds(
-                ctx,
-                &prepared_ranges,
-                &mut row_geoms,
-                bounds,
-                diamond_r_pt,
-                spec.midpoint_color,
-                &mut series_obstacles,
-            )?;
             let (mut label_boxes, label_hosts) = emit_endpoint_labels(
                 ctx,
                 spec,

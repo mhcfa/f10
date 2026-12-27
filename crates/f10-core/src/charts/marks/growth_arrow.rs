@@ -594,10 +594,16 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         let orig_bottom = frame_spec.bottom_pad;
         let orig_left = frame_spec.left_pad;
         let orig_right = frame_spec.right_pad;
-        frame_spec.top_pad = Pt::ZERO;
-        frame_spec.bottom_pad = Pt::ZERO;
-        frame_spec.left_pad = Pt::ZERO;
-        frame_spec.right_pad = Pt::ZERO;
+        match frame_spec.orientation {
+            ChartOrientation::Vertical => {
+                frame_spec.top_pad = Pt::ZERO;
+                frame_spec.bottom_pad = Pt::ZERO;
+            }
+            ChartOrientation::Horizontal => {
+                frame_spec.left_pad = Pt::ZERO;
+                frame_spec.right_pad = Pt::ZERO;
+            }
+        }
         let res = solve_plot_box_for_growth_arrows(frame_spec, resolved_vp.viewport, theme, fonts);
         frame_spec.top_pad = orig_top;
         frame_spec.bottom_pad = orig_bottom;

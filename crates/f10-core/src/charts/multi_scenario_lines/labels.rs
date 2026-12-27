@@ -47,11 +47,14 @@ pub(crate) struct PavLabelInput {
 pub(crate) enum RightEdgeTieBreak {
     SeriesIndexAscending,
     SeriesIndexDescending,
+    Custom,
 }
 
 /// One right-edge direct endpoint label candidate relaxed via 1D PAV and emitted outside `plot_box`.
 pub(crate) struct RightEdgeEndLabelItem<'a> {
     pub(crate) series_idx: usize,
+    pub(crate) target: ChartTarget,
+    pub(crate) tie_key: isize,
     pub(crate) text: &'a str,
     pub(crate) color: Rgba,
     pub(crate) emphasis: SeriesEmphasis,
@@ -146,6 +149,10 @@ pub(super) fn partition_end_labels<'a>(
         if s.last_idx == last_cat_idx {
             right_edge.push(RightEdgeEndLabelItem {
                 series_idx: s.series_idx,
+                target: ChartTarget::Series {
+                    series_index: s.series_idx,
+                },
+                tie_key: s.series_idx as isize,
                 text: &label.text,
                 color: s.color,
                 emphasis: s.emphasis,
@@ -208,6 +215,10 @@ pub(crate) fn emit_right_edge_end_labels(
             .then_with(|| match params.tie_break {
                 RightEdgeTieBreak::SeriesIndexAscending => a.series_idx.cmp(&b.series_idx),
                 RightEdgeTieBreak::SeriesIndexDescending => b.series_idx.cmp(&a.series_idx),
+                RightEdgeTieBreak::Custom => a
+                    .tie_key
+                    .cmp(&b.tie_key)
+                    .then_with(|| a.series_idx.cmp(&b.series_idx)),
             })
     });
 
@@ -293,9 +304,7 @@ pub(crate) fn emit_right_edge_end_labels(
     let mut displaced = 0_usize;
     let mut max_shift_f64 = 0.0_f64;
     for (item, relaxed_y) in right_edge_items.iter().zip(relaxed_ys) {
-        let target = ChartTarget::Series {
-            series_index: item.series_idx,
-        };
+        let target = item.target.clone();
         let shift = (relaxed_y - item.target_y).abs();
         if shift > END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT {
             displaced += 1;

@@ -339,6 +339,103 @@ impl EndLabelMode {
             Self::Name | Self::None => false,
         }
     }
+
+    /// Returns `true` when this mode is `None`.
+    pub const fn is_none(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::NameAndValue | Self::Name => false,
+        }
+    }
+}
+
+const fn default_end_labels_none() -> EndLabelMode {
+    EndLabelMode::None
+}
+
+/// Visual geometry style for `footballField` valuation range charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FootballFieldStyle {
+    #[default]
+    Bar,
+    Dumbbell,
+}
+
+impl FootballFieldStyle {
+    /// Returns `true` when this style is the default `Bar`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Bar => true,
+            Self::Dumbbell => false,
+        }
+    }
+}
+
+/// Partitioning layout mode for `groupedTreemap` charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapTiling {
+    #[default]
+    Squarified,
+    Columns,
+}
+
+impl TreemapTiling {
+    /// Returns `true` when this tiling is the default `Squarified`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Squarified => true,
+            Self::Columns => false,
+        }
+    }
+}
+
+/// Percentage denominator basis for `groupedTreemap` tile labels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapPercentBase {
+    #[default]
+    Total,
+    Group,
+}
+
+impl TreemapPercentBase {
+    /// Returns `true` when this percentage base is the default `Total`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Total => true,
+            Self::Group => false,
+        }
+    }
+}
+
+/// Visual layout style for the 1:1 `bubble` size legend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BubbleSizeLegendStyle {
+    #[default]
+    Inline,
+    Nested,
+}
+
+/// Curve interpolation strategy for `multiScenarioLines`, `xyLines`, and `lineOverlay`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineInterpolation {
+    #[default]
+    Linear,
+    Smooth,
+}
+
+impl LineInterpolation {
+    /// Returns `true` when this interpolation mode is the default `Linear`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Linear => true,
+            Self::Smooth => false,
+        }
+    }
 }
 
 /// Interior `null` gap handling mode for `multiScenarioLines` charts.
@@ -789,6 +886,8 @@ pub struct LineOverlayMarkSpec {
     pub emphasis: SeriesEmphasis,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marker_placement: Option<MarkerPlacement>,
+    #[serde(default, skip_serializing_if = "LineInterpolation::is_default")]
+    pub interpolation: LineInterpolation,
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_values: bool,
 }
@@ -955,6 +1054,11 @@ pub struct StackedTimelineBarsSpec {
     pub total_labels: Option<Vec<Option<String>>>,
     #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
     pub segment_labels: SegmentLabelMode,
+    #[serde(
+        default = "default_end_labels_none",
+        skip_serializing_if = "EndLabelMode::is_none"
+    )]
+    pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1063,6 +1167,8 @@ pub struct MultiScenarioLinesSpec {
     pub domain_mode: Option<ValueDomainMode>,
     #[serde(default, skip_serializing_if = "LineGapMode::is_default")]
     pub gap_mode: LineGapMode,
+    #[serde(default, skip_serializing_if = "LineInterpolation::is_default")]
+    pub interpolation: LineInterpolation,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1428,6 +1534,8 @@ pub struct FootballFieldRangeSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FootballFieldSpec {
     pub ranges: Vec<FootballFieldRangeSpec>,
+    #[serde(default, skip_serializing_if = "FootballFieldStyle::is_default")]
+    pub style: FootballFieldStyle,
     #[serde(default, skip_serializing_if = "FootballFieldColorMode::is_default")]
     pub color_mode: FootballFieldColorMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1726,6 +1834,8 @@ pub struct BubbleSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_legend_loc: Option<BubbleSizeLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_legend_style: Option<BubbleSizeLegendStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fill_opacity: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
@@ -1812,6 +1922,8 @@ pub struct XyLinesSpec {
     pub x_domain_mode: Option<ValueDomainMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "LineInterpolation::is_default")]
+    pub interpolation: LineInterpolation,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2195,6 +2307,8 @@ pub struct TreemapSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupedTreemapSpec {
     pub groups: Vec<TreemapGroupSpec>,
+    #[serde(default, skip_serializing_if = "TreemapTiling::is_default")]
+    pub tiling: TreemapTiling,
     #[serde(default, skip_serializing_if = "TreemapSort::is_default")]
     pub sort: TreemapSort,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2206,11 +2320,15 @@ pub struct GroupedTreemapSpec {
         skip_serializing_if = "TreemapLabelMode::is_default_tile_labels"
     )]
     pub tile_labels: TreemapLabelMode,
+    #[serde(default, skip_serializing_if = "TreemapPercentBase::is_default")]
+    pub tile_percent_base: TreemapPercentBase,
     #[serde(
         default = "TreemapLabelMode::default_group_labels",
         skip_serializing_if = "TreemapLabelMode::is_default_group_labels"
     )]
     pub group_labels: TreemapLabelMode,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_group_totals: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<TreemapLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]

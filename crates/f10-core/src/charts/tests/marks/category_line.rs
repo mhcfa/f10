@@ -215,6 +215,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     // 2. Vertical multiScenarioLines with interior slot_start(2) == slot_end(1) parity.
     let msl_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Y1".to_owned(), "Y2".to_owned(), "Y3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -379,6 +380,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     // 4. Horizontal footballField divider between range rows (`position: Start` at row 1).
     let ff_input = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -708,6 +710,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 edge_style: Some(StrokeStyle::Dotted),
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(25.0), Some(35.0), Some(50.0), Some(65.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -1397,6 +1400,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
     //    auto-shows marks-only Top legend without duplicating series names.
     let msl_out = render_multi_scenario_lines(
         &MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             categories: vec!["Y1".to_owned(), "Y2".to_owned()],
             series: vec![
                 LineSeriesInput {

@@ -87,6 +87,9 @@ fn sample_treemap(items: Vec<TreemapItemInput>) -> TreemapInput {
 
 fn sample_grouped_treemap(groups: Vec<TreemapGroupInput>) -> GroupedTreemapInput {
     GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups,
         sort: TreemapSort::Descending,
         value_fmt: None,
@@ -275,6 +278,9 @@ fn scenario_2_grouped_treemap_hierarchy_grand_total_shares_and_color_inheritance
 
     // Grand total = 500 + 300 + 200 = 1000.
     let spec = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             group_colored(
                 "Tech",
@@ -631,6 +637,9 @@ fn scenario_4_progressive_fit_fallback_wcag_contrast_group_header_and_border_omi
     //     - small narrow group omits header cleanly to preserve child tile space
     //     - sliver group (`h < 2pt`) omits ONLY the 0.5pt border stroke and emits fill-only card rect
     let gtm_spec = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             group("Primary", vec![item("P1", 860.0)]),
             group("Growth", vec![item("G1", 120.0)]), // ~38pt wide: "Growth 12%" overflows width, "Growth" fits!
@@ -1026,6 +1035,9 @@ fn scenario_7_missing_glyph_premeasurement_parity_and_none_mode_silence() {
     // - omitted tiny group header ("\u{4E2D}")
     // - visible legend entry (same group label "\u{4E2D}" plus primary group "\u{6587}")
     let spec = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             group("Core \u{6587}", vec![item("Main", 1_000_000.0)]),
             group("Mini \u{4E2D}", vec![item("Tiny \u{6D4B}", 1.0)]),
@@ -1196,6 +1208,9 @@ fn telemetry_treemap_tiers_omitted_sorting_vanished_tiles_and_legend_culprits() 
 
     // 4. Extreme-skew vanished group on groupedTreemap counts both vanished group and its tiles as omitted.
     let vanished_group_spec = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             group("Huge Group", vec![item("Core A", 1e12)]),
             group(
@@ -1457,6 +1472,9 @@ fn wrapped_tile_labels_scenario_1_tall_narrow_name_and_split_metric() {
 
     // 1d. Same behavior inside `groupedTreemap`: "Freight Rail" group (~47pt wide) wraps name & splits metric.
     let grouped_spec = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             group("Primary", vec![item("Core Assets", 895.0)]),
             group("Rail", vec![item("Freight Rail", 105.0)]),

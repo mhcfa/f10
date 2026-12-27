@@ -516,6 +516,7 @@ pub(super) fn validate_chart_marks(
                     marker: lo.marker,
                     emphasis: lo.emphasis,
                     marker_placement: lo.marker_placement,
+                    interpolation: lo.interpolation,
                     show_values: lo.show_values,
                 }));
             }

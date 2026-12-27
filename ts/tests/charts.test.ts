@@ -7604,4 +7604,328 @@ describe("Editorial Tier 1a (Scenarios 1–9): E2E WASM frame subtraction, top X
     };
     expectF10Error(() => Reflect.apply(compile, undefined, [rawBadArea]), "INVALID_JSON");
   });
+
+  it("compiles Increment 3 (Tier 2a) preset upgrades and smooth curves across PDF, PPTX (<a:cubicBezTo>), PNG, targets, layout markdown, and Pass 1 semantic rejections via WASM", () => {
+    const light = makeLightTheme();
+
+    const buildTier2aDeck = () =>
+      document({
+        metadata: { title: "Editorial Charts Tier 2a WASM E2E" },
+        defaultPageSize: pageSize("16:9"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "t2a-stacked-ff", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    stackedTimelineBars({
+                      categories: ["FY22", "FY23", "FY24"],
+                      series: [
+                        barSeries("Core", [60, 70, 80]),
+                        barSeries("Cloud", [10, 14, 1]),
+                        barSeries("AI", [5, 6, 1]),
+                      ],
+                      valueFmt: "${:.0f}M",
+                      endLabels: "nameAndValue",
+                    }),
+                    { id: "c-stb", label: "t2a-stb" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    footballField({
+                      style: "dumbbell",
+                      colorMode: "diverging",
+                      ranges: [
+                        footballFieldRange("DCF\n(WACC)", 20, 80, { midpoint: 50 }),
+                        footballFieldRange("Comps", 30, 70, { midpoint: 45 }),
+                      ],
+                      valueFmt: "${:.0f}M",
+                      lowLabel: "Downside",
+                      highLabel: "Upside",
+                      midpointLabel: "Base",
+                      xAxisPosition: "top",
+                    }),
+                    { id: "c-ff", label: "t2a-ff" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "t2a-treemap-bubble", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    groupedTreemap({
+                      tiling: "columns",
+                      tilePercentBase: "group",
+                      showGroupTotals: true,
+                      valueFmt: "${:.0f}M",
+                      groups: [
+                        treemapGroup("North America", [
+                          treemapItem("Cloud\nCore", 60),
+                          treemapItem("Services", 40),
+                        ]),
+                        treemapGroup("EMEA", [treemapItem("SaaS", 30), treemapItem("Support", 20)]),
+                      ],
+                    }),
+                    { id: "c-gtm", label: "t2a-gtm" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    bubble({
+                      series: [
+                        bubbleSeries("Peers", [
+                          { x: 20, y: 30, size: 10, label: "Alpha" },
+                          { x: 50, y: 55, size: 40, label: "Beta" },
+                          { x: 80, y: 80, size: 100, label: "Gamma" },
+                        ]),
+                      ],
+                      sizeLabel: "ARR ($M)",
+                      sizeFmt: "${:.0f}M",
+                      sizeLegendLoc: "top",
+                      sizeLegendStyle: "nested",
+                      legendLoc: "top",
+                      xAxisPosition: "top",
+                    }),
+                    { id: "c-bub", label: "t2a-bub" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "t2a-smooth-curves", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    multiScenarioLines({
+                      categories: ["Q1", "Q2", "Q3", "Q4", "Q5"],
+                      series: [
+                        lineSeries("Base", [10, 40, null, 25, 85], {
+                          emphasis: "primary",
+                          marker: "circle",
+                        }),
+                        lineSeries("Downside", [15, 25, 20, 35, 50], { emphasis: "muted" }),
+                      ],
+                      gapMode: "connect",
+                      interpolation: "smooth",
+                      endLabels: "nameAndValue",
+                    }),
+                    { id: "c-msl", label: "t2a-msl" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    xyLines({
+                      interpolation: "smooth",
+                      xLim: [0, 100],
+                      yLim: [0, 100],
+                      series: [
+                        xyLineSeries("SmoothXY", [
+                          { x: -10, y: 15 },
+                          { x: 20, y: 85 },
+                          { x: 55, y: 20 },
+                          { x: 90, y: 90 },
+                          { x: 115, y: 40 },
+                        ]),
+                      ],
+                      endLabels: "none",
+                      legendLoc: "none",
+                    }),
+                    { id: "c-xy", label: "t2a-xy" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildTier2aDeck());
+    using compiledB = compile(buildTier2aDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+
+    // Layout markdown telemetry for `endLabels` on stackedTimelineBars and `tiling: columns | groupTotals`.
+    const md = compiledA.toMarkdown("layout");
+    expect(lineForChart(md, "t2a-stb")).toContain("| endLabels: 3 (");
+    expect(lineForChart(md, "t2a-gtm")).toContain("| tiling: columns | groupTotals: 2/2");
+
+    // Targets metadata on `groupedTreemap` columns mode (`hasShape: true`, left-to-right `layoutOrder`).
+    const targets = compiledA.targets();
+    const gtmNode = targets.pages[1]?.nodes.find((n) => n.id === "c-gtm");
+    expect(gtmNode?.detail?.type).toBe("chart");
+    if (gtmNode?.detail?.type === "chart") {
+      const groupTargets = gtmNode.detail.targets.filter((e) => e.target.kind === "treemapGroup");
+      expect(groupTargets).toHaveLength(2);
+      expect(groupTargets.every((e) => e.hasShape)).toBe(true);
+      expect(groupTargets.map((e) => e.layoutOrder)).toEqual([0, 1]);
+    }
+
+    // Deterministic PDF, PPTX (verifying native `<a:cubicBezTo>` on smooth slide 3), and PNG.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    expect(pptxA).toEqual(compiledB.emitPptx());
+    const pptxZip = parseZip(pptxA);
+    const slide3Xml = pptxZip.readText("ppt/slides/slide3.xml");
+    expect(slide3Xml).toContain("<a:cubicBezTo>");
+
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(3, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(3, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Pass 1 WASM semantic rejections with exact astPaths.
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec))],
+      });
+
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("Core", [10, 20])],
+              endLabels: "name",
+              marks: [lineOverlay({ values: [0.1, 0.2], axis: { type: "secondary" } })],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.endLabels",
+    );
+    // Canceling diverging final bar (`1e308` + `-1e308` = `0` net total) passes when `endLabels` is
+    // omitted, proving `endLabels: "nameAndValue"` validates non-zero last-bar series values at exact astPath.
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("Pos", [1, 1e308]), barSeries("Neg", [1, -1e308])],
+              showTotals: false,
+              segmentLabels: "none",
+              endLabels: "nameAndValue",
+              valueFmt: "{:.1%}",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("Core", [10, 20])],
+              showTotals: false,
+              segmentLabels: "none",
+              endLabels: "nameAndValue",
+              valueFmt: "{bad",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.valueFmt",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            groupedTreemap({
+              tiling: "squarified",
+              showGroupTotals: true,
+              groups: [treemapGroup("A", [treemapItem("A1", 10)])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.showGroupTotals",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            bubble({
+              series: [bubbleSeries("S", [{ x: 1, y: 2, size: 10 }])],
+              sizeLegendLoc: "none",
+              sizeLegendStyle: "nested",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.sizeLegendStyle",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            xyLines({
+              interpolation: "smooth",
+              series: [
+                xyLineSeries("Bad", [
+                  { x: 0, y: 1 },
+                  { x: 5, y: 2 },
+                  { x: 5, y: 3 },
+                ]),
+              ],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[2].x",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            xyLines({
+              interpolation: "smooth",
+              series: [
+                xyLineSeries("Backwards", [
+                  { x: 0, y: 1 },
+                  { x: 10, y: 2 },
+                  { x: 4, y: 3 },
+                ]),
+              ],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[2].x",
+    );
+  });
 });

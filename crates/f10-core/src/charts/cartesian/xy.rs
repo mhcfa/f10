@@ -7,6 +7,7 @@ use crate::charts::legend::{
     LegendGridLayout, SWATCH_LABEL_GAP_PT, ViewportDensity, clamp_plot_box, emit_legend_grid_at,
     format_chart_too_small_message, measured_line_height, validate_legend_entries,
 };
+use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 use crate::charts::scales::{
     LinearScale, NiceLinearDomain, format_ticks_with_mode, validate_chart_text,
     validate_optional_chart_text,
@@ -14,7 +15,7 @@ use crate::charts::scales::{
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartResolvedDomains,
     ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
-    TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    PathCommand, TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartChromeKind, ChartTag};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
@@ -22,8 +23,8 @@ use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect};
 use crate::spec::{
-    BubbleSizeLegendLoc, ChartVisibility, StrokeStyle, TickUnitMode, XAxisPosition,
-    XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
+    BubbleSizeLegendLoc, BubbleSizeLegendStyle, ChartVisibility, StrokeStyle, TickUnitMode,
+    XAxisPosition, XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
 };
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message};
 
@@ -43,18 +44,26 @@ use super::{
 };
 
 const SIZE_LEGEND_TITLE_WEIGHT: u16 = 500;
+const NESTED_SIZE_LEADER_REGULAR_PT: f64 = 12.0;
+const NESTED_SIZE_LEADER_COMPACT_PT: f64 = 9.0;
+const NESTED_SIZE_PAV_GAP_REGULAR_PT: f64 = 2.0;
+const NESTED_SIZE_PAV_GAP_COMPACT_PT: f64 = 1.5;
+const NESTED_SIZE_LEADER_STROKE_PT: f64 = 0.6;
+const NESTED_SIZE_LEADER_INSET_PT: f64 = 1.5;
+const NESTED_SIZE_STRAIGHT_TOL_PT: f64 = 0.5;
 
-/// Single 1:1 true-scale sample rendered inside an inline `BubbleSizeLegendSpec`.
+/// Single 1:1 true-scale sample rendered inside a `BubbleSizeLegendSpec`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BubbleSizeLegendSample {
     pub label: String,
     pub radius: Pt,
 }
 
-/// Optional inline 1:1 true-scale side-by-side bubble size legend attached to an XY frame.
+/// Optional 1:1 true-scale bubble size legend (`Inline` or `Nested`) attached to an XY frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BubbleSizeLegendSpec {
     pub loc: BubbleSizeLegendLoc,
+    pub style: BubbleSizeLegendStyle,
     pub title: Option<String>,
     pub stroke_width: Pt,
     pub samples: Vec<BubbleSizeLegendSample>,
@@ -189,12 +198,62 @@ struct SizeLegendRow {
     height: f64,
 }
 
-struct MeasuredSizeLegendLayout {
-    stroke_width: Pt,
-    items: Vec<MeasuredSizeLegendItem>,
-    rows: Vec<SizeLegendRow>,
-    total_width: f64,
-    total_height: f64,
+struct MeasuredNestedSizeTitle {
+    text: String,
+    metrics: TextBoxMetrics,
+    width: f64,
+    height: f64,
+}
+
+struct MeasuredNestedSizeSample {
+    label: String,
+    radius: Pt,
+    outer_r: f64,
+    y_top: f64,
+    relaxed_y: f64,
+    metrics: TextBoxMetrics,
+}
+
+enum MeasuredSizeLegendLayout {
+    Inline {
+        stroke_width: Pt,
+        items: Vec<MeasuredSizeLegendItem>,
+        rows: Vec<SizeLegendRow>,
+        total_width: f64,
+        total_height: f64,
+    },
+    Nested {
+        stroke_width: Pt,
+        title: Option<MeasuredNestedSizeTitle>,
+        samples: Vec<MeasuredNestedSizeSample>,
+        outer_r_max: f64,
+        y_base: f64,
+        shift_y: f64,
+        leader_len: f64,
+        total_width: f64,
+        total_height: f64,
+    },
+}
+
+impl MeasuredSizeLegendLayout {
+    const fn total_width(&self) -> f64 {
+        match self {
+            Self::Inline { total_width, .. } | Self::Nested { total_width, .. } => *total_width,
+        }
+    }
+
+    const fn total_height(&self) -> f64 {
+        match self {
+            Self::Inline { total_height, .. } | Self::Nested { total_height, .. } => *total_height,
+        }
+    }
+
+    const fn can_share_row(&self) -> bool {
+        match self {
+            Self::Inline { rows, .. } => rows.len() == 1,
+            Self::Nested { .. } => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -425,7 +484,7 @@ where
                 )?;
                 let size_origin_x =
                     band_origin_x + legend_grid.total_width + spacing.legend_col_gap;
-                let size_origin_y = band_origin_y + 0.5 * (row_h - size_layout.total_height);
+                let size_origin_y = band_origin_y + 0.5 * (row_h - size_layout.total_height());
                 emit_bubble_size_legend_at(
                     &mut legend_primitives,
                     &mut external_legend_boxes,
@@ -445,7 +504,7 @@ where
                 BubbleSizeLegendLoc::Bottom => internal
                     .size_legend_layout
                     .as_ref()
-                    .map_or(0.0, |layout| layout.total_height + spacing.legend_gap),
+                    .map_or(0.0, |layout| layout.total_height() + spacing.legend_gap),
                 BubbleSizeLegendLoc::Top | BubbleSizeLegendLoc::None => 0.0,
             };
             if let Some(legend_grid) = &internal.legend_grid {
@@ -790,6 +849,7 @@ fn solve_xy_plot_box_internal(
                     typo.legend_size,
                     external_avail_w,
                     spacing,
+                    resolved_viewport.is_compact,
                     (fonts, &mut missing_glyphs),
                 )
             })
@@ -815,14 +875,14 @@ fn solve_xy_plot_box_internal(
     let legend_pairing = if let (Some(edge), Some(grid), Some(size)) =
         (shared_edge, &legend_grid, &size_legend_layout)
         && grid.rows.get() == 1
-        && size.rows.len() == 1
+        && size.can_share_row()
     {
-        let combined_w = grid.total_width + spacing.legend_col_gap + size.total_width;
+        let combined_w = grid.total_width + spacing.legend_col_gap + size.total_width();
         if combined_w <= external_avail_w {
             ExternalLegendPairing::SharedRow {
                 edge,
                 combined_w,
-                row_h: grid.total_height.max(size.total_height),
+                row_h: grid.total_height.max(size.total_height()),
             }
         } else {
             ExternalLegendPairing::Stacked
@@ -834,7 +894,7 @@ fn solve_xy_plot_box_internal(
     let legend_block_h = legend_grid.as_ref().map_or(0.0, |grid| grid.total_height);
     let size_block_h = size_legend_layout
         .as_ref()
-        .map_or(0.0, |layout| layout.total_height);
+        .map_or(0.0, MeasuredSizeLegendLayout::total_height);
 
     let (series_top_h, top_legend_stack_h, bottom_legend_stack_h) = match legend_pairing {
         ExternalLegendPairing::SharedRow {
@@ -1140,6 +1200,35 @@ fn measure_bubble_size_legend(
     legend_size: Pt,
     avail_width: f64,
     spacing: FrameSpacing,
+    is_compact: bool,
+    measure_ctx: (&dyn FontMeasurer, &mut Vec<MissingGlyph>),
+) -> MeasuredSizeLegendLayout {
+    match spec.style {
+        BubbleSizeLegendStyle::Inline => measure_inline_bubble_size_legend(
+            spec,
+            family_refs,
+            legend_size,
+            avail_width,
+            spacing,
+            measure_ctx,
+        ),
+        BubbleSizeLegendStyle::Nested => measure_nested_bubble_size_legend(
+            spec,
+            family_refs,
+            legend_size,
+            spacing,
+            is_compact,
+            measure_ctx,
+        ),
+    }
+}
+
+fn measure_inline_bubble_size_legend(
+    spec: &BubbleSizeLegendSpec,
+    family_refs: &[&str],
+    legend_size: Pt,
+    avail_width: f64,
+    spacing: FrameSpacing,
     measure_ctx: (&dyn FontMeasurer, &mut Vec<MissingGlyph>),
 ) -> MeasuredSizeLegendLayout {
     let (fonts, missing_glyphs) = measure_ctx;
@@ -1227,10 +1316,145 @@ fn measure_bubble_size_legend(
     let rows_h_sum: f64 = rows.iter().map(|r| r.height).sum();
     let total_height = rows_h_sum + (rows.len().saturating_sub(1) as f64) * spacing.legend_row_gap;
 
-    MeasuredSizeLegendLayout {
+    MeasuredSizeLegendLayout::Inline {
         stroke_width: spec.stroke_width,
         items,
         rows,
+        total_width,
+        total_height,
+    }
+}
+
+fn measure_nested_bubble_size_legend(
+    spec: &BubbleSizeLegendSpec,
+    family_refs: &[&str],
+    legend_size: Pt,
+    spacing: FrameSpacing,
+    is_compact: bool,
+    measure_ctx: (&dyn FontMeasurer, &mut Vec<MissingGlyph>),
+) -> MeasuredSizeLegendLayout {
+    let (fonts, missing_glyphs) = measure_ctx;
+    let title_style = TextMeasureStyle {
+        families: family_refs,
+        size: legend_size,
+        weight: SIZE_LEGEND_TITLE_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: false,
+    };
+    let sample_style = TextMeasureStyle {
+        families: family_refs,
+        size: legend_size,
+        weight: LEGEND_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: true,
+    };
+
+    let title = spec.title.as_deref().map(|text| {
+        let measured = fonts.measure_text(text, &title_style);
+        let metrics = TextBoxMetrics::from_measured(&measured);
+        let width = f64::from(measured.width.get());
+        let height = measured_line_height(&measured, legend_size);
+        missing_glyphs.extend(measured.missing_glyphs);
+        MeasuredNestedSizeTitle {
+            text: text.to_owned(),
+            metrics,
+            width,
+            height,
+        }
+    });
+
+    // Measure every sample eagerly for `MISSING_GLYPH` parity, then order largest-to-smallest
+    // (preferring the larger input sample on equal clamped radii) and deduplicate identical radii.
+    let mut measured_samples: Vec<(String, Pt, TextBoxMetrics)> =
+        Vec::with_capacity(spec.samples.len());
+    for sample in &spec.samples {
+        let measured = fonts.measure_text(&sample.label, &sample_style);
+        let metrics = TextBoxMetrics::from_measured(&measured);
+        missing_glyphs.extend(measured.missing_glyphs);
+        measured_samples.push((sample.label.clone(), sample.radius, metrics));
+    }
+    measured_samples.reverse();
+    measured_samples.sort_by(|a, b| b.1.get().total_cmp(&a.1.get()));
+    measured_samples.dedup_by(|a, b| a.1 == b.1);
+
+    let stroke_w = f64::from(spec.stroke_width.get());
+    let outer_r_max = measured_samples
+        .first()
+        .map_or(0.0, |(_, r, _)| f64::from(r.get()) + 0.5 * stroke_w);
+    let y_base = 2.0 * outer_r_max;
+    let leader_len = if is_compact {
+        NESTED_SIZE_LEADER_COMPACT_PT
+    } else {
+        NESTED_SIZE_LEADER_REGULAR_PT
+    };
+    let pav_gap = if is_compact {
+        NESTED_SIZE_PAV_GAP_COMPACT_PT
+    } else {
+        NESTED_SIZE_PAV_GAP_REGULAR_PT
+    };
+
+    let mut pav_inputs = Vec::with_capacity(measured_samples.len());
+    let mut outer_rs = Vec::with_capacity(measured_samples.len());
+    let mut y_tops = Vec::with_capacity(measured_samples.len());
+    for &(_, radius, metrics) in &measured_samples {
+        let outer_r = f64::from(radius.get()) + 0.5 * stroke_w;
+        let y_top = y_base - 2.0 * outer_r;
+        let (top_offset, bottom_offset) = cap_center_offsets(metrics);
+        outer_rs.push(outer_r);
+        y_tops.push(y_top);
+        pav_inputs.push(PavLabelInput {
+            target_y: y_top,
+            top_offset,
+            bottom_offset,
+        });
+    }
+
+    let relaxed_ys = solve_pav_1d(&pav_inputs, pav_gap, -1.0e6, 1.0e6);
+    let mut min_y = 0.0_f64;
+    let mut max_y = y_base;
+    let mut max_label_w = 0.0_f64;
+    let mut samples = Vec::with_capacity(measured_samples.len());
+    for (idx, ((label, radius, metrics), relaxed_y)) in
+        measured_samples.into_iter().zip(relaxed_ys).enumerate()
+    {
+        if let Some(inp) = pav_inputs.get(idx) {
+            min_y = min_y.min(relaxed_y - inp.top_offset);
+            max_y = max_y.max(relaxed_y + inp.bottom_offset);
+        }
+        max_label_w = max_label_w.max(f64::from(metrics.width.get()));
+        let outer_r = outer_rs.get(idx).copied().unwrap_or(0.0);
+        let y_top = y_tops.get(idx).copied().unwrap_or(0.0);
+        samples.push(MeasuredNestedSizeSample {
+            label,
+            radius,
+            outer_r,
+            y_top,
+            relaxed_y,
+            metrics,
+        });
+    }
+
+    let shift_y = -min_y;
+    let graphic_h = (max_y - min_y).max(0.0);
+    let graphic_w = 2.0 * outer_r_max + leader_len + max_label_w;
+    let (total_width, total_height) = match &title {
+        Some(t) => (
+            graphic_w.max(t.width),
+            t.height + spacing.legend_row_gap + graphic_h,
+        ),
+        None => (graphic_w, graphic_h),
+    };
+
+    MeasuredSizeLegendLayout::Nested {
+        stroke_width: spec.stroke_width,
+        title,
+        samples,
+        outer_r_max,
+        y_base,
+        shift_y,
+        leader_len,
         total_width,
         total_height,
     }
@@ -1265,12 +1489,12 @@ fn emit_bubble_size_legend(
         BubbleSizeLegendLoc::Top => env.spacing.pad_outer + env.series_top_h,
         BubbleSizeLegendLoc::Bottom => {
             let vh = f64::from(env.viewport.height().get());
-            (vh - env.spacing.pad_outer - layout.total_height).max(0.0)
+            (vh - env.spacing.pad_outer - layout.total_height()).max(0.0)
         }
         BubbleSizeLegendLoc::None => return Ok(()),
     };
     let origin_x =
-        external_legend_origin_x_for_width(layout.total_width, env.plot_box, env.spacing);
+        external_legend_origin_x_for_width(layout.total_width(), env.plot_box, env.spacing);
     emit_bubble_size_legend_at(
         primitives,
         external_boxes,
@@ -1290,19 +1514,66 @@ fn emit_bubble_size_legend_at(
     external_boxes: &mut Vec<ExternalLegendBox>,
     env: &SizeLegendGridEmitEnv<'_>,
 ) -> Result<(), ChartError> {
-    let layout = env.layout;
-    let stroke_w = f64::from(layout.stroke_width.get());
+    match env.layout {
+        MeasuredSizeLegendLayout::Inline {
+            stroke_width,
+            items,
+            rows,
+            ..
+        } => emit_inline_bubble_size_legend_at(
+            primitives,
+            external_boxes,
+            *stroke_width,
+            items,
+            rows,
+            env,
+        ),
+        MeasuredSizeLegendLayout::Nested {
+            stroke_width,
+            title,
+            samples,
+            outer_r_max,
+            y_base,
+            shift_y,
+            leader_len,
+            ..
+        } => emit_nested_bubble_size_legend_at(
+            primitives,
+            external_boxes,
+            NestedSizeLegendEmitParams {
+                stroke_width: *stroke_width,
+                title: title.as_ref(),
+                samples,
+                outer_r_max: *outer_r_max,
+                y_base: *y_base,
+                shift_y: *shift_y,
+                leader_len: *leader_len,
+            },
+            env,
+        ),
+    }
+}
+
+fn emit_inline_bubble_size_legend_at(
+    primitives: &mut Vec<ChartPrimitive>,
+    external_boxes: &mut Vec<ExternalLegendBox>,
+    stroke_width: Pt,
+    items: &[MeasuredSizeLegendItem],
+    rows: &[SizeLegendRow],
+    env: &SizeLegendGridEmitEnv<'_>,
+) -> Result<(), ChartError> {
+    let stroke_w = f64::from(stroke_width.get());
     let ring_stroke = ChartStroke {
         color: env.theme.muted_label_color,
-        width: layout.stroke_width,
+        width: stroke_width,
         style: StrokeStyle::Solid,
     };
 
     let mut row_top = env.origin_y;
-    for row in &layout.rows {
+    for row in rows {
         let center_y = row_top + 0.5 * row.height;
         let mut cursor_x = env.origin_x;
-        let Some(slice) = layout.items.get(row.item_range.clone()) else {
+        let Some(slice) = items.get(row.item_range.clone()) else {
             continue;
         };
         for item in slice {
@@ -1395,6 +1666,157 @@ fn emit_bubble_size_legend_at(
         }
         row_top += row.height + env.spacing.legend_row_gap;
     }
+
+    Ok(())
+}
+
+struct NestedSizeLegendEmitParams<'a> {
+    stroke_width: Pt,
+    title: Option<&'a MeasuredNestedSizeTitle>,
+    samples: &'a [MeasuredNestedSizeSample],
+    outer_r_max: f64,
+    y_base: f64,
+    shift_y: f64,
+    leader_len: f64,
+}
+
+fn emit_nested_bubble_size_legend_at(
+    primitives: &mut Vec<ChartPrimitive>,
+    external_boxes: &mut Vec<ExternalLegendBox>,
+    params: NestedSizeLegendEmitParams<'_>,
+    env: &SizeLegendGridEmitEnv<'_>,
+) -> Result<(), ChartError> {
+    let mut graphic_origin_y = env.origin_y;
+    if let Some(title) = params.title {
+        let pos = point_from_f64("size_legend.title", env.origin_x, env.origin_y)?;
+        let title_box = chart_text_aabb(
+            pos,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::Hanging,
+            title.metrics,
+        )?;
+        external_boxes.push(ExternalLegendBox {
+            rect: title_box,
+            label: title.text.clone(),
+        });
+        primitives.push(ChartPrimitive::Text(ChartText {
+            content: title.text.clone(),
+            position: pos,
+            anchor: ChartTextAnchor::Start,
+            baseline: ChartTextBaseline::Hanging,
+            size: env.legend_size,
+            weight: SIZE_LEGEND_TITLE_WEIGHT,
+            italic: false,
+            tnum: false,
+            color: env.theme.muted_label_color,
+        }));
+        graphic_origin_y += title.height + env.spacing.legend_row_gap;
+    }
+
+    if params.samples.is_empty() {
+        return Ok(());
+    }
+
+    let ring_stroke = ChartStroke {
+        color: env.theme.muted_label_color,
+        width: params.stroke_width,
+        style: StrokeStyle::Solid,
+    };
+    let leader_stroke = ChartStroke {
+        color: env.theme.muted_label_color,
+        width: pt_non_neg_from_f64("size_legend.leader_width", NESTED_SIZE_LEADER_STROKE_PT)?,
+        style: StrokeStyle::Solid,
+    };
+
+    let cx = env.origin_x + params.outer_r_max;
+    let y_base_abs = graphic_origin_y + params.shift_y + params.y_base;
+    let label_x = cx + params.outer_r_max + params.leader_len;
+    let knee_x = cx + params.outer_r_max + 0.5 * params.leader_len;
+    let leader_end_x = label_x - NESTED_SIZE_LEADER_INSET_PT;
+
+    // Paint concentric bottom-tangent circles largest-to-smallest.
+    for sample in params.samples {
+        let cy = y_base_abs - sample.outer_r;
+        primitives.push(ChartPrimitive::Circle {
+            center: point_from_f64("size_legend.circle", cx, cy)?,
+            radius: sample.radius,
+            fill: None,
+            stroke: Some(ring_stroke),
+        });
+    }
+
+    let mut box_l = env.origin_x;
+    let mut box_t = y_base_abs - 2.0 * params.outer_r_max;
+    let mut box_r = env.origin_x + 2.0 * params.outer_r_max;
+    let mut box_b = y_base_abs;
+
+    for sample in params.samples {
+        let y_top_abs = graphic_origin_y + params.shift_y + sample.y_top;
+        let relaxed_y_abs = graphic_origin_y + params.shift_y + sample.relaxed_y;
+        let start = point_from_f64("size_legend.leader.start", cx, y_top_abs)?;
+        let end = point_from_f64("size_legend.leader.end", leader_end_x, relaxed_y_abs)?;
+        if (sample.relaxed_y - sample.y_top).abs() <= NESTED_SIZE_STRAIGHT_TOL_PT {
+            primitives.push(ChartPrimitive::Line {
+                start,
+                end,
+                stroke: leader_stroke,
+            });
+        } else {
+            let knee = point_from_f64("size_legend.leader.knee", knee_x, y_top_abs)?;
+            primitives.push(ChartPrimitive::Path {
+                commands: vec![
+                    PathCommand::MoveTo(start),
+                    PathCommand::LineTo(knee),
+                    PathCommand::LineTo(end),
+                ],
+                fill: None,
+                stroke: Some(leader_stroke),
+            });
+        }
+
+        let label_pos = point_from_f64("size_legend.label", label_x, relaxed_y_abs)?;
+        let text_box = chart_text_aabb(
+            label_pos,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::CapCenter,
+            sample.metrics,
+        )?;
+        let tl = f64::from(text_box.x().get());
+        let tt = f64::from(text_box.y().get());
+        let tr = tl + f64::from(text_box.width().get());
+        let tb = tt + f64::from(text_box.height().get());
+        box_l = box_l.min(tl);
+        box_t = box_t.min(tt);
+        box_r = box_r.max(tr);
+        box_b = box_b.max(tb);
+
+        primitives.push(ChartPrimitive::Text(ChartText {
+            content: sample.label.clone(),
+            position: label_pos,
+            anchor: ChartTextAnchor::Start,
+            baseline: ChartTextBaseline::CapCenter,
+            size: env.legend_size,
+            weight: LEGEND_WEIGHT,
+            italic: false,
+            tnum: true,
+            color: env.theme.muted_label_color,
+        }));
+    }
+
+    let graphic_label = params
+        .title
+        .map(|t| t.text.clone())
+        .or_else(|| params.samples.first().map(|s| s.label.clone()))
+        .unwrap_or_default();
+    external_boxes.push(ExternalLegendBox {
+        rect: Rect::new(
+            pt_from_f64("size_legend.box.x", box_l)?,
+            pt_from_f64("size_legend.box.y", box_t)?,
+            pt_non_neg_from_f64("size_legend.box.width", (box_r - box_l).max(0.0))?,
+            pt_non_neg_from_f64("size_legend.box.height", (box_b - box_t).max(0.0))?,
+        )?,
+        label: graphic_label,
+    });
 
     Ok(())
 }

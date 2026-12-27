@@ -4,14 +4,14 @@ use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
     BarSeriesInput, InsideSegmentLabel, PremeasureLabelEntry, PremeasuredSegmentLabels,
-    STACKED_SEPARATOR_WIDTH_PT, StackSign, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
-    ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPads,
+    PreparedBarSeries, STACKED_SEPARATOR_WIDTH_PT, StackSign, TOTAL_LABEL_WEIGHT,
+    VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPads,
     VerticalLabelPlacement, VerticalPlotBounds, VerticalPremeasureArgs, accumulate_stacked_bars,
     apply_vertical_bar_frame_pads, box_legend_entries, compute_bar_label_headroom,
-    emit_vertical_bar_label, has_multiline_override, premeasure_segment_labels,
-    premeasure_vertical_bar_labels, prepare_bar_series, resolve_bar_label,
-    resolve_override_or_format, stacked_collision_prefix, try_emit_inside_segment_label,
-    validate_optional_label_overrides,
+    emit_vertical_bar_label, has_multiline_override, is_valid_explicit_lim,
+    premeasure_segment_labels, premeasure_vertical_bar_labels, prepare_bar_series,
+    resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
+    try_emit_inside_segment_label, validate_optional_label_overrides,
 };
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
@@ -20,21 +20,27 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
-    PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, SeriesObstacles,
+    PlotCanvas, PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, SeriesObstacles,
     collect_fixed_mark_marker_obstacles, collect_mark_domain_values, extract_secondary_axis_spec,
-    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
+    finalize_overlay_marks_and_collisions, has_secondary_line_overlay, resolve_chart_legend,
+    validate_marks,
 };
-use crate::charts::scales::{CompensatedSum, validate_categories};
+use crate::charts::multi_scenario_lines::{
+    END_LABEL_WEIGHT, RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak,
+    cap_center_offsets, emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
+};
+use crate::charts::scales::{CompensatedSum, normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartSegmentLabelStats, ChartStroke,
-    ChartViewport, pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartEndLabelStats, ChartError, ChartOutput, ChartPrimitive,
+    ChartSegmentLabelStats, ChartStroke, ChartViewport, TextBoxMetrics, pt_from_f64,
+    pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
-use crate::charts::theme::ChartTheme;
+use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
-use crate::spec::{Rgba, SegmentLabelMode, StrokeStyle};
-use crate::text::{FontMeasurer, TextMeasureStyle};
+use crate::spec::{EndLabelMode, Rgba, SegmentLabelMode, SeriesEmphasis, StrokeStyle};
+use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
 pub const STACKED_TIMELINE_BARS_BAND_PADDING: f64 = 0.34;
@@ -51,6 +57,7 @@ pub struct StackedTimelineBarsInput {
     pub show_totals: bool,
     pub total_labels: Option<Vec<Option<String>>>,
     pub segment_labels: SegmentLabelMode,
+    pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -73,6 +80,123 @@ fn total_label_placement(pos_sum: f64, neg_sum: f64) -> VerticalLabelPlacement {
     }
 }
 
+struct PreparedStackedEndLabel {
+    text: String,
+    metrics: TextBoxMetrics,
+    top_offset: f64,
+    bottom_offset: f64,
+}
+
+struct PremeasuredStackedEndLabels {
+    labels: Vec<Option<PreparedStackedEndLabel>>,
+    missing_glyphs: Vec<MissingGlyph>,
+    end_label_gap: f64,
+    right_pad: Pt,
+    top_pad: Pt,
+    max_right_top_offset: f64,
+    max_right_bot_offset: f64,
+}
+
+fn premeasure_stacked_end_labels(
+    spec: &StackedTimelineBarsInput,
+    series: &[PreparedBarSeries],
+    last_cat_idx: usize,
+    resolved_vp: ResolvedChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+) -> Result<PremeasuredStackedEndLabels, ChartError> {
+    let end_labels = spec.end_labels;
+    let value_fmt = spec.value_fmt.as_ref();
+    let y_lim = spec.y_lim;
+    let end_label_gap = end_label_gap_pt(resolved_vp.is_compact);
+    if end_labels == EndLabelMode::None || y_lim.is_some_and(|lim| !is_valid_explicit_lim(lim)) {
+        return Ok(PremeasuredStackedEndLabels {
+            labels: Vec::new(),
+            missing_glyphs: Vec::new(),
+            end_label_gap,
+            right_pad: Pt::ZERO,
+            top_pad: Pt::ZERO,
+            max_right_top_offset: 0.0,
+            max_right_bot_offset: 0.0,
+        });
+    }
+
+    let end_label_tnum = match end_labels {
+        EndLabelMode::NameAndValue => true,
+        EndLabelMode::Name | EndLabelMode::None => false,
+    };
+    let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let end_label_style = TextMeasureStyle {
+        families: &family_refs,
+        size: resolved_vp.typography.value_size,
+        weight: END_LABEL_WEIGHT,
+        italic: false,
+        letter_spacing: Pt::ZERO,
+        tnum: end_label_tnum,
+    };
+
+    let mut labels = Vec::with_capacity(series.len());
+    let mut missing_glyphs = Vec::new();
+    let mut max_right_label_w = 0.0_f64;
+    let mut max_right_top_offset = 0.0_f64;
+    let mut max_right_bot_offset = 0.0_f64;
+    let mut any_end_label = false;
+
+    for s in series {
+        let last_val = s.values.get(last_cat_idx).copied().unwrap_or(0.0);
+        if last_val == 0.0 {
+            labels.push(None);
+            continue;
+        }
+        let content = match end_labels {
+            EndLabelMode::None => {
+                labels.push(None);
+                continue;
+            }
+            EndLabelMode::Name => s.name.clone(),
+            EndLabelMode::NameAndValue => {
+                let formatted = format_number(last_val, value_fmt)?;
+                format!("{} {formatted}", s.name)
+            }
+        };
+        let measured = fonts.measure_text(&content, &end_label_style);
+        missing_glyphs.extend(measured.missing_glyphs.iter().copied());
+        let metrics = TextBoxMetrics::from_measured(&measured);
+        let (top_offset, bottom_offset) = cap_center_offsets(metrics);
+        any_end_label = true;
+        max_right_label_w = max_right_label_w.max(f64::from(metrics.width.get()));
+        max_right_top_offset = max_right_top_offset.max(top_offset);
+        max_right_bot_offset = max_right_bot_offset.max(bottom_offset);
+        labels.push(Some(PreparedStackedEndLabel {
+            text: content,
+            metrics,
+            top_offset,
+            bottom_offset,
+        }));
+    }
+
+    let right_pad = if any_end_label {
+        pt_non_neg_from_f64("right_pad", end_label_gap + max_right_label_w)?
+    } else {
+        Pt::ZERO
+    };
+    let top_pad = if any_end_label {
+        pt_non_neg_from_f64("top_pad", max_right_top_offset)?
+    } else {
+        Pt::ZERO
+    };
+
+    Ok(PremeasuredStackedEndLabels {
+        labels,
+        missing_glyphs,
+        end_label_gap,
+        right_pad,
+        top_pad,
+        max_right_top_offset,
+        max_right_bot_offset,
+    })
+}
+
 /// Renders a vertical zero-anchored `stackedTimelineBars` chart at the resolved `viewport`.
 pub fn render_stacked_timeline_bars(
     spec: &StackedTimelineBarsInput,
@@ -88,6 +212,12 @@ pub fn render_stacked_timeline_bars(
         ChartOrientation::Vertical,
         None,
     )?;
+    if spec.end_labels != EndLabelMode::None && has_secondary_line_overlay(&spec.marks) {
+        return Err(ChartError::InvalidInput {
+            field: "end_labels",
+            message: "secondary lineOverlay requires end_labels to be None".to_owned(),
+        });
+    }
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let prepared_series = prepare_bar_series(
@@ -199,11 +329,32 @@ pub fn render_stacked_timeline_bars(
         .missing_glyphs
         .extend(premeasured_segments.missing_glyphs.iter().copied());
 
+    let last_cat_idx = spec.categories.len() - 1;
+    let premeasured_end_labels = premeasure_stacked_end_labels(
+        spec,
+        &prepared_series,
+        last_cat_idx,
+        resolved_vp,
+        theme,
+        fonts,
+    )?;
+    label_pads
+        .missing_glyphs
+        .extend(premeasured_end_labels.missing_glyphs.iter().copied());
+
+    let all_nonzero_last = prepared_series
+        .iter()
+        .all(|s| s.values.get(last_cat_idx).copied().unwrap_or(0.0) != 0.0);
+    let legend_default = if spec.end_labels != EndLabelMode::None && all_nonzero_last {
+        PresetLegendDefault::SuppressByDefault
+    } else {
+        PresetLegendDefault::ShowWhenNonEmpty
+    };
     let (legend_entries, legend_loc) = resolve_chart_legend(
         box_legend_entries(&prepared_series),
         &spec.marks,
         spec.legend_loc,
-        PresetLegendDefault::ShowWhenNonEmpty,
+        legend_default,
         theme,
     );
 
@@ -228,7 +379,7 @@ pub fn render_stacked_timeline_bars(
         chrome: spec.chrome,
         top_pad: label_pads.top_pad,
         bottom_pad: label_pads.bottom_pad,
-        right_pad: Pt::ZERO,
+        right_pad: premeasured_end_labels.right_pad,
         left_pad: Pt::ZERO,
     };
     apply_vertical_bar_frame_pads(
@@ -240,10 +391,17 @@ pub fn render_stacked_timeline_bars(
         theme,
         fonts,
     )?;
+    frame_spec.top_pad = frame_spec.top_pad.max(premeasured_end_labels.top_pad);
     let premeasured_labels = label_pads.labels;
     let premeasured_missing_glyphs = label_pads.missing_glyphs;
 
+    let end_label_tnum = match spec.end_labels {
+        EndLabelMode::NameAndValue => true,
+        EndLabelMode::Name | EndLabelMode::None => false,
+    };
+    let min_end_label_gap = end_label_min_gap_pt(resolved_vp.is_compact);
     let mut segment_label_stats: Option<ChartSegmentLabelStats> = None;
+    let mut end_label_stats: Option<ChartEndLabelStats> = None;
     let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
@@ -300,6 +458,8 @@ pub fn render_stacked_timeline_bars(
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
             let mut seg_stats = ChartSegmentLabelStats::ZERO;
+            let mut last_bar_right: Option<f64> = None;
+            let mut last_cat_segments: Vec<(usize, f64, f64, f64)> = Vec::new();
 
             for (c_idx, ((&pos_sum, &neg_sum), &net_total)) in stacked
                 .pos_sums
@@ -323,6 +483,9 @@ pub fn render_stacked_timeline_bars(
                             message: format!("category index {c_idx} out of band scale bounds"),
                         })?;
                 let bar_right = pt_from_f64("separator.x1", f64::from(bar_x.get()) + bar_w_f64)?;
+                if c_idx == last_cat_idx {
+                    last_bar_right = Some(f64::from(bar_x.get()) + bar_w_f64);
+                }
 
                 let col_obs_start = series_obstacles.rects.len();
                 let mut pos_cursor = CompensatedSum::default();
@@ -360,6 +523,10 @@ pub fn render_stacked_timeline_bars(
                         })?;
                         (lo.min(hi), hi, StackSign::Negative)
                     };
+
+                    if c_idx == last_cat_idx {
+                        last_cat_segments.push((s_idx, val, seg_lo, seg_hi));
+                    }
 
                     if has_explicit_ylim && (seg_lo < bounds.d_min || seg_hi > bounds.d_max) {
                         ctx.clip_state = ChartClipState::Clipped;
@@ -534,11 +701,80 @@ pub fn render_stacked_timeline_bars(
                 }
             }
 
+            if spec.end_labels != EndLabelMode::None
+                && let Some(anchor_x_f64) = last_bar_right
+                && !last_cat_segments.is_empty()
+            {
+                let mut right_edge_items = Vec::with_capacity(last_cat_segments.len());
+                for &(s_idx, val, seg_lo, seg_hi) in &last_cat_segments {
+                    let Some(label) = premeasured_end_labels
+                        .labels
+                        .get(s_idx)
+                        .and_then(Option::as_ref)
+                    else {
+                        continue;
+                    };
+                    let vis_lo = seg_lo.clamp(bounds.d_min, bounds.d_max);
+                    let vis_hi = seg_hi.clamp(bounds.d_min, bounds.d_max);
+                    let mid_val = normalize_f64_zero(vis_lo + 0.5 * (vis_hi - vis_lo));
+                    let target_y = f64::from(ctx.value_scale.map(mid_val)?.get());
+                    let tie_key = if val > 0.0 {
+                        -(s_idx as isize) - 1
+                    } else {
+                        (s_idx as isize) + 1
+                    };
+                    let color = prepared_series
+                        .get(s_idx)
+                        .map_or(ctx.theme.label_color, |s| s.color);
+                    right_edge_items.push(RightEdgeEndLabelItem {
+                        series_idx: s_idx,
+                        target: ChartTarget::StackedSegment {
+                            category_index: last_cat_idx,
+                            series_index: s_idx,
+                        },
+                        tie_key,
+                        text: &label.text,
+                        color,
+                        emphasis: SeriesEmphasis::Secondary,
+                        metrics: label.metrics,
+                        top_offset: label.top_offset,
+                        bottom_offset: label.bottom_offset,
+                        target_y,
+                        marker_clearance_pt: 0.0,
+                    });
+                }
+                let before_len = label_boxes.len();
+                let mut canvas = PlotCanvas::from_cartesian(ctx);
+                end_label_stats = emit_right_edge_end_labels(
+                    &mut canvas,
+                    &mut right_edge_items,
+                    RightEdgeLabelParams {
+                        anchor_x_f64,
+                        end_label_gap: premeasured_end_labels.end_label_gap,
+                        min_gap: min_end_label_gap,
+                        max_right_top_offset: premeasured_end_labels.max_right_top_offset,
+                        max_right_bot_offset: premeasured_end_labels.max_right_bot_offset,
+                        end_label_tnum,
+                        tie_break: RightEdgeTieBreak::Custom,
+                    },
+                    &mut label_boxes,
+                )?;
+                for _ in before_len..label_boxes.len() {
+                    label_hosts.push(PrimaryBarLabelHost::FixedInside {
+                        own_rects: BarObstacleSpan::default(),
+                    });
+                }
+            }
+
             segment_label_stats = match spec.segment_labels {
                 SegmentLabelMode::None => None,
                 SegmentLabelMode::Fit => Some(seg_stats),
             };
-            let collision_prefix = stacked_collision_prefix(spec.show_totals, spec.segment_labels);
+            let collision_prefix = if spec.end_labels != EndLabelMode::None {
+                "chart labels overlap"
+            } else {
+                stacked_collision_prefix(spec.show_totals, spec.segment_labels)
+            };
             finalize_overlay_marks_and_collisions(
                 ctx,
                 &spec.marks,
@@ -554,5 +790,6 @@ pub fn render_stacked_timeline_bars(
         },
     )?;
     output.scene.segment_labels = segment_label_stats;
+    output.scene.end_labels = end_label_stats;
     Ok(output)
 }

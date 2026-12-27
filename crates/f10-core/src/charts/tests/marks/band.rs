@@ -272,6 +272,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
 
     // 3. Horizontal chart (`footballField`) value band produces VerticalStrip behind range bars.
     let ff = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {

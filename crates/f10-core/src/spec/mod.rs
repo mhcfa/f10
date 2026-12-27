@@ -12,16 +12,17 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use chart::{
     AreaSeriesSpec, AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind,
-    BubbleSizeLegendLoc, BubbleSpec, CalloutLeaderStyle, CalloutPointer, CalloutStyle,
-    CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartNodeSpec,
-    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartVisibility, DonutSpec, EndLabelMode,
-    FootballFieldColorMode, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
-    GroupedTreemapSpec, GrowthArrowStyle, HorizontalBarsSpec, LineGapMode, LineOverlayAxisSpec,
-    MarkLabelPlacement, MarkerPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec,
-    PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode,
-    SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec,
-    StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec,
-    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort, TreemapSpec, ValueDomainMode,
+    BubbleSizeLegendLoc, BubbleSizeLegendStyle, BubbleSpec, CalloutLeaderStyle, CalloutPointer,
+    CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
+    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartVisibility, DonutSpec,
+    EndLabelMode, FootballFieldColorMode, FootballFieldSpec, FootballFieldStyle, GroupedBarsSpec,
+    GroupedHorizontalBarsSpec, GroupedTreemapSpec, GrowthArrowStyle, HorizontalBarsSpec,
+    LineGapMode, LineInterpolation, LineOverlayAxisSpec, MarkLabelPlacement, MarkerPlacement,
+    MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode,
+    SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode, SeriesEmphasis, SeriesMarker,
+    SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
+    StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode,
+    TreemapLegendLoc, TreemapPercentBase, TreemapSort, TreemapSpec, TreemapTiling, ValueDomainMode,
     ValueLabelPlacement, VarianceBridgeSpec, XAxisPosition, XyAxis, XyBandSpanSpec,
     XyChartMarkSpec, XyGridlinesMode, XyLinesSpec, XyTickMarksMode, XyZeroBaselineMode,
     resolve_marker_cycle,
@@ -2998,6 +2999,7 @@ mod tests {
         assert_eq!(
             parsed_sec,
             ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(0.22), None, Some(0.28), Some(0.31)],
                 axis: LineOverlayAxisSpec::Secondary {
                     axis_label: Some("EBITDA Margin (%)".to_owned()),
@@ -3026,6 +3028,7 @@ mod tests {
         assert_eq!(
             min_primary,
             ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(10.0), None, Some(30.0)],
                 axis: LineOverlayAxisSpec::Primary {},
                 label: None,
@@ -3344,6 +3347,7 @@ mod tests {
         assert_eq!(
             bb,
             &BubbleSpec {
+                size_legend_style: None,
                 series: vec![BubbleSeriesSpec {
                     name: "EMEA".to_owned(),
                     points: vec![
@@ -5038,6 +5042,7 @@ mod tests {
         assert_eq!(
             parsed,
             ChartSpec::XyLines(XyLinesSpec {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 series: vec![XyLineSeriesSpec {
                     name: "Cohort A".to_owned(),
                     points: vec![

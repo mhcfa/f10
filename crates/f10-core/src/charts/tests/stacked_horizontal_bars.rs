@@ -252,6 +252,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
     // 4. Direct renderer validation guards (lineOverlay, growthArrow series index, invalid xLim).
     let mut bad_lo = spec.clone();
     bad_lo.marks.push(ChartMark::LineOverlay(LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values: vec![Some(10.0), Some(20.0), Some(30.0), Some(40.0)],
         axis: LineOverlayAxis::Primary,
         label: None,

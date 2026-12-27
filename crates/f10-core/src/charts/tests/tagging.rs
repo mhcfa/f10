@@ -346,6 +346,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 5. stackedTimelineBars (with separators + inside segment labels + totals)
     let stb = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["FY23", "FY24"].into_iter().map(str::to_owned).collect(),
         series: vec![
             BarSeriesInput {
@@ -533,6 +534,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 8. multiScenarioLines (both 0-in-domain and 0-outside-domain; PAV leaders + early-ending backdrop)
     let msl_with_zero = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -732,6 +734,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 10. footballField (normal bar + midpoint diamond + degenerate low==high tick; both 0 outside & inside domain)
     let ff_no_zero = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {
@@ -813,6 +816,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
     // 10b. footballField diverging mode: single Tagged Shape wrapper with BaselineX(x_mid)
     //      holding 2 contiguous rects for two-sided, 1 rect for one-sided, and 0 wrappers when clipped out.
     let ff_div = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Diverging {
             ranges: vec![
                 DivergingFootballFieldRangeInput {
@@ -998,6 +1002,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 12. bubble (with size legend + inside & perimeter labels)
     let bub = BubbleInput {
+        size_legend_style: None,
         series: vec![BubbleSeriesInput {
             name: "EMEA".to_owned(),
             points: vec![
@@ -1173,6 +1178,9 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 16. groupedTreemap
     let gtm = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             TreemapGroupInput {
                 label: "Tech".to_owned(),
@@ -1444,6 +1452,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(53.0), Some(53.0), Some(53.0), Some(53.0)],
                 axis: LineOverlayAxis::Primary,
                 label: Some("Avg".to_owned()),
@@ -1455,6 +1464,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 marker_placement: None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(0.2), Some(0.3), Some(0.25), Some(0.4)],
                 axis: LineOverlayAxis::Secondary {
                     axis_label: Some("Margin".to_owned()),
@@ -1623,6 +1633,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(53.0), Some(53.0), Some(53.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -1918,6 +1929,9 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
 
     // 2. groupedTreemap with sort: Descending preserves authored group_index and item_index.
     let gtm = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             TreemapGroupInput {
                 label: "SmallGrp".to_owned(),
@@ -1993,6 +2007,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
 
     // 3. bubble painter's order (descending radius) preserves authored (series_index, point_index).
     let bub = BubbleInput {
+        size_legend_style: None,
         series: vec![
             BubbleSeriesInput {
                 name: "S0".to_owned(),
@@ -2062,6 +2077,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
 
     // 4. Crossing multiScenarioLines & stackedArea preserve authored Series(s) indices on labels.
     let crossing_msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -2261,6 +2277,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
     // 6. `xyLines` semantic tagging: Stroke, Marker (with Center anchor), PAV Leader, Label,
     //    early-ending Backdrop, XY Marks, zero empty Tagged wrappers, and zero_baseline == None.
     let xl = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         series: vec![
             XyLineSeriesInput {
                 name: "Early".to_owned(),

@@ -53,6 +53,7 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
     // 2. Branching dataset: Historical ending at FY24, Bull/Base/Bear starting at FY24,
     // gapped series with None in the middle, isolated single-point series, and SeriesMarker::None series.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"]
             .into_iter()
             .map(str::to_owned)
@@ -269,6 +270,7 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
 
     // 3. Extreme out-of-range points under explicit `yLim` clip cleanly in f64 without error or drift.
     let extreme_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -392,6 +394,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     // and omitted `legendLoc`: measured right_pad keeps labels inside viewport, legend suppressed,
     // 1D PAV separates strictly >= min_gap (2.0pt) with 0.6pt connectors and 0 collisions.
     let clustered_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY23", "FY24", "FY25E", "FY26E"]
             .into_iter()
             .map(str::to_owned)
@@ -556,6 +559,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     // 4. `endLabels: Name` renders name-only endpoint labels; early-ending series label flips below
     // when near plot_top and uses PAV when multiple series terminate at the same early index.
     let early_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E"]
             .into_iter()
             .map(str::to_owned)
@@ -623,6 +627,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         });
     }
     let short_crowded = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: many_series,
         forecast_start: None,
@@ -669,6 +674,7 @@ fn s21_regression_pav_f32_quantization_viewport_bottom_and_bottom_legend_bounds(
     theme.typography.compact.legend_size = pt(6.0);
 
     let base_low = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![LineSeriesInput {
             name: "Low".to_owned(),
@@ -729,6 +735,7 @@ fn s21_regression_premeasured_endpoint_missing_glyph_parity_under_chart_too_smal
     // CJK `series[0].name` with default `legendLoc: None` (legend suppressed) and `endLabels: NameAndValue`:
     // both readable and `CHART_TOO_SMALL` viewports must emit the exact same `MISSING_GLYPH` diagnostic!
     let cjk_series = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![LineSeriesInput {
             name: "乐观预期".to_owned(),
@@ -860,6 +867,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
     // Case A (reproduces exec summary Exhibit 2): Consensus ends below Base with wide open space beneath.
     let base_color = rgb(41, 132, 209);
     let case_a = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -942,6 +950,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
     // Case B (reproduces dark Exhibit 4): Peer Avg ends at FY26E with Accelerated rising sharply to its right.
     let accel_color = rgb(96, 165, 250);
     let case_b = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY24", "FY25", "FY26E", "FY27E", "FY28E", "FY29E"]
             .into_iter()
             .map(str::to_owned)
@@ -1028,6 +1037,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
 
     // Case C: Early-ending label boxed in above and below by crossing lines gets a callout_fill backdrop pill.
     let case_c = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["C0", "C1", "C2", "C3"]
             .into_iter()
             .map(str::to_owned)
@@ -1107,6 +1117,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
 
     // 1. Clustered right-edge endpoints trigger PAV shift and connector starts at center(last_idx) + clearance.
     let clustered = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             LineSeriesInput {
@@ -1186,6 +1197,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
     // Long labels on a narrower viewport make `Middle` overflow the left edge / hit Y ticks,
     // so `Start` strictly wins while clearing the `UpperLeft` legend card vertically.
     let early = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -1284,6 +1296,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
     let series3_pale = rgb(0x9D, 0xC3, 0xE6); // ~1.84:1 on #FFFFFF -> falls back to label_color
 
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             LineSeriesInput {
@@ -1351,6 +1364,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
     // 3.45 + 0.375 = 3.825pt above plot_top if unclamped, which would collide with a
     // referenceLine(100) RightAbove label (offset 3.0pt above plot_top) and trigger a backdrop pill.
     let clamped_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Top".to_owned(),
@@ -1428,6 +1442,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
     let dense_vals_a: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
     let dense_vals_b: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
     let dense = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: dense_cats,
         series: vec![
             LineSeriesInput {
@@ -1503,6 +1518,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
     // 2. Out-of-range right-edge endpoint with explicit Circle marker draws NO marker (`drew_marker == None`),
     //    so connector starts at `last_cat_x + 1.5pt` (not `last_cat_x + 4.875pt`).
     let oob = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             LineSeriesInput {
@@ -1580,6 +1596,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
             vals_b[i] = Some(14.0);
         }
         let lower = MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             categories: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
                 .into_iter()
                 .map(str::to_owned)
@@ -1685,6 +1702,7 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
     // card: `Middle` overlaps the card's x-span (forcing downward PAV clamping), whereas `Start`
     // clears the card horizontally with ~0 displacement and must win over clamped `Middle`.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
             .into_iter()
             .map(str::to_owned)
@@ -1800,6 +1818,7 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
     // (`100.0`) so `PAV_QUANT_MARGIN_PT` (0.01pt <= 1.0pt threshold) nudges `relaxed_y != target_y`
     // while keeping `displaced == 0` and `max_shift == Pt::ZERO`.
     let clean = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -1971,6 +1990,7 @@ fn multi_scenario_lines_gap_mode_connect_bridges_interior_nulls_preserves_marker
     let c_bridged = rgb(37, 99, 235);
     let c_single = rgb(245, 158, 11);
     let base_6 = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["C0", "C1", "C2", "C3", "C4", "C5"]
             .into_iter()
             .map(str::to_owned)
@@ -2130,6 +2150,7 @@ fn multi_scenario_lines_gap_mode_connect_bridges_interior_nulls_preserves_marker
 
     // 2. Exact 3-category `[null, 10, null]` single-point series under Break vs Connect.
     let single_3_break = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Spot".to_owned(),
@@ -2184,6 +2205,7 @@ fn multi_scenario_lines_gap_mode_connect_bridges_interior_nulls_preserves_marker
     //    `Connect` merges into 1 single 4-vertex dashed `Path` while keeping markers at `[0, 1, 3, 4]`
     //    and right-edge `endLabels` at idx 4 unchanged.
     let dashed_break = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4", "Q5"]
             .into_iter()
             .map(str::to_owned)
@@ -2264,6 +2286,7 @@ fn multi_scenario_lines_gap_mode_connect_bridges_interior_nulls_preserves_marker
     //    of an early-ending series at (idx 2, y=45) forces the early-ending label to avoid the
     //    bridged segment (flipping below under Connect vs staying above under Break where the gap is open).
     let obstacle_break = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["C0", "C1", "C2", "C3", "C4"]
             .into_iter()
             .map(str::to_owned)
@@ -2332,6 +2355,7 @@ fn multi_scenario_lines_gap_mode_connect_clips_to_ylim_and_extreme_endpoints_wit
     //    2 disconnected clipped paths with exact f64 entry/exit slopes at y=100,
     //    out-of-bounds marker at idx 2 omitted, `ChartClipState::Clipped`.
     let overshoot = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["C0", "C1", "C2", "C3", "C4"]
             .into_iter()
             .map(str::to_owned)
@@ -2427,6 +2451,7 @@ fn multi_scenario_lines_gap_mode_connect_clips_to_ylim_and_extreme_endpoints_wit
     // 2. `[-f64::MAX, null, f64::MAX]` under `Connect` with explicit `yLim: (0, 100)`:
     //    1 finite vertical slab-crossing segment without overflow, 0 markers, `ChartClipState::Clipped`.
     let extreme = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["L", "M", "R"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Extreme".to_owned(),
@@ -2622,6 +2647,7 @@ fn multi_scenario_lines_gap_mode_default_byte_parity_and_line_overlay_isolation(
     let c_host = rgb(37, 99, 235);
     let c_overlay = rgb(220, 38, 38);
     let host_with_overlay = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4", "Q5"]
             .into_iter()
             .map(str::to_owned)
@@ -2646,6 +2672,7 @@ fn multi_scenario_lines_gap_mode_default_byte_parity_and_line_overlay_isolation(
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(50.0), Some(45.0), None, Some(35.0), Some(25.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -2807,6 +2834,7 @@ fn editorial_tier_1a_scenario_7_emphasis_paint_order_legend_swatches_and_marker_
     //    - end-label weights (600 / 500 / 400) & muted `muted_label_color` fallback on BOTH right-edge and early-ending labels
     //    - declaration order preserved in legend & ChartTarget::Series indices.
     let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -2995,6 +3023,7 @@ fn editorial_tier_1a_scenario_7_emphasis_paint_order_legend_swatches_and_marker_
     //    - out-of-domain endpoint under explicit yLim is skipped without shifting inward.
     for gap_mode in [LineGapMode::Break, LineGapMode::Connect] {
         let sparse = MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             categories: ["C0", "C1", "C2", "C3", "C4"]
                 .into_iter()
                 .map(str::to_owned)

@@ -8,8 +8,8 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT,
-    POINT_MARKER_RADIUS_REGULAR_PT, PresetLegendDefault, SeriesObstacles, XyAxisLimitKinds,
-    XyChartMark, collect_xy_hard_obstacles, collect_xy_mark_domain_values,
+    POINT_MARKER_RADIUS_REGULAR_PT, PresetLegendDefault, Segment2D, SeriesObstacles,
+    XyAxisLimitKinds, XyChartMark, collect_xy_hard_obstacles, collect_xy_mark_domain_values,
     finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
     validate_xy_marks,
 };
@@ -26,9 +26,10 @@ use crate::spec::{Rgba, StrokeStyle, resolve_marker_cycle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::{
-    POINT_LABEL_WEIGHT, PointLabelEnv, PreparedPointLabel, SCATTER_AUTO_PAD_FRACTION,
-    XY_COLLISION_PREFIX, build_xy_extra_domain_values, check_point_in_bounds, clamp_marker_aabb,
-    place_perimeter_point_label, premeasure_point_label, resolve_series_color, validate_xy_coord,
+    POINT_LABEL_WEIGHT, PointLabelEnv, PointLabelPlacement, PreparedPointLabel,
+    SCATTER_AUTO_PAD_FRACTION, XY_COLLISION_PREFIX, build_xy_extra_domain_values,
+    check_point_in_bounds, clamp_marker_aabb, place_perimeter_point_label, premeasure_point_label,
+    resolve_series_color, validate_xy_coord,
 };
 
 /// Bound `(x, y)` datum inside `ScatterSeriesInput`.
@@ -280,29 +281,37 @@ pub fn render_scatter(
                         series_obstacles.rects.push(aabb);
                     }
                     if let Some(label) = pt.label.as_ref() {
-                        pending_labels.push((cx, cy, obstacle_r + label_gap, label));
+                        pending_labels.push((cx, cy, obstacle_r, label));
                     }
                 }
             }
 
             let mut hard_obstacles = collect_xy_hard_obstacles(ctx, &[], pending_labels.len());
             let mut primary_label_boxes = Vec::with_capacity(pending_labels.len());
-            let label_env = PointLabelEnv {
-                plot_aabb,
-                viewport_aabb,
-                series_obstacles: &series_obstacles,
-            };
-            for (cx, cy, offset, label) in pending_labels {
-                place_perimeter_point_label(
-                    ctx,
-                    label,
-                    (cx, cy),
-                    offset,
-                    label_env,
-                    &mut hard_obstacles,
-                    &mut primary_label_boxes,
-                )?;
+            let mut placed_leaders: Vec<Segment2D> = Vec::new();
+            {
+                let label_env = PointLabelEnv {
+                    plot_aabb,
+                    viewport_aabb,
+                    series_obstacles: &series_obstacles,
+                };
+                for (cx, cy, anchor_r, label) in pending_labels {
+                    place_perimeter_point_label(
+                        ctx,
+                        label,
+                        PointLabelPlacement {
+                            anchor: (cx, cy),
+                            anchor_r,
+                            label_gap,
+                            env: label_env,
+                        },
+                        &mut hard_obstacles,
+                        &mut placed_leaders,
+                        &mut primary_label_boxes,
+                    )?;
+                }
             }
+            series_obstacles.segments.extend(placed_leaders);
 
             finalize_xy_overlay_marks_and_collisions(
                 ctx,

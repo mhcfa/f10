@@ -25,6 +25,7 @@ use crate::text::TextShaper;
 
 fn primary_overlay(values: Vec<Option<f64>>) -> LineOverlayMark {
     LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values,
         axis: LineOverlayAxis::Primary,
         label: None,
@@ -44,6 +45,7 @@ fn secondary_overlay(
     y_lim: Option<(f64, f64)>,
 ) -> LineOverlayMark {
     LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values,
         axis: LineOverlayAxis::Secondary {
             axis_label: axis_label.map(str::to_owned),
@@ -91,6 +93,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
     // Direct API rejects secondary lineOverlay when end_labels != None.
     for mode in [EndLabelMode::NameAndValue, EndLabelMode::Name] {
         let input = MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
             series: vec![LineSeriesInput {
                 name: "Base".to_owned(),
@@ -125,6 +128,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
 
     // With end_labels == None, compiles cleanly with left+right axes and top legend [Base, EBITDA Margin].
     let valid_sec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -175,6 +179,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
     let mut prim = primary_overlay(vec![Some(95.0), Some(110.0), Some(125.0)]);
     prim.label = Some("Consensus".to_owned());
     let valid_prim = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -303,6 +308,7 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
         ));
 
         let ff = FootballFieldInput {
+            style: crate::spec::FootballFieldStyle::Bar,
             mode: FootballFieldMode::Uniform {
                 ranges: vec![
                     FootballFieldRangeInput {
@@ -601,6 +607,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
 
     // 2. stackedTimelineBars
     let stb = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -747,6 +754,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
 
     // 5. multiScenarioLines (with end_labels: None because marks includes a secondary overlay).
     let msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -2104,6 +2112,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     // Series 0 ends early at slot 1 (`val = 50`) while dense crossing series force its early label
     // to emit an opaque backdrop `Rect` in `emit_early_label_with_backdrop`.
     let make_msl = |marks: Vec<ChartMark>| MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -2624,6 +2633,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_stk = primary_overlay(vec![Some(90.0), Some(65.0), Some(90.0)]);
     ov_stk.marker = SeriesMarker::Circle;
     let stk_tall = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![
             BarSeriesInput {
@@ -2892,6 +2902,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     // Scenario 3: multiScenarioLines (`bar_label_hosts == None`) early-ending label overlapping
     // a lineOverlay marker stays unmoved and emits CHART_LABEL_COLLISION.
     let msl_base = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -3558,6 +3569,7 @@ fn line_overlay_value_label_prefers_clearance_margin_over_near_kiss_bar_label() 
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![
                 Some(18.0),
                 Some(58.0),
@@ -3630,6 +3642,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
     //    fallback, and interior showValues uses stroke-only offset under markerPlacement: Endpoints.
     let c_mut = rgb(140, 140, 140);
     let mut sec_muted = LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values: vec![Some(0.20), Some(0.50), Some(0.80)],
         axis: LineOverlayAxis::Secondary {
             axis_label: Some("Margin".to_owned()),
@@ -3765,6 +3778,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
         legend_ncol: None,
         chrome: CartesianChrome::default(),
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(50.0), Some(50.0), Some(50.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -3832,6 +3846,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
         chrome: CartesianChrome::default(),
         marks: vec![
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(50.0), Some(92.0), Some(50.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -3872,6 +3887,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
     // 4. stackedTimelineBars segmentLabels: Fit honors filtered lineOverlay fixed marker obstacles:
     //    interior point without marker (Endpoints) does NOT occlude segment label, whereas All DOES.
     let make_stb = |mp: MarkerPlacement| StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![BarSeriesInput {
             name: "Core".to_owned(),
@@ -3890,6 +3906,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
         legend_ncol: None,
         chrome: CartesianChrome::default(),
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(50.0), Some(50.0), Some(50.0)],
             axis: LineOverlayAxis::Primary,
             label: None,

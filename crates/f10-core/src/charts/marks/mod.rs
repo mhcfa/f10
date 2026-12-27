@@ -30,8 +30,8 @@ use crate::charts::scene::{
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::spec::{
-    CalloutLeaderStyle, CalloutPointer, CalloutStyle, GrowthArrowStyle, MarkerPlacement, Rgba,
-    SeriesEmphasis, SeriesMarker, StrokeStyle, ValueDomainMode,
+    CalloutLeaderStyle, CalloutPointer, CalloutStyle, GrowthArrowStyle, LineInterpolation,
+    MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker, StrokeStyle, ValueDomainMode,
 };
 pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
 
@@ -46,11 +46,11 @@ pub(crate) use self::common::{
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;
-pub(crate) use self::geom::{
-    Aabb, AreaTrapezoid, Segment2D, SeriesObstacles, segment_intersects_aabb,
-};
 #[cfg(test)]
-pub(crate) use self::geom::{segment_interior_overlap_length, segments_intersect};
+pub(crate) use self::geom::segment_interior_overlap_length;
+pub(crate) use self::geom::{
+    Aabb, AreaTrapezoid, Segment2D, SeriesObstacles, segment_intersects_aabb, segments_intersect,
+};
 pub(crate) use self::growth_arrow::{
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, apply_growth_arrow_frame_pads,
 };
@@ -196,6 +196,7 @@ pub struct LineOverlayMark {
     pub label: Option<String>,
     pub color: Option<Rgba>,
     pub line_style: Option<StrokeStyle>,
+    pub interpolation: LineInterpolation,
     pub marker: SeriesMarker,
     pub emphasis: SeriesEmphasis,
     pub marker_placement: Option<MarkerPlacement>,
@@ -1184,6 +1185,7 @@ mod fixed_obstacle_and_pill_tests {
                     label: None,
                     color: None,
                     line_style: None,
+                    interpolation: LineInterpolation::Linear,
                     marker: SeriesMarker::Auto,
                     emphasis: SeriesEmphasis::Secondary,
                     marker_placement: None,
@@ -1200,6 +1202,7 @@ mod fixed_obstacle_and_pill_tests {
                     label: None,
                     color: None,
                     line_style: None,
+                    interpolation: LineInterpolation::Linear,
                     marker: SeriesMarker::Auto,
                     emphasis: SeriesEmphasis::Secondary,
                     marker_placement: None,
@@ -1355,6 +1358,7 @@ mod fixed_obstacle_and_pill_tests {
                 label: None,
                 color: Some(rgb(220, 38, 38)),
                 line_style: None,
+                interpolation: LineInterpolation::Linear,
                 marker: SeriesMarker::None,
                 emphasis: SeriesEmphasis::Secondary,
                 marker_placement: None,

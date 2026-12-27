@@ -3,6 +3,7 @@
 
 mod cartesian;
 mod editorial_1b;
+mod editorial_2a;
 mod football_field;
 mod grouped_bars;
 mod grouped_horizontal_bars;
@@ -327,6 +328,7 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
 
     // 1. multiScenarioLines: `0.7 + 0.1435` with `{:.1%}` renders `"84.4%"` (not `"84.3%"`).
     let lines = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![LineSeriesInput {
             name: "Share".to_owned(),
@@ -453,6 +455,7 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
 
     // 4. footballField: `14.35` with `{:+.1f} pp` renders `"+14.4 pp"`.
     let ff = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![FootballFieldRangeInput {
                 label: "Spread".to_owned(),

@@ -283,7 +283,7 @@ pub(super) fn quantize_rect_inward(rect: RectF64) -> Result<Option<Rect>, ChartE
     )?))
 }
 
-fn quantize_span_inward(
+pub(super) fn quantize_span_inward(
     field: &'static str,
     lo: f64,
     hi: f64,

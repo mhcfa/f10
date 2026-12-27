@@ -1,6 +1,7 @@
 //! Sparse polyline segmentation, `f64` vertical slab clipping, and haloed marker emission.
 
 use crate::charts::cartesian::CartesianPlotContext;
+use crate::charts::curves::{CurveXAxis, emit_monotone_cubic_run};
 use crate::charts::marks::{Aabb, AxisLimitKind, Segment2D, SeriesObstacles, scale_rgba_alpha};
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
@@ -10,7 +11,10 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Point, Pt};
-use crate::spec::{LineGapMode, MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker, StrokeStyle};
+use crate::spec::{
+    LineGapMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker,
+    StrokeStyle,
+};
 
 use super::{PreparedSeries, category_center};
 
@@ -175,12 +179,14 @@ pub(crate) struct SparseLineSeriesView<'a> {
     pub line_style: StrokeStyle,
     pub marker: Option<ChartMarkerShape>,
     pub marker_placement: MarkerPlacement,
+    pub interpolation: LineInterpolation,
     pub target: &'a ChartTarget,
 }
 
-/// Emits one sparse vertical polyline clipped in overflow-safe `f64` against `value_scale`'s
-/// domain, recording drawn segments into `obstacles` and returning `ChartClipState::Clipped` iff
-/// `limit_kind == AxisLimitKind::Explicit` and any non-null point lies outside `[d_min, d_max]`.
+/// Emits one sparse vertical polyline (or monotone cubic smooth curve) clipped in overflow-safe
+/// `f64` against `value_scale`'s domain, recording drawn segments/chords into `obstacles` and
+/// returning `ChartClipState::Clipped` iff `limit_kind == AxisLimitKind::Explicit` and any
+/// non-null point lies outside `[d_min, d_max]`.
 pub(crate) fn emit_sparse_polyline(
     ctx: &mut CartesianPlotContext<'_>,
     series: SparseLineSeriesView<'_>,
@@ -197,65 +203,123 @@ pub(crate) fn emit_sparse_polyline(
         style: series.line_style,
     };
     let mut stroke_primitives: Vec<ChartPrimitive> = Vec::new();
-    let mut chain: Vec<Point> = Vec::new();
-    let mut prev_point: Option<(f64, f64)> = None;
     let mut clip_state = ChartClipState::Unclipped;
 
-    for (idx, opt_val) in series.values.iter().enumerate() {
-        match opt_val {
-            Some(raw_val) => {
-                let val = normalize_f64_zero(*raw_val);
-                if limit_kind == AxisLimitKind::Explicit && (val < d_min || val > d_max) {
-                    clip_state = ChartClipState::Clipped;
-                }
-                let x_f64 = f64::from(category_center(ctx, idx)?.get());
-                if let Some((prev_x, prev_val)) = prev_point {
-                    if let Some(((cx0, cv0), (cx1, cv1))) =
-                        clip_segment_to_value_slab(prev_x, prev_val, x_f64, val, d_min, d_max)
-                    {
-                        let p0 = Point {
-                            x: pt_from_f64("line.x", cx0)?,
-                            y: value_scale.map(cv0)?,
-                        };
-                        let p1 = Point {
-                            x: pt_from_f64("line.x", cx1)?,
-                            y: value_scale.map(cv1)?,
-                        };
-                        if p1 != p0 {
-                            obstacles.segments.push(Segment2D {
-                                x1: f64::from(p0.x.get()),
-                                y1: f64::from(p0.y.get()),
-                                x2: f64::from(p1.x.get()),
-                                y2: f64::from(p1.y.get()),
-                            });
+    match series.interpolation {
+        LineInterpolation::Linear => {
+            let mut chain: Vec<Point> = Vec::new();
+            let mut prev_point: Option<(f64, f64)> = None;
+
+            for (idx, opt_val) in series.values.iter().enumerate() {
+                match opt_val {
+                    Some(raw_val) => {
+                        let val = normalize_f64_zero(*raw_val);
+                        if limit_kind == AxisLimitKind::Explicit && (val < d_min || val > d_max) {
+                            clip_state = ChartClipState::Clipped;
                         }
-                        if chain.last().copied() == Some(p0) {
-                            if p1 != p0 {
-                                chain.push(p1);
-                            }
-                        } else {
-                            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
-                            chain.push(p0);
-                            if p1 != p0 {
-                                chain.push(p1);
+                        let x_f64 = f64::from(category_center(ctx, idx)?.get());
+                        if let Some((prev_x, prev_val)) = prev_point {
+                            if let Some(((cx0, cv0), (cx1, cv1))) = clip_segment_to_value_slab(
+                                prev_x, prev_val, x_f64, val, d_min, d_max,
+                            ) {
+                                let p0 = Point {
+                                    x: pt_from_f64("line.x", cx0)?,
+                                    y: value_scale.map(cv0)?,
+                                };
+                                let p1 = Point {
+                                    x: pt_from_f64("line.x", cx1)?,
+                                    y: value_scale.map(cv1)?,
+                                };
+                                if p1 != p0 {
+                                    obstacles.segments.push(Segment2D {
+                                        x1: f64::from(p0.x.get()),
+                                        y1: f64::from(p0.y.get()),
+                                        x2: f64::from(p1.x.get()),
+                                        y2: f64::from(p1.y.get()),
+                                    });
+                                }
+                                if chain.last().copied() == Some(p0) {
+                                    if p1 != p0 {
+                                        chain.push(p1);
+                                    }
+                                } else {
+                                    flush_polyline_chain(
+                                        &mut stroke_primitives,
+                                        &mut chain,
+                                        stroke,
+                                    );
+                                    chain.push(p0);
+                                    if p1 != p0 {
+                                        chain.push(p1);
+                                    }
+                                }
+                            } else {
+                                flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                             }
                         }
-                    } else {
-                        flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+                        prev_point = Some((x_f64, val));
                     }
+                    None => match gap_mode {
+                        LineGapMode::Break => {
+                            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+                            prev_point = None;
+                        }
+                        LineGapMode::Connect => {}
+                    },
                 }
-                prev_point = Some((x_f64, val));
             }
-            None => match gap_mode {
-                LineGapMode::Break => {
-                    flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
-                    prev_point = None;
+            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+        }
+        LineInterpolation::Smooth => {
+            let plot_aabb = Aabb::from_rect(ctx.plot_box);
+            let mut run_points: Vec<(f64, f64)> = Vec::new();
+            let mut run_screen_xs: Vec<f64> = Vec::new();
+
+            for (idx, opt_val) in series.values.iter().enumerate() {
+                match opt_val {
+                    Some(raw_val) => {
+                        let val = normalize_f64_zero(*raw_val);
+                        if limit_kind == AxisLimitKind::Explicit && (val < d_min || val > d_max) {
+                            clip_state = ChartClipState::Clipped;
+                        }
+                        let x_f64 = f64::from(category_center(ctx, idx)?.get());
+                        run_points.push((idx as f64, val));
+                        run_screen_xs.push(x_f64);
+                    }
+                    None => match gap_mode {
+                        LineGapMode::Break => {
+                            emit_monotone_cubic_run(
+                                &run_points,
+                                CurveXAxis::Categorical {
+                                    screen_xs: &run_screen_xs,
+                                },
+                                value_scale,
+                                plot_aabb,
+                                stroke,
+                                &mut stroke_primitives,
+                                obstacles,
+                            )?;
+                            run_points.clear();
+                            run_screen_xs.clear();
+                        }
+                        LineGapMode::Connect => {}
+                    },
                 }
-                LineGapMode::Connect => {}
-            },
+            }
+            emit_monotone_cubic_run(
+                &run_points,
+                CurveXAxis::Categorical {
+                    screen_xs: &run_screen_xs,
+                },
+                value_scale,
+                plot_aabb,
+                stroke,
+                &mut stroke_primitives,
+                obstacles,
+            )?;
         }
     }
-    flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+
     ChartPrimitive::push_tagged(
         &mut ctx.clipped_primitives,
         ChartTag::target(series.target.clone(), ChartPart::Stroke, None),
@@ -342,6 +406,7 @@ pub(super) fn emit_polylines_and_markers(
     ctx: &mut CartesianPlotContext<'_>,
     prepared_series: &[PreparedSeries],
     gap_mode: LineGapMode,
+    interpolation: LineInterpolation,
     limit_kind: AxisLimitKind,
 ) -> Result<SeriesObstacles, ChartError> {
     let value_scale = ctx.value_scale;
@@ -373,6 +438,7 @@ pub(super) fn emit_polylines_and_markers(
                 line_style: s.line_style,
                 marker: s.marker,
                 marker_placement: s.marker_placement,
+                interpolation,
                 target: &target,
             };
             match emit_sparse_polyline(
@@ -399,6 +465,7 @@ pub(super) fn emit_polylines_and_markers(
                 line_style: s.line_style,
                 marker: s.marker,
                 marker_placement: s.marker_placement,
+                interpolation,
                 target: &target,
             };
             emit_sparse_markers(

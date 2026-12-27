@@ -10,6 +10,7 @@ use crate::charts::cartesian::{
     XyPlotContext, max_ticks_for_compact, render_xy_cartesian_frame_with_premeasured,
     solve_value_domain,
 };
+use crate::charts::curves::{CurveXAxis, emit_monotone_cubic_run};
 use crate::charts::marks::{
     Aabb, AxisLimitKind, PlotCanvas, PresetLegendDefault, PrimaryLabelEntry, Segment2D,
     SeriesObstacles, XyAxisLimitKinds, XyChartMark, collect_xy_mark_domain_values,
@@ -36,8 +37,8 @@ use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
 use crate::spec::{
-    ChartVisibility, EndLabelMode, MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker,
-    StrokeStyle, XAxisPosition,
+    ChartVisibility, EndLabelMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis,
+    SeriesMarker, StrokeStyle, XAxisPosition,
 };
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -78,6 +79,7 @@ pub struct XyLinesInput {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub interpolation: LineInterpolation,
     pub end_labels: EndLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -159,6 +161,26 @@ pub fn render_xy_lines(
             x_values.push(x);
             y_values.push(y);
             points.push(XyLinePointInput { x, y });
+        }
+        match spec.interpolation {
+            LineInterpolation::Linear => {}
+            LineInterpolation::Smooth => {
+                for (p_idx, pair) in points.windows(2).enumerate() {
+                    if let [prev, next] = pair
+                        && prev.x >= next.x
+                    {
+                        return Err(ChartError::InvalidInput {
+                            field: "series",
+                            message: format!(
+                                "series[{s_idx}].points[{}].x ({}) must be strictly greater than points[{p_idx}].x ({}) when interpolation is Smooth",
+                                p_idx + 1,
+                                next.x,
+                                prev.x
+                            ),
+                        });
+                    }
+                }
+            }
         }
         let Some(&last_pt) = points.last() else {
             return Err(ChartError::InvalidInput {
@@ -378,8 +400,9 @@ pub fn render_xy_lines(
         fonts,
         &premeasured_missing_glyphs,
         |ctx| {
-            // 1-2. 2D slab-clipped polylines and haloed in-bounds markers.
-            let series_obstacles = emit_xy_polylines_and_markers(ctx, &prepared_series, limits)?;
+            // 1-2. 2D slab-clipped polylines (or smooth monotone cubics) and haloed in-bounds markers.
+            let series_obstacles =
+                emit_xy_polylines_and_markers(ctx, &prepared_series, spec.interpolation, limits)?;
 
             // 3. Shared right-edge 1D PAV and inline early-ending endpoint labels.
             let (x_min, x_max) = ctx.x_scale.domain();
@@ -415,6 +438,10 @@ pub fn render_xy_lines(
                 if right_edge_x.is_some_and(|rx| s.last_x.to_bits() == rx.to_bits()) {
                     right_edge_items.push(RightEdgeEndLabelItem {
                         series_idx: s.series_idx,
+                        target: ChartTarget::Series {
+                            series_index: s.series_idx,
+                        },
+                        tie_key: s.series_idx as isize,
                         text: &label.text,
                         color: s.color,
                         emphasis: s.emphasis,
@@ -527,6 +554,7 @@ pub fn render_xy_lines(
 fn emit_xy_polylines_and_markers(
     ctx: &mut XyPlotContext<'_>,
     prepared_series: &[PreparedXyLineSeries],
+    interpolation: LineInterpolation,
     limits: XyAxisLimitKinds,
 ) -> Result<SeriesObstacles, ChartError> {
     let (x_min, x_max) = ctx.x_scale.domain();
@@ -540,8 +568,8 @@ fn emit_xy_polylines_and_markers(
     let plot_aabb = Aabb::from_rect(ctx.plot_box);
     let mut series_obstacles = SeriesObstacles::default();
 
-    // Emit 2D slab-clipped polylines then typed haloed markers per emphasis tier
-    // (`Muted` -> `Secondary` -> `Primary`) in authored declaration order within each tier.
+    // Emit 2D slab-clipped polylines (or smooth monotone cubics) then typed haloed markers per
+    // emphasis tier (`Muted` -> `Secondary` -> `Primary`) in authored declaration order.
     for tier in EMPHASIS_PAINT_TIERS {
         let line_width_pt =
             pt_non_neg_from_f64("line.width", emphasis_stroke_width_pt(tier, is_compact))?;
@@ -559,55 +587,79 @@ fn emit_xy_polylines_and_markers(
                 style: s.line_style,
             };
             let mut stroke_primitives: Vec<ChartPrimitive> = Vec::new();
-            let mut chain: Vec<Point> = Vec::new();
 
-            for pair in s.points.windows(2) {
-                let [prev_pt, pt] = pair else {
-                    continue;
-                };
-                if let Some(((cx0, cy0), (cx1, cy1))) = clip_segment_2d(
-                    (prev_pt.x, prev_pt.y),
-                    (pt.x, pt.y),
-                    (x_min, x_max),
-                    (y_min, y_max),
-                ) {
-                    let p0 = Point {
-                        x: ctx.x_scale.map(cx0)?,
-                        y: ctx.y_scale.map(cy0)?,
-                    };
-                    let p1 = Point {
-                        x: ctx.x_scale.map(cx1)?,
-                        y: ctx.y_scale.map(cy1)?,
-                    };
-                    if p0 == p1 {
-                        let prev_out = prev_pt.x < x_min
-                            || prev_pt.x > x_max
-                            || prev_pt.y < y_min
-                            || prev_pt.y > y_max;
-                        let curr_out = pt.x < x_min || pt.x > x_max || pt.y < y_min || pt.y > y_max;
-                        if prev_out || curr_out {
+            match interpolation {
+                LineInterpolation::Linear => {
+                    let mut chain: Vec<Point> = Vec::new();
+
+                    for pair in s.points.windows(2) {
+                        let [prev_pt, pt] = pair else {
+                            continue;
+                        };
+                        if let Some(((cx0, cy0), (cx1, cy1))) = clip_segment_2d(
+                            (prev_pt.x, prev_pt.y),
+                            (pt.x, pt.y),
+                            (x_min, x_max),
+                            (y_min, y_max),
+                        ) {
+                            let p0 = Point {
+                                x: ctx.x_scale.map(cx0)?,
+                                y: ctx.y_scale.map(cy0)?,
+                            };
+                            let p1 = Point {
+                                x: ctx.x_scale.map(cx1)?,
+                                y: ctx.y_scale.map(cy1)?,
+                            };
+                            if p0 == p1 {
+                                let prev_out = prev_pt.x < x_min
+                                    || prev_pt.x > x_max
+                                    || prev_pt.y < y_min
+                                    || prev_pt.y > y_max;
+                                let curr_out =
+                                    pt.x < x_min || pt.x > x_max || pt.y < y_min || pt.y > y_max;
+                                if prev_out || curr_out {
+                                    flush_polyline_chain(
+                                        &mut stroke_primitives,
+                                        &mut chain,
+                                        stroke,
+                                    );
+                                }
+                                continue;
+                            }
+                            series_obstacles.segments.push(Segment2D {
+                                x1: f64::from(p0.x.get()),
+                                y1: f64::from(p0.y.get()),
+                                x2: f64::from(p1.x.get()),
+                                y2: f64::from(p1.y.get()),
+                            });
+                            if chain.last().copied() == Some(p0) {
+                                chain.push(p1);
+                            } else {
+                                flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+                                chain.push(p0);
+                                chain.push(p1);
+                            }
+                        } else {
                             flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                         }
-                        continue;
                     }
-                    series_obstacles.segments.push(Segment2D {
-                        x1: f64::from(p0.x.get()),
-                        y1: f64::from(p0.y.get()),
-                        x2: f64::from(p1.x.get()),
-                        y2: f64::from(p1.y.get()),
-                    });
-                    if chain.last().copied() == Some(p0) {
-                        chain.push(p1);
-                    } else {
-                        flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
-                        chain.push(p0);
-                        chain.push(p1);
-                    }
-                } else {
                     flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                 }
+                LineInterpolation::Smooth => {
+                    let run: Vec<(f64, f64)> = s.points.iter().map(|pt| (pt.x, pt.y)).collect();
+                    emit_monotone_cubic_run(
+                        &run,
+                        CurveXAxis::Linear {
+                            x_scale: ctx.x_scale,
+                        },
+                        ctx.y_scale,
+                        plot_aabb,
+                        stroke,
+                        &mut stroke_primitives,
+                        &mut series_obstacles,
+                    )?;
+                }
             }
-            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
             ChartPrimitive::push_tagged(
                 &mut ctx.clipped_primitives,
                 ChartTag::target(

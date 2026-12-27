@@ -22,8 +22,8 @@ use crate::charts::{CartesianChrome, ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
 use crate::spec::{
-    BarColorMode, FootballFieldColorMode, FootballFieldSpec, GroupedHorizontalBarsSpec,
-    HorizontalBarsSpec, StackedHorizontalBarsSpec,
+    BarColorMode, EndLabelMode, FootballFieldColorMode, FootballFieldSpec,
+    GroupedHorizontalBarsSpec, HorizontalBarsSpec, StackedHorizontalBarsSpec,
 };
 
 pub(super) fn validate_horizontal_bars(
@@ -335,6 +335,7 @@ pub(super) fn validate_stacked_horizontal_bars(
             axis_label: spec.axis_label.as_deref(),
             value_fmt: spec.value_fmt.as_deref(),
             segment_labels: spec.segment_labels,
+            end_labels: EndLabelMode::None,
         },
         spec_path,
         active_theme,
@@ -746,6 +747,7 @@ pub(super) fn validate_football_field(
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedFootballField {
+        style: spec.style,
         mode,
         midpoint_color,
         midpoint_label,

@@ -519,6 +519,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
     let mut bad_sec = continuous_input;
     bad_sec.end_labels = EndLabelMode::NameAndValue;
     bad_sec.marks.push(ChartMark::LineOverlay(LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values: vec![Some(0.1), Some(0.2), Some(0.3), Some(0.4), Some(0.5)],
         axis: LineOverlayAxis::Secondary {
             axis_label: Some("Margin".to_owned()),
@@ -985,6 +986,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
     marks_only_legend
         .marks
         .push(ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(60.0), Some(75.0), Some(90.0)],
             axis: LineOverlayAxis::Primary,
             label: Some("Target Path".to_owned()),
@@ -1236,6 +1238,7 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
                 pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(52.0), Some(62.0), Some(76.0), Some(90.0), Some(104.0)],
                 axis: LineOverlayAxis::Primary,
                 label: Some("Prior Plan".to_owned()),
@@ -1344,6 +1347,7 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(0.22), Some(0.26), Some(0.31), Some(0.35)],
             axis: LineOverlayAxis::Secondary {
                 axis_label: Some("EBITDA Margin".to_owned()),
@@ -1632,6 +1636,7 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
                 pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(0.18), Some(0.25), Some(0.32), Some(0.28), Some(0.36)],
                 axis: LineOverlayAxis::Secondary {
                     axis_label: Some("Margin %".to_owned()),
@@ -2436,6 +2441,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(0.35), Some(0.55), Some(0.75)],
             axis: LineOverlayAxis::Primary,
             label: Some("Target".to_owned()),

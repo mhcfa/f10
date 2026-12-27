@@ -17,9 +17,9 @@ use crate::compiler::ingest::validate::{
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, ChartVisibility, ColorSpec, MarkerPlacement,
-    SegmentLabelMode, SeriesMarker, TickUnitMode, ValueLabelPlacement, XAxisPosition,
-    XyTickMarksMode,
+    AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, ChartVisibility, ColorSpec, EndLabelMode,
+    MarkerPlacement, SegmentLabelMode, SeriesMarker, TickUnitMode, ValueLabelPlacement,
+    XAxisPosition, XyTickMarksMode,
 };
 
 pub(super) struct AutoDomainInputs<'a> {
@@ -253,6 +253,7 @@ pub(super) struct StackedBarPrefixInput<'a> {
     pub(super) axis_label: Option<&'a str>,
     pub(super) value_fmt: Option<&'a str>,
     pub(super) segment_labels: SegmentLabelMode,
+    pub(super) end_labels: EndLabelMode,
 }
 
 pub(super) struct ValidatedStackedBarPrefix {
@@ -321,7 +322,22 @@ pub(super) fn validate_stacked_bar_prefix(
                 }
             }
             match input.segment_labels {
-                SegmentLabelMode::None => {}
+                SegmentLabelMode::None => match input.end_labels {
+                    EndLabelMode::NameAndValue => {
+                        if let Some(last_cat_idx) = input.categories.len().checked_sub(1) {
+                            for (s_idx, s) in validated_series.iter().enumerate() {
+                                if let Some(&val) = s.values.get(last_cat_idx)
+                                    && val != 0.0
+                                {
+                                    check_formatted_value(parsed.format(val), "valueFmt", || {
+                                        format!("{series_path}[{s_idx}].values[{last_cat_idx}]")
+                                    })?;
+                                }
+                            }
+                        }
+                    }
+                    EndLabelMode::Name | EndLabelMode::None => {}
+                },
                 SegmentLabelMode::Fit => {
                     for (s_idx, s) in validated_series.iter().enumerate() {
                         for (c_idx, &val) in s.values.iter().enumerate() {

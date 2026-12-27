@@ -10,6 +10,7 @@ import type {
   BubblePointSpec,
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
+  BubbleSizeLegendStyle,
   BubbleSpec,
   CalloutLeaderStyle,
   CalloutMarkSpec,
@@ -29,6 +30,7 @@ import type {
   FootballFieldColorMode,
   FootballFieldRangeSpec,
   FootballFieldSpec,
+  FootballFieldStyle,
   GroupedBarsSpec,
   GroupedHorizontalBarsSpec,
   GroupedTreemapSpec,
@@ -37,6 +39,7 @@ import type {
   HorizontalBarsSpec,
   HorizontalCartesianChromeOptions,
   LineGapMode,
+  LineInterpolation,
   LineOverlayAxisSpec,
   LineOverlayMarkSpec,
   LineSeriesSpec,
@@ -75,8 +78,10 @@ import type {
   TreemapItemSpec,
   TreemapLabelMode,
   TreemapLegendLoc,
+  TreemapPercentBase,
   TreemapSort,
   TreemapSpec,
+  TreemapTiling,
   ValueBandSpanSpec,
   ValueDomainMode,
   ValueLabelPlacement,
@@ -189,6 +194,7 @@ const LINE_OVERLAY_KEYS = taggedKeys<LineOverlayMarkSpec>({
   label: true,
   color: true,
   lineStyle: true,
+  interpolation: true,
   marker: true,
   emphasis: true,
   markerPlacement: true,
@@ -377,6 +383,7 @@ export const STACKED_TIMELINE_BARS_KEYS = taggedKeys<StackedTimelineBarsSpec>({
   showTotals: true,
   totalLabels: true,
   segmentLabels: true,
+  endLabels: true,
   categoryTickStep: true,
   legendLoc: true,
   legendNcol: true,
@@ -406,6 +413,7 @@ export const MULTI_SCENARIO_LINES_KEYS = taggedKeys<MultiScenarioLinesSpec>({
   yLim: true,
   domainMode: true,
   gapMode: true,
+  interpolation: true,
   endLabels: true,
   categoryTickStep: true,
   legendLoc: true,
@@ -501,6 +509,7 @@ export const STACKED_HORIZONTAL_BARS_KEYS = taggedKeys<StackedHorizontalBarsSpec
 });
 export const FOOTBALL_FIELD_KEYS = taggedKeys<FootballFieldSpec>({
   ranges: true,
+  style: true,
   colorMode: true,
   barColor: true,
   lowColor: true,
@@ -549,6 +558,7 @@ export const BUBBLE_KEYS = taggedKeys<BubbleSpec>({
   sizeFmt: true,
   sizeMax: true,
   sizeLegendLoc: true,
+  sizeLegendStyle: true,
   fillOpacity: true,
   legendLoc: true,
   legendNcol: true,
@@ -565,6 +575,7 @@ export const XY_LINES_KEYS = taggedKeys<XyLinesSpec>({
   yLim: true,
   xDomainMode: true,
   yDomainMode: true,
+  interpolation: true,
   endLabels: true,
   legendLoc: true,
   legendNcol: true,
@@ -612,11 +623,14 @@ export const TREEMAP_KEYS = taggedKeys<TreemapSpec>({
 });
 export const GROUPED_TREEMAP_KEYS = taggedKeys<GroupedTreemapSpec>({
   groups: true,
+  tiling: true,
   sort: true,
   valueFmt: true,
   percentFmt: true,
   tileLabels: true,
+  tilePercentBase: true,
   groupLabels: true,
+  showGroupTotals: true,
   legendLoc: true,
   legendNcol: true,
 });
@@ -906,6 +920,7 @@ export function normalizeLineOverlayFields<TLimits>(
       label?: string;
       color?: string;
       lineStyle?: StrokeStyle;
+      interpolation?: LineInterpolation;
       marker?: SeriesMarker;
       emphasis?: SeriesEmphasis;
       markerPlacement?: MarkerPlacement;
@@ -918,6 +933,7 @@ export function normalizeLineOverlayFields<TLimits>(
     if (mark.label !== undefined) out.label = mark.label;
     if (mark.color !== undefined) out.color = mark.color;
     if (mark.lineStyle !== undefined) out.lineStyle = mark.lineStyle;
+    if (mark.interpolation !== undefined) out.interpolation = mark.interpolation;
     if (mark.marker !== undefined) out.marker = mark.marker;
     if (mark.emphasis !== undefined) out.emphasis = mark.emphasis;
     if (mark.markerPlacement !== undefined) out.markerPlacement = mark.markerPlacement;
@@ -1652,6 +1668,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
       showTotals?: boolean;
       totalLabels?: readonly (string | null)[];
       segmentLabels?: SegmentLabelMode;
+      endLabels?: EndLabelMode;
       categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
@@ -1677,6 +1694,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
     );
     if (totalLabels !== undefined) out.totalLabels = totalLabels;
     if (spec.segmentLabels !== undefined) out.segmentLabels = spec.segmentLabels;
+    if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
     assignCategoryTickStep(out, spec, astPath);
     assignCartesianLegendChromeAndMarks(out, spec, astPath, seen);
     return out;
@@ -1783,6 +1801,7 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
       yLim?: AxisLimitsSpec;
       domainMode?: ValueDomainMode;
       gapMode?: LineGapMode;
+      interpolation?: LineInterpolation;
       endLabels?: EndLabelMode;
       categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
@@ -1803,6 +1822,7 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;
     if (spec.gapMode !== undefined) out.gapMode = spec.gapMode;
+    if (spec.interpolation !== undefined) out.interpolation = spec.interpolation;
     if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
     assignCategoryTickStep(out, spec, astPath);
     assignCartesianLegendChromeAndMarks(out, spec, astPath, seen);
@@ -2243,6 +2263,7 @@ export function normalizeFootballFieldFields<TLimits>(
     const out: MutableHorizontalCartesianChrome & {
       type: "footballField";
       ranges: readonly FootballFieldRangeSpec[];
+      style?: FootballFieldStyle;
       colorMode?: FootballFieldColorMode;
       barColor?: string;
       lowColor?: string;
@@ -2265,6 +2286,7 @@ export function normalizeFootballFieldFields<TLimits>(
       ranges,
     };
 
+    if (spec.style !== undefined) out.style = spec.style;
     if (spec.colorMode !== undefined) out.colorMode = spec.colorMode;
     if (spec.barColor !== undefined) out.barColor = spec.barColor;
     if (spec.lowColor !== undefined) out.lowColor = spec.lowColor;
@@ -2482,6 +2504,7 @@ export function normalizeBubbleFields<TLimits>(
       sizeFmt?: string;
       sizeMax?: number;
       sizeLegendLoc?: BubbleSizeLegendLoc;
+      sizeLegendStyle?: BubbleSizeLegendStyle;
       fillOpacity?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
@@ -2498,6 +2521,7 @@ export function normalizeBubbleFields<TLimits>(
       out.sizeMax = normalizeFiniteF64(spec.sizeMax, joinAstPath(astPath, "sizeMax"));
     }
     if (spec.sizeLegendLoc !== undefined) out.sizeLegendLoc = spec.sizeLegendLoc;
+    if (spec.sizeLegendStyle !== undefined) out.sizeLegendStyle = spec.sizeLegendStyle;
     if (spec.fillOpacity !== undefined) {
       out.fillOpacity = normalizeFiniteNumber(
         spec.fillOpacity,
@@ -2600,6 +2624,7 @@ export function normalizeXyLinesFields<TLimits>(
       yLim?: AxisLimitsSpec;
       xDomainMode?: ValueDomainMode;
       yDomainMode?: ValueDomainMode;
+      interpolation?: LineInterpolation;
       endLabels?: EndLabelMode;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
@@ -2610,6 +2635,7 @@ export function normalizeXyLinesFields<TLimits>(
     };
 
     assignXyChartAxes(out, spec, astPath, seen, normalizeLimits);
+    if (spec.interpolation !== undefined) out.interpolation = spec.interpolation;
     if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
     assignXyLegendChromeAndMarks(out, spec, astPath, seen);
     return out;
@@ -2986,22 +3012,28 @@ export function normalizeGroupedTreemapSpec(
     const out: {
       type: "groupedTreemap";
       groups: readonly TreemapGroupSpec[];
+      tiling?: TreemapTiling;
       sort?: TreemapSort;
       valueFmt?: string;
       percentFmt?: string;
       tileLabels?: TreemapLabelMode;
+      tilePercentBase?: TreemapPercentBase;
       groupLabels?: TreemapLabelMode;
+      showGroupTotals?: boolean;
       legendLoc?: TreemapLegendLoc;
       legendNcol?: number;
     } = {
       type: "groupedTreemap",
       groups,
     };
+    if (spec.tiling !== undefined) out.tiling = spec.tiling;
     if (spec.sort !== undefined) out.sort = spec.sort;
     if (spec.valueFmt !== undefined) out.valueFmt = spec.valueFmt;
     if (spec.percentFmt !== undefined) out.percentFmt = spec.percentFmt;
     if (spec.tileLabels !== undefined) out.tileLabels = spec.tileLabels;
+    if (spec.tilePercentBase !== undefined) out.tilePercentBase = spec.tilePercentBase;
     if (spec.groupLabels !== undefined) out.groupLabels = spec.groupLabels;
+    if (spec.showGroupTotals !== undefined) out.showGroupTotals = spec.showGroupTotals;
     if (spec.legendLoc !== undefined) out.legendLoc = spec.legendLoc;
     if (spec.legendNcol !== undefined) {
       out.legendNcol = normalizeFiniteNumber(spec.legendNcol, joinAstPath(astPath, "legendNcol"));

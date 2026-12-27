@@ -4,6 +4,7 @@
 
 pub(crate) mod bars;
 pub(crate) mod cartesian;
+pub(crate) mod curves;
 pub(crate) mod football_field;
 pub(crate) mod grouped_bars;
 pub(crate) mod grouped_horizontal_bars;
@@ -32,12 +33,12 @@ use crate::text::FontMeasurer;
 
 #[cfg(test)]
 pub(crate) use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartVisibility,
-    EndLabelMode, LineGapMode, MarkLabelPlacement, MarkerPlacement, PieLegendLoc,
-    SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode, SeriesEmphasis, SeriesMarker,
-    SliceLabelMode, SliceLabelPlacement, StackMode, TickUnitMode, TreemapLabelMode,
-    TreemapLegendLoc, TreemapSort, XAxisPosition, XyAxis, XyGridlinesMode, XyTickMarksMode,
-    XyZeroBaselineMode,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle, CategoryLinePosition,
+    ChartVisibility, EndLabelMode, FootballFieldStyle, LineGapMode, LineInterpolation,
+    MarkLabelPlacement, MarkerPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
+    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
+    TickUnitMode, TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort,
+    TreemapTiling, XAxisPosition, XyAxis, XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
 };
 pub(crate) use bars::{BarSeriesInput, ValueLabelMode};
 #[cfg(test)]

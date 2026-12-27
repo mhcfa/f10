@@ -454,6 +454,7 @@ fn c08_scenario_4_bubble_scaling_size_max_painters_order_opacity_and_zoom_invari
     let s0_color = rgb(37, 99, 235);
     let s1_color = rgb(16, 185, 129);
     let input = BubbleInput {
+        size_legend_style: None,
         series: vec![
             BubbleSeriesInput {
                 name: "A".to_owned(),
@@ -676,6 +677,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
 
     let make_bubble =
         |loc: Option<BubbleSizeLegendLoc>, series_loc: Option<ChartLegendLoc>| BubbleInput {
+            size_legend_style: None,
             series: vec![BubbleSeriesInput {
                 name: "EMEA".to_owned(),
                 points: vec![
@@ -983,6 +985,7 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
     // Narrow viewport wraps size legend across multiple rows inside [pad_outer, vw - pad_outer].
     let wrap_spec = XyCartesianFrameSpec {
         size_legend: Some(BubbleSizeLegendSpec {
+            style: crate::spec::BubbleSizeLegendStyle::Inline,
             loc: BubbleSizeLegendLoc::Bottom,
             title: Some("Annual Revenue Scale".to_owned()),
             stroke_width: pt(0.75),
@@ -1059,6 +1062,7 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
     // 1. Uncovered large dark bubble fits short label "DE" centered inside with white contrasting color & no pill.
     let dark_navy = rgb(15, 23, 42);
     let uncovered = BubbleInput {
+        size_legend_style: None,
         series: vec![BubbleSeriesInput {
             name: "Core".to_owned(),
             points: vec![BubblePointInput {
@@ -1242,8 +1246,39 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
         })
     );
 
-    // 5. Tightly packed duplicate (x, y) labeled points (> 8 labels) emit CHART_LABEL_COLLISION (Error).
-    let dup_pts: Vec<ScatterPointInput> = (0..10)
+    // 5a. 10 duplicate (x, y) labeled points escalate cleanly via the 3-tier x 8-direction radial
+    // leader fallback (32 total slots) with `ChartPart::Leader` lines and zero collisions.
+    let dup_10_pts: Vec<ScatterPointInput> = (0..10)
+        .map(|i| ScatterPointInput {
+            x: 50.0,
+            y: 50.0,
+            label: Some(format!("DupLabel{i}")),
+        })
+        .collect();
+    let dup_10_out = render_scatter(
+        &ScatterInput {
+            series: vec![ScatterSeriesInput {
+                name: "S".to_owned(),
+                points: dup_10_pts,
+                color: None,
+                shape: None,
+            }],
+            ..clean_scatter.clone()
+        },
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(
+        dup_10_out.diagnostics.is_empty(),
+        "expected radial leader fallback to resolve 10 clustered points cleanly: {:?}",
+        dup_10_out.diagnostics
+    );
+
+    // 5b. Tightly packed duplicate (x, y) labeled points exceeding all 32 slots (8 Tier-0 + 24 radial)
+    // still emit CHART_LABEL_COLLISION (Error).
+    let dup_pts: Vec<ScatterPointInput> = (0..36)
         .map(|i| ScatterPointInput {
             x: 50.0,
             y: 50.0,
@@ -1269,7 +1304,7 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
         .diagnostics
         .iter()
         .find(|d| d.code == DiagnosticCode::ChartLabelCollision)
-        .expect("expected CHART_LABEL_COLLISION for 10 duplicate labeled points");
+        .expect("expected CHART_LABEL_COLLISION for 36 duplicate labeled points");
     assert_eq!(diag.severity, Severity::Error);
 }
 
@@ -1432,6 +1467,7 @@ fn c08_scenario_9_too_small_and_missing_glyph_parity() {
     let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
 
     let bubble = BubbleInput {
+        size_legend_style: None,
         series: vec![BubbleSeriesInput {
             name: "Series \u{4E00}".to_owned(),
             points: vec![BubblePointInput {
@@ -1647,6 +1683,7 @@ fn telemetry_xy_corner_legend_overlap_and_bubble_size_legend_culprits() {
 
     // 2. Bubble with wide overflowing sizeLegend title reports named title in CHART_LABEL_COLLISION.
     let bubble_oob = BubbleInput {
+        size_legend_style: None,
         series: vec![BubbleSeriesInput {
             name: "EMEA".to_owned(),
             points: vec![
@@ -2011,6 +2048,7 @@ fn editorial_tier_1a_scenarios_2_3_4_5_6_xy_chrome_top_axis_row_sharing_and_tick
 
     // Bubble with sizeLegendLoc: Top + xAxisPosition: Top renders cleanly with zero collisions.
     let bubble_top = BubbleInput {
+        size_legend_style: None,
         series: vec![BubbleSeriesInput {
             name: "Core".to_owned(),
             points: vec![

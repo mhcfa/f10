@@ -365,6 +365,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
     ));
 
     let ff = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![FootballFieldRangeInput {
                 label: "R0".to_owned(),
@@ -702,6 +703,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
     ));
 
     let ff = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![FootballFieldRangeInput {
                 label: "R0".to_owned(),

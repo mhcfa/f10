@@ -269,6 +269,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
     // 1. Anchor inside UpperLeft corner legend card -> anchor dot hits legend card across every
     // direction/tier -> emits CHART_LABEL_COLLISION reporting leader/anchor overlap.
     let anchor_in_legend = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -333,6 +334,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
     // direction's ray intersects a hard label inside the untrimmed zone (even when the anchor dot
     // itself is clear of the labels, or intersects via short rays).
     let enclosed_msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "S".to_owned(),
@@ -506,6 +508,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
     // - Left & right pointMarkers at `(Q1, 43.0)` and `(Q3, 43.0)` place their `N` inline labels
     //   straddling `y(50)` to the left and right -> blocks E/W without touching the anchor dot.
     let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Flat".to_owned(),
@@ -807,6 +810,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     // 2. `stackedTimelineBars`: multi-segment short stack total overlapping adjacent tall stack,
     //    while crown-relocated total inside its own outermost segment does NOT false-positive.
     let stacked = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["19", "20", "21", "22", "23", "24", "25", "26"]
             .into_iter()
             .map(str::to_owned)
@@ -856,6 +860,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     // Multi-segment stacked bar with a `lineOverlay` marker forcing crown relocation into its own
     // outermost segment must stay clean (own column's segments excluded).
     let stacked_crown = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["FY24".to_owned(), "FY25".to_owned(), "FY26".to_owned()],
         series: vec![
             BarSeriesInput {
@@ -881,6 +886,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(75.0), Some(95.0), Some(115.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -1083,6 +1089,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     //    (b) Tight-height rows whose endpoint labels spill vertically onto adjacent row bars emit
     //        `CHART_LABEL_COLLISION` (`overlapping bars`).
     let ff_inside = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges: vec![
                 FootballFieldRangeInput {

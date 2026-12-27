@@ -315,6 +315,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
 
     // 3. SuppressByDefault -> ShowWhenNonEmpty: multiScenarioLines (PAV endLabels clear Top mark legend).
     let msl_base = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Y1".to_owned(), "Y2".to_owned()],
         series: vec![
             LineSeriesInput {
@@ -413,6 +414,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
     }];
     let stb_out = render_stacked_timeline_bars(
         &StackedTimelineBarsInput {
+            end_labels: crate::spec::EndLabelMode::None,
             categories: vec!["A".to_owned(), "B".to_owned()],
             series: bar_series.clone(),
             forecast_start: None,
@@ -509,6 +511,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
 
     let ff_out = render_football_field(
         &FootballFieldInput {
+            style: crate::spec::FootballFieldStyle::Bar,
             mode: FootballFieldMode::Uniform {
                 ranges: vec![FootballFieldRangeInput {
                     label: "DCF".to_owned(),
@@ -557,6 +560,7 @@ fn polish_scenario_8_default_mark_colors_and_band_swatch_edge_cases() {
     theme.series[0] = rgb(40, 130, 70);
 
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![LineSeriesInput {
             name: "S".to_owned(),

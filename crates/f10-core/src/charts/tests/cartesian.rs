@@ -2686,6 +2686,7 @@ fn editorial_tier_1a_scenario_4_5_6_tick_marks_top_x_axis_tick_units_and_pass3_v
 
     let ff_out = render_football_field(
         &FootballFieldInput {
+            style: crate::spec::FootballFieldStyle::Bar,
             mode: FootballFieldMode::Uniform {
                 ranges: vec![
                     FootballFieldRangeInput {

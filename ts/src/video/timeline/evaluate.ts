@@ -243,6 +243,9 @@ export function evaluateSceneFrameState(
                 const lblFade = lateFade(u, 0.6, 1.0);
                 recordChartEntrance(cid, ct, "label", lblFade);
                 recordChartEntrance(cid, ct, "backdrop", lblFade);
+                if (preset === "stackedTimelineBars") {
+                  recordChartEntrance(cid, ct, "leader", lblFade);
+                }
                 break;
               }
               case "horizontalBars":
@@ -349,6 +352,7 @@ export function evaluateSceneFrameState(
                 );
                 recordChartEntrance(cid, ct, bodyPart, e);
                 const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "leader", lblFade);
                 recordChartEntrance(cid, ct, "label", lblFade);
                 recordChartEntrance(cid, ct, "backdrop", lblFade);
                 break;
@@ -446,6 +450,9 @@ export function evaluateSceneFrameState(
               recordChartEntrance(sco.ownerNodeId, catTarget, "stroke", fade);
               recordChartEntrance(sco.ownerNodeId, catTarget, "label", fade);
               recordChartEntrance(sco.ownerNodeId, catTarget, "backdrop", fade);
+              if (chart.preset === "stackedTimelineBars") {
+                recordChartEntrance(sco.ownerNodeId, catTarget, "leader", fade);
+              }
             }
           }
         }

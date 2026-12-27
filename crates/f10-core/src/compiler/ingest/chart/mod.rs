@@ -33,12 +33,13 @@ use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CalloutLeaderStyle, CalloutPointer,
-    CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartMarkerShape, ChartNodeSpec, ChartSpec,
-    ColorSpec, EndLabelMode, FontRoleId, GrowthArrowStyle, LineGapMode, MarkLabelPlacement,
-    MarkerPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle,
-    TreemapLabelMode, TreemapLegendLoc, TreemapSort, XyAxis,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle, CalloutLeaderStyle,
+    CalloutPointer, CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartMarkerShape,
+    ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, FootballFieldStyle,
+    GrowthArrowStyle, LineGapMode, LineInterpolation, MarkLabelPlacement, MarkerPlacement,
+    PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode, SeriesEmphasis,
+    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle, TreemapLabelMode,
+    TreemapLegendLoc, TreemapPercentBase, TreemapSort, TreemapTiling, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -173,6 +174,7 @@ pub(crate) struct ValidatedLineOverlayMark {
     pub marker: SeriesMarker,
     pub emphasis: SeriesEmphasis,
     pub marker_placement: Option<MarkerPlacement>,
+    pub interpolation: LineInterpolation,
     pub show_values: bool,
 }
 
@@ -261,6 +263,7 @@ pub(crate) struct ValidatedStackedTimelineBars {
     pub show_totals: bool,
     pub total_labels: Option<Vec<Option<String>>>,
     pub segment_labels: SegmentLabelMode,
+    pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -295,6 +298,7 @@ pub(crate) struct ValidatedMultiScenarioLines {
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
     pub gap_mode: LineGapMode,
+    pub interpolation: LineInterpolation,
     pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
@@ -452,6 +456,7 @@ pub(crate) enum ValidatedFootballFieldMode {
 /// Validated Pass 1 `footballField` preset specification.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedFootballField {
+    pub style: FootballFieldStyle,
     pub mode: ValidatedFootballFieldMode,
     pub midpoint_color: Option<ColorSpec>,
     pub midpoint_label: Option<String>,
@@ -595,6 +600,7 @@ pub(crate) struct ValidatedBubble {
     pub size_fmt: Option<ValueFormatSpec>,
     pub size_max: Option<f64>,
     pub size_legend_loc: Option<BubbleSizeLegendLoc>,
+    pub size_legend_style: Option<BubbleSizeLegendStyle>,
     pub fill_opacity: Option<f32>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -633,6 +639,7 @@ pub(crate) struct ValidatedXyLines {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub interpolation: LineInterpolation,
     pub end_labels: EndLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -744,11 +751,14 @@ pub(crate) struct ValidatedTreemap {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedGroupedTreemap {
     pub groups: Vec<ValidatedTreemapGroup>,
+    pub tiling: TreemapTiling,
     pub sort: TreemapSort,
     pub value_fmt: Option<ValueFormatSpec>,
     pub percent_fmt: Option<ValueFormatSpec>,
     pub tile_labels: TreemapLabelMode,
+    pub tile_percent_base: TreemapPercentBase,
     pub group_labels: TreemapLabelMode,
+    pub show_group_totals: bool,
     pub legend_loc: Option<TreemapLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
 }

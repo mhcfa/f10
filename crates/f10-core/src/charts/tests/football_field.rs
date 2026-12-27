@@ -38,6 +38,7 @@ fn range_row(
 
 fn base_football_field(ranges: Vec<FootballFieldRangeInput>) -> FootballFieldInput {
     FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Uniform {
             ranges,
             bar_color: None,
@@ -1992,6 +1993,7 @@ fn base_diverging_football_field(
     ranges: Vec<DivergingFootballFieldRangeInput>,
 ) -> FootballFieldInput {
     FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
         mode: FootballFieldMode::Diverging {
             ranges,
             low_color: None,

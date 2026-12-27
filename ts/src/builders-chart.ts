@@ -19,6 +19,7 @@ import type {
   BubblePointSpec,
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
+  BubbleSizeLegendStyle,
   BubbleSpec,
   CalloutLeaderStyle,
   CalloutMarkSpec,
@@ -38,6 +39,7 @@ import type {
   FootballFieldColorMode,
   FootballFieldRangeSpec,
   FootballFieldSpec,
+  FootballFieldStyle,
   GroupedBarsSpec,
   GroupedHorizontalBarsSpec,
   GroupedTreemapSpec,
@@ -46,6 +48,7 @@ import type {
   HorizontalBarsSpec,
   HorizontalCartesianChromeOptions,
   LineGapMode,
+  LineInterpolation,
   LineOverlayMarkSpec,
   LineSeriesSpec,
   MarkLabelPlacement,
@@ -84,8 +87,10 @@ import type {
   TreemapItemSpec,
   TreemapLabelMode,
   TreemapLegendLoc,
+  TreemapPercentBase,
   TreemapSort,
   TreemapSpec,
+  TreemapTiling,
   ValueDomainMode,
   ValueLabelPlacement,
   VarianceBridgeSpec,
@@ -252,6 +257,7 @@ export interface LineOverlayOptions {
   readonly label?: string;
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
+  readonly interpolation?: LineInterpolation;
   readonly marker?: SeriesMarker;
   readonly emphasis?: SeriesEmphasis;
   readonly markerPlacement?: MarkerPlacement;
@@ -315,6 +321,7 @@ export interface StackedTimelineBarsOptions extends CartesianChromeOptions {
   readonly showTotals?: boolean;
   readonly totalLabels?: readonly (string | null)[];
   readonly segmentLabels?: SegmentLabelMode;
+  readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -344,6 +351,7 @@ export interface MultiScenarioLinesOptions extends CartesianChromeOptions {
   readonly yLim?: AxisLimitsInput;
   readonly domainMode?: ValueDomainMode;
   readonly gapMode?: LineGapMode;
+  readonly interpolation?: LineInterpolation;
   readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
@@ -446,6 +454,7 @@ export interface FootballFieldRangeOptions {
 
 export interface FootballFieldOptions extends HorizontalCartesianChromeOptions {
   readonly ranges: readonly Maybe<FootballFieldRangeSpec>[];
+  readonly style?: FootballFieldStyle;
   readonly colorMode?: FootballFieldColorMode;
   readonly barColor?: string;
   readonly lowColor?: string;
@@ -526,6 +535,7 @@ export interface XyLinesOptions extends XyChromeOptions {
   readonly yLim?: AxisLimitsInput;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly interpolation?: LineInterpolation;
   readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -546,6 +556,7 @@ export interface BubbleOptions extends XyChromeOptions {
   readonly sizeFmt?: string;
   readonly sizeMax?: number;
   readonly sizeLegendLoc?: BubbleSizeLegendLoc;
+  readonly sizeLegendStyle?: BubbleSizeLegendStyle;
   readonly fillOpacity?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -622,11 +633,14 @@ export interface TreemapOptions {
 
 export interface GroupedTreemapOptions {
   readonly groups: readonly Maybe<TreemapGroupSpec>[];
+  readonly tiling?: TreemapTiling;
   readonly sort?: TreemapSort;
   readonly valueFmt?: string;
   readonly percentFmt?: string;
   readonly tileLabels?: TreemapLabelMode;
+  readonly tilePercentBase?: TreemapPercentBase;
   readonly groupLabels?: TreemapLabelMode;
+  readonly showGroupTotals?: boolean;
   readonly legendLoc?: TreemapLegendLoc;
   readonly legendNcol?: number;
 }

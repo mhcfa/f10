@@ -4454,4 +4454,139 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       "spec.series[0].valueLabels",
     );
   });
+
+  it("preserves all Increment 3 (Tier 2a) options in canonical Rust field order and rejects disallowed keys", () => {
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["FY22", "FY23"],
+              series: [{ name: "Core", values: [10, 20] }],
+              endLabels: "nameAndValue",
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [5, 15],
+                  axis: { type: "primary" },
+                  interpolation: "smooth",
+                },
+              ],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "footballField",
+              style: "dumbbell",
+              ranges: [{ label: "DCF", low: 20, high: 80, midpoint: 50 }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "groupedTreemap",
+              tiling: "columns",
+              tilePercentBase: "group",
+              showGroupTotals: true,
+              groups: [{ label: "NA", items: [{ label: "Cloud", value: 10 }] }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "bubble",
+              sizeLegendLoc: "bottom",
+              sizeLegendStyle: "nested",
+              series: [{ name: "Peers", points: [{ x: 1, y: 2, size: 10 }] }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              interpolation: "smooth",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: [1, 3, 2] }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              interpolation: "smooth",
+              series: [
+                {
+                  name: "Curve",
+                  points: [
+                    { x: 0, y: 1 },
+                    { x: 5, y: 8 },
+                    { x: 10, y: 2 },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Canonical key ordering on normalizeGroupedTreemapSpec & normalizeChartSpec.
+    const gtm = normalizeGroupedTreemapSpec(
+      {
+        showGroupTotals: true,
+        tilePercentBase: "group",
+        tiling: "columns",
+        sort: "none",
+        groups: [{ label: "NA", items: [{ label: "A", value: 10 }] }],
+      },
+      "spec",
+    );
+    expect(Object.keys(gtm)).toEqual([
+      "type",
+      "groups",
+      "tiling",
+      "sort",
+      "tilePercentBase",
+      "showGroupTotals",
+    ]);
+
+    // Flat treemap rejects groupedTreemap-only keys; stackedArea rejects interpolation.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "treemap", items: [{ label: "A", value: 1 }], showGroupTotals: true },
+          "spec",
+        ]),
+      "spec.showGroupTotals",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "stackedArea",
+            categories: ["Q1", "Q2"],
+            series: [{ name: "A", values: [1, 2] }],
+            interpolation: "smooth",
+          },
+          "spec",
+        ]),
+      "spec.interpolation",
+    );
+  });
 });

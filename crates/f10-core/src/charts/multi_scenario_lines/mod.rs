@@ -26,7 +26,8 @@ use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Pt;
 use crate::spec::{
-    EndLabelMode, LineGapMode, MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker, StrokeStyle,
+    EndLabelMode, LineGapMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis,
+    SeriesMarker, StrokeStyle,
 };
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -88,6 +89,7 @@ pub struct MultiScenarioLinesInput {
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
     pub gap_mode: LineGapMode,
+    pub interpolation: LineInterpolation,
     pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
@@ -254,8 +256,13 @@ pub fn render_multi_scenario_lines(
         |ctx| {
             // 1-2. Sparse polylines with exact f64 vertical slab clipping + typed markers.
             let limit_kind = AxisLimitKind::from_explicit(spec.y_lim);
-            let series_obstacles =
-                emit_polylines_and_markers(ctx, &prepared.series, spec.gap_mode, limit_kind)?;
+            let series_obstacles = emit_polylines_and_markers(
+                ctx,
+                &prepared.series,
+                spec.gap_mode,
+                spec.interpolation,
+                limit_kind,
+            )?;
 
             // 3. Endpoint labels (right-edge 1D PAV + connectors, and early-ending labels).
             let mut partitioned = partition_end_labels(ctx, &prepared.series, last_cat_idx)?;
