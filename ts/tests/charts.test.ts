@@ -1730,6 +1730,173 @@ describe("C04 Scenario 9: footballField WASM E2E, f64 boundary, unknown keys, an
       "pages[0].root.spec.marks[0].categoryIndex",
     );
   });
+
+  it("compiles diverging footballField (split bars, inverted overrides, one-sided, degenerate, light/dark) and rejects invalid cross-mode specs via WASM", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const divDoc = document({
+      metadata: { title: "Diverging Football Field E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "div-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                colorMode: "diverging",
+                ranges: [
+                  footballFieldRange("Revenue Growth", 85, 148, { midpoint: 112 }),
+                  footballFieldRange("WACC (Inverted)", 92, 136, {
+                    midpoint: 112,
+                    lowColor: "#16a34a",
+                    highColor: "#dc2626",
+                  }),
+                  footballFieldRange("Upside Only", 112, 130, { midpoint: 112 }),
+                  footballFieldRange("Downside Only", 95, 112, { midpoint: 112 }),
+                  footballFieldRange("Base Case", 112, 112, { midpoint: 112 }),
+                ],
+                lowLabel: "Downside",
+                highLabel: "Upside",
+                midpointLabel: "Base",
+                axisLabel: "Implied Share Price ($)",
+                valueFmt: "${:,.0f}",
+                marks: [referenceLine(82, { label: "Bear Floor" })],
+              }),
+              { id: "ff-div-light", label: "ff-div-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "div-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                colorMode: "diverging",
+                ranges: [
+                  footballFieldRange("DownOnly", 75, 100, { midpoint: 100 }),
+                  footballFieldRange("Asym", 80, 145, { midpoint: 100 }),
+                ],
+                lowColor: "#f87171",
+                highColor: "#4ade80",
+                lowLabel: "Downside",
+                highLabel: "Upside",
+                midpointLabel: "Base",
+                valueFmt: "${:,.0f}",
+              }),
+              { id: "ff-div-dark" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(divDoc);
+    using compiledB = compile(divDoc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.compare(Buffer.from(pptxA), Buffer.from(pptxB))).toBe(0);
+
+    const pngA = compiledA.emitPng(1);
+    const pngB = compiledB.emitPng(1);
+    expect(Buffer.compare(Buffer.from(pngA), Buffer.from(pngB))).toBe(0);
+
+    const targets = compiledA.targets();
+    const lightNode = targets.pages[0]?.nodes.find((n) => n.id === "ff-div-light");
+    expect(lightNode?.detail?.type).toBe("chart");
+    if (lightNode?.detail?.type === "chart") {
+      expect(lightNode.detail.preset).toBe("footballField");
+      expect(lightNode.detail.categories).toEqual([
+        "Revenue Growth",
+        "WACC (Inverted)",
+        "Upside Only",
+        "Downside Only",
+        "Base Case",
+      ]);
+      const r0 = lightNode.detail.targets.find(
+        (t) => t.target.kind === "range" && t.target.rangeIndex === 0,
+      );
+      expect(r0?.hasShape).toBe(true);
+      expect(r0?.hasLabel).toBe(true);
+      expect(r0?.rect?.width).toBeGreaterThan(0);
+    }
+
+    // Pass 1 cross-mode and missing-midpoint rejections return INVALID_CHART at exact astPath.
+    const invalidCases: readonly [ReturnType<typeof footballField>, string][] = [
+      [
+        footballField({
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15 })],
+          lowColor: "#dc2626",
+        }),
+        "pages[0].root.spec.lowColor",
+      ],
+      [
+        footballField({
+          colorMode: "uniform",
+          ranges: [footballFieldRange("A", 10, 20, { highColor: "#16a34a" })],
+        }),
+        "pages[0].root.spec.ranges[0].highColor",
+      ],
+      [
+        footballField({
+          ranges: [footballFieldRange("A", 10, 20)],
+          highLabel: "Upside",
+        }),
+        "pages[0].root.spec.highLabel",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20)],
+        }),
+        "pages[0].root.spec.ranges[0].midpoint",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15 })],
+          barColor: "accent",
+        }),
+        "pages[0].root.spec.barColor",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15 })],
+          rangeLabel: "Range",
+        }),
+        "pages[0].root.spec.rangeLabel",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15, color: "accent" })],
+        }),
+        "pages[0].root.spec.ranges[0].color",
+      ],
+    ];
+    for (const [spec, expectedPath] of invalidCases) {
+      const badDoc = document({
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "bad" }, chart(spec))],
+      });
+      expectF10Error(() => compile(badDoc), "INVALID_CHART", expectedPath);
+    }
+  });
 });
 
 describe("C05 Scenario 9: band, pointMarker & mark legends WASM E2E, diagnostics, and determinism", () => {

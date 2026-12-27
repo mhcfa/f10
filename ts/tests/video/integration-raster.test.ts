@@ -3950,6 +3950,226 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       expect(Buffer.from(fReleased.data).equals(Buffer.from(resting.data))).toBe(true);
     }
   }, 15_000);
+
+  it("reveals asymmetric diverging footballField outward from midpoint seam with zero gap and dims cleanly under highlight", () => {
+    const lightTheme = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        border: "#D1D5DB",
+        accent: "#2563EB",
+        pos: "#16A34A",
+        neg: "#DC2626",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+      tableStyles: {},
+      chart: {
+        fontRole: "sans",
+        series: ["accent", "pos", "neg"],
+        actualColor: "accent",
+        forecastColor: "accent",
+        positiveColor: "pos",
+        negativeColor: "neg",
+        mutedBarColor: "muted",
+        axisColor: "border",
+        gridColor: "border",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "bg",
+        legendCardFill: "bg",
+        legendCardBorder: "border",
+        calloutFill: "bg",
+        referenceLineColor: "neg",
+        markerHaloColor: "bg",
+        compactThresholds: { narrowWidth: 200, shortHeight: 120 },
+        minPlotSize: { width: 60, height: 40 },
+        typography: {
+          regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 8, legendSize: 8 },
+          compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+        },
+      },
+    });
+
+    const doc = document({
+      defaultPageSize: { width: 480, height: 270 },
+      themes: { light: lightTheme },
+      defaultTheme: "light",
+      pages: [
+        makeRevealChartPage(
+          "p-div-ff",
+          chart(
+            footballField({
+              colorMode: "diverging",
+              ranges: [
+                { label: "Asymmetric", low: 10, high: 90, midpoint: 30 },
+                { label: "Peer", low: 20, high: 80, midpoint: 50 },
+              ],
+              lowLabel: "Downside",
+              highLabel: "Upside",
+              midpointLabel: "Base",
+              xLim: [0, 100],
+            }),
+            { id: "c-div-ff" },
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    const sb = storyboard({
+      video: { widthPx: 960, heightPx: 540, fps: 30 },
+      scenes: [
+        scene({
+          pageId: "p-div-ff",
+          beats: [
+            beat({
+              id: "b-reveal",
+              durationSec: 1.0,
+              pauseAfter: 0.2,
+              actions: [{ effect: "revealChart", target: target.node("c-div-ff") }],
+            }),
+            beat({
+              id: "b-focus",
+              durationSec: 1.0,
+              pauseAfter: 0.2,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.range("c-div-ff", "Peer"),
+                  dimOpacity: 0.35,
+                  until: "sceneEnd",
+                },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const video = { widthPx: 960, heightPx: 540, fps: 30 } as const;
+    const targets = compiled.targets();
+    const audit = auditVideoTimeline({ storyboard: sb, targets, video });
+    expect(audit.hasErrors).toBe(false);
+
+    const solved = solveVideoTimeline({ storyboard: sb, targets, video });
+
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+    const resting = session.renderFrame(1);
+
+    // Locate Row 0's upper bar scanline (strictly above midpoint diamond) via red pixels.
+    const chartDetail = targets.pages[0]?.nodes.find((n) => n.id === "c-div-ff")?.detail;
+    expect(chartDetail?.type).toBe("chart");
+    const r0Rect =
+      chartDetail?.type === "chart"
+        ? chartDetail.targets.find((t) => t.target.kind === "range" && t.target.rangeIndex === 0)
+            ?.rect
+        : undefined;
+    expect(r0Rect).toBeDefined();
+    const scale = 2;
+    const rx0 = Math.floor((r0Rect?.x ?? 0) * scale);
+    const rx1 = Math.ceil(((r0Rect?.x ?? 0) + (r0Rect?.width ?? 0)) * scale);
+    const ry0 = Math.floor((r0Rect?.y ?? 0) * scale);
+    const ry1 = Math.ceil(((r0Rect?.y ?? 0) + (r0Rect?.height ?? 0)) * scale);
+
+    let barTop = -1;
+    for (let y = ry0; y < ry1; y += 1) {
+      let reds = 0;
+      for (let x = rx0; x < rx1; x += 1) {
+        const [r, g, b] = readRgbPixel(resting.data, resting.width, x, y);
+        if (isRedRgb(r, g, b)) reds += 1;
+      }
+      if (reds > 20) {
+        barTop = y;
+        break;
+      }
+    }
+    expect(barTop).toBeGreaterThan(0);
+    const yProbe = barTop + 2;
+
+    const scanRow = (rgba: Uint8Array, width: number) => {
+      let rMin = Infinity;
+      let rMax = -1;
+      let gMin = Infinity;
+      let gMax = -1;
+      for (let x = rx0; x < rx1; x += 1) {
+        const [r, g, b] = readRgbPixel(rgba, width, x, yProbe);
+        if (isRedRgb(r, g, b)) {
+          rMin = Math.min(rMin, x);
+          rMax = Math.max(rMax, x);
+        }
+        if (isGreenRgb(r, g, b)) {
+          gMin = Math.min(gMin, x);
+          gMax = Math.max(gMax, x);
+        }
+      }
+      expect(rMin).toBeLessThanOrEqual(rMax);
+      expect(gMin).toBeLessThanOrEqual(gMax);
+      for (let x = rMin; x <= gMax; x += 1) {
+        const [r, g, b] = readRgbPixel(rgba, width, x, yProbe);
+        expect(r > 245 && g > 245 && b > 245).toBe(false);
+      }
+      return { rMin, rMax, gMin, gMax, seam: 0.5 * (rMax + gMin) };
+    };
+
+    const restScan = scanRow(resting.data, resting.width);
+
+    // Mid-reveal frame (frame 4 @ 30fps -> t = 0.133s, Range 0 durationSec = 0.4s -> u = 0.333):
+    // Shape scales with baseline anchor, keeping seam pinned at resting x_mid with zero white gap.
+    const midUnit = solved.stateAt(4);
+    expect(midUnit.type).toBe("frame");
+    if (midUnit.type === "frame") {
+      const shapeOv = midUnit.state.overrides?.find(
+        (o) =>
+          o.target.type === "chart" &&
+          o.target.target.kind === "range" &&
+          o.target.target.rangeIndex === 0 &&
+          o.target.part === "shape",
+      );
+      expect(shapeOv?.transform?.anchor).toEqual({ type: "baseline" });
+      const midFrame = session.renderFrame(midUnit.page, midUnit.state);
+      const midScan = scanRow(midFrame.data, midFrame.width);
+      expect(Math.abs(midScan.seam - restScan.seam)).toBeLessThanOrEqual(1.0);
+      expect(midScan.rMin).toBeGreaterThan(restScan.rMin + 2);
+      expect(midScan.gMax).toBeLessThan(restScan.gMax - 2);
+    }
+
+    // Settled reveal frame (frame 24 @ 30fps -> t = 0.8s): matches resting byte-for-byte.
+    const settledUnit = solved.stateAt(24);
+    expect(settledUnit.type).toBe("frame");
+    if (settledUnit.type === "frame") {
+      expect(settledUnit.state).toEqual({});
+      const settledFrame = session.renderFrame(settledUnit.page, settledUnit.state);
+      expect(Buffer.from(settledFrame.data).equals(Buffer.from(resting.data))).toBe(true);
+    }
+
+    // Highlight beat (frame 48 @ 30fps -> t = 1.6s, Peer focused -> Row 0 dimmed to 0.35):
+    // isolated opacity layer produces zero double-paint darkening and zero white gap across seam.
+    const dimUnit = solved.stateAt(48);
+    expect(dimUnit.type).toBe("frame");
+    if (dimUnit.type === "frame") {
+      const dimFrame = session.renderFrame(dimUnit.page, dimUnit.state);
+      const dimLow = readRgbPixel(dimFrame.data, dimFrame.width, restScan.rMin + 4, yProbe);
+      const dimHigh = readRgbPixel(dimFrame.data, dimFrame.width, restScan.gMax - 4, yProbe);
+      const minDimSum = Math.min(
+        dimLow[0] + dimLow[1] + dimLow[2],
+        dimHigh[0] + dimHigh[1] + dimHigh[2],
+      );
+      const seamCol = Math.round(restScan.seam);
+      for (let x = seamCol - 3; x <= seamCol + 3; x += 1) {
+        const p = readRgbPixel(dimFrame.data, dimFrame.width, x, yProbe);
+        expect(p[0] + p[1] + p[2]).toBeGreaterThanOrEqual(minDimSum - 6);
+        expect(p[0] > 245 && p[1] > 245 && p[2] > 245).toBe(false);
+      }
+    }
+  }, 15_000);
 });
 
 function makeRevealChartPage(pageId: string, chartNode: ReturnType<typeof chart>) {

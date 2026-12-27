@@ -19,7 +19,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect};
 use crate::spec::{Rgba, SegmentLabelMode};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -962,7 +962,7 @@ impl HorizontalPlotBounds {
         }
     }
 
-    fn map_clamped_x(&self, scale: &LinearScale, value: f64) -> Result<f64, ChartError> {
+    pub(crate) fn map_clamped_x(&self, scale: &LinearScale, value: f64) -> Result<f64, ChartError> {
         if value < self.d_min {
             Ok(self.plot_left - self.clip_pad)
         } else if value > self.d_max {
@@ -973,6 +973,35 @@ impl HorizontalPlotBounds {
                 self.plot_right + self.clip_pad,
             ))
         }
+    }
+
+    /// Builds a quantized horizontal `Rect`, its quantized right edge `x + width`, and its
+    /// plot-clamped visible `Aabb`, omitting zero-size or non-visible spans.
+    pub(crate) fn build_quantized_bar_rect(
+        &self,
+        x: Pt,
+        y: Pt,
+        width: Pt,
+        height: Pt,
+    ) -> Result<Option<(Rect, Pt, Aabb)>, ChartError> {
+        if width <= Pt::ZERO || height <= Pt::ZERO {
+            return Ok(None);
+        }
+        let rect = Rect::new(x, y, width, height)?;
+        let right = rect.right().ok_or(ChartError::Geometry(GeometryError {
+            field: "bar.right",
+            value: f32::INFINITY,
+            kind: GeometryErrorKind::NonFinite,
+        }))?;
+        let vis_left = f64::from(x.get()).clamp(self.plot_left, self.plot_right);
+        let vis_right = f64::from(right.get()).clamp(self.plot_left, self.plot_right);
+        if vis_right <= vis_left {
+            return Ok(None);
+        }
+        let y_f64 = f64::from(y.get());
+        let h_f64 = f64::from(height.get());
+        let vis_aabb = Aabb::from_ltrb(vis_left, y_f64, vis_right, y_f64 + h_f64);
+        Ok(Some((rect, right, vis_aabb)))
     }
 
     /// Emits a horizontal `radius = 0pt` unstroked `Rect` and records its visible `Aabb` obstacle,

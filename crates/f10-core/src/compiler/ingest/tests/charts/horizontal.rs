@@ -433,10 +433,15 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     let ValidatedChartSpec::FootballField(ref ff) = chart.spec else {
         panic!("expected ValidatedChartSpec::FootballField");
     };
-    assert_eq!(ff.ranges[0].low.to_bits(), 0.0_f64.to_bits());
-    assert_eq!(ff.ranges[0].midpoint.unwrap().to_bits(), 0.0_f64.to_bits());
-    assert_eq!(ff.ranges[1].low.to_bits(), 0.0_f64.to_bits());
-    assert_eq!(ff.ranges[1].high.to_bits(), 0.0_f64.to_bits());
+    let crate::compiler::ingest::chart::ValidatedFootballFieldMode::Uniform { ref ranges, .. } =
+        ff.mode
+    else {
+        panic!("expected ValidatedFootballFieldMode::Uniform");
+    };
+    assert_eq!(ranges[0].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ranges[0].midpoint.unwrap().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ranges[1].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ranges[1].high.to_bits(), 0.0_f64.to_bits());
     assert!(matches!(
         ff.marks[0],
         ValidatedChartMark::ReferenceLine(ref rl) if rl.value.to_bits() == 0.0_f64.to_bits()
@@ -686,7 +691,7 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
 
     // 12. legendNcol == 0 -> INVALID_VALUE at `...legendNcol`.
-    let mut bad_ncol = base;
+    let mut bad_ncol = base.clone();
     bad_ncol["pages"][0]["root"]["spec"] = json!({
         "type": "footballField",
         "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }],
@@ -695,6 +700,217 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     let err = ingest_value(&bad_ncol).unwrap_err();
     assert_eq!(err.code(), ErrorCode::InvalidValue);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+
+    // 13. Diverging mode valid baseline: lowers to `ValidatedFootballFieldMode::Diverging`,
+    //     normalizes `-0.0` to `+0.0`, and accepts per-range lowColor / highColor overrides.
+    let mut div_valid = base.clone();
+    div_valid["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "colorMode": "diverging",
+        "ranges": [
+            {
+                "label": "Revenue Growth",
+                "low": -0.0,
+                "high": 140.0,
+                "midpoint": -0.0,
+                "lowColor": "accent",
+                "highColor": "#15803d"
+            },
+            {
+                "label": "Spot",
+                "low": 100.0,
+                "high": 100.0,
+                "midpoint": 100.0
+            }
+        ],
+        "lowColor": "#b91c1c",
+        "highColor": "ink",
+        "midpointColor": "accent",
+        "lowLabel": "Downside",
+        "highLabel": "Upside",
+        "midpointLabel": "Base"
+    });
+    let validated_div = ingest_value(&div_valid).unwrap();
+    let ValidatedNode::Chart(ref div_chart) = validated_div.node(NodeId::new(0)).unwrap().kind
+    else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::FootballField(ref div_ff) = div_chart.spec else {
+        panic!("expected ValidatedChartSpec::FootballField");
+    };
+    let crate::compiler::ingest::chart::ValidatedFootballFieldMode::Diverging {
+        ranges: ref div_ranges,
+        low_label: ref div_low_label,
+        high_label: ref div_high_label,
+        ..
+    } = div_ff.mode
+    else {
+        panic!("expected ValidatedFootballFieldMode::Diverging");
+    };
+    assert_eq!(div_ranges.len(), 2);
+    assert_eq!(div_ranges[0].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(div_ranges[0].midpoint.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(div_low_label.as_deref(), Some("Downside"));
+    assert_eq!(div_high_label.as_deref(), Some("Upside"));
+
+    // 14. Scenario 3: `colorMode: "uniform"` (omitted or explicit) rejects diverging-only fields
+    //     with `INVALID_CHART` at the exact offending `astPath`.
+    for (spec_obj, expected_path) in [
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "lowColor": "#b91c1c" }),
+            "pages[0].root.spec.lowColor",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "uniform", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "highColor": "#15803d" }),
+            "pages[0].root.spec.highColor",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }], "lowLabel": "Down" }),
+            "pages[0].root.spec.lowLabel",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }], "highLabel": "Up" }),
+            "pages[0].root.spec.highLabel",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "lowColor": "#b91c1c" }] }),
+            "pages[0].root.spec.ranges[0].lowColor",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "uniform", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "highColor": "#15803d" }] }),
+            "pages[0].root.spec.ranges[0].highColor",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 15. Scenario 3: `colorMode: "diverging"` rejects uniform-only fields and missing midpoints
+    //     with `INVALID_CHART` at the exact offending `astPath`.
+    for (spec_obj, expected_path) in [
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "barColor": "accent" }),
+            "pages[0].root.spec.barColor",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "rangeLabel": "Range" }),
+            "pages[0].root.spec.rangeLabel",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0, "color": "accent" }] }),
+            "pages[0].root.spec.ranges[0].color",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [
+                    { "label": "Ok", "low": 10.0, "high": 20.0, "midpoint": 15.0 },
+                    { "label": "MissingMid", "low": 10.0, "high": 20.0 }
+                ]
+            }),
+            "pages[0].root.spec.ranges[1].midpoint",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "OOB", "low": 10.0, "high": 20.0, "midpoint": 25.0 }] }),
+            "pages[0].root.spec.ranges[0].midpoint",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 16. Eager color & label validation in diverging mode (even on degenerate rows or filtered legends).
+    for (spec_obj, expected_code, expected_path) in [
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "Degen", "low": 10.0, "high": 10.0, "midpoint": 10.0, "lowColor": "missingTok" }]
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.ranges[0].lowColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "Degen", "low": 10.0, "high": 10.0, "midpoint": 10.0, "highColor": "#zzzzzz" }]
+            }),
+            ErrorCode::InvalidColor,
+            "pages[0].root.spec.ranges[0].highColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }],
+                "lowColor": "missingLow"
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.lowColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }],
+                "highColor": "#badhex"
+            }),
+            ErrorCode::InvalidColor,
+            "pages[0].root.spec.highColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "DownOnly", "low": 10.0, "high": 20.0, "midpoint": 20.0 }],
+                "highLabel": "   ",
+                "legendLoc": "none"
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.spec.highLabel",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "UpOnly", "low": 10.0, "high": 20.0, "midpoint": 10.0 }],
+                "lowLabel": "Bad\nLabel"
+            }),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.spec.lowLabel",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Non-finite midpoint in diverging mode -> INVALID_VALUE at `...ranges[0].midpoint`.
+    let mut div_nan: DocumentSpec = serde_json::from_value(div_valid).unwrap();
+    let PageEntrySpec::Page(page) = &mut div_nan.pages[0];
+    let Some(NodeSpec::Chart(node)) = &mut page.root else {
+        panic!("expected chart");
+    };
+    let ChartSpec::FootballField(ff_mut) = &mut node.spec else {
+        panic!("expected footballField");
+    };
+    ff_mut.ranges[0].midpoint = Some(f64::NAN);
+    let err = validate_document(&div_nan).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.ranges[0].midpoint")
+    );
 }
 
 #[test]

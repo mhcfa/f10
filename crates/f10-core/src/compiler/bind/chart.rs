@@ -6,15 +6,16 @@ use indexmap::IndexMap;
 
 use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
-    CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme, DonutInput,
-    FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
-    GroupedTreemapInput, GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark,
-    LineSeriesInput, MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark,
-    ReferenceLineMark, SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput,
-    ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedAreaInput,
-    StackedHorizontalBarsInput, StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput,
-    TreemapInput, TreemapItemInput, VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark,
-    XyBandSpan, XyCalloutMark, XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
+    CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme,
+    DivergingFootballFieldRangeInput, DonutInput, FootballFieldInput, FootballFieldMode,
+    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GroupedTreemapInput,
+    GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark, ReferenceLineMark,
+    SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, ScatterInput,
+    ScatterPointInput, ScatterSeriesInput, StackedAreaInput, StackedHorizontalBarsInput,
+    StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput, TreemapInput, TreemapItemInput,
+    VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark,
+    XyChartMark, XyPointMarkerMark, XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
@@ -22,8 +23,8 @@ use crate::compiler::bind::hydrate::{
 use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
 use crate::compiler::ingest::chart::{
     ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
-    ValidatedChartTheme, ValidatedLineOverlayAxis, ValidatedPieSlice, ValidatedTreemapItem,
-    ValidatedXyBandSpan, ValidatedXyChartMark,
+    ValidatedChartTheme, ValidatedFootballFieldMode, ValidatedLineOverlayAxis, ValidatedPieSlice,
+    ValidatedTreemapItem, ValidatedXyBandSpan, ValidatedXyChartMark,
 };
 use crate::error::F10Error;
 use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
@@ -465,28 +466,92 @@ pub(super) fn bind_chart(
         }
         ValidatedChartSpec::FootballField(ff) => {
             let ranges_path = spec_path.field("ranges");
-            let mut ranges = Vec::with_capacity(ff.ranges.len());
-            for (idx, range) in ff.ranges.into_iter().enumerate() {
-                let color = resolve_optional_color(
-                    range.color.as_ref(),
-                    theme_id,
-                    &theme.colors,
-                    ranges_path.index(idx).field("color"),
-                )?;
-                ranges.push(FootballFieldRangeInput {
-                    label: range.label,
-                    low: range.low,
-                    high: range.high,
-                    midpoint: range.midpoint,
-                    color,
-                });
-            }
-            let bar_color = resolve_optional_color(
-                ff.bar_color.as_ref(),
-                theme_id,
-                &theme.colors,
-                spec_path.field("barColor"),
-            )?;
+            let mode = match ff.mode {
+                ValidatedFootballFieldMode::Uniform {
+                    ranges: raw_ranges,
+                    bar_color,
+                    range_label,
+                } => {
+                    let mut ranges = Vec::with_capacity(raw_ranges.len());
+                    for (idx, range) in raw_ranges.into_iter().enumerate() {
+                        let color = resolve_optional_color(
+                            range.color.as_ref(),
+                            theme_id,
+                            &theme.colors,
+                            ranges_path.index(idx).field("color"),
+                        )?;
+                        ranges.push(FootballFieldRangeInput {
+                            label: range.label,
+                            low: range.low,
+                            high: range.high,
+                            midpoint: range.midpoint,
+                            color,
+                        });
+                    }
+                    let bar_color = resolve_optional_color(
+                        bar_color.as_ref(),
+                        theme_id,
+                        &theme.colors,
+                        spec_path.field("barColor"),
+                    )?;
+                    FootballFieldMode::Uniform {
+                        ranges,
+                        bar_color,
+                        range_label,
+                    }
+                }
+                ValidatedFootballFieldMode::Diverging {
+                    ranges: raw_ranges,
+                    low_color,
+                    high_color,
+                    low_label,
+                    high_label,
+                } => {
+                    let mut ranges = Vec::with_capacity(raw_ranges.len());
+                    for (idx, range) in raw_ranges.into_iter().enumerate() {
+                        let range_path = ranges_path.index(idx);
+                        let low_color = resolve_optional_color(
+                            range.low_color.as_ref(),
+                            theme_id,
+                            &theme.colors,
+                            range_path.field("lowColor"),
+                        )?;
+                        let high_color = resolve_optional_color(
+                            range.high_color.as_ref(),
+                            theme_id,
+                            &theme.colors,
+                            range_path.field("highColor"),
+                        )?;
+                        ranges.push(DivergingFootballFieldRangeInput {
+                            label: range.label,
+                            low: range.low,
+                            high: range.high,
+                            midpoint: range.midpoint,
+                            low_color,
+                            high_color,
+                        });
+                    }
+                    let low_color = resolve_optional_color(
+                        low_color.as_ref(),
+                        theme_id,
+                        &theme.colors,
+                        spec_path.field("lowColor"),
+                    )?;
+                    let high_color = resolve_optional_color(
+                        high_color.as_ref(),
+                        theme_id,
+                        &theme.colors,
+                        spec_path.field("highColor"),
+                    )?;
+                    FootballFieldMode::Diverging {
+                        ranges,
+                        low_color,
+                        high_color,
+                        low_label,
+                        high_label,
+                    }
+                }
+            };
             let midpoint_color = resolve_optional_color(
                 ff.midpoint_color.as_ref(),
                 theme_id,
@@ -496,10 +561,8 @@ pub(super) fn bind_chart(
             let marks =
                 bind_chart_marks(ff.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::FootballField(FootballFieldInput {
-                ranges,
-                bar_color,
+                mode,
                 midpoint_color,
-                range_label: ff.range_label,
                 midpoint_label: ff.midpoint_label,
                 axis_label: ff.axis_label,
                 value_fmt: ff.value_fmt,

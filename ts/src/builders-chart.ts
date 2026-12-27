@@ -30,6 +30,7 @@ import type {
   DonutSpec,
   EndLabelMode,
   FlexItemSpec,
+  FootballFieldColorMode,
   FootballFieldRangeSpec,
   FootballFieldSpec,
   GroupedBarsSpec,
@@ -390,13 +391,20 @@ export interface StackedHorizontalBarsOptions {
 export interface FootballFieldRangeOptions {
   readonly midpoint?: number;
   readonly color?: string;
+  readonly lowColor?: string;
+  readonly highColor?: string;
 }
 
 export interface FootballFieldOptions {
   readonly ranges: readonly Maybe<FootballFieldRangeSpec>[];
+  readonly colorMode?: FootballFieldColorMode;
   readonly barColor?: string;
+  readonly lowColor?: string;
+  readonly highColor?: string;
   readonly midpointColor?: string;
   readonly rangeLabel?: string;
+  readonly lowLabel?: string;
+  readonly highLabel?: string;
   readonly midpointLabel?: string;
   readonly axisLabel?: string;
   readonly valueFmt?: string;
@@ -669,6 +677,8 @@ const XY_CALLOUT_OPTIONS_KEYS = keysOf<XyCalloutOptions>({
 const FOOTBALL_FIELD_RANGE_OPTIONS_KEYS = keysOf<FootballFieldRangeOptions>({
   midpoint: true,
   color: true,
+  lowColor: true,
+  highColor: true,
 });
 const BAR_SERIES_OPTIONS_KEYS = keysOf<BarSeriesOptions>({ color: true });
 const LINE_SERIES_OPTIONS_KEYS = keysOf<LineSeriesOptions>({
@@ -999,6 +1009,8 @@ export function footballFieldRange(
       high,
       ...(options?.midpoint !== undefined ? { midpoint: options.midpoint } : {}),
       ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.lowColor !== undefined ? { lowColor: options.lowColor } : {}),
+      ...(options?.highColor !== undefined ? { highColor: options.highColor } : {}),
     },
     "",
   );

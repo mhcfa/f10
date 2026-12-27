@@ -14,7 +14,7 @@ use crate::charts::tests::{bundled_latin_fonts, pt, rgb, sample_theme};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::charts::{
     BarSeriesInput, BridgeStepKind, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
-    EndLabelMode, FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput,
+    EndLabelMode, FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput,
     GroupedHorizontalBarsInput, HorizontalBarsInput, LineGapMode, LineSeriesInput,
     MarkLabelPlacement, MultiScenarioLinesInput, SeriesMarker, StackedTimelineBarsInput,
     TimelineBarsInput, ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput,
@@ -615,32 +615,34 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
 
     // FootballField with reverse growthArrow + compact viewport.
     let ff = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 90.0,
-                high: 140.0,
-                midpoint: Some(115.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 100.0,
-                high: 165.0,
-                midpoint: Some(132.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Precedents".to_owned(),
-                low: 110.0,
-                high: 185.0,
-                midpoint: Some(148.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 90.0,
+                    high: 140.0,
+                    midpoint: Some(115.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 100.0,
+                    high: 165.0,
+                    midpoint: Some(132.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Precedents".to_owned(),
+                    low: 110.0,
+                    high: 185.0,
+                    midpoint: Some(148.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: Some("Range".to_owned()),
+        },
         midpoint_color: None,
-        range_label: Some("Range".to_owned()),
         midpoint_label: Some("Mid".to_owned()),
         axis_label: None,
         value_fmt: None,
@@ -716,25 +718,27 @@ fn c06_scenario_5_football_field_point_range_midpoint_diamond_tip_clearance() {
     let theme = sample_theme();
 
     let ff = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "Spot".to_owned(),
-                low: 120.0,
-                high: 120.0,
-                midpoint: Some(120.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 100.0,
-                high: 160.0,
-                midpoint: Some(130.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "Spot".to_owned(),
+                    low: 120.0,
+                    high: 120.0,
+                    midpoint: Some(120.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 100.0,
+                    high: 160.0,
+                    midpoint: Some(130.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -2014,25 +2018,27 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
 
     // 8. footballField
     let ff_yes = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 80.0,
-                high: 130.0,
-                midpoint: Some(105.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 95.0,
-                high: 160.0,
-                midpoint: Some(128.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 80.0,
+                    high: 130.0,
+                    midpoint: Some(105.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 95.0,
+                    high: 160.0,
+                    midpoint: Some(128.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -2268,39 +2274,41 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
     let vp = ChartViewport::new(pt(583.0), pt(310.0)).unwrap();
 
     let spec = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "52-Week Trading".to_owned(),
-                low: 52.0,
-                high: 91.0,
-                midpoint: Some(84.5),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "DCF (Perpetuity)".to_owned(),
-                low: 98.0,
-                high: 134.0,
-                midpoint: Some(116.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "EV / EBITDA Comps".to_owned(),
-                low: 90.0,
-                high: 126.0,
-                midpoint: Some(108.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Street Target".to_owned(),
-                low: 102.0,
-                high: 132.0,
-                midpoint: Some(118.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "52-Week Trading".to_owned(),
+                    low: 52.0,
+                    high: 91.0,
+                    midpoint: Some(84.5),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "DCF (Perpetuity)".to_owned(),
+                    low: 98.0,
+                    high: 134.0,
+                    midpoint: Some(116.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "EV / EBITDA Comps".to_owned(),
+                    low: 90.0,
+                    high: 126.0,
+                    midpoint: Some(108.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Street Target".to_owned(),
+                    low: 102.0,
+                    high: 132.0,
+                    midpoint: Some(118.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: Some("Implied Range".to_owned()),
+        },
         midpoint_color: None,
-        range_label: Some("Implied Range".to_owned()),
         midpoint_label: Some("Midpoint".to_owned()),
         axis_label: Some("USD per Share".to_owned()),
         value_fmt: Some(crate::format::ValueFormatSpec::parse("${:,.0f}").unwrap()),
@@ -3812,7 +3820,8 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
 #[test]
 fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
     use crate::charts::{
-        FootballFieldInput, FootballFieldRangeInput, PointMarkerMark, render_football_field,
+        FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, PointMarkerMark,
+        render_football_field,
     };
     use crate::spec::ChartMarkerShape;
 
@@ -3969,25 +3978,27 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
     // 4. Horizontal footballField growthArrow anchored inside a wide range bar rect:
     // stem MUST NOT break against bar rect (single continuous 4-command [MoveTo, LineTo, LineTo, LineTo] path).
     let ff_spec = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 60.0,
-                high: 160.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 70.0,
-                high: 140.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 60.0,
+                    high: 160.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 70.0,
+                    high: 140.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,

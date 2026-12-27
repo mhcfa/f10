@@ -2237,7 +2237,7 @@ mod validated {
 
             // Football field
             (ChartRenderSpec::FootballField(s), ChartTarget::Range { range_index }) => {
-                *range_index < s.ranges.len()
+                *range_index < s.range_count()
             }
 
             // XY presets

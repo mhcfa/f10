@@ -15,11 +15,11 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
     use crate::charts::marks::scale_rgba_alpha;
     use crate::charts::{
         BandMark, BandSpan, BarSeriesInput, ChartMarkerShape, DEFAULT_POINT_MARKER_SHAPE,
-        FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
-        LegendEntry, LegendSwatch, MarkLabelPlacement, PointMarkerMark, StackedTimelineBarsInput,
-        VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_legend_entries,
-        render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
-        render_stacked_timeline_bars, render_variance_bridge,
+        FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput,
+        GroupedHorizontalBarsInput, LegendEntry, LegendSwatch, MarkLabelPlacement, PointMarkerMark,
+        StackedTimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
+        collect_mark_legend_entries, render_football_field, render_grouped_bars,
+        render_grouped_horizontal_bars, render_stacked_timeline_bars, render_variance_bridge,
     };
     use crate::spec::BridgeStepKind;
 
@@ -487,16 +487,18 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
 
     let ff_out = render_football_field(
         &FootballFieldInput {
-            ranges: vec![FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 20.0,
-                high: 60.0,
-                midpoint: None,
-                color: None,
-            }],
-            bar_color: None,
+            mode: FootballFieldMode::Uniform {
+                ranges: vec![FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 20.0,
+                    high: 60.0,
+                    midpoint: None,
+                    color: None,
+                }],
+                bar_color: None,
+                range_label: Some("Range".to_owned()),
+            },
             midpoint_color: None,
-            range_label: Some("Range".to_owned()),
             midpoint_label: None,
             axis_label: None,
             value_fmt: None,

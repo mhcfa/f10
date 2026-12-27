@@ -13,19 +13,19 @@ use crate::charts::tag::{
 use crate::charts::{
     BarColorMode, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
     BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape, ChartPrimitive, ChartScene,
-    ChartViewport, DonutInput, EndLabelMode, FootballFieldInput, FootballFieldRangeInput,
-    GroupedBarsInput, GroupedHorizontalBarsInput, GroupedTreemapInput, HorizontalBarsInput,
-    LineGapMode, LineSeriesInput, MultiScenarioLinesInput, PieInput, PieLegendLoc, PieSliceInput,
-    SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyNodeLabelMode, SankeyStageInput,
-    ScatterInput, ScatterPointInput, ScatterSeriesInput, SegmentLabelMode, SeriesMarker,
-    SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaInput, StackedHorizontalBarsInput,
-    StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput, TreemapInput, TreemapItemInput,
-    TreemapLabelMode, TreemapLegendLoc, TreemapSort, VarianceBridgeInput, VarianceBridgeStepInput,
-    render_bubble, render_donut, render_football_field, render_grouped_bars,
-    render_grouped_horizontal_bars, render_grouped_treemap, render_horizontal_bars,
-    render_multi_scenario_lines, render_pie, render_sankey, render_scatter, render_stacked_area,
-    render_stacked_horizontal_bars, render_stacked_timeline_bars, render_timeline_bars,
-    render_treemap, render_variance_bridge,
+    ChartViewport, DivergingFootballFieldRangeInput, DonutInput, EndLabelMode, FootballFieldInput,
+    FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+    GroupedTreemapInput, HorizontalBarsInput, LineGapMode, LineSeriesInput,
+    MultiScenarioLinesInput, PieInput, PieLegendLoc, PieSliceInput, SankeyInput, SankeyLinkInput,
+    SankeyNodeInput, SankeyNodeLabelMode, SankeyStageInput, ScatterInput, ScatterPointInput,
+    ScatterSeriesInput, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement,
+    StackMode, StackedAreaInput, StackedHorizontalBarsInput, StackedTimelineBarsInput,
+    TimelineBarsInput, TreemapGroupInput, TreemapInput, TreemapItemInput, TreemapLabelMode,
+    TreemapLegendLoc, TreemapSort, VarianceBridgeInput, VarianceBridgeStepInput, render_bubble,
+    render_donut, render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
+    render_grouped_treemap, render_horizontal_bars, render_multi_scenario_lines, render_pie,
+    render_sankey, render_scatter, render_stacked_area, render_stacked_horizontal_bars,
+    render_stacked_timeline_bars, render_timeline_bars, render_treemap, render_variance_bridge,
 };
 use crate::format::ValueFormatSpec;
 use crate::spec::{BridgeStepKind, StrokeStyle, XyAxis};
@@ -696,25 +696,27 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 10. footballField (normal bar + midpoint diamond + degenerate low==high tick; both 0 outside & inside domain)
     let ff_no_zero = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 80.0,
-                high: 140.0,
-                midpoint: Some(110.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Spot".to_owned(),
-                low: 105.0,
-                high: 105.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 80.0,
+                    high: 140.0,
+                    midpoint: Some(110.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Spot".to_owned(),
+                    low: 105.0,
+                    high: 105.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: Some("Range".to_owned()),
+        },
         midpoint_color: None,
-        range_label: Some("Range".to_owned()),
         midpoint_label: Some("Mid".to_owned()),
         axis_label: None,
         value_fmt: None,
@@ -770,6 +772,133 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         out_ff_zero.scene.zero_baseline,
         Some(ChartGeometryAnchor::BaselineX(_))
     ));
+
+    // 10b. footballField diverging mode: single Tagged Shape wrapper with BaselineX(x_mid)
+    //      holding 2 contiguous rects for two-sided, 1 rect for one-sided, and 0 wrappers when clipped out.
+    let ff_div = FootballFieldInput {
+        mode: FootballFieldMode::Diverging {
+            ranges: vec![
+                DivergingFootballFieldRangeInput {
+                    label: "TwoSided".to_owned(),
+                    low: 70.0,
+                    high: 150.0,
+                    midpoint: 100.0,
+                    low_color: None,
+                    high_color: None,
+                },
+                DivergingFootballFieldRangeInput {
+                    label: "OneSided".to_owned(),
+                    low: 100.0,
+                    high: 135.0,
+                    midpoint: 100.0,
+                    low_color: None,
+                    high_color: None,
+                },
+                DivergingFootballFieldRangeInput {
+                    label: "ClippedOut".to_owned(),
+                    low: 10.0,
+                    high: 40.0,
+                    midpoint: 25.0,
+                    low_color: None,
+                    high_color: None,
+                },
+            ],
+            low_color: None,
+            high_color: None,
+            low_label: Some("Downside".to_owned()),
+            high_label: Some("Upside".to_owned()),
+        },
+        midpoint_color: None,
+        midpoint_label: Some("Base".to_owned()),
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((60.0, 160.0)),
+        domain_mode: None,
+        show_values: true,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+    };
+    let out_ff_div = render_football_field(&ff_div, vp, &theme, &shaper).unwrap();
+    let leaves_ff_div = audit_scene_tagging("footballField(diverging)", &out_ff_div.scene);
+    let marker0_x = leaves_ff_div
+        .iter()
+        .find_map(|(t, _)| match t {
+            ChartTag::Target {
+                target: ChartTarget::Range { range_index: 0 },
+                part: ChartPart::Marker,
+                anchor: Some(ChartGeometryAnchor::Center(pt)),
+            } => Some(pt.x),
+            _ => None,
+        })
+        .expect("expected midpoint diamond marker on diverging row 0");
+
+    fn collect_range_shape_groups<'a>(
+        prims: &'a [ChartPrimitive],
+        idx: usize,
+        out: &mut Vec<(Option<ChartGeometryAnchor>, &'a [ChartPrimitive])>,
+    ) {
+        for p in prims {
+            match p {
+                ChartPrimitive::ClipRect { children, .. } => {
+                    collect_range_shape_groups(children, idx, out);
+                }
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        target: ChartTarget::Range { range_index },
+                        part: ChartPart::Shape,
+                        anchor,
+                    } = tag
+                        && *range_index == idx
+                    {
+                        out.push((*anchor, children.as_slice()));
+                    }
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+    }
+
+    let mut r0_groups = Vec::new();
+    collect_range_shape_groups(&out_ff_div.scene.primitives, 0, &mut r0_groups);
+    assert_eq!(
+        r0_groups.len(),
+        1,
+        "diverging two-sided row must emit strictly one Tagged Shape group"
+    );
+    assert_eq!(
+        r0_groups[0].0,
+        Some(ChartGeometryAnchor::BaselineX(marker0_x))
+    );
+    let [
+        ChartPrimitive::Rect { rect: rl, .. },
+        ChartPrimitive::Rect { rect: rh, .. },
+    ] = r0_groups[0].1
+    else {
+        panic!("expected 2 half Rects inside single Tagged Shape group");
+    };
+    assert_eq!(rl.right(), Some(rh.x()));
+
+    let mut r1_groups = Vec::new();
+    collect_range_shape_groups(&out_ff_div.scene.primitives, 1, &mut r1_groups);
+    assert_eq!(r1_groups.len(), 1);
+    assert_eq!(r1_groups[0].1.len(), 1);
+    assert_eq!(
+        r1_groups[0].0,
+        Some(ChartGeometryAnchor::BaselineX(marker0_x))
+    );
+
+    let mut r2_groups = Vec::new();
+    collect_range_shape_groups(&out_ff_div.scene.primitives, 2, &mut r2_groups);
+    assert!(
+        r2_groups.is_empty(),
+        "clipped-out diverging row must emit zero Tagged Shape wrappers"
+    );
 
     // 11. scatter (with crowded points forcing pre-emitted label backdrop)
     let mut crowded_pts = vec![ScatterPointInput {

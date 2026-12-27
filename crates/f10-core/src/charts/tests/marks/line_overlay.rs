@@ -7,15 +7,15 @@ use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, CalloutMark, CartesianFrameSpec, ChartClipState,
     ChartError, ChartLegendLoc, ChartMark, ChartMarkerShape, ChartOrientation, ChartPrimitive,
     ChartTextAnchor, ChartTextBaseline, ChartViewport, EndLabelMode, FootballFieldInput,
-    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
-    HorizontalBarsInput, LegendSwatch, LineGapMode, LineOverlayAxis, LineOverlayMark,
-    LineSeriesInput, MultiScenarioLinesInput, PathCommand, PointMarkerMark, ReferenceLineMark,
-    SecondaryValueAxisSpec, SeriesMarker, StackedTimelineBarsInput, TimelineBarsInput,
-    ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_domain_values,
-    collect_mark_legend_entries, extract_secondary_axis_spec, render_cartesian_frame_with,
-    render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
-    render_horizontal_bars, render_multi_scenario_lines, render_stacked_timeline_bars,
-    render_timeline_bars, render_variance_bridge,
+    FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+    GrowthArrowMark, HorizontalBarsInput, LegendSwatch, LineGapMode, LineOverlayAxis,
+    LineOverlayMark, LineSeriesInput, MultiScenarioLinesInput, PathCommand, PointMarkerMark,
+    ReferenceLineMark, SecondaryValueAxisSpec, SeriesMarker, StackedTimelineBarsInput,
+    TimelineBarsInput, ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput,
+    collect_mark_domain_values, collect_mark_legend_entries, extract_secondary_axis_spec,
+    render_cartesian_frame_with, render_football_field, render_grouped_bars,
+    render_grouped_horizontal_bars, render_horizontal_bars, render_multi_scenario_lines,
+    render_stacked_timeline_bars, render_timeline_bars, render_variance_bridge,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -286,25 +286,27 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
         ));
 
         let ff = FootballFieldInput {
-            ranges: vec![
-                FootballFieldRangeInput {
-                    label: "DCF".to_owned(),
-                    low: 10.0,
-                    high: 20.0,
-                    midpoint: None,
-                    color: None,
-                },
-                FootballFieldRangeInput {
-                    label: "Comps".to_owned(),
-                    low: 12.0,
-                    high: 22.0,
-                    midpoint: None,
-                    color: None,
-                },
-            ],
-            bar_color: None,
+            mode: FootballFieldMode::Uniform {
+                ranges: vec![
+                    FootballFieldRangeInput {
+                        label: "DCF".to_owned(),
+                        low: 10.0,
+                        high: 20.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                    FootballFieldRangeInput {
+                        label: "Comps".to_owned(),
+                        low: 12.0,
+                        high: 22.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                ],
+                bar_color: None,
+                range_label: None,
+            },
             midpoint_color: None,
-            range_label: None,
             midpoint_label: None,
             axis_label: None,
             value_fmt: None,

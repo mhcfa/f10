@@ -6,10 +6,10 @@ use crate::charts::{
     BandMark, BandScale, BandSpan, CalloutMark, CategoryLineMark, CategoryLinePosition,
     ChartClipState, ChartLegendLoc, ChartMark, ChartMarkerShape, ChartPrimitive, ChartText,
     ChartTextAnchor, ChartTextBaseline, ChartViewport, EndLabelMode, FootballFieldInput,
-    FootballFieldRangeInput, GrowthArrowMark, HorizontalBarsInput, LegendEntry, LegendSwatch,
-    LineGapMode, LineOverlayAxis, LineOverlayMark, LineSeriesInput, MarkLabelPlacement,
-    MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, SeriesMarker, TimelineBarsInput,
-    VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_legend_entries,
+    FootballFieldMode, FootballFieldRangeInput, GrowthArrowMark, HorizontalBarsInput, LegendEntry,
+    LegendSwatch, LineGapMode, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MarkLabelPlacement, MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, SeriesMarker,
+    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_legend_entries,
     render_football_field, render_horizontal_bars, render_multi_scenario_lines,
     render_timeline_bars, render_variance_bridge,
 };
@@ -371,25 +371,27 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     // 4. Horizontal footballField divider between range rows (`position: Start` at row 1).
     let ff_input = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 40.0,
-                high: 65.0,
-                midpoint: Some(52.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 35.0,
-                high: 55.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 40.0,
+                    high: 65.0,
+                    midpoint: Some(52.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 35.0,
+                    high: 55.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,

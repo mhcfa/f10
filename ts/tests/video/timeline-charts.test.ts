@@ -737,8 +737,8 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
         )?.opacity,
       ).toBe(0);
 
-      // footballField: Range 0 at u = 0.5 -> shape scaleX (center), marker scaled [0.35, 1.0];
-      // Range 1 at u = 0.25 (< 0.35) -> marker opacity 0!
+      // footballField: Range 0 at u = 0.5 -> shape scaleX (baseline anchor: center in uniform, midpoint in diverging),
+      // marker scaled [0.35, 1.0]; Range 1 at u = 0.25 (< 0.35) -> marker opacity 0!
       const ff0Shape = m.get(
         frameTargetKey({
           type: "chart",
@@ -748,7 +748,7 @@ describe("polymorphic revealChart kinematics across all 17 presets, Sankey skip-
         }),
       );
       expect(ff0Shape?.transform?.scaleX).toBeCloseTo(easeOutCubic(0.5), 10);
-      expect(ff0Shape?.transform?.anchor).toBeUndefined();
+      expect(ff0Shape?.transform?.anchor).toEqual({ type: "baseline" });
       const ff0Marker = m.get(
         frameTargetKey({
           type: "chart",

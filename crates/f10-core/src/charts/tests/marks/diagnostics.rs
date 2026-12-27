@@ -722,7 +722,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
 fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_false_positives() {
     use crate::charts::{
         BarSeriesInput, BridgeStepKind, ChartLegendLoc, ChartPrimitive, ChartTextAnchor,
-        FootballFieldInput, FootballFieldRangeInput, GroupedHorizontalBarsInput,
+        FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, GroupedHorizontalBarsInput,
         HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, ReferenceLineMark,
         StackedTimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
         render_football_field, render_grouped_horizontal_bars, render_horizontal_bars,
@@ -1026,25 +1026,27 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     //    (b) Tight-height rows whose endpoint labels spill vertically onto adjacent row bars emit
     //        `CHART_LABEL_COLLISION` (`overlapping bars`).
     let ff_inside = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 40.0,
-                high: 120.0,
-                midpoint: Some(80.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 50.0,
-                high: 110.0,
-                midpoint: Some(78.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 40.0,
+                    high: 120.0,
+                    midpoint: Some(80.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 50.0,
+                    high: 110.0,
+                    midpoint: Some(78.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}").unwrap()),
@@ -1083,27 +1085,31 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     assert_eq!(high_120.color, theme.marker_halo_color);
 
     let ff_cramped = FootballFieldInput {
-        ranges: (0..12)
-            .map(|i| {
-                if i % 2 == 0 {
-                    FootballFieldRangeInput {
-                        label: format!("M{i}"),
-                        low: 20.0,
-                        high: 100.0,
-                        midpoint: None,
-                        color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: (0..12)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        FootballFieldRangeInput {
+                            label: format!("M{i}"),
+                            low: 20.0,
+                            high: 100.0,
+                            midpoint: None,
+                            color: None,
+                        }
+                    } else {
+                        FootballFieldRangeInput {
+                            label: format!("M{i}"),
+                            low: 50.0,
+                            high: 65.0,
+                            midpoint: None,
+                            color: None,
+                        }
                     }
-                } else {
-                    FootballFieldRangeInput {
-                        label: format!("M{i}"),
-                        low: 50.0,
-                        high: 65.0,
-                        midpoint: None,
-                        color: None,
-                    }
-                }
-            })
-            .collect(),
+                })
+                .collect(),
+            bar_color: None,
+            range_label: None,
+        },
         marks: Vec::new(),
         ..ff_inside
     };
@@ -1123,27 +1129,31 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     //        (stored in `SeriesObstacles::rects`) also emit `overlapping bars`, whereas identical
     //        rows without midpoints (point ticks in `segments`) stay clean.
     let make_ff_point_rows = |with_midpoint: bool| FootballFieldInput {
-        ranges: (0..12)
-            .map(|i| {
-                if i % 2 == 0 {
-                    FootballFieldRangeInput {
-                        label: format!("P{i}"),
-                        low: 60.0,
-                        high: 60.0,
-                        midpoint: with_midpoint.then_some(60.0),
-                        color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: (0..12)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        FootballFieldRangeInput {
+                            label: format!("P{i}"),
+                            low: 60.0,
+                            high: 60.0,
+                            midpoint: with_midpoint.then_some(60.0),
+                            color: None,
+                        }
+                    } else {
+                        FootballFieldRangeInput {
+                            label: format!("R{i}"),
+                            low: 40.0,
+                            high: 56.0,
+                            midpoint: None,
+                            color: None,
+                        }
                     }
-                } else {
-                    FootballFieldRangeInput {
-                        label: format!("R{i}"),
-                        low: 40.0,
-                        high: 56.0,
-                        midpoint: None,
-                        color: None,
-                    }
-                }
-            })
-            .collect(),
+                })
+                .collect(),
+            bar_color: None,
+            range_label: None,
+        },
         x_lim: Some((20.0, 100.0)),
         ..ff_cramped.clone()
     };

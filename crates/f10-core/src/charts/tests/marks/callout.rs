@@ -1788,8 +1788,9 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
 #[test]
 fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     use crate::charts::{
-        BarSeriesInput, ChartTextAnchor, FootballFieldInput, FootballFieldRangeInput,
-        GroupedHorizontalBarsInput, render_football_field, render_grouped_horizontal_bars,
+        BarSeriesInput, ChartTextAnchor, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, GroupedHorizontalBarsInput, render_football_field,
+        render_grouped_horizontal_bars,
     };
 
     let fonts = bundled_latin_fonts();
@@ -1985,54 +1986,56 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     let make_flanked_ff =
         |mid_range: FootballFieldRangeInput, callout_val: f64, callout_text: &str| {
             FootballFieldInput {
-                ranges: vec![
-                    FootballFieldRangeInput {
-                        label: "Peer 1".to_owned(),
-                        low: 10.0,
-                        high: 92.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 2".to_owned(),
-                        low: 10.0,
-                        high: 90.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 3".to_owned(),
-                        low: 10.0,
-                        high: 91.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    mid_range,
-                    FootballFieldRangeInput {
-                        label: "Peer 4".to_owned(),
-                        low: 10.0,
-                        high: 90.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 5".to_owned(),
-                        low: 10.0,
-                        high: 91.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 6".to_owned(),
-                        low: 10.0,
-                        high: 92.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                ],
-                bar_color: None,
+                mode: FootballFieldMode::Uniform {
+                    ranges: vec![
+                        FootballFieldRangeInput {
+                            label: "Peer 1".to_owned(),
+                            low: 10.0,
+                            high: 92.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 2".to_owned(),
+                            low: 10.0,
+                            high: 90.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 3".to_owned(),
+                            low: 10.0,
+                            high: 91.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        mid_range,
+                        FootballFieldRangeInput {
+                            label: "Peer 4".to_owned(),
+                            low: 10.0,
+                            high: 90.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 5".to_owned(),
+                            low: 10.0,
+                            high: 91.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 6".to_owned(),
+                            low: 10.0,
+                            high: 92.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                    ],
+                    bar_color: None,
+                    range_label: None,
+                },
                 midpoint_color: None,
-                range_label: None,
                 midpoint_label: None,
                 axis_label: None,
                 value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
@@ -2229,57 +2232,61 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     // flanking bars `[2, 90]`): only E is series-clear, so Stage 2 lifts rightward past `"5"`
     // without an anchor dot.
     let ff_point = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "Peer 1".to_owned(),
-                low: 2.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 2".to_owned(),
-                low: 2.0,
-                high: 90.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 3".to_owned(),
-                low: 2.0,
-                high: 91.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Spot".to_owned(),
-                low: 5.0,
-                high: 5.0,
-                midpoint: Some(5.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 4".to_owned(),
-                low: 2.0,
-                high: 90.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 5".to_owned(),
-                low: 2.0,
-                high: 91.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 6".to_owned(),
-                low: 2.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "Peer 1".to_owned(),
+                    low: 2.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 2".to_owned(),
+                    low: 2.0,
+                    high: 90.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 3".to_owned(),
+                    low: 2.0,
+                    high: 91.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Spot".to_owned(),
+                    low: 5.0,
+                    high: 5.0,
+                    midpoint: Some(5.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 4".to_owned(),
+                    low: 2.0,
+                    high: 90.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 5".to_owned(),
+                    low: 2.0,
+                    high: 91.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 6".to_owned(),
+                    low: 2.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         marks: vec![ChartMark::Callout(CalloutMark {
             category_index: 3,
             value: 5.0,
@@ -2751,7 +2758,8 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
 #[test]
 fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
     use crate::charts::{
-        ChartTextAnchor, FootballFieldInput, FootballFieldRangeInput, render_football_field,
+        ChartTextAnchor, FootballFieldInput, FootballFieldMode, FootballFieldRangeInput,
+        render_football_field,
     };
 
     let fonts = bundled_latin_fonts();
@@ -2765,60 +2773,62 @@ fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
     // Bar width fits one inside label cleanly, but placing BOTH inside would leave < 3.5pt gap.
     // Callout 0 moves `"40"` inside; Callout 1 must reject Stage 1 and lift via Stage 2.
     let spec = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "P1".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P2".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P3".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Target".to_owned(),
-                low: 40.0,
-                high: 47.5,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P4".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P5".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P6".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "P1".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P2".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P3".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Target".to_owned(),
+                    low: 40.0,
+                    high: 47.5,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P4".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P5".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P6".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),

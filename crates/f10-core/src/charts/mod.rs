@@ -49,7 +49,8 @@ pub(crate) use cartesian::{ChartOrientation, ValueDomainMode, solve_value_domain
 #[cfg(test)]
 pub(crate) use football_field::FOOTBALL_FIELD_BAND_PADDING;
 pub(crate) use football_field::{
-    FootballFieldInput, FootballFieldRangeInput, render_football_field,
+    DivergingFootballFieldRangeInput, FootballFieldInput, FootballFieldMode,
+    FootballFieldRangeInput, render_football_field,
 };
 #[cfg(test)]
 pub(crate) use grouped_bars::{GROUPED_BARS_BAND_PADDING, GROUPED_BARS_INNER_FILL_RATIO};

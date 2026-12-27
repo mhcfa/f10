@@ -155,6 +155,25 @@ impl BarColorMode {
     }
 }
 
+/// Bar fill coloring mode for `footballField` range-bar charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FootballFieldColorMode {
+    #[default]
+    Uniform,
+    Diverging,
+}
+
+impl FootballFieldColorMode {
+    /// Returns `true` when this mode is the default `Uniform`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Uniform => true,
+            Self::Diverging => false,
+        }
+    }
+}
+
 /// Inside-segment value label mode for stacked bar chart presets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -787,6 +806,10 @@ pub struct FootballFieldRangeSpec {
     pub midpoint: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_color: Option<String>,
 }
 
 /// Canonical `footballField` horizontal valuation range-bar chart preset specification.
@@ -794,12 +817,22 @@ pub struct FootballFieldRangeSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FootballFieldSpec {
     pub ranges: Vec<FootballFieldRangeSpec>,
+    #[serde(default, skip_serializing_if = "FootballFieldColorMode::is_default")]
+    pub color_mode: FootballFieldColorMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midpoint_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub range_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midpoint_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

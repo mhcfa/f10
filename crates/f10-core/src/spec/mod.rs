@@ -14,8 +14,8 @@ pub(crate) use chart::{
     AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind, BubbleSizeLegendLoc,
     BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
     ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
-    FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GroupedTreemapSpec,
-    HorizontalBarsSpec, LineGapMode, LineOverlayAxisSpec, MarkLabelPlacement,
+    FootballFieldColorMode, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
+    GroupedTreemapSpec, HorizontalBarsSpec, LineGapMode, LineOverlayAxisSpec, MarkLabelPlacement,
     MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode,
     SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode,
     SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
@@ -133,16 +133,16 @@ mod tests {
         ChartTypographyScaleSpec, ChartTypographySpec, ColorId, ConnectorLabelSpec, ConnectorSpec,
         DiagramSpec, Direction, DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec,
         EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
-        FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
-        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
-        GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
-        LayerItemSpec, LayerSpec, LineGapMode, LineOverlayMarkSpec, LineSeriesSpec, ListItemSpec,
-        ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, OffsetSpec, PageEntrySpec,
-        PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, ReferenceLineMarkSpec, RowSpec,
-        RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackMode,
-        StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle,
-        TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec,
-        ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+        FootballFieldColorMode, FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec,
+        GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec,
+        GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec,
+        InlineSpec, Justify, LayerItemSpec, LayerSpec, LineGapMode, LineOverlayMarkSpec,
+        LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec,
+        OffsetSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec,
+        ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec,
+        SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
+        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
+        ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -2587,15 +2587,23 @@ mod tests {
             panic!("expected FootballField");
         };
         assert!(ff_min.show_values);
+        assert_eq!(ff_min.color_mode, FootballFieldColorMode::Uniform);
+        assert!(ff_min.color_mode.is_default());
+        assert!(!FootballFieldColorMode::Diverging.is_default());
         assert!(ff_min.marks.is_empty());
         let min_json = serde_json::to_string(&min_ff).unwrap();
         assert!(min_json.contains("\"showValues\":true"));
         for omitted in [
+            "\"colorMode\"",
             "\"midpoint\"",
             "\"color\"",
+            "\"lowColor\"",
+            "\"highColor\"",
             "\"barColor\"",
             "\"midpointColor\"",
             "\"rangeLabel\"",
+            "\"lowLabel\"",
+            "\"highLabel\"",
             "\"midpointLabel\"",
             "\"axisLabel\"",
             "\"valueFmt\"",
@@ -2608,7 +2616,53 @@ mod tests {
             assert!(!min_json.contains(omitted), "expected {omitted} omitted");
         }
 
+        // Diverging mode round-trip preserves colorMode, low/high colors & labels, and per-range overrides.
+        let diverging_ff = json!({
+            "type": "footballField",
+            "ranges": [
+                {
+                    "label": "WACC",
+                    "low": 88.0,
+                    "high": 142.0,
+                    "midpoint": 115.0,
+                    "lowColor": "#15803d",
+                    "highColor": "#b91c1c"
+                },
+                {
+                    "label": "Terminal Growth",
+                    "low": 100.0,
+                    "high": 135.0,
+                    "midpoint": 115.0
+                }
+            ],
+            "colorMode": "diverging",
+            "lowColor": "negative",
+            "highColor": "positive",
+            "midpointColor": "#111827",
+            "lowLabel": "Downside",
+            "highLabel": "Upside",
+            "midpointLabel": "Base"
+        });
+        let parsed_div: ChartSpec = serde_json::from_value(diverging_ff).unwrap();
+        let ChartSpec::FootballField(ff_div) = &parsed_div else {
+            panic!("expected ChartSpec::FootballField");
+        };
+        assert_eq!(ff_div.color_mode, FootballFieldColorMode::Diverging);
+        assert_eq!(ff_div.low_color.as_deref(), Some("negative"));
+        assert_eq!(ff_div.high_color.as_deref(), Some("positive"));
+        assert_eq!(ff_div.low_label.as_deref(), Some("Downside"));
+        assert_eq!(ff_div.high_label.as_deref(), Some("Upside"));
+        assert_eq!(ff_div.ranges[0].low_color.as_deref(), Some("#15803d"));
+        assert_eq!(ff_div.ranges[0].high_color.as_deref(), Some("#b91c1c"));
+        let div_ser = serde_json::to_string(&parsed_div).unwrap();
+        assert!(div_ser.contains("\"colorMode\":\"diverging\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&div_ser).unwrap(),
+            parsed_div
+        );
+
         for bad_ff in [
+            json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "colorMode": "bySign" }),
             json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "yLim": { "min": 0.0, "max": 5.0 } }),
             json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "forecastStart": 0 }),
             json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "categories": ["A"] }),

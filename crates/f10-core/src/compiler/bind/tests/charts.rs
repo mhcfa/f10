@@ -1048,10 +1048,18 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
     let ChartRenderSpec::FootballField(ref lff) = light_chart.spec else {
         panic!("expected FootballField");
     };
-    assert_eq!(lff.bar_color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    let crate::charts::FootballFieldMode::Uniform {
+        ranges: ref l_ranges,
+        bar_color: l_bar_color,
+        ..
+    } = lff.mode
+    else {
+        panic!("expected Uniform");
+    };
+    assert_eq!(l_bar_color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
     assert_eq!(lff.midpoint_color, Some(rgba(0xd9, 0x77, 0x06, 0xff)));
-    assert_eq!(lff.ranges[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
-    assert_eq!(lff.ranges[1].color, Some(rgba(0x11, 0x22, 0x33, 0xff)));
+    assert_eq!(l_ranges[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(l_ranges[1].color, Some(rgba(0x11, 0x22, 0x33, 0xff)));
     assert!(matches!(
         lff.marks[0],
         ChartMark::ReferenceLine(ref rl) if rl.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
@@ -1068,10 +1076,18 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
     let ChartRenderSpec::FootballField(ref dff) = dark_chart.spec else {
         panic!("expected FootballField");
     };
-    assert_eq!(dff.bar_color, Some(rgba(0x40, 0x40, 0x40, 0xff)));
+    let crate::charts::FootballFieldMode::Uniform {
+        ranges: ref d_ranges,
+        bar_color: d_bar_color,
+        ..
+    } = dff.mode
+    else {
+        panic!("expected Uniform");
+    };
+    assert_eq!(d_bar_color, Some(rgba(0x40, 0x40, 0x40, 0xff)));
     assert_eq!(dff.midpoint_color, Some(bound.themes["dark"].colors["ink"]));
-    assert_eq!(dff.ranges[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
-    assert_eq!(dff.ranges[1].color, None);
+    assert_eq!(d_ranges[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(d_ranges[1].color, None);
     assert!(matches!(
         dff.marks[0],
         ChartMark::Callout(ref co) if co.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
@@ -1100,6 +1116,164 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
     assert_eq!(
         p2_err.ast_path(),
         Some("pages[0].root.children[1].node.child")
+    );
+}
+
+#[test]
+fn football_field_diverging_scoped_theme_binding() {
+    use crate::charts::{ChartRenderSpec, FootballFieldMode};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-ff-div",
+                            "spec": {
+                                "type": "footballField",
+                                "colorMode": "diverging",
+                                "ranges": [
+                                    {
+                                        "label": "Growth",
+                                        "low": 90.0,
+                                        "high": 150.0,
+                                        "midpoint": 120.0,
+                                        "lowColor": "lightOnly",
+                                        "highColor": "#15803d"
+                                    },
+                                    {
+                                        "label": "Margin",
+                                        "low": 100.0,
+                                        "high": 135.0,
+                                        "midpoint": 120.0
+                                    }
+                                ],
+                                "lowColor": "accent",
+                                "highColor": "#16a34a",
+                                "midpointColor": "ink",
+                                "lowLabel": "Downside",
+                                "highLabel": "Upside",
+                                "midpointLabel": "Base"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-ff-div",
+                                "spec": {
+                                    "type": "footballField",
+                                    "colorMode": "diverging",
+                                    "ranges": [
+                                        {
+                                            "label": "WACC",
+                                            "low": 80.0,
+                                            "high": 140.0,
+                                            "midpoint": 110.0,
+                                            "lowColor": "darkOnly",
+                                            "highColor": "ink"
+                                        }
+                                    ],
+                                    "lowColor": "#dc2626",
+                                    "highColor": "darkOnly"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_light = json!({
+        "fontRole": "sans",
+        "series": ["accent", "lightOnly"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#64748b",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    let mut chart_dark = chart_light.clone();
+    chart_dark["series"] = json!(["darkOnly", "ink"]);
+    chart_dark["actualColor"] = json!("ink");
+    doc["themes"]["light"]["chart"] = chart_light;
+    doc["themes"]["dark"]["chart"] = chart_dark;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light chart at node 1");
+    };
+    let ChartRenderSpec::FootballField(ref lff) = light_chart.spec else {
+        panic!("expected FootballField");
+    };
+    let FootballFieldMode::Diverging {
+        ranges: ref l_ranges,
+        low_color: l_low,
+        high_color: l_high,
+        low_label: ref l_low_lbl,
+        high_label: ref l_high_lbl,
+    } = lff.mode
+    else {
+        panic!("expected Diverging");
+    };
+    assert_eq!(l_low, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    assert_eq!(l_high, Some(rgba(0x16, 0xa3, 0x4a, 0xff)));
+    assert_eq!(l_low_lbl.as_deref(), Some("Downside"));
+    assert_eq!(l_high_lbl.as_deref(), Some("Upside"));
+    assert_eq!(
+        lff.midpoint_color,
+        Some(bound.themes["light"].colors["ink"])
+    );
+    assert_eq!(l_ranges[0].low_color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(l_ranges[0].high_color, Some(rgba(0x15, 0x80, 0x3d, 0xff)));
+    assert_eq!(l_ranges[1].low_color, None);
+    assert_eq!(l_ranges[1].high_color, None);
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark chart at node 3");
+    };
+    let ChartRenderSpec::FootballField(ref dff) = dark_chart.spec else {
+        panic!("expected FootballField");
+    };
+    let FootballFieldMode::Diverging {
+        ranges: ref d_ranges,
+        low_color: d_low,
+        high_color: d_high,
+        ..
+    } = dff.mode
+    else {
+        panic!("expected Diverging");
+    };
+    assert_eq!(d_low, Some(rgba(0xdc, 0x26, 0x26, 0xff)));
+    assert_eq!(d_high, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(d_ranges[0].low_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(
+        d_ranges[0].high_color,
+        Some(bound.themes["dark"].colors["ink"])
     );
 }
 

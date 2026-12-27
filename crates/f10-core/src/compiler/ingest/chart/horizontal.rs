@@ -11,16 +11,17 @@ use super::common::{
 };
 use super::marks::{ChartMarksContext, collect_validated_mark_values, validate_chart_marks};
 use super::{
-    ValidatedFootballField, ValidatedFootballFieldRange, ValidatedGroupedHorizontalBars,
-    ValidatedHorizontalBars, ValidatedStackedHorizontalBars,
+    ValidatedDivergingFootballFieldRange, ValidatedFootballField, ValidatedFootballFieldMode,
+    ValidatedFootballFieldRange, ValidatedGroupedHorizontalBars, ValidatedHorizontalBars,
+    ValidatedStackedHorizontalBars,
 };
 use crate::charts::bars::ValueLabelHeadroom;
 use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
 use crate::spec::{
-    BarColorMode, FootballFieldSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec,
-    StackedHorizontalBarsSpec,
+    BarColorMode, FootballFieldColorMode, FootballFieldSpec, GroupedHorizontalBarsSpec,
+    HorizontalBarsSpec, StackedHorizontalBarsSpec,
 };
 
 pub(super) fn validate_horizontal_bars(
@@ -341,70 +342,248 @@ pub(super) fn validate_football_field(
         });
     }
 
-    let mut validated_ranges = Vec::with_capacity(spec.ranges.len());
-    let mut domain_values = Vec::with_capacity(spec.ranges.len().saturating_mul(2));
-    for (idx, range) in spec.ranges.iter().enumerate() {
-        let range_path = format!("{ranges_path}[{idx}]");
-        validate_non_blank_text(&range.label, "range label", &format!("{range_path}.label"))?;
-        let low = validate_finite_f64(range.low, &format!("{range_path}.low"))?;
-        let high = validate_finite_f64(range.high, &format!("{range_path}.high"))?;
-        if low > high {
-            return Err(F10Error::InvalidChart {
-                ast_path: range_path,
-                reason: format!(
-                    "footballField `ranges[{idx}].low` ({low}) must be <= `high` ({high})"
-                ),
-            });
-        }
-        let midpoint = match range.midpoint {
-            Some(raw_mid) => {
-                let mid_path = format!("{range_path}.midpoint");
-                let mid = validate_finite_f64(raw_mid, &mid_path)?;
-                if mid < low || mid > high {
+    let range_count = spec.ranges.len();
+    let mut domain_values = Vec::with_capacity(range_count.saturating_mul(2));
+    let mut normalized_bounds = Vec::with_capacity(range_count);
+
+    let mode = match spec.color_mode {
+        FootballFieldColorMode::Uniform => {
+            let mut validated_ranges = Vec::with_capacity(range_count);
+            for (idx, range) in spec.ranges.iter().enumerate() {
+                let range_path = format!("{ranges_path}[{idx}]");
+                validate_non_blank_text(
+                    &range.label,
+                    "range label",
+                    &format!("{range_path}.label"),
+                )?;
+                let low = validate_finite_f64(range.low, &format!("{range_path}.low"))?;
+                let high = validate_finite_f64(range.high, &format!("{range_path}.high"))?;
+                if low > high {
                     return Err(F10Error::InvalidChart {
-                        ast_path: mid_path,
+                        ast_path: range_path,
                         reason: format!(
-                            "footballField `ranges[{idx}].midpoint` ({mid}) must lie within [{low}, {high}]"
+                            "footballField `ranges[{idx}].low` ({low}) must be <= `high` ({high})"
                         ),
                     });
                 }
-                Some(mid)
+                let midpoint = match range.midpoint {
+                    Some(raw_mid) => {
+                        let mid_path = format!("{range_path}.midpoint");
+                        let mid = validate_finite_f64(raw_mid, &mid_path)?;
+                        if mid < low || mid > high {
+                            return Err(F10Error::InvalidChart {
+                                ast_path: mid_path,
+                                reason: format!(
+                                    "footballField `ranges[{idx}].midpoint` ({mid}) must lie within [{low}, {high}]"
+                                ),
+                            });
+                        }
+                        Some(mid)
+                    }
+                    None => None,
+                };
+                if range.low_color.is_some() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: format!("{range_path}.lowColor"),
+                        reason: format!(
+                            "footballField `ranges[{idx}].lowColor` requires `colorMode: \"diverging\"`"
+                        ),
+                    });
+                }
+                if range.high_color.is_some() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: format!("{range_path}.highColor"),
+                        reason: format!(
+                            "footballField `ranges[{idx}].highColor` requires `colorMode: \"diverging\"`"
+                        ),
+                    });
+                }
+                let color = validate_optional_color_spec(
+                    range.color.as_deref(),
+                    active_theme,
+                    &range_path,
+                    "color",
+                )?;
+                domain_values.push(low);
+                domain_values.push(high);
+                normalized_bounds.push((low, high));
+                validated_ranges.push(ValidatedFootballFieldRange {
+                    label: range.label.clone(),
+                    low,
+                    high,
+                    midpoint,
+                    color,
+                });
             }
-            None => None,
-        };
-        let color = validate_optional_color_spec(
-            range.color.as_deref(),
-            active_theme,
-            &range_path,
-            "color",
-        )?;
-        domain_values.push(low);
-        domain_values.push(high);
-        validated_ranges.push(ValidatedFootballFieldRange {
-            label: range.label.clone(),
-            low,
-            high,
-            midpoint,
-            color,
-        });
-    }
 
-    let bar_color = validate_optional_color_spec(
-        spec.bar_color.as_deref(),
-        active_theme,
-        spec_path,
-        "barColor",
-    )?;
+            if spec.low_color.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.lowColor"),
+                    reason: "footballField `lowColor` requires `colorMode: \"diverging\"`"
+                        .to_owned(),
+                });
+            }
+            if spec.high_color.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.highColor"),
+                    reason: "footballField `highColor` requires `colorMode: \"diverging\"`"
+                        .to_owned(),
+                });
+            }
+            let bar_color = validate_optional_color_spec(
+                spec.bar_color.as_deref(),
+                active_theme,
+                spec_path,
+                "barColor",
+            )?;
+            if spec.low_label.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.lowLabel"),
+                    reason: "footballField `lowLabel` requires `colorMode: \"diverging\"`"
+                        .to_owned(),
+                });
+            }
+            if spec.high_label.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.highLabel"),
+                    reason: "footballField `highLabel` requires `colorMode: \"diverging\"`"
+                        .to_owned(),
+                });
+            }
+            let range_label = validate_optional_non_blank_text(
+                spec.range_label.as_deref(),
+                "rangeLabel",
+                &format!("{spec_path}.rangeLabel"),
+            )?;
+            ValidatedFootballFieldMode::Uniform {
+                ranges: validated_ranges,
+                bar_color,
+                range_label,
+            }
+        }
+        FootballFieldColorMode::Diverging => {
+            let mut validated_ranges = Vec::with_capacity(range_count);
+            for (idx, range) in spec.ranges.iter().enumerate() {
+                let range_path = format!("{ranges_path}[{idx}]");
+                validate_non_blank_text(
+                    &range.label,
+                    "range label",
+                    &format!("{range_path}.label"),
+                )?;
+                let low = validate_finite_f64(range.low, &format!("{range_path}.low"))?;
+                let high = validate_finite_f64(range.high, &format!("{range_path}.high"))?;
+                if low > high {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: range_path,
+                        reason: format!(
+                            "footballField `ranges[{idx}].low` ({low}) must be <= `high` ({high})"
+                        ),
+                    });
+                }
+                let mid_path = format!("{range_path}.midpoint");
+                let Some(raw_mid) = range.midpoint else {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: mid_path,
+                        reason: format!(
+                            "footballField `ranges[{idx}].midpoint` is required when `colorMode: \"diverging\"`"
+                        ),
+                    });
+                };
+                let midpoint = validate_finite_f64(raw_mid, &mid_path)?;
+                if midpoint < low || midpoint > high {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: mid_path,
+                        reason: format!(
+                            "footballField `ranges[{idx}].midpoint` ({midpoint}) must lie within [{low}, {high}]"
+                        ),
+                    });
+                }
+                if range.color.is_some() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: format!("{range_path}.color"),
+                        reason: format!(
+                            "footballField `ranges[{idx}].color` cannot be used with `colorMode: \"diverging\"`"
+                        ),
+                    });
+                }
+                let low_color = validate_optional_color_spec(
+                    range.low_color.as_deref(),
+                    active_theme,
+                    &range_path,
+                    "lowColor",
+                )?;
+                let high_color = validate_optional_color_spec(
+                    range.high_color.as_deref(),
+                    active_theme,
+                    &range_path,
+                    "highColor",
+                )?;
+                domain_values.push(low);
+                domain_values.push(high);
+                normalized_bounds.push((low, high));
+                validated_ranges.push(ValidatedDivergingFootballFieldRange {
+                    label: range.label.clone(),
+                    low,
+                    high,
+                    midpoint,
+                    low_color,
+                    high_color,
+                });
+            }
+
+            if spec.bar_color.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.barColor"),
+                    reason:
+                        "footballField `barColor` cannot be used with `colorMode: \"diverging\"`"
+                            .to_owned(),
+                });
+            }
+            let low_color = validate_optional_color_spec(
+                spec.low_color.as_deref(),
+                active_theme,
+                spec_path,
+                "lowColor",
+            )?;
+            let high_color = validate_optional_color_spec(
+                spec.high_color.as_deref(),
+                active_theme,
+                spec_path,
+                "highColor",
+            )?;
+            if spec.range_label.is_some() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.rangeLabel"),
+                    reason:
+                        "footballField `rangeLabel` cannot be used with `colorMode: \"diverging\"`"
+                            .to_owned(),
+                });
+            }
+            let low_label = validate_optional_non_blank_text(
+                spec.low_label.as_deref(),
+                "lowLabel",
+                &format!("{spec_path}.lowLabel"),
+            )?;
+            let high_label = validate_optional_non_blank_text(
+                spec.high_label.as_deref(),
+                "highLabel",
+                &format!("{spec_path}.highLabel"),
+            )?;
+            ValidatedFootballFieldMode::Diverging {
+                ranges: validated_ranges,
+                low_color,
+                high_color,
+                low_label,
+                high_label,
+            }
+        }
+    };
+
     let midpoint_color = validate_optional_color_spec(
         spec.midpoint_color.as_deref(),
         active_theme,
         spec_path,
         "midpointColor",
-    )?;
-    let range_label = validate_optional_non_blank_text(
-        spec.range_label.as_deref(),
-        "rangeLabel",
-        &format!("{spec_path}.rangeLabel"),
     )?;
     let midpoint_label = validate_optional_non_blank_text(
         spec.midpoint_label.as_deref(),
@@ -419,11 +598,11 @@ pub(super) fn validate_football_field(
 
     let value_fmt =
         validate_optional_value_fmt(spec.value_fmt.as_deref(), "valueFmt", spec_path, |parsed| {
-            for (idx, range) in validated_ranges.iter().enumerate() {
-                check_formatted_value(parsed.format(range.low), "valueFmt", || {
+            for (idx, &(low, high)) in normalized_bounds.iter().enumerate() {
+                check_formatted_value(parsed.format(low), "valueFmt", || {
                     format!("{ranges_path}[{idx}].low")
                 })?;
-                check_formatted_value(parsed.format(range.high), "valueFmt", || {
+                check_formatted_value(parsed.format(high), "valueFmt", || {
                     format!("{ranges_path}[{idx}].high")
                 })?;
             }
@@ -433,7 +612,7 @@ pub(super) fn validate_football_field(
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
-            category_count: validated_ranges.len(),
+            category_count: range_count,
             slot_field: "ranges",
             orientation: ChartOrientation::Horizontal,
             clustered_series_count: None,
@@ -473,10 +652,8 @@ pub(super) fn validate_football_field(
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedFootballField {
-        ranges: validated_ranges,
-        bar_color,
+        mode,
         midpoint_color,
-        range_label,
         midpoint_label,
         axis_label,
         value_fmt,

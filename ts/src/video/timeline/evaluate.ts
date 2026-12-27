@@ -323,7 +323,7 @@ export function evaluateSceneFrameState(
               case "footballField": {
                 composer.addTransform(
                   { type: "chart", id: cid, target: ct, part: "shape" },
-                  { scaleX: e },
+                  { scaleX: e, anchor: { type: "baseline" } },
                 );
                 if (u < 0.35) {
                   recordChartEntrance(cid, ct, "marker", 0);

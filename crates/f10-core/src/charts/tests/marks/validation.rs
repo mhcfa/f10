@@ -9,9 +9,9 @@ use crate::text::TextShaper;
 fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
     use crate::charts::marks::{DEFAULT_BAND_OPACITY, scale_rgba_alpha};
     use crate::charts::{
-        BandMark, BandSpan, ChartMarkerShape, FootballFieldInput, FootballFieldRangeInput,
-        MarkLabelPlacement, PointMarkerMark, VarianceBridgeInput, VarianceBridgeStepInput,
-        render_football_field, render_variance_bridge,
+        BandMark, BandSpan, ChartMarkerShape, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, MarkLabelPlacement, PointMarkerMark, VarianceBridgeInput,
+        VarianceBridgeStepInput, render_football_field, render_variance_bridge,
     };
     use crate::spec::{BridgeStepKind, Rgba};
 
@@ -356,16 +356,18 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
     ));
 
     let ff = FootballFieldInput {
-        ranges: vec![FootballFieldRangeInput {
-            label: "R0".to_owned(),
-            low: 10.0,
-            high: 20.0,
-            midpoint: None,
-            color: None,
-        }],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![FootballFieldRangeInput {
+                label: "R0".to_owned(),
+                low: 10.0,
+                high: 20.0,
+                midpoint: None,
+                color: None,
+            }],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -534,9 +536,9 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
 #[test]
 fn category_line_programmatic_validation_and_domain_isolation() {
     use crate::charts::{
-        CategoryLineMark, CategoryLinePosition, FootballFieldInput, FootballFieldRangeInput,
-        MarkLabelPlacement, VarianceBridgeInput, VarianceBridgeStepInput, render_football_field,
-        render_variance_bridge,
+        CategoryLineMark, CategoryLinePosition, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, MarkLabelPlacement, VarianceBridgeInput, VarianceBridgeStepInput,
+        render_football_field, render_variance_bridge,
     };
     use crate::spec::BridgeStepKind;
 
@@ -672,16 +674,18 @@ fn category_line_programmatic_validation_and_domain_isolation() {
     ));
 
     let ff = FootballFieldInput {
-        ranges: vec![FootballFieldRangeInput {
-            label: "R0".to_owned(),
-            low: 10.0,
-            high: 20.0,
-            midpoint: None,
-            color: None,
-        }],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![FootballFieldRangeInput {
+                label: "R0".to_owned(),
+                low: 10.0,
+                high: 20.0,
+                midpoint: None,
+                color: None,
+            }],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,

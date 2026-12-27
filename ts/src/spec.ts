@@ -45,6 +45,8 @@ export type LineGapMode = "break" | "connect";
 
 export type BarColorMode = "uniform" | "bySign";
 
+export type FootballFieldColorMode = "uniform" | "diverging";
+
 export type SegmentLabelMode = "none" | "fit";
 
 export interface GradientPointSpec {
@@ -614,14 +616,21 @@ export interface FootballFieldRangeSpec {
   readonly high: number;
   readonly midpoint?: number;
   readonly color?: string;
+  readonly lowColor?: string;
+  readonly highColor?: string;
 }
 
 export interface FootballFieldSpec {
   readonly type: "footballField";
   readonly ranges: readonly FootballFieldRangeSpec[];
+  readonly colorMode?: FootballFieldColorMode;
   readonly barColor?: string;
+  readonly lowColor?: string;
+  readonly highColor?: string;
   readonly midpointColor?: string;
   readonly rangeLabel?: string;
+  readonly lowLabel?: string;
+  readonly highLabel?: string;
   readonly midpointLabel?: string;
   readonly axisLabel?: string;
   readonly valueFmt?: string;

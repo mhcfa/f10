@@ -1656,7 +1656,59 @@ describe("C03 Scenario 10 (validate): horizontalBars & groupedHorizontalBars Wal
       "spec",
     );
     expect(Object.hasOwn(noMarks, "marks")).toBe(false);
+    expect(Object.hasOwn(noMarks, "colorMode")).toBe(false);
     expect(Object.is(noMarks.ranges[0]?.low, 0)).toBe(true);
+
+    // Diverging mode normalizers preserve canonical keys and reject unknown keys strictly.
+    const divNorm = normalizeFootballFieldSpec(
+      {
+        ranges: [
+          {
+            label: "WACC",
+            low: -0,
+            high: 150,
+            midpoint: 110,
+            lowColor: "#15803d",
+            highColor: "#b91c1c",
+          },
+        ],
+        colorMode: "diverging",
+        lowColor: "#dc2626",
+        highColor: "#16a34a",
+        midpointColor: "ink",
+        lowLabel: "Downside",
+        highLabel: "Upside",
+        midpointLabel: "Base",
+      },
+      "spec",
+    );
+    expect(Object.keys(divNorm)).toEqual([
+      "type",
+      "ranges",
+      "colorMode",
+      "lowColor",
+      "highColor",
+      "midpointColor",
+      "lowLabel",
+      "highLabel",
+      "midpointLabel",
+    ]);
+    expect(Object.keys(divNorm.ranges[0] ?? {})).toEqual([
+      "label",
+      "low",
+      "high",
+      "midpoint",
+      "lowColor",
+      "highColor",
+    ]);
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldRange, undefined, [
+          { label: "A", low: 10, high: 20, midpoint: 15, extraColor: "#fff" },
+          "spec.ranges[0]",
+        ]),
+      "spec.ranges[0].extraColor",
+    );
   });
 });
 

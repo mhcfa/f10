@@ -84,6 +84,7 @@ import type {
   ExhibitBoxOptions,
   ExhibitOptions,
   ExhibitStackOptions,
+  FootballFieldColorMode,
   FootballFieldOptions,
   FootballFieldRangeOptions,
   FootballFieldRangeSpec,
@@ -1515,8 +1516,64 @@ describe("C03 Scenario 10 (builders): horizontalBars and groupedHorizontalBars b
     expectTypeOf<FootballFieldRangeOptions>().toEqualTypeOf<{
       readonly midpoint?: number;
       readonly color?: string;
+      readonly lowColor?: string;
+      readonly highColor?: string;
     }>();
+    expectTypeOf<FootballFieldColorMode>().toEqualTypeOf<"uniform" | "diverging">();
     expectTypeOf(footballField).parameter(0).toEqualTypeOf<FootballFieldOptions>();
+
+    // Diverging mode builder: canonical key order on range & chart, omits colorMode when omitted.
+    expect(Object.hasOwn(ff, "colorMode")).toBe(false);
+    const dr0 = footballFieldRange("WACC", 85, 145, {
+      highColor: "#b91c1c",
+      lowColor: "#15803d",
+      midpoint: 115,
+    });
+    assertNoUndefinedOwnProperties(dr0);
+    expect(Object.keys(dr0)).toEqual(["label", "low", "high", "midpoint", "lowColor", "highColor"]);
+    const ffDiv = footballField({
+      marks: [referenceLine(115)],
+      legendNcol: 3,
+      legendLoc: "top",
+      showValues: true,
+      domainMode: "autoFit",
+      xLim: [80, 150],
+      valueFmt: "${:,.0f}",
+      axisLabel: "Implied Price",
+      midpointLabel: "Base",
+      highLabel: "Upside",
+      lowLabel: "Downside",
+      midpointColor: "ink",
+      highColor: "#16a34a",
+      lowColor: "#dc2626",
+      colorMode: "diverging",
+      ranges: [dr0],
+    });
+    assertNoUndefinedOwnProperties(ffDiv);
+    expect(Object.keys(ffDiv)).toEqual([
+      "type",
+      "ranges",
+      "colorMode",
+      "lowColor",
+      "highColor",
+      "midpointColor",
+      "lowLabel",
+      "highLabel",
+      "midpointLabel",
+      "axisLabel",
+      "valueFmt",
+      "xLim",
+      "domainMode",
+      "showValues",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+    expect(ffDiv.colorMode).toBe("diverging");
+    expect(ffDiv.lowColor).toBe("#dc2626");
+    expect(ffDiv.highColor).toBe("#16a34a");
+    expect(ffDiv.lowLabel).toBe("Downside");
+    expect(ffDiv.highLabel).toBe("Upside");
   });
 });
 

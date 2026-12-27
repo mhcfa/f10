@@ -308,9 +308,9 @@ fn measure_chart_text_aabb(
 #[test]
 fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
     use crate::charts::{
-        ChartViewport, EndLabelMode, FootballFieldInput, FootballFieldRangeInput, LineGapMode,
-        LineSeriesInput, MultiScenarioLinesInput, SeriesMarker, render_football_field,
-        render_multi_scenario_lines, render_timeline_bars,
+        ChartViewport, EndLabelMode, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, LineGapMode, LineSeriesInput, MultiScenarioLinesInput,
+        SeriesMarker, render_football_field, render_multi_scenario_lines, render_timeline_bars,
     };
 
     let fonts = bundled_latin_fonts();
@@ -437,16 +437,18 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
 
     // 4. footballField: `14.35` with `{:+.1f} pp` renders `"+14.4 pp"`.
     let ff = FootballFieldInput {
-        ranges: vec![FootballFieldRangeInput {
-            label: "Spread".to_owned(),
-            low: 8.25,
-            high: 14.35,
-            midpoint: None,
-            color: None,
-        }],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![FootballFieldRangeInput {
+                label: "Spread".to_owned(),
+                low: 8.25,
+                high: 14.35,
+                midpoint: None,
+                color: None,
+            }],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:+.1f} pp").unwrap()),

@@ -373,6 +373,7 @@ export type {
   EndLabelMode,
   FillSpec,
   FlexItemSpec,
+  FootballFieldColorMode,
   FootballFieldRangeSpec,
   FootballFieldSpec,
   GradientPointSpec,

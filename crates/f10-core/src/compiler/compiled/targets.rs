@@ -752,12 +752,12 @@ fn extract_chart_targets(
             }
         }
         ChartRenderSpec::FootballField(spec) => {
-            categories = spec.ranges.iter().map(|r| r.label.clone()).collect();
+            categories = spec.range_labels();
             marks = extract_cartesian_marks(&spec.marks);
-            for (range_index, range) in spec.ranges.iter().enumerate() {
+            for (range_index, label) in categories.iter().enumerate() {
                 let target = ChartTarget::Range { range_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(range.label.clone()), p, &bboxes);
+                push_target_entry(&mut targets, target, Some(label.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::Scatter(spec) => {

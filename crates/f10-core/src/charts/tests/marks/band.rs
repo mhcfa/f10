@@ -14,8 +14,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     use super::super::measure_chart_text_aabb;
     use crate::charts::marks::scale_rgba_alpha;
     use crate::charts::{
-        BandMark, BandSpan, DEFAULT_BAND_OPACITY, FootballFieldInput, FootballFieldRangeInput,
-        render_football_field,
+        BandMark, BandSpan, DEFAULT_BAND_OPACITY, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, render_football_field,
     };
     use crate::spec::Rgba;
 
@@ -266,25 +266,27 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
 
     // 3. Horizontal chart (`footballField`) value band produces VerticalStrip behind range bars.
     let ff = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 80.0,
-                high: 120.0,
-                midpoint: Some(100.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 90.0,
-                high: 115.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 80.0,
+                    high: 120.0,
+                    midpoint: Some(100.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 90.0,
+                    high: 115.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,

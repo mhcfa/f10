@@ -159,7 +159,7 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
     - `varianceBridge` `(0.45, 0.08)`: Connector stroke reveal, then baseline bar growth + late-faded labels.
     - `multiScenarioLines` `(0.55, 0.10)`: Arc-length stroke reveal with markers along stroke + late-faded labels.
     - `stackedArea` `(0.60, 0.00)`: Synchronized left-to-right plot-box wipe across all series + end labels.
-    - `footballField` `(0.40, 0.07)`: Horizontal center-scaling range bars, midpoint diamond pop-in, then late-faded labels.
+    - `footballField` `(0.40, 0.07)`: Horizontal `baseline`-anchored scaling range bars (center-scaling in `"uniform"`, expanding outward from the midpoint in `"diverging"`), midpoint diamond pop-in, then late-faded labels.
     - `scatter`, `bubble` `(0.35, 0.08)`: Centered scale + fade on points/bubbles + late-faded labels.
     - `pie`, `donut` `(0.35, 0.06)`: Center-scaled slices, outside leaders, labels, then trailing center text.
     - `treemap`, `groupedTreemap` `(0.35, 0.05)`: Visual `layoutOrder` scale+fade tiles (`treemapGroup` fades card + tiles).

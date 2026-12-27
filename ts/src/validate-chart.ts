@@ -20,6 +20,7 @@ import type {
   ChartSpec,
   DonutSpec,
   EndLabelMode,
+  FootballFieldColorMode,
   FootballFieldRangeSpec,
   FootballFieldSpec,
   GroupedBarsSpec,
@@ -240,6 +241,8 @@ const FOOTBALL_FIELD_RANGE_KEYS = keysOf<FootballFieldRangeSpec>({
   high: true,
   midpoint: true,
   color: true,
+  lowColor: true,
+  highColor: true,
 });
 const SCATTER_POINT_KEYS = keysOf<ScatterPointSpec>({ x: true, y: true, label: true });
 const SCATTER_SERIES_KEYS = keysOf<ScatterSeriesSpec>({
@@ -403,9 +406,14 @@ export const STACKED_HORIZONTAL_BARS_KEYS = taggedKeys<StackedHorizontalBarsSpec
 });
 export const FOOTBALL_FIELD_KEYS = taggedKeys<FootballFieldSpec>({
   ranges: true,
+  colorMode: true,
   barColor: true,
+  lowColor: true,
+  highColor: true,
   midpointColor: true,
   rangeLabel: true,
+  lowLabel: true,
+  highLabel: true,
   midpointLabel: true,
   axisLabel: true,
   valueFmt: true,
@@ -1796,6 +1804,8 @@ export function normalizeFootballFieldRange(
       high: number;
       midpoint?: number;
       color?: string;
+      lowColor?: string;
+      highColor?: string;
     } = {
       label: range.label,
       low: normalizeDenseF64(range.low, joinAstPath(astPath, "low")),
@@ -1805,6 +1815,8 @@ export function normalizeFootballFieldRange(
       out.midpoint = normalizeFiniteF64(range.midpoint, joinAstPath(astPath, "midpoint"));
     }
     if (range.color !== undefined) out.color = range.color;
+    if (range.lowColor !== undefined) out.lowColor = range.lowColor;
+    if (range.highColor !== undefined) out.highColor = range.highColor;
     return out;
   });
 }
@@ -1833,9 +1845,14 @@ export function normalizeFootballFieldFields<TLimits>(
     const out: {
       type: "footballField";
       ranges: readonly FootballFieldRangeSpec[];
+      colorMode?: FootballFieldColorMode;
       barColor?: string;
+      lowColor?: string;
+      highColor?: string;
       midpointColor?: string;
       rangeLabel?: string;
+      lowLabel?: string;
+      highLabel?: string;
       midpointLabel?: string;
       axisLabel?: string;
       valueFmt?: string;
@@ -1850,9 +1867,14 @@ export function normalizeFootballFieldFields<TLimits>(
       ranges,
     };
 
+    if (spec.colorMode !== undefined) out.colorMode = spec.colorMode;
     if (spec.barColor !== undefined) out.barColor = spec.barColor;
+    if (spec.lowColor !== undefined) out.lowColor = spec.lowColor;
+    if (spec.highColor !== undefined) out.highColor = spec.highColor;
     if (spec.midpointColor !== undefined) out.midpointColor = spec.midpointColor;
     if (spec.rangeLabel !== undefined) out.rangeLabel = spec.rangeLabel;
+    if (spec.lowLabel !== undefined) out.lowLabel = spec.lowLabel;
+    if (spec.highLabel !== undefined) out.highLabel = spec.highLabel;
     if (spec.midpointLabel !== undefined) out.midpointLabel = spec.midpointLabel;
     assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
     if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;

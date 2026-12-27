@@ -367,7 +367,7 @@ pub(crate) struct ValidatedStackedHorizontalBars {
     pub marks: Vec<ValidatedChartMark>,
 }
 
-/// Validated Pass 1 range row inside `ValidatedFootballField`.
+/// Validated Pass 1 range row inside `ValidatedFootballFieldMode::Uniform`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedFootballFieldRange {
     pub label: String,
@@ -377,13 +377,39 @@ pub(crate) struct ValidatedFootballFieldRange {
     pub color: Option<ColorSpec>,
 }
 
+/// Validated Pass 1 range row inside `ValidatedFootballFieldMode::Diverging`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedDivergingFootballFieldRange {
+    pub label: String,
+    pub low: f64,
+    pub high: f64,
+    pub midpoint: f64,
+    pub low_color: Option<ColorSpec>,
+    pub high_color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 color-mode-specific payload for `ValidatedFootballField`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedFootballFieldMode {
+    Uniform {
+        ranges: Vec<ValidatedFootballFieldRange>,
+        bar_color: Option<ColorSpec>,
+        range_label: Option<String>,
+    },
+    Diverging {
+        ranges: Vec<ValidatedDivergingFootballFieldRange>,
+        low_color: Option<ColorSpec>,
+        high_color: Option<ColorSpec>,
+        low_label: Option<String>,
+        high_label: Option<String>,
+    },
+}
+
 /// Validated Pass 1 `footballField` preset specification.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedFootballField {
-    pub ranges: Vec<ValidatedFootballFieldRange>,
-    pub bar_color: Option<ColorSpec>,
+    pub mode: ValidatedFootballFieldMode,
     pub midpoint_color: Option<ColorSpec>,
-    pub range_label: Option<String>,
     pub midpoint_label: Option<String>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
