@@ -308,9 +308,9 @@ fn measure_chart_text_aabb(
 #[test]
 fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
     use crate::charts::{
-        ChartViewport, EndLabelMode, FootballFieldInput, FootballFieldRangeInput, LineSeriesInput,
-        MultiScenarioLinesInput, SeriesMarker, render_football_field, render_multi_scenario_lines,
-        render_timeline_bars,
+        ChartViewport, EndLabelMode, FootballFieldInput, FootballFieldRangeInput, LineGapMode,
+        LineSeriesInput, MultiScenarioLinesInput, SeriesMarker, render_football_field,
+        render_multi_scenario_lines, render_timeline_bars,
     };
 
     let fonts = bundled_latin_fonts();
@@ -333,6 +333,7 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
         value_fmt: Some(ValueFormatSpec::parse("{:.1%}").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,

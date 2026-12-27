@@ -434,6 +434,7 @@ pub(super) fn validate_multi_scenario_lines(
         value_fmt,
         y_lim,
         domain_mode: spec.domain_mode,
+        gap_mode: spec.gap_mode,
         end_labels: spec.end_labels,
         category_tick_step,
         legend_loc: spec.legend_loc,

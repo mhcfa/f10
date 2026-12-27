@@ -9720,3 +9720,203 @@ fn regression_table_colspan_flanking_vertical_rule_uses_spanning_cell_effective_
         "vertical divider flanking a visible colSpan=2 cell must stay visible when col 1 and col 2 are hidden"
     );
 }
+
+#[cfg(feature = "raster")]
+#[test]
+fn multi_scenario_lines_gap_mode_connect_stroke_reveal_and_along_stroke() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let make_doc = |gap_mode: &str| {
+        json!({
+            "defaultPageSize": { "width": 360.0, "height": 200.0 },
+            "themes": chart_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "id": "lines",
+                        "spec": {
+                            "type": "multiScenarioLines",
+                            "categories": ["C0", "C1", "C2", "C3", "C4"],
+                            "series": [
+                                {
+                                    "name": "DashedBridged",
+                                    "values": [10.0, 20.0, null, 30.0, 40.0],
+                                    "color": "#2563eb",
+                                    "lineStyle": "dashed",
+                                    "marker": "circle"
+                                }
+                            ],
+                            "yLim": { "min": 0.0, "max": 50.0 },
+                            "gapMode": gap_mode,
+                            "endLabels": "none",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            }]
+        })
+    };
+
+    let compiled_break = compile(&make_doc("break").to_string(), &fonts, &images).unwrap();
+    let compiled_connect = compile(&make_doc("connect").to_string(), &fonts, &images).unwrap();
+    assert!(
+        !compiled_break.has_errors(),
+        "{:?}",
+        compiled_break.diagnostics()
+    );
+    assert!(
+        !compiled_connect.has_errors(),
+        "{:?}",
+        compiled_connect.diagnostics()
+    );
+
+    let targets = compiled_connect.targets();
+    let chart_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "lines")
+        .unwrap();
+    let crate::targets::TargetNodeDetail::Chart(chart_targets) =
+        chart_node.detail.as_ref().unwrap()
+    else {
+        panic!("expected ChartTargets");
+    };
+    let series_rect = chart_targets
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::Series { series_index: 0 })
+        .and_then(|e| e.rect)
+        .expect("expected series 0 bbox");
+
+    let sx0 = series_rect.x().get().floor().max(0.0) as u32;
+    let sy0 = series_rect.y().get().floor().max(0.0) as u32;
+    let sx1 = (series_rect.x().get() + series_rect.width().get()).ceil() as u32;
+    let sy1 = (series_rect.y().get() + series_rect.height().get()).ceil() as u32;
+    let sw = sx1 - sx0;
+    let gap_x0 = sx0 + (sw * 38) / 100;
+    let gap_x1 = sx0 + (sw * 62) / 100;
+    let left_x1 = sx0 + (sw * 42) / 100;
+    let right_x0 = sx0 + (sw * 72) / 100;
+
+    let is_blue = |p: [u8; 4]| p[2] > 180 && p[0] < 100;
+
+    let mut break_session = compiled_break
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let break_resting = break_session.render_frame(&p1(), None).unwrap();
+    assert_eq!(
+        count_color_in_rect(&break_resting, gap_x0, sy0, gap_x1, sy1, is_blue),
+        0,
+        "Break resting frame must have 0 ink across interior null gap"
+    );
+
+    let mut session = compiled_connect
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let resting = session.render_frame(&p1(), None).unwrap();
+    assert!(
+        count_color_in_rect(&resting, gap_x0, sy0, gap_x1, sy1, is_blue) > 15,
+        "Connect resting frame must bridge dashed ink continuously across interior null gap"
+    );
+
+    let mut render_at = |progress: f32| {
+        session
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        stroke_reveal: Some(stroke_rev(progress)),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap()
+    };
+
+    let p_0 = render_at(0.0);
+    let p_50 = render_at(0.50);
+    let p_75 = render_at(0.75);
+    let p_100 = render_at(1.0);
+
+    assert_eq!(
+        count_color_in_rect(&p_0, sx0, sy0, sx1, sy1, is_blue),
+        0,
+        "p=0.0 must emit 0 ink"
+    );
+    assert_eq!(
+        p_100, resting,
+        "p=1.0 must equal resting frame byte-for-byte"
+    );
+
+    // At p=0.50, the single 4-vertex path has progressed halfway across the interior null gap,
+    // revealing bridged dashes in the gap while leaving the far right (C3..C4) blank.
+    assert!(
+        count_color_in_rect(&p_50, gap_x0, sy0, gap_x1, sy1, is_blue) > 5,
+        "p=0.50 must reveal bridged dashes inside the interior null gap"
+    );
+    assert_eq!(
+        count_color_in_rect(&p_50, right_x0, sy0, sx1, sy1, is_blue),
+        0,
+        "p=0.50 must leave unreached right tail blank"
+    );
+
+    // AlongStroke reveals reached left-half markers (C0, C1) at p=0.50 (proven vs hiding ChartPart::Marker).
+    let p_50_no_markers = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        stroke_reveal: Some(stroke_rev(0.50)),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: Some(ChartPart::Marker),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&p_50, sx0, sy0, left_x1, sy1, is_blue)
+            > count_color_in_rect(&p_50_no_markers, sx0, sy0, left_x1, sy1, is_blue),
+        "AlongStroke must reveal reached left-half markers along the bridged 4-vertex path"
+    );
+
+    // At p=0.75, more total ink is revealed with 0 px dash drift on the already-revealed left prefix.
+    assert!(
+        count_color_in_rect(&p_75, sx0, sy0, sx1, sy1, is_blue)
+            > count_color_in_rect(&p_50, sx0, sy0, sx1, sy1, is_blue),
+        "p=0.75 must reveal more ink than p=0.50"
+    );
+    assert!(
+        rect_pixels_equal(&p_50, &p_75, sx0, sy0, left_x1, sy1),
+        "dashed bridged series must exhibit 0 px dash drift across progressive reveal"
+    );
+}

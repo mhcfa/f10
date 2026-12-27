@@ -5,9 +5,9 @@ use crate::charts::marks::{
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
     CalloutMark, ChartClipState, ChartError, ChartLegendLoc, ChartMark, ChartPrimitive,
-    ChartViewport, EndLabelMode, HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput,
-    PathCommand, ReferenceLineMark, SeriesMarker, TimelineBarsInput, render_horizontal_bars,
-    render_multi_scenario_lines, render_timeline_bars,
+    ChartViewport, EndLabelMode, HorizontalBarsInput, LineGapMode, LineSeriesInput,
+    MultiScenarioLinesInput, PathCommand, ReferenceLineMark, SeriesMarker, TimelineBarsInput,
+    render_horizontal_bars, render_multi_scenario_lines, render_timeline_bars,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -146,6 +146,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((20.0, 220.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft), // corner legend card obstacle!
@@ -269,6 +270,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -409,6 +411,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         value_fmt: None,
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -656,6 +659,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -885,6 +889,7 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
@@ -991,6 +996,7 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -1114,6 +1120,7 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),

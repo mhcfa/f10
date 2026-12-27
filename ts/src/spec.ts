@@ -41,6 +41,8 @@ export type ValueDomainMode = "zeroAnchored" | "autoFit";
 
 export type EndLabelMode = "nameAndValue" | "name" | "none";
 
+export type LineGapMode = "break" | "connect";
+
 export type BarColorMode = "uniform" | "bySign";
 
 export type SegmentLabelMode = "none" | "fit";
@@ -512,6 +514,7 @@ export interface MultiScenarioLinesSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly domainMode?: ValueDomainMode;
+  readonly gapMode?: LineGapMode;
   readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;

@@ -15,12 +15,12 @@ use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_la
 use crate::charts::{
     BarSeriesInput, BridgeStepKind, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
     EndLabelMode, FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput,
-    GroupedHorizontalBarsInput, HorizontalBarsInput, LineSeriesInput, MarkLabelPlacement,
-    MultiScenarioLinesInput, SeriesMarker, StackedTimelineBarsInput, TimelineBarsInput,
-    ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput, render_football_field,
-    render_grouped_bars, render_grouped_horizontal_bars, render_horizontal_bars,
-    render_multi_scenario_lines, render_stacked_timeline_bars, render_timeline_bars,
-    render_variance_bridge,
+    GroupedHorizontalBarsInput, HorizontalBarsInput, LineGapMode, LineSeriesInput,
+    MarkLabelPlacement, MultiScenarioLinesInput, SeriesMarker, StackedTimelineBarsInput,
+    TimelineBarsInput, ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput,
+    render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
+    render_horizontal_bars, render_multi_scenario_lines, render_stacked_timeline_bars,
+    render_timeline_bars, render_variance_bridge,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::geometry::{Pt, Rect};
@@ -1962,6 +1962,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         value_fmt: None,
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -3043,6 +3044,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -3944,6 +3946,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),

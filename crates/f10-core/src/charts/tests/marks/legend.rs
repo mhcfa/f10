@@ -2,8 +2,9 @@ use super::super::{bundled_latin_fonts, clipped_children_for_plot, pt, rgb, samp
 use crate::charts::marks::Aabb;
 use crate::charts::{
     CalloutMark, ChartLegendLoc, ChartMark, ChartPrimitive, ChartViewport, EndLabelMode,
-    HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, SeriesMarker,
-    TimelineBarsInput, render_horizontal_bars, render_multi_scenario_lines, render_timeline_bars,
+    HorizontalBarsInput, LineGapMode, LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark,
+    SeriesMarker, TimelineBarsInput, render_horizontal_bars, render_multi_scenario_lines,
+    render_timeline_bars,
 };
 use crate::spec::StrokeStyle;
 use crate::text::TextShaper;
@@ -326,6 +327,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -543,6 +545,7 @@ fn polish_scenario_8_default_mark_colors_and_band_swatch_edge_cases() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),

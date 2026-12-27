@@ -409,3 +409,75 @@ fn s21_regression_pass1_auto_domain_parity_with_marks_resolving_degenerate_near_
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
 }
+
+#[test]
+fn multi_scenario_lines_gap_mode_pass1_validation_and_line_overlay_isolation() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::LineGapMode;
+
+    // 1. Omitted `gapMode` defaults to `LineGapMode::Break`.
+    let base = multi_scenario_doc_base();
+    let validated_default = ingest_value(&base).unwrap();
+    let ValidatedNode::Chart(ref chart_default) =
+        validated_default.node(NodeId::new(0)).unwrap().kind
+    else {
+        panic!("expected ValidatedNode::Chart");
+    };
+    let ValidatedChartSpec::MultiScenarioLines(ref msl_default) = chart_default.spec else {
+        panic!("expected ValidatedChartSpec::MultiScenarioLines");
+    };
+    assert_eq!(msl_default.gap_mode, LineGapMode::Break);
+
+    // 2. Explicit `"break"` and `"connect"` preserve `gap_mode`.
+    for (raw_mode, expected) in [
+        ("break", LineGapMode::Break),
+        ("connect", LineGapMode::Connect),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"]["gapMode"] = json!(raw_mode);
+        let validated = ingest_value(&doc).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected ValidatedNode::Chart");
+        };
+        let ValidatedChartSpec::MultiScenarioLines(ref msl) = chart.spec else {
+            panic!("expected ValidatedChartSpec::MultiScenarioLines");
+        };
+        assert_eq!(msl.gap_mode, expected);
+    }
+
+    // 3. All-null series under `"gapMode": "connect"` still fails with `INVALID_CHART`.
+    let mut all_null_connect = base.clone();
+    all_null_connect["pages"][0]["root"]["spec"]["gapMode"] = json!("connect");
+    all_null_connect["pages"][0]["root"]["spec"]["series"][2]["values"] =
+        json!([null, null, null, null]);
+    let err = ingest_value(&all_null_connect).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.series[2].values"));
+
+    // 4. Invalid `gapMode` string, snake_case `gap_mode`, and `lineOverlay.gapMode` fail with `INVALID_JSON`.
+    let mut bad_enum = base.clone();
+    bad_enum["pages"][0]["root"]["spec"]["gapMode"] = json!("bridge");
+    assert_eq!(
+        ingest_value(&bad_enum).unwrap_err().code(),
+        ErrorCode::InvalidJson
+    );
+
+    let mut snake_case = base.clone();
+    snake_case["pages"][0]["root"]["spec"]["gap_mode"] = json!("connect");
+    assert_eq!(
+        ingest_value(&snake_case).unwrap_err().code(),
+        ErrorCode::InvalidJson
+    );
+
+    let mut overlay_gap_mode = base;
+    overlay_gap_mode["pages"][0]["root"]["spec"]["marks"] = json!([{
+        "type": "lineOverlay",
+        "values": [90.0, null, 110.0, 120.0],
+        "axis": { "type": "primary" },
+        "gapMode": "connect"
+    }]);
+    assert_eq!(
+        ingest_value(&overlay_gap_mode).unwrap_err().code(),
+        ErrorCode::InvalidJson
+    );
+}

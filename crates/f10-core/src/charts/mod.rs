@@ -33,9 +33,9 @@ use crate::text::FontMeasurer;
 #[cfg(test)]
 pub(crate) use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
-    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, TreemapLabelMode,
-    TreemapLegendLoc, TreemapSort, XyAxis,
+    LineGapMode, MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
+    SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
+    TreemapLabelMode, TreemapLegendLoc, TreemapSort, XyAxis,
 };
 pub(crate) use bars::BarSeriesInput;
 #[cfg(test)]

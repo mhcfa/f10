@@ -99,6 +99,7 @@ import type {
   HorizontalBarsOptions,
   HorizontalBarsSpec,
   ImageBoxOptions,
+  LineGapMode,
   LineOverlayAxisInput,
   LineOverlayAxisSpec,
   LineOverlayMarkSpec,
@@ -3402,5 +3403,114 @@ describe("Strict unknown-key and plain-object/array validation across all chart 
     // Unknown property alongside id throws INVALID_VALUE.
     expectInvalidValueAt(invoke(chart, spec, { id: "ok", extra: 1 }), "extra");
     expectInvalidValueAt(invoke(exhibit, { body, id: "ok", extra: 1 }), "extra");
+  });
+
+  it("supports gapMode on multiScenarioLines and canonical chart(spec) with exact key order and rejects snake_case or lineOverlay gapMode", () => {
+    expectTypeOf<LineGapMode>().toEqualTypeOf<"break" | "connect">();
+
+    const s0 = lineSeries("Bridged", [null, 10, null, null, 25, null]);
+    const omitted = multiScenarioLines({
+      categories: ["C0", "C1", "C2", "C3", "C4", "C5"],
+      series: [s0],
+    });
+    assertNoUndefinedOwnProperties(omitted);
+    expect(Object.hasOwn(omitted, "gapMode")).toBe(false);
+
+    const explicitBreak = multiScenarioLines({
+      categories: ["C0", "C1", "C2", "C3", "C4", "C5"],
+      series: [s0],
+      gapMode: "break",
+    });
+    expect(explicitBreak.gapMode).toBe("break");
+
+    const explicitConnect = multiScenarioLines({
+      categories: ["C0", "C1", "C2", "C3", "C4", "C5"],
+      series: [s0],
+      forecastStart: 3,
+      axisLabel: "Revenue",
+      valueFmt: "{:.0f}",
+      yLim: [0, 30],
+      domainMode: "autoFit",
+      gapMode: "connect",
+      endLabels: "name",
+      categoryTickStep: 2,
+      legendLoc: "none",
+      legendNcol: 1,
+      marks: [referenceLine(15)],
+    });
+    assertNoUndefinedOwnProperties(explicitConnect);
+    expect(explicitConnect.gapMode).toBe("connect");
+    expect(Object.keys(explicitConnect)).toEqual([
+      "type",
+      "categories",
+      "series",
+      "forecastStart",
+      "axisLabel",
+      "valueFmt",
+      "yLim",
+      "domainMode",
+      "gapMode",
+      "endLabels",
+      "categoryTickStep",
+      "legendLoc",
+      "legendNcol",
+      "marks",
+    ]);
+
+    // Canonical chart(spec) preserves gapMode and exact key order (immediately before endLabels).
+    const canonicalNode = chart({
+      type: "multiScenarioLines",
+      categories: ["C0", "C1", "C2"],
+      series: [{ name: "Base", values: [10, null, 30] }],
+      domainMode: "autoFit",
+      gapMode: "connect",
+      endLabels: "name",
+    });
+    expect(canonicalNode.spec.type).toBe("multiScenarioLines");
+    if (canonicalNode.spec.type === "multiScenarioLines") {
+      expect(canonicalNode.spec.gapMode).toBe("connect");
+      expect(Object.keys(canonicalNode.spec)).toEqual([
+        "type",
+        "categories",
+        "series",
+        "domainMode",
+        "gapMode",
+        "endLabels",
+      ]);
+    }
+
+    const canonicalOmitted = chart({
+      type: "multiScenarioLines",
+      categories: ["C0", "C1", "C2"],
+      series: [{ name: "Base", values: [10, null, 30] }],
+    });
+    expect(Object.hasOwn(canonicalOmitted.spec, "gapMode")).toBe(false);
+
+    // Rejects snake_case `gap_mode` on multiScenarioLines / chart(spec) and `gapMode` on lineOverlay.
+    expectInvalidValueAt(
+      invoke(multiScenarioLines, {
+        categories: ["C0", "C1"],
+        series: [lineSeries("Base", [10, 20])],
+        gap_mode: "connect",
+      }),
+      "gap_mode",
+    );
+    expectInvalidValueAt(
+      invoke(chart, {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1"],
+        series: [{ name: "Base", values: [10, 20] }],
+        gap_mode: "connect",
+      }),
+      "spec.gap_mode",
+    );
+    expectInvalidValueAt(
+      invoke(lineOverlay, {
+        values: [10, null, 20],
+        axis: { type: "primary" },
+        gapMode: "connect",
+      }),
+      "gapMode",
+    );
   });
 });

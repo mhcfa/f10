@@ -7,11 +7,11 @@ use crate::charts::{
     ChartClipState, ChartLegendLoc, ChartMark, ChartMarkerShape, ChartPrimitive, ChartText,
     ChartTextAnchor, ChartTextBaseline, ChartViewport, EndLabelMode, FootballFieldInput,
     FootballFieldRangeInput, GrowthArrowMark, HorizontalBarsInput, LegendEntry, LegendSwatch,
-    LineOverlayAxis, LineOverlayMark, LineSeriesInput, MarkLabelPlacement, MultiScenarioLinesInput,
-    PointMarkerMark, ReferenceLineMark, SeriesMarker, TimelineBarsInput, VarianceBridgeInput,
-    VarianceBridgeStepInput, collect_mark_legend_entries, render_football_field,
-    render_horizontal_bars, render_multi_scenario_lines, render_timeline_bars,
-    render_variance_bridge,
+    LineGapMode, LineOverlayAxis, LineOverlayMark, LineSeriesInput, MarkLabelPlacement,
+    MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, SeriesMarker, TimelineBarsInput,
+    VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_legend_entries,
+    render_football_field, render_horizontal_bars, render_multi_scenario_lines,
+    render_timeline_bars, render_variance_bridge,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::spec::{BridgeStepKind, Rgba, StrokeStyle};
@@ -225,6 +225,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -1362,6 +1363,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             domain_mode: None,
+            gap_mode: LineGapMode::Break,
             end_labels: EndLabelMode::NameAndValue,
             category_tick_step: None,
             legend_loc: None,

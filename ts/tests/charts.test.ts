@@ -6718,3 +6718,172 @@ describe("Excel-parity decimal rounding in compiled charts", () => {
     }
   });
 });
+
+describe("multiScenarioLines interior null gapMode", () => {
+  it("preserves byte-for-bit default parity, bridges interior nulls with yLim clipping, and enforces Pass 1 rejections", () => {
+    const light = makeLightTheme();
+    const makeDoc = (gapMode?: "break" | "connect") =>
+      document({
+        defaultPageSize: { width: 480, height: 260 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1", fill: "canvas" },
+            box(
+              { padding: 12 },
+              chart(
+                multiScenarioLines({
+                  categories: ["C0", "C1", "C2", "C3", "C4", "C5"],
+                  series: [
+                    lineSeries("Bridged", [null, 10, null, null, 25, null], {
+                      lineStyle: "dashed",
+                      marker: "circle",
+                    }),
+                    lineSeries("FourPt", [10, 20, null, 30, 40, 45]),
+                    lineSeries("Spot", [null, 10, null, null, null, null]),
+                  ],
+                  yLim: [0, 50],
+                  ...(gapMode !== undefined ? { gapMode } : {}),
+                  endLabels: "nameAndValue",
+                  legendLoc: "none",
+                }),
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using compiledOmitted = compile(makeDoc());
+    using compiledBreak = compile(makeDoc("break"));
+    using compiledConnect = compile(makeDoc("connect"));
+    expect(compiledOmitted.diagnostics()).toEqual([]);
+    expect(compiledBreak.diagnostics()).toEqual([]);
+    expect(compiledConnect.diagnostics()).toEqual([]);
+
+    // Omitted gapMode vs explicit "break" are byte-for-bit identical across PDF, PPTX, and PNG.
+    expect(compiledOmitted.emitPdf()).toEqual(compiledBreak.emitPdf());
+    expect(compiledOmitted.emitPptx()).toEqual(compiledBreak.emitPptx());
+    expect(compiledOmitted.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledBreak.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // "connect" bridges interior nulls so emitted PPTX & PNG bytes differ from "break".
+    expect(compiledConnect.emitPptx()).not.toEqual(compiledBreak.emitPptx());
+    expect(compiledConnect.emitPng(1, { size: { type: "scale", scale: 1 } })).not.toEqual(
+      compiledBreak.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Clipped bridged segments ([10, null, 200, null, 15] and [-MAX_VALUE, null, MAX_VALUE])
+    // report `clipped` in layout Markdown and compile with 0 diagnostics.
+    const clippedDoc = document({
+      defaultPageSize: { width: 480, height: 500 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "clip", fill: "canvas" },
+          stack({ gap: 12 }, [
+            box(
+              { width: 460, height: 220 },
+              chart(
+                multiScenarioLines({
+                  categories: ["C0", "C1", "C2", "C3", "C4"],
+                  series: [lineSeries("Spike", [10, null, 200, null, 15])],
+                  yLim: [0, 100],
+                  gapMode: "connect",
+                  endLabels: "none",
+                  legendLoc: "none",
+                }),
+                { label: "spike-connect" },
+              ),
+            ),
+            box(
+              { width: 460, height: 220 },
+              chart(
+                multiScenarioLines({
+                  categories: ["L", "M", "R"],
+                  series: [lineSeries("Extreme", [-Number.MAX_VALUE, null, Number.MAX_VALUE])],
+                  yLim: [0, 100],
+                  gapMode: "connect",
+                  endLabels: "none",
+                  legendLoc: "none",
+                }),
+                { label: "extreme-connect" },
+              ),
+            ),
+          ]),
+        ),
+      ],
+    });
+    using compiledClipped = compile(clippedDoc);
+    expect(compiledClipped.diagnostics()).toEqual([]);
+    const clippedMd = compiledClipped.toMarkdown("layout");
+    expect(lineForChart(clippedMd, "spike-connect")).toContain("| clipped");
+    expect(lineForChart(clippedMd, "extreme-connect")).toContain("| clipped");
+
+    // All-null series under gapMode: "connect" still fails Pass 1 with INVALID_CHART.
+    const allNullDoc = document({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "nulls", fill: "canvas" },
+          chart(
+            multiScenarioLines({
+              categories: ["C0", "C1", "C2"],
+              series: [lineSeries("Empty", [null, null, null])],
+              gapMode: "connect",
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(allNullDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].values",
+    );
+
+    // Raw JSON invalid gapMode, snake_case gap_mode, and lineOverlay.gapMode fail Pass 1 with INVALID_JSON.
+    const makeRawDoc = (spec: Record<string, unknown>) => ({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [{ type: "page", id: "bad", root: { type: "chart", spec } }],
+    });
+    for (const badSpec of [
+      {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1"],
+        series: [{ name: "Base", values: [10, 20] }],
+        gapMode: "bridge",
+      },
+      {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1"],
+        series: [{ name: "Base", values: [10, 20] }],
+        gap_mode: "connect",
+      },
+      {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1", "C2"],
+        series: [{ name: "Base", values: [10, 20, 30] }],
+        marks: [
+          {
+            type: "lineOverlay",
+            values: [10, null, 30],
+            axis: { type: "primary" },
+            gapMode: "connect",
+          },
+        ],
+      },
+    ]) {
+      expectF10Error(
+        () => Reflect.apply(compile, undefined, [makeRawDoc(badSpec)]),
+        "INVALID_JSON",
+      );
+    }
+  });
+});

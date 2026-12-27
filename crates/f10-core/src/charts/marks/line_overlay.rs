@@ -33,7 +33,7 @@ use crate::charts::tag::ChartTarget;
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::format_number;
 use crate::geometry::Point;
-use crate::spec::{Rgba, StrokeStyle, ValueDomainMode};
+use crate::spec::{LineGapMode, Rgba, StrokeStyle, ValueDomainMode};
 
 /// Resolved stroke and marker styling shared across secondary-axis tinting, legend entries,
 /// and `lineOverlay` primitive emission.
@@ -512,6 +512,7 @@ pub(super) fn render_line_overlays(
         match emit_sparse_polyline(
             ctx,
             view,
+            LineGapMode::Break,
             scale,
             axis_limit_kind,
             line_width_pt,

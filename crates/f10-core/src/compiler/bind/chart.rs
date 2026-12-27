@@ -290,6 +290,7 @@ pub(super) fn bind_chart(
                 value_fmt: msl.value_fmt,
                 y_lim: msl.y_lim,
                 domain_mode: msl.domain_mode,
+                gap_mode: msl.gap_mode,
                 end_labels: msl.end_labels,
                 category_tick_step: msl.category_tick_step,
                 legend_loc: msl.legend_loc,

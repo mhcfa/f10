@@ -37,6 +37,7 @@ import type {
   GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   HorizontalBarsSpec,
+  LineGapMode,
   LineOverlayMarkSpec,
   LineSeriesSpec,
   MarkLabelPlacement,
@@ -297,6 +298,7 @@ export interface MultiScenarioLinesOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
   readonly domainMode?: ValueDomainMode;
+  readonly gapMode?: LineGapMode;
   readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;

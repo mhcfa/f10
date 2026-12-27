@@ -2561,3 +2561,87 @@ fn treemap_scenario_8_pass2_lexical_theme_binding_and_box_theme_switching() {
     assert_eq!(gtm.legend_loc, Some(TreemapLegendLoc::Right));
     assert_eq!(gtm.legend_ncol, NonZeroUsize::new(1));
 }
+
+#[test]
+fn multi_scenario_lines_pass2_binds_gap_mode() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::LineGapMode;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "default-break",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "series": [{ "name": "Base", "values": [10.0, null, 30.0] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "explicit-connect",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "series": [{ "name": "Base", "values": [10.0, null, 30.0] }],
+                                "gapMode": "connect"
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(default_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected default-break chart");
+    };
+    let ChartRenderSpec::MultiScenarioLines(ref default_msl) = default_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(default_msl.gap_mode, LineGapMode::Break);
+
+    let BoundNode::Chart(connect_chart) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected explicit-connect chart");
+    };
+    let ChartRenderSpec::MultiScenarioLines(ref connect_msl) = connect_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(connect_msl.gap_mode, LineGapMode::Connect);
+}

@@ -27,6 +27,7 @@ import type {
   GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   HorizontalBarsSpec,
+  LineGapMode,
   LineOverlayAxisSpec,
   LineOverlayMarkSpec,
   LineSeriesSpec,
@@ -317,6 +318,7 @@ export const MULTI_SCENARIO_LINES_KEYS = taggedKeys<MultiScenarioLinesSpec>({
   valueFmt: true,
   yLim: true,
   domainMode: true,
+  gapMode: true,
   endLabels: true,
   categoryTickStep: true,
   legendLoc: true,
@@ -1403,6 +1405,7 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       domainMode?: ValueDomainMode;
+      gapMode?: LineGapMode;
       endLabels?: EndLabelMode;
       categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
@@ -1422,6 +1425,7 @@ export function normalizeMultiScenarioLinesFields<TLimits>(
     }
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.domainMode !== undefined) out.domainMode = spec.domainMode;
+    if (spec.gapMode !== undefined) out.gapMode = spec.gapMode;
     if (spec.endLabels !== undefined) out.endLabels = spec.endLabels;
     assignCategoryTickStep(out, spec, astPath);
     assignChartLegendAndMarks(out, spec, astPath, seen);

@@ -15,12 +15,13 @@ pub(crate) use chart::{
     BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
     ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
     FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GroupedTreemapSpec,
-    HorizontalBarsSpec, LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
-    PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec,
-    ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
-    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
-    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort, TreemapSpec, ValueDomainMode,
-    VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
+    HorizontalBarsSpec, LineGapMode, LineOverlayAxisSpec, MarkLabelPlacement,
+    MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode,
+    SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode,
+    SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
+    StackedTimelineBarsSpec, TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc,
+    TreemapSort, TreemapSpec, ValueDomainMode, VarianceBridgeSpec, XyAxis, XyBandSpanSpec,
+    XyChartMarkSpec, resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
@@ -135,13 +136,13 @@ mod tests {
         FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
         GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
         GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
-        LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
-        MultiScenarioLinesSpec, NodeSpec, OffsetSpec, PageEntrySpec, PageId, PageSizeSpec,
-        PageSpec, PortSide, PortSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode,
-        SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec,
-        StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId,
-        TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
-        VarianceBridgeStepSpec,
+        LayerItemSpec, LayerSpec, LineGapMode, LineOverlayMarkSpec, LineSeriesSpec, ListItemSpec,
+        ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec, OffsetSpec, PageEntrySpec,
+        PageId, PageSizeSpec, PageSpec, PortSide, PortSpec, ReferenceLineMarkSpec, RowSpec,
+        RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackMode,
+        StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle,
+        TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec,
+        ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -4815,5 +4816,90 @@ mod tests {
         });
         let err = crate::compiler::ingest::ingest_json(&doc_bad.to_string()).unwrap_err();
         assert_eq!(err.code(), crate::ErrorCode::InvalidJson);
+    }
+
+    #[test]
+    fn multi_scenario_lines_gap_mode_serde_defaults_key_order_and_rejections() {
+        assert_eq!(LineGapMode::default(), LineGapMode::Break);
+        assert!(LineGapMode::Break.is_default());
+        assert!(!LineGapMode::Connect.is_default());
+
+        // 1. Omitted `gapMode` defaults to `Break` and omits `"gapMode"` on serialize.
+        let omitted: MultiScenarioLinesSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [{ "name": "Base", "values": [10.0, null, 30.0] }]
+        }))
+        .unwrap();
+        assert_eq!(omitted.gap_mode, LineGapMode::Break);
+        let omitted_json = serde_json::to_string(&omitted).unwrap();
+        assert!(!omitted_json.contains("\"gapMode\""));
+
+        // 2. Explicit `"gapMode": "break"` deserializes to `Break` and omits `"gapMode"` on re-serialize.
+        let explicit_break: MultiScenarioLinesSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [{ "name": "Base", "values": [10.0, null, 30.0] }],
+            "gapMode": "break"
+        }))
+        .unwrap();
+        assert_eq!(explicit_break, omitted);
+        let break_json = serde_json::to_string(&explicit_break).unwrap();
+        assert_eq!(break_json, omitted_json);
+        assert!(!break_json.contains("\"gapMode\""));
+
+        // 3. Explicit `"gapMode": "connect"` round-trips and serializes immediately before `"endLabels"`.
+        let connect: MultiScenarioLinesSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [{ "name": "Base", "values": [10.0, null, 30.0] }],
+            "domainMode": "autoFit",
+            "gapMode": "connect",
+            "endLabels": "name"
+        }))
+        .unwrap();
+        assert_eq!(connect.gap_mode, LineGapMode::Connect);
+        let connect_json = serde_json::to_string(&connect).unwrap();
+        let reparsed: MultiScenarioLinesSpec = serde_json::from_str(&connect_json).unwrap();
+        assert_eq!(reparsed, connect);
+        let domain_pos = connect_json.find("\"domainMode\"").unwrap();
+        let gap_pos = connect_json.find("\"gapMode\":\"connect\"").unwrap();
+        let end_pos = connect_json.find("\"endLabels\":\"name\"").unwrap();
+        assert!(domain_pos < gap_pos && gap_pos < end_pos);
+
+        // 4. Invalid `gapMode` values, snake_case `gap_mode`, and `lineOverlay.gapMode` are rejected.
+        for bad_spec in [
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gapMode": "bridge"
+            }),
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gapMode": "Break"
+            }),
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gapMode": true
+            }),
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gap_mode": "connect"
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<MultiScenarioLinesSpec>(bad_spec.clone()).is_err(),
+                "expected rejection for {bad_spec}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<LineOverlayMarkSpec>(json!({
+                "values": [10.0, null, 20.0],
+                "axis": { "type": "primary" },
+                "gapMode": "connect"
+            }))
+            .is_err()
+        );
     }
 }

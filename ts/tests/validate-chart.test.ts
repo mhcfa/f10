@@ -3793,4 +3793,74 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       expect(serialized).toContain('"categoryTickStep":2');
     }
   });
+
+  it("preserves gapMode on multiScenarioLines while passing unknown gap_mode and lineOverlay.gapMode verbatim to Rust", () => {
+    for (const gapMode of ["break", "connect"] as const) {
+      const doc = baseDoc({
+        type: "chart",
+        spec: {
+          type: "multiScenarioLines",
+          categories: ["C0", "C1", "C2"],
+          series: [{ name: "Base", values: [10, null, -0] }],
+          gapMode,
+        },
+      });
+      const norm = assertFiniteDocumentSpec(doc);
+      expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+      const root = norm.pages[0]?.root;
+      if (root?.type === "chart" && root.spec.type === "multiScenarioLines") {
+        expect(root.spec.gapMode).toBe(gapMode);
+        expect(Object.is(root.spec.series[0]?.values[2], 0)).toBe(true);
+      } else {
+        expect.unreachable("expected multiScenarioLines chart");
+      }
+    }
+
+    const omittedDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1", "C2"],
+        series: [{ name: "Base", values: [10, null, 30] }],
+      },
+    });
+    const omittedNorm = assertFiniteDocumentSpec(omittedDoc);
+    const omittedRoot = omittedNorm.pages[0]?.root;
+    if (omittedRoot?.type === "chart") {
+      expect(Object.hasOwn(omittedRoot.spec, "gapMode")).toBe(false);
+    }
+
+    // Unknown `gap_mode` and `lineOverlay.gapMode` pass through `serializeDocumentSpec` for Rust `deny_unknown_fields`.
+    const rawUnknowns = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["C0", "C1", "C2"],
+              series: [{ name: "Base", values: [10, null, 30] }],
+              gap_mode: "connect",
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [10, null, 20],
+                  axis: { type: "primary" },
+                  gapMode: "connect",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [rawUnknowns]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain('"gap_mode":"connect"');
+      expect(serialized).toContain('"gapMode":"connect"');
+    }
+  });
 });

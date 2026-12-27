@@ -31,7 +31,7 @@ use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
-    ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId,
+    ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, LineGapMode,
     MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
     SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle, TreemapLabelMode,
     TreemapLegendLoc, TreemapSort, XyAxis,
@@ -260,6 +260,7 @@ pub(crate) struct ValidatedMultiScenarioLines {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
+    pub gap_mode: LineGapMode,
     pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,

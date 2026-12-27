@@ -3,10 +3,10 @@ use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
     CalloutMark, ChartClipState, ChartLegendLoc, ChartMark, ChartPrimitive, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, EndLabelMode, HorizontalBarsInput, LineSeriesInput,
-    MultiScenarioLinesInput, ReferenceLineMark, SeriesMarker, TimelineBarsInput, ValueDomainMode,
-    collect_mark_domain_values, render_horizontal_bars, render_multi_scenario_lines,
-    render_timeline_bars,
+    ChartTextBaseline, ChartViewport, EndLabelMode, HorizontalBarsInput, LineGapMode,
+    LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, SeriesMarker, TimelineBarsInput,
+    ValueDomainMode, collect_mark_domain_values, render_horizontal_bars,
+    render_multi_scenario_lines, render_timeline_bars,
 };
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt};
@@ -121,6 +121,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         domain_mode: Some(ValueDomainMode::AutoFit),
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -232,6 +233,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperRight),
@@ -357,6 +359,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         domain_mode: None, // defaults to AutoFit
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -494,6 +497,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: None,
         domain_mode: Some(ValueDomainMode::ZeroAnchored),
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -1415,6 +1419,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -1558,6 +1563,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),

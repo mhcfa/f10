@@ -393,6 +393,7 @@ export type {
   LayerItemSpec,
   LayerSpec,
   LinearGradientFillSpec,
+  LineGapMode,
   LineOverlayAxisSpec,
   LineOverlayMarkSpec,
   LineSeriesSpec,

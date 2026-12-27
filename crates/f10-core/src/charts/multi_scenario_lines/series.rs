@@ -9,7 +9,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::geometry::{Point, Pt};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{LineGapMode, Rgba, StrokeStyle};
 
 use super::{PreparedSeries, category_center};
 
@@ -52,6 +52,7 @@ pub(crate) struct SparseLineSeriesView<'a> {
 pub(crate) fn emit_sparse_polyline(
     ctx: &mut CartesianPlotContext<'_>,
     series: SparseLineSeriesView<'_>,
+    gap_mode: LineGapMode,
     value_scale: &LinearScale,
     limit_kind: AxisLimitKind,
     line_width_pt: Pt,
@@ -113,10 +114,13 @@ pub(crate) fn emit_sparse_polyline(
                 }
                 prev_point = Some((x_f64, val));
             }
-            None => {
-                flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
-                prev_point = None;
-            }
+            None => match gap_mode {
+                LineGapMode::Break => {
+                    flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+                    prev_point = None;
+                }
+                LineGapMode::Connect => {}
+            },
         }
     }
     flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
@@ -199,6 +203,7 @@ pub(crate) fn emit_sparse_markers(
 pub(super) fn emit_polylines_and_markers(
     ctx: &mut CartesianPlotContext<'_>,
     prepared_series: &[PreparedSeries],
+    gap_mode: LineGapMode,
     limit_kind: AxisLimitKind,
     marker_radius_f64: f64,
 ) -> Result<SeriesObstacles, ChartError> {
@@ -231,6 +236,7 @@ pub(super) fn emit_polylines_and_markers(
         match emit_sparse_polyline(
             ctx,
             view,
+            gap_mode,
             value_scale,
             limit_kind,
             line_width_pt,

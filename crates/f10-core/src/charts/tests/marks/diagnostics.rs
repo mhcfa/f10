@@ -250,8 +250,8 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
 #[test]
 fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emission() {
     use crate::charts::{
-        CalloutMark, ChartLegendLoc, EndLabelMode, LineSeriesInput, MultiScenarioLinesInput,
-        ReferenceLineMark, SeriesMarker, render_multi_scenario_lines,
+        CalloutMark, ChartLegendLoc, EndLabelMode, LineGapMode, LineSeriesInput,
+        MultiScenarioLinesInput, ReferenceLineMark, SeriesMarker, render_multi_scenario_lines,
     };
     use crate::diagnostic::Severity;
     use crate::error::ErrorCode;
@@ -291,6 +291,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
@@ -334,6 +335,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -461,7 +463,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
     };
     use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
     use crate::charts::{
-        CalloutMark, ChartLegendLoc, ChartPrimitive, EndLabelMode, LineSeriesInput,
+        CalloutMark, ChartLegendLoc, ChartPrimitive, EndLabelMode, LineGapMode, LineSeriesInput,
         MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, SeriesMarker,
         render_multi_scenario_lines,
     };
@@ -500,6 +502,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),

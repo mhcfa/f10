@@ -117,6 +117,25 @@ impl EndLabelMode {
     }
 }
 
+/// Interior `null` gap handling mode for `multiScenarioLines` charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineGapMode {
+    #[default]
+    Break,
+    Connect,
+}
+
+impl LineGapMode {
+    /// Returns `true` when this mode is the default `Break`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Break => true,
+            Self::Connect => false,
+        }
+    }
+}
+
 /// Bar fill coloring mode for single-series `horizontalBars` charts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -590,6 +609,8 @@ pub struct MultiScenarioLinesSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "LineGapMode::is_default")]
+    pub gap_mode: LineGapMode,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
