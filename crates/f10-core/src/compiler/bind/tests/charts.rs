@@ -3126,3 +3126,129 @@ fn editorial_tier_1a_pass2_binds_chrome_highlights_step_colors_and_emphasis() {
     assert_eq!(xl.chrome.x_axis_position, XAxisPosition::Top);
     assert_eq!(xl.chrome.tick_units, TickUnitMode::TopOnly);
 }
+
+#[test]
+fn editorial_2b_pass2_binds_log10_xy_scales() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::NumericScaleKind;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "log-scales-bind",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "scatter",
+                                "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 10.0 }] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "scatter",
+                                "xScale": "log10",
+                                "yScale": "linear",
+                                "series": [{ "name": "S", "points": [{ "x": 1.0, "y": -5.0 }] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "bubble",
+                                "xScale": "linear",
+                                "yScale": "log10",
+                                "series": [{ "name": "B", "points": [{ "x": -2.0, "y": 5.0, "size": 10.0 }] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "xyLines",
+                                "xScale": "log10",
+                                "yScale": "log10",
+                                "series": [{ "name": "L", "points": [{ "x": 1.0, "y": 2.0 }, { "x": 10.0, "y": 20.0 }] }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let BoundNode::Chart(c1) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected default scatter at node 1");
+    };
+    let ChartRenderSpec::Scatter(ref s_def) = c1.spec else {
+        panic!("expected Scatter");
+    };
+    assert_eq!(s_def.x_scale, NumericScaleKind::Linear);
+    assert_eq!(s_def.y_scale, NumericScaleKind::Linear);
+
+    let BoundNode::Chart(c2) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected semilog scatter at node 2");
+    };
+    let ChartRenderSpec::Scatter(ref s_semi) = c2.spec else {
+        panic!("expected Scatter");
+    };
+    assert_eq!(s_semi.x_scale, NumericScaleKind::Log10);
+    assert_eq!(s_semi.y_scale, NumericScaleKind::Linear);
+
+    let BoundNode::Chart(c3) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected semilog bubble at node 3");
+    };
+    let ChartRenderSpec::Bubble(ref b_semi) = c3.spec else {
+        panic!("expected Bubble");
+    };
+    assert_eq!(b_semi.x_scale, NumericScaleKind::Linear);
+    assert_eq!(b_semi.y_scale, NumericScaleKind::Log10);
+
+    let BoundNode::Chart(c4) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected loglog xyLines at node 4");
+    };
+    let ChartRenderSpec::XyLines(ref xl_log) = c4.spec else {
+        panic!("expected XyLines");
+    };
+    assert_eq!(xl_log.x_scale, NumericScaleKind::Log10);
+    assert_eq!(xl_log.y_scale, NumericScaleKind::Log10);
+}

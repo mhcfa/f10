@@ -103,6 +103,8 @@ fn scenario_1_irregular_numeric_x_proportional_zero_headroom_and_bottom_right_ti
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::NameAndValue,
         legend_loc: None,
         legend_ncol: None,
@@ -122,9 +124,17 @@ fn scenario_1_irregular_numeric_x_proportional_zero_headroom_and_bottom_right_ti
         );
 
         // Auto-fit X domain snaps cleanly to [0, 20] with 0% headroom (zero negative spillover).
-        let Some(ChartResolvedDomains::Xy { x, y }) = out.scene.domains else {
+        let Some(ChartResolvedDomains::Xy {
+            x,
+            y,
+            x_scale,
+            y_scale,
+        }) = out.scene.domains
+        else {
             panic!("{label}: expected Xy domains");
         };
+        assert_eq!(x_scale, crate::spec::NumericScaleKind::Linear);
+        assert_eq!(y_scale, crate::spec::NumericScaleKind::Linear);
         assert_eq!(x.min(), 0.0, "{label}: X min must be non-negative 0.0");
         assert_eq!(x.max(), 20.0, "{label}: X max must snap cleanly to 20.0");
         assert_eq!(y.min(), 0.0, "{label}: Y min must remain non-negative 0.0");
@@ -267,6 +277,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::NameAndValue,
         legend_loc: None,
         legend_ncol: None,
@@ -376,6 +388,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::NameAndValue,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -425,6 +439,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::Name,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -466,6 +482,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::Name,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -539,6 +557,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::Name,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -688,6 +708,8 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::Name,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -800,6 +822,8 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
         y_lim: Some((20.0, 40.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -861,6 +885,8 @@ fn right_edge_pav_clamps_against_overlapping_wide_y_axis_label_without_corruptin
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::Name,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1006,6 +1032,8 @@ fn right_edge_pav_lifts_clear_of_compact_large_hanging_x_tick_above_plot_bottom(
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::NameAndValue,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1102,6 +1130,8 @@ fn editorial_tier_1a_xy_lines_top_x_axis_bottom_pad_emphasis_and_marker_placemen
             y_lim: Some((0.0, 100.0)),
             x_domain_mode: None,
             y_domain_mode: None,
+            x_scale: crate::spec::NumericScaleKind::Linear,
+            y_scale: crate::spec::NumericScaleKind::Linear,
             end_labels: EndLabelMode::NameAndValue,
             legend_loc: Some(ChartLegendLoc::Bottom),
             legend_ncol: None,
@@ -1175,6 +1205,8 @@ fn editorial_tier_1a_xy_lines_top_x_axis_bottom_pad_emphasis_and_marker_placemen
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         end_labels: EndLabelMode::Name,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,

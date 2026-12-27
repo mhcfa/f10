@@ -39,6 +39,8 @@ export type SeriesMarker = "auto" | "none" | ChartMarkerShape;
 
 export type ValueDomainMode = "zeroAnchored" | "autoFit";
 
+export type NumericScaleKind = "linear" | "log10";
+
 export type EndLabelMode = "nameAndValue" | "name" | "none";
 
 export type LineGapMode = "break" | "connect";
@@ -823,6 +825,8 @@ export interface ScatterSpec extends XyChromeOptions {
   readonly yLim?: AxisLimitsSpec;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly XyChartMarkSpec[];
@@ -852,6 +856,8 @@ export interface BubbleSpec extends XyChromeOptions {
   readonly yLim?: AxisLimitsSpec;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly sizeLabel?: string;
   readonly sizeFmt?: string;
   readonly sizeMax?: number;
@@ -889,6 +895,8 @@ export interface XyLinesSpec extends XyChromeOptions {
   readonly yLim?: AxisLimitsSpec;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly interpolation?: LineInterpolation;
   readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;

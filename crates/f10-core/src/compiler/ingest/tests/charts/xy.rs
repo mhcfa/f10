@@ -599,3 +599,267 @@ fn editorial_tier_1a_pass1_xy_chrome_and_xy_lines_marker_placement() {
         );
     }
 }
+
+#[test]
+fn editorial_2b_scenario_2_pass1_log10_validation_and_attribution() {
+    use crate::spec::NumericScaleKind;
+
+    let templates = [
+        json!({
+            "type": "scatter",
+            "xScale": "log10",
+            "yScale": "log10",
+            "series": [{
+                "name": "Alpha",
+                "points": [{ "x": 1.0, "y": 10.0 }, { "x": 100.0, "y": 1000.0 }]
+            }]
+        }),
+        json!({
+            "type": "bubble",
+            "xScale": "log10",
+            "yScale": "log10",
+            "series": [{
+                "name": "EMEA",
+                "points": [{ "x": 1.0, "y": 10.0, "size": 25.0 }, { "x": 100.0, "y": 1000.0, "size": 100.0 }]
+            }]
+        }),
+        json!({
+            "type": "xyLines",
+            "xScale": "log10",
+            "yScale": "log10",
+            "series": [{
+                "name": "Ramp",
+                "points": [{ "x": 1.0, "y": 10.0 }, { "x": 100.0, "y": 1000.0 }]
+            }]
+        }),
+    ];
+
+    for template in &templates {
+        // 1. Valid log10 round-trips into ValidatedChartSpec with x_scale == y_scale == Log10.
+        let validated = ingest_value(&scatter_doc(template.clone())).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let (xs, ys) = match &chart.spec {
+            ValidatedChartSpec::Scatter(s) => (s.x_scale, s.y_scale),
+            ValidatedChartSpec::Bubble(s) => (s.x_scale, s.y_scale),
+            ValidatedChartSpec::XyLines(s) => (s.x_scale, s.y_scale),
+            other => panic!("unexpected preset {other:?}"),
+        };
+        assert_eq!((xs, ys), (NumericScaleKind::Log10, NumericScaleKind::Log10));
+
+        // 2. `zeroAnchored` + `log10` fails at `xDomainMode` / `yDomainMode` BOTH without and with
+        //    explicit `xLim`/`yLim` (validated before limit checks).
+        for (mode_key, lim_key) in [("xDomainMode", "xLim"), ("yDomainMode", "yLim")] {
+            let mut no_lim = template.clone();
+            no_lim[mode_key] = json!("zeroAnchored");
+            assert_ingest_err(
+                &scatter_doc(no_lim),
+                ErrorCode::InvalidChart,
+                &format!("pages[0].root.spec.{mode_key}"),
+            );
+
+            let mut with_lim = template.clone();
+            with_lim[mode_key] = json!("zeroAnchored");
+            with_lim[lim_key] = json!({ "min": 1.0, "max": 100.0 });
+            assert_ingest_err(
+                &scatter_doc(with_lim),
+                ErrorCode::InvalidChart,
+                &format!("pages[0].root.spec.{mode_key}"),
+            );
+        }
+
+        // 3. Non-positive (`0.0`, `-0.0`, `-5.0`) series coordinates fail at exact `points[j].x`/`.y`.
+        for bad_val in [0.0, -0.0, -5.0] {
+            let mut bad_x = template.clone();
+            bad_x["series"][0]["points"][0]["x"] = json!(bad_val);
+            assert_ingest_err(
+                &scatter_doc(bad_x),
+                ErrorCode::InvalidChart,
+                "pages[0].root.spec.series[0].points[0].x",
+            );
+
+            let mut bad_y = template.clone();
+            bad_y["series"][0]["points"][1]["y"] = json!(bad_val);
+            assert_ingest_err(
+                &scatter_doc(bad_y),
+                ErrorCode::InvalidChart,
+                "pages[0].root.spec.series[0].points[1].y",
+            );
+        }
+
+        // 4. Non-positive explicit `xLim` / `yLim` fail at `.min` / `.max`, and collapsed log limits
+        //    (`1e15..1e15+1`) fail at `xLim` / `yLim`.
+        for lim_key in ["xLim", "yLim"] {
+            let mut bad_min = template.clone();
+            bad_min[lim_key] = json!({ "min": 0.0, "max": 100.0 });
+            assert_ingest_err(
+                &scatter_doc(bad_min),
+                ErrorCode::InvalidChart,
+                &format!("pages[0].root.spec.{lim_key}.min"),
+            );
+
+            let mut bad_max = template.clone();
+            bad_max[lim_key] = json!({ "min": 1.0, "max": -5.0 });
+            assert_ingest_err(
+                &scatter_doc(bad_max),
+                ErrorCode::InvalidChart,
+                &format!("pages[0].root.spec.{lim_key}.max"),
+            );
+
+            let mut collapsed = template.clone();
+            collapsed[lim_key] = json!({ "min": 1e15, "max": 1e15 + 1.0 });
+            assert_ingest_err(
+                &scatter_doc(collapsed),
+                ErrorCode::InvalidChart,
+                &format!("pages[0].root.spec.{lim_key}"),
+            );
+        }
+
+        // 5. Non-positive marks across all 4 `XyChartMarkSpec` variants fail at exact mark path
+        //    EVEN when explicit limits are set and the mark lies outside them.
+        let bad_marks = [
+            (
+                json!({ "type": "referenceLine", "axis": "x", "value": 0.0 }),
+                "pages[0].root.spec.marks[0].value",
+            ),
+            (
+                json!({ "type": "referenceLine", "axis": "y", "value": -2.0 }),
+                "pages[0].root.spec.marks[0].value",
+            ),
+            (
+                json!({ "type": "band", "span": { "type": "x", "start": 0.0, "end": 5.0 } }),
+                "pages[0].root.spec.marks[0].span.start",
+            ),
+            (
+                json!({ "type": "band", "span": { "type": "y", "start": -5.0, "end": -1.0 } }),
+                "pages[0].root.spec.marks[0].span.start",
+            ),
+            (
+                json!({ "type": "band", "span": { "type": "x", "start": 1.0, "end": -1.0 } }),
+                "pages[0].root.spec.marks[0].span.end",
+            ),
+            (
+                json!({ "type": "pointMarker", "x": -0.0, "y": 10.0 }),
+                "pages[0].root.spec.marks[0].x",
+            ),
+            (
+                json!({ "type": "pointMarker", "x": 10.0, "y": -1.0 }),
+                "pages[0].root.spec.marks[0].y",
+            ),
+            (
+                json!({ "type": "callout", "x": 0.0, "y": 10.0, "text": "Bad" }),
+                "pages[0].root.spec.marks[0].x",
+            ),
+            (
+                json!({ "type": "callout", "x": 10.0, "y": -5.0, "text": "Bad" }),
+                "pages[0].root.spec.marks[0].y",
+            ),
+        ];
+        for (mark, expected_path) in bad_marks {
+            let mut doc_spec = template.clone();
+            doc_spec["xLim"] = json!({ "min": 1.0, "max": 1000.0 });
+            doc_spec["yLim"] = json!({ "min": 1.0, "max": 1000.0 });
+            doc_spec["marks"] = json!([mark]);
+            assert_ingest_err(
+                &scatter_doc(doc_spec),
+                ErrorCode::InvalidChart,
+                expected_path,
+            );
+        }
+
+        // 6. `ValueFormatSpec` `PercentageOverflow` on solved log ticks attributes accurately to
+        //    `series`, `marks`, and `xLim`/`yLim`.
+        let mut pct_lim = template.clone();
+        pct_lim["xValueFmt"] = json!("{:.0%}");
+        pct_lim["xLim"] = json!({ "min": 1e305, "max": 1e307 });
+        assert_ingest_err(
+            &scatter_doc(pct_lim),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.xLim",
+        );
+
+        let mut pct_series = template.clone();
+        pct_series["yValueFmt"] = json!("{:.0%}");
+        pct_series["series"][0]["points"][1]["y"] = json!(1e306);
+        assert_ingest_err(
+            &scatter_doc(pct_series),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.series",
+        );
+
+        let mut pct_mark = template.clone();
+        pct_mark["yValueFmt"] = json!("{:.0%}");
+        pct_mark["marks"] = json!([{ "type": "referenceLine", "axis": "y", "value": 1e306 }]);
+        assert_ingest_err(
+            &scatter_doc(pct_mark),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.marks",
+        );
+    }
+
+    // 7. `xyLines` `interpolation: "smooth"` with `xScale: "log10"`:
+    //    - collapsed log10 X pair (`1e15`, `1e15 + 1.0`) fails at `series[0].points[1].x`
+    //    - non-increasing X (`10.0`, `10.0`) fails at `series[0].points[1].x`
+    //    - non-positive point (`0.0`, `10.0`) still attributes to `series[0].points[0].x` first!
+    let smooth_collapsed = json!({
+        "type": "xyLines",
+        "xScale": "log10",
+        "interpolation": "smooth",
+        "series": [{
+            "name": "Collapsed",
+            "points": [{ "x": 1e15, "y": 1.0 }, { "x": 1e15 + 1.0, "y": 2.0 }]
+        }]
+    });
+    assert_ingest_err(
+        &scatter_doc(smooth_collapsed),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.series[0].points[1].x",
+    );
+
+    let smooth_non_inc = json!({
+        "type": "xyLines",
+        "xScale": "log10",
+        "interpolation": "smooth",
+        "series": [{
+            "name": "Flat",
+            "points": [{ "x": 10.0, "y": 1.0 }, { "x": 10.0, "y": 2.0 }]
+        }]
+    });
+    assert_ingest_err(
+        &scatter_doc(smooth_non_inc),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.series[0].points[1].x",
+    );
+
+    let smooth_nonpos_first = json!({
+        "type": "xyLines",
+        "xScale": "log10",
+        "interpolation": "smooth",
+        "series": [{
+            "name": "ZeroFirst",
+            "points": [{ "x": 0.0, "y": 1.0 }, { "x": 10.0, "y": 2.0 }]
+        }]
+    });
+    assert_ingest_err(
+        &scatter_doc(smooth_nonpos_first),
+        ErrorCode::InvalidChart,
+        "pages[0].root.spec.series[0].points[0].x",
+    );
+
+    // 8. Semi-log permits non-positive values on the linear companion axis.
+    let semilog_ok = json!({
+        "type": "scatter",
+        "xScale": "log10",
+        "yScale": "linear",
+        "yDomainMode": "zeroAnchored",
+        "series": [{
+            "name": "Semi",
+            "points": [{ "x": 1.0, "y": -10.0 }, { "x": 100.0, "y": 0.0 }]
+        }],
+        "marks": [
+            { "type": "referenceLine", "axis": "y", "value": 0.0 }
+        ]
+    });
+    assert!(ingest_value(&scatter_doc(semilog_ok)).is_ok());
+}

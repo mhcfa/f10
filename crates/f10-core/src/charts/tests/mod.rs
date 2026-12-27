@@ -4,6 +4,7 @@
 mod cartesian;
 mod editorial_1b;
 mod editorial_2a;
+mod editorial_2b;
 mod football_field;
 mod grouped_bars;
 mod grouped_horizontal_bars;

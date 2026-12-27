@@ -33,7 +33,8 @@ use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
 use crate::spec::{
-    Align, ArrowHead, Direction, ImageFit, Justify, PortSide, StrokeStyle, ThemeId, TreemapTiling,
+    Align, ArrowHead, Direction, ImageFit, Justify, NumericScaleKind, PortSide, StrokeStyle,
+    ThemeId, TreemapTiling,
 };
 use crate::text::ShapedParagraph;
 
@@ -552,9 +553,22 @@ impl<'a> RenderContext<'a> {
                             ChartResolvedDomains::Horizontal { x } => {
                                 write_domain_bounds_segment(out, "x", x);
                             }
-                            ChartResolvedDomains::Xy { x, y } => {
-                                write_domain_bounds_segment(out, "x", x);
-                                write_domain_bounds_segment(out, "y", y);
+                            ChartResolvedDomains::Xy {
+                                x,
+                                y,
+                                x_scale,
+                                y_scale,
+                            } => {
+                                let x_label = match x_scale {
+                                    NumericScaleKind::Linear => "x",
+                                    NumericScaleKind::Log10 => "x(log10)",
+                                };
+                                let y_label = match y_scale {
+                                    NumericScaleKind::Linear => "y",
+                                    NumericScaleKind::Log10 => "y(log10)",
+                                };
+                                write_domain_bounds_segment(out, x_label, x);
+                                write_domain_bounds_segment(out, y_label, y);
                             }
                         }
                     }

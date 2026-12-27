@@ -1,10 +1,10 @@
 //! Pass 1 validation for chart overlay marks (`ChartMarkSpec`).
 
 use super::common::{
-    check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim, validate_finite_f64,
-    validate_marker_placement, validate_multiline_non_blank_text, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
-    validate_slot_index,
+    ExplicitLimInputs, check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim,
+    validate_finite_f64, validate_marker_placement, validate_multiline_non_blank_text,
+    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_value_fmt, validate_slot_index,
 };
 use super::{
     ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedCategoryLineMark,
@@ -460,17 +460,19 @@ pub(super) fn validate_chart_marks(
                         )?;
                         let effective_domain_mode = domain_mode.unwrap_or(ValueDomainMode::AutoFit);
                         let validated_y_lim = match *y_lim {
-                            Some(lim) => Some(validate_explicit_lim(
+                            Some(lim) => Some(validate_explicit_lim(ExplicitLimInputs {
                                 lim,
-                                "yLim",
-                                &non_null_values,
-                                effective_domain_mode,
-                                validated_value_fmt.as_ref(),
+                                lim_field: "yLim",
+                                domain_values: &non_null_values,
+                                scale: crate::spec::NumericScaleKind::Linear,
+                                domain_mode: effective_domain_mode,
+                                value_fmt: validated_value_fmt.as_ref(),
                                 tick_units,
-                                &axis_path,
-                            )?),
+                                spec_path: &axis_path,
+                            })?),
                             None => {
                                 check_auto_domain_and_ticks(
+                                    crate::spec::NumericScaleKind::Linear,
                                     &non_null_values,
                                     &[],
                                     effective_domain_mode,

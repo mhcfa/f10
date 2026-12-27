@@ -1,7 +1,7 @@
 //! Cartesian forecast-zone shading, gridlines, axis spines, ticks, and axis labels.
 
 use crate::charts::legend::FrameSpacing;
-use crate::charts::scales::{BandScale, LinearScale, NiceLinearDomain};
+use crate::charts::scales::{BandScale, LinearScale, NiceLinearDomain, NumericScale};
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
     ChartTextRenderStyle, LabeledRect, MeasuredMultilineText, TextBoxMetrics, chart_text_aabb,
@@ -75,16 +75,17 @@ pub(super) struct GridlineSkips {
 pub(super) fn emit_horizontal_value_gridlines(
     primitives: &mut Vec<ChartPrimitive>,
     plot_box: Rect,
-    domain: &NiceLinearDomain,
-    y_scale: &LinearScale,
+    ticks: &[f64],
+    y_scale: NumericScale,
     grid_stroke: ChartStroke,
     skips: GridlineSkips,
 ) -> Result<(), ChartError> {
+    let (domain_min, domain_max) = y_scale.domain();
     let right = f64::from(plot_box.x().get()) + f64::from(plot_box.width().get());
-    for &tick in &domain.ticks {
+    for &tick in ticks {
         let y = y_scale.map(tick)?;
-        if (skips.min && tick == domain.min)
-            || (skips.max && tick == domain.max)
+        if (skips.min && tick == domain_min)
+            || (skips.max && tick == domain_max)
             || (skips.zero && tick == 0.0)
         {
             continue;
@@ -104,16 +105,17 @@ pub(super) fn emit_horizontal_value_gridlines(
 pub(super) fn emit_vertical_value_gridlines(
     primitives: &mut Vec<ChartPrimitive>,
     plot_box: Rect,
-    domain: &NiceLinearDomain,
-    x_scale: &LinearScale,
+    ticks: &[f64],
+    x_scale: NumericScale,
     grid_stroke: ChartStroke,
     skips: GridlineSkips,
 ) -> Result<(), ChartError> {
+    let (domain_min, domain_max) = x_scale.domain();
     let bottom = f64::from(plot_box.y().get()) + f64::from(plot_box.height().get());
-    for &tick in &domain.ticks {
+    for &tick in ticks {
         let x = x_scale.map(tick)?;
-        if (skips.min && tick == domain.min)
-            || (skips.max && tick == domain.max)
+        if (skips.min && tick == domain_min)
+            || (skips.max && tick == domain_max)
             || (skips.zero && tick == 0.0)
         {
             continue;
@@ -262,8 +264,8 @@ pub(super) fn emit_gridlines_and_axes(
                     emit_horizontal_value_gridlines(
                         &mut grid_primitives,
                         plot_box,
-                        domain,
-                        value_scale,
+                        &domain.ticks,
+                        NumericScale::Linear(*value_scale),
                         grid_stroke,
                         GridlineSkips {
                             min: emit_spine,
@@ -292,8 +294,8 @@ pub(super) fn emit_gridlines_and_axes(
                     emit_vertical_value_gridlines(
                         &mut grid_primitives,
                         plot_box,
-                        domain,
-                        value_scale,
+                        &domain.ticks,
+                        NumericScale::Linear(*value_scale),
                         grid_stroke,
                         GridlineSkips {
                             min: emit_spine,

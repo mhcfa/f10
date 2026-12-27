@@ -21,8 +21,8 @@ use crate::charts::legend::{
 };
 pub use crate::charts::legend::{LegendEntry, LegendSwatch};
 use crate::charts::scales::{
-    BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
-    compute_nice_linear_domain,
+    BandScale, LinearScale, NiceAxisDomain, NiceLinearDomain, compute_explicit_linear_ticks,
+    compute_explicit_log10_ticks, compute_nice_linear_domain, compute_nice_log10_domain,
 };
 use crate::charts::scene::{
     ChartCategoryTickStats, ChartClipState, ChartDiagnostic, ChartError, ChartOutput,
@@ -34,7 +34,7 @@ use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt, Rect};
-pub(crate) use crate::spec::{ChartLegendLoc, ValueDomainMode};
+pub(crate) use crate::spec::{ChartLegendLoc, NumericScaleKind, ValueDomainMode};
 use crate::spec::{ChartVisibility, Rgba, StrokeStyle, TickUnitMode, XAxisPosition};
 use crate::text::{FontMeasurer, MissingGlyph, format_missing_glyphs_message};
 
@@ -263,6 +263,95 @@ pub fn solve_value_domain(
     };
 
     compute_nice_linear_domain(lo, hi, max_ticks)
+}
+
+/// Solves a numeric axis domain (`Linear` or `Log10`) from primary and overlay/mark values.
+pub fn solve_axis_domain(
+    scale: NumericScaleKind,
+    values: &[f64],
+    extra_values: &[f64],
+    mode: ValueDomainMode,
+    explicit_lim: Option<(f64, f64)>,
+    max_ticks: usize,
+) -> Result<NiceAxisDomain, ChartError> {
+    match scale {
+        NumericScaleKind::Linear => Ok(NiceAxisDomain::Linear(solve_value_domain(
+            values,
+            extra_values,
+            mode,
+            explicit_lim,
+            max_ticks,
+        )?)),
+        NumericScaleKind::Log10 => {
+            if max_ticks < 2 {
+                return Err(ChartError::InvalidInput {
+                    field: "max_ticks",
+                    message: format!("must be >= 2 (got {max_ticks})"),
+                });
+            }
+            match mode {
+                ValueDomainMode::ZeroAnchored => {
+                    return Err(ChartError::InvalidInput {
+                        field: "domain_mode",
+                        message: "zeroAnchored domain mode is incompatible with log10 scale"
+                            .to_owned(),
+                    });
+                }
+                ValueDomainMode::AutoFit => {}
+            }
+            for (idx, &v) in values.iter().enumerate() {
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(ChartError::InvalidInput {
+                        field: "domain_values",
+                        message: format!(
+                            "domain_values[{idx}] must be finite and > 0 for log10 scale (got {v})"
+                        ),
+                    });
+                }
+            }
+            for (idx, &v) in extra_values.iter().enumerate() {
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(ChartError::InvalidInput {
+                        field: "extra_domain_values",
+                        message: format!(
+                            "extra_domain_values[{idx}] must be finite and > 0 for log10 scale (got {v})"
+                        ),
+                    });
+                }
+            }
+
+            if let Some((lo, hi)) = explicit_lim {
+                return Ok(NiceAxisDomain::Log10(compute_explicit_log10_ticks(
+                    lo, hi, max_ticks,
+                )?));
+            }
+
+            let mut min_v = f64::INFINITY;
+            let mut max_v = f64::NEG_INFINITY;
+            let mut saw_any = false;
+            for &v in values.iter().chain(extra_values.iter()) {
+                saw_any = true;
+                if v < min_v {
+                    min_v = v;
+                }
+                if v > max_v {
+                    max_v = v;
+                }
+            }
+
+            if !saw_any {
+                return Err(ChartError::InvalidInput {
+                    field: "domain_values",
+                    message: "at least one finite positive domain value is required when explicit_lim is omitted"
+                        .to_owned(),
+                });
+            }
+
+            Ok(NiceAxisDomain::Log10(compute_nice_log10_domain(
+                min_v, max_v, max_ticks,
+            )?))
+        }
+    }
 }
 
 /// Solves exact `FontMeasurer`-driven Cartesian margins and `plotBox` bounds with zero silent clamp.

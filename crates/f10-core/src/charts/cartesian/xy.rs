@@ -1,4 +1,4 @@
-//! Dual-linear XY Cartesian framing, `plotBox` margin solver, and inline 1:1 bubble size legend.
+//! Dual-numeric XY Cartesian framing, `plotBox` margin solver, and inline 1:1 bubble size legend.
 
 use std::num::NonZeroUsize;
 
@@ -9,8 +9,8 @@ use crate::charts::legend::{
 };
 use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 use crate::charts::scales::{
-    LinearScale, NiceLinearDomain, format_ticks_with_mode, validate_chart_text,
-    validate_optional_chart_text,
+    LogTickSpacing, NiceAxisDomain, NiceLog10Domain, NumericScale, format_axis_ticks_with_mode,
+    validate_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartResolvedDomains,
@@ -23,8 +23,8 @@ use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect};
 use crate::spec::{
-    BubbleSizeLegendLoc, BubbleSizeLegendStyle, ChartVisibility, StrokeStyle, TickUnitMode,
-    XAxisPosition, XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
+    BubbleSizeLegendLoc, BubbleSizeLegendStyle, ChartVisibility, NumericScaleKind, StrokeStyle,
+    TickUnitMode, XAxisPosition, XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
 };
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message};
 
@@ -40,10 +40,12 @@ use super::legend::{
 };
 use super::{
     AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, ChartLegendLoc, TICK_WEIGHT, ValueDomainMode,
-    max_ticks_for_compact, solve_value_domain,
+    max_ticks_for_compact, solve_axis_domain,
 };
 
 const SIZE_LEGEND_TITLE_WEIGHT: u16 = 500;
+const MIN_LOG_SUB_DECADE_PT: f64 = 28.0;
+const MIN_LOG_MULTI_DECADE_PT: f64 = 4.0;
 const NESTED_SIZE_LEADER_REGULAR_PT: f64 = 12.0;
 const NESTED_SIZE_LEADER_COMPACT_PT: f64 = 9.0;
 const NESTED_SIZE_PAV_GAP_REGULAR_PT: f64 = 2.0;
@@ -100,17 +102,19 @@ impl Default for XyChrome {
     }
 }
 
-/// Declarative dual-linear XY Cartesian frame geometry, domains, axis labels, and legends.
+/// Declarative dual-numeric XY Cartesian frame geometry, domains, axis labels, and legends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct XyCartesianFrameSpec {
     pub x_domain_values: Vec<f64>,
     pub x_extra_domain_values: Vec<f64>,
+    pub x_scale: NumericScaleKind,
     pub x_domain_mode: ValueDomainMode,
     pub x_explicit_lim: Option<(f64, f64)>,
     pub x_axis_label: Option<String>,
     pub x_value_fmt: Option<ValueFormatSpec>,
     pub y_domain_values: Vec<f64>,
     pub y_extra_domain_values: Vec<f64>,
+    pub y_scale: NumericScaleKind,
     pub y_domain_mode: ValueDomainMode,
     pub y_explicit_lim: Option<(f64, f64)>,
     pub y_axis_label: Option<String>,
@@ -126,7 +130,7 @@ pub struct XyCartesianFrameSpec {
     pub left_pad: Pt,
 }
 
-/// Solved dual-linear XY `plotBox`, resolved X/Y domains and ticks, and legend placement.
+/// Solved dual-numeric XY `plotBox`, resolved X/Y domains and ticks, and legend placement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolvedXyPlotBox {
     pub resolved_viewport: ResolvedChartViewport,
@@ -134,9 +138,9 @@ pub struct SolvedXyPlotBox {
     pub raw_plot_width: f64,
     pub raw_plot_height: f64,
     pub too_small: bool,
-    pub x_domain: NiceLinearDomain,
+    pub x_domain: NiceAxisDomain,
     pub x_formatted_ticks: Vec<String>,
-    pub y_domain: NiceLinearDomain,
+    pub y_domain: NiceAxisDomain,
     pub y_formatted_ticks: Vec<String>,
     pub legend_loc: ChartLegendLoc,
     pub legend_card_box: Option<Rect>,
@@ -147,8 +151,8 @@ pub struct SolvedXyPlotBox {
 pub(crate) struct XyPlotContext<'a> {
     pub plot_box: Rect,
     pub resolved_viewport: ResolvedChartViewport,
-    pub x_scale: &'a LinearScale,
-    pub y_scale: &'a LinearScale,
+    pub x_scale: &'a NumericScale,
+    pub y_scale: &'a NumericScale,
     pub legend_card_box: Option<Rect>,
     pub external_legend_boxes: &'a [ExternalLegendBox],
     pub frame_label_boxes: &'a [Rect],
@@ -363,6 +367,8 @@ where
     let domains = ChartResolvedDomains::Xy {
         x: solved.x_domain.bounds()?,
         y: solved.y_domain.bounds()?,
+        x_scale: spec.x_scale,
+        y_scale: spec.y_scale,
     };
 
     if solved.too_small {
@@ -419,12 +425,14 @@ where
         message: "plot_box bottom edge overflowed f32".to_owned(),
     })?;
 
-    let x_scale = LinearScale::new(
-        (solved.x_domain.min, solved.x_domain.max),
+    let x_scale = NumericScale::new(
+        spec.x_scale,
+        (solved.x_domain.min(), solved.x_domain.max()),
         (plot_left, plot_right),
     )?;
-    let y_scale = LinearScale::new(
-        (solved.y_domain.min, solved.y_domain.max),
+    let y_scale = NumericScale::new(
+        spec.y_scale,
+        (solved.y_domain.min(), solved.y_domain.max()),
         (plot_bottom, plot_top),
     )?;
 
@@ -603,27 +611,41 @@ where
         ChartVisibility::Visible => true,
         ChartVisibility::Hidden => false,
     };
-    let emit_h_zero = spec.chrome.zero_baseline.show_horizontal()
-        && solved.y_domain.min <= 0.0
-        && solved.y_domain.max >= 0.0
-        && !(emit_bottom && solved.y_domain.min == 0.0)
-        && !(emit_top && solved.y_domain.max == 0.0);
-    let emit_v_zero = spec.chrome.zero_baseline.show_vertical()
-        && solved.x_domain.min <= 0.0
-        && solved.x_domain.max >= 0.0
-        && !(emit_left && solved.x_domain.min == 0.0);
+    let h_zero_scale = match &y_scale {
+        NumericScale::Linear(lin)
+            if spec.chrome.zero_baseline.show_horizontal()
+                && solved.y_domain.min() <= 0.0
+                && solved.y_domain.max() >= 0.0
+                && !(emit_bottom && solved.y_domain.min() == 0.0)
+                && !(emit_top && solved.y_domain.max() == 0.0) =>
+        {
+            Some(lin)
+        }
+        NumericScale::Linear(_) | NumericScale::Log10(_) => None,
+    };
+    let v_zero_scale = match &x_scale {
+        NumericScale::Linear(lin)
+            if spec.chrome.zero_baseline.show_vertical()
+                && solved.x_domain.min() <= 0.0
+                && solved.x_domain.max() >= 0.0
+                && !(emit_left && solved.x_domain.min() == 0.0) =>
+        {
+            Some(lin)
+        }
+        NumericScale::Linear(_) | NumericScale::Log10(_) => None,
+    };
 
     if spec.chrome.gridlines.show_horizontal() {
         emit_horizontal_value_gridlines(
             &mut grid_primitives,
             plot_box,
-            &solved.y_domain,
-            &y_scale,
+            solved.y_domain.ticks(),
+            y_scale,
             grid_stroke,
             GridlineSkips {
                 min: emit_bottom,
                 max: emit_top,
-                zero: emit_h_zero,
+                zero: h_zero_scale.is_some(),
             },
         )?;
     }
@@ -631,13 +653,13 @@ where
         emit_vertical_value_gridlines(
             &mut grid_primitives,
             plot_box,
-            &solved.x_domain,
-            &x_scale,
+            solved.x_domain.ticks(),
+            x_scale,
             grid_stroke,
             GridlineSkips {
                 min: emit_left,
                 max: false,
-                zero: emit_v_zero,
+                zero: v_zero_scale.is_some(),
             },
         )?;
     }
@@ -650,11 +672,11 @@ where
     if emit_left {
         emit_left_spine(&mut spine_primitives, plot_box, axis_stroke)?;
     }
-    if emit_h_zero {
-        emit_horizontal_zero_baseline_line(&mut spine_primitives, plot_box, &y_scale, axis_stroke)?;
+    if let Some(lin) = h_zero_scale {
+        emit_horizontal_zero_baseline_line(&mut spine_primitives, plot_box, lin, axis_stroke)?;
     }
-    if emit_v_zero {
-        emit_vertical_zero_baseline_line(&mut spine_primitives, plot_box, &x_scale, axis_stroke)?;
+    if let Some(lin) = v_zero_scale {
+        emit_vertical_zero_baseline_line(&mut spine_primitives, plot_box, lin, axis_stroke)?;
     }
     ChartPrimitive::push_tagged(
         &mut primitives,
@@ -734,7 +756,8 @@ fn solve_xy_plot_box_internal(
     let x_max_ticks = max_ticks_for_compact(resolved_viewport.is_narrow);
     let y_max_ticks = max_ticks_for_compact(resolved_viewport.is_short);
 
-    let x_domain = solve_value_domain(
+    let x_domain = solve_axis_domain(
+        spec.x_scale,
         &spec.x_domain_values,
         &spec.x_extra_domain_values,
         spec.x_domain_mode,
@@ -742,9 +765,10 @@ fn solve_xy_plot_box_internal(
         x_max_ticks,
     )?;
     let x_formatted_ticks =
-        format_ticks_with_mode(&x_domain, spec.x_value_fmt.as_ref(), spec.chrome.tick_units)?;
+        format_axis_ticks_with_mode(&x_domain, spec.x_value_fmt.as_ref(), spec.chrome.tick_units)?;
 
-    let y_domain = solve_value_domain(
+    let y_domain = solve_axis_domain(
+        spec.y_scale,
         &spec.y_domain_values,
         &spec.y_extra_domain_values,
         spec.y_domain_mode,
@@ -752,7 +776,7 @@ fn solve_xy_plot_box_internal(
         y_max_ticks,
     )?;
     let y_formatted_ticks =
-        format_ticks_with_mode(&y_domain, spec.y_value_fmt.as_ref(), spec.chrome.tick_units)?;
+        format_axis_ticks_with_mode(&y_domain, spec.y_value_fmt.as_ref(), spec.chrome.tick_units)?;
 
     let legend_loc = if spec.legend_entries.is_empty() {
         ChartLegendLoc::None
@@ -1148,6 +1172,26 @@ fn validate_xy_frame_spec(spec: &XyCartesianFrameSpec) -> Result<(), ChartError>
     validate_frame_pads(spec.top_pad, spec.bottom_pad, spec.right_pad, spec.left_pad)?;
     validate_optional_chart_text("x_axis_label", spec.x_axis_label.as_deref())?;
     validate_optional_chart_text("y_axis_label", spec.y_axis_label.as_deref())?;
+    match (spec.x_scale, spec.x_domain_mode) {
+        (NumericScaleKind::Log10, ValueDomainMode::ZeroAnchored) => {
+            return Err(ChartError::InvalidInput {
+                field: "x_domain_mode",
+                message: "zeroAnchored x_domain_mode is incompatible with log10 x_scale".to_owned(),
+            });
+        }
+        (NumericScaleKind::Linear, ValueDomainMode::ZeroAnchored | ValueDomainMode::AutoFit)
+        | (NumericScaleKind::Log10, ValueDomainMode::AutoFit) => {}
+    }
+    match (spec.y_scale, spec.y_domain_mode) {
+        (NumericScaleKind::Log10, ValueDomainMode::ZeroAnchored) => {
+            return Err(ChartError::InvalidInput {
+                field: "y_domain_mode",
+                message: "zeroAnchored y_domain_mode is incompatible with log10 y_scale".to_owned(),
+            });
+        }
+        (NumericScaleKind::Linear, ValueDomainMode::ZeroAnchored | ValueDomainMode::AutoFit)
+        | (NumericScaleKind::Log10, ValueDomainMode::AutoFit) => {}
+    }
     match spec.chrome.x_axis {
         ChartVisibility::Hidden if spec.chrome.tick_marks.show_x() => {
             return Err(ChartError::InvalidInput {
@@ -1824,11 +1868,33 @@ fn emit_nested_bubble_size_legend_at(
 struct XyAxisRenderEnv<'a> {
     spec: &'a XyCartesianFrameSpec,
     solved: &'a SolvedXyPlotBox,
-    x_scale: &'a LinearScale,
-    y_scale: &'a LinearScale,
+    x_scale: &'a NumericScale,
+    y_scale: &'a NumericScale,
     metrics: &'a MeasuredXyFrameMetrics,
     spacing: FrameSpacing,
     theme: &'a ChartTheme,
+}
+
+fn should_emit_log_minor_ticks(
+    log: &NiceLog10Domain,
+    scale: &NumericScale,
+    axis_len_pt: f64,
+) -> bool {
+    if log.minor_ticks.is_empty() || axis_len_pt <= 0.0 {
+        return false;
+    }
+    let (t_min, t_max) = scale.transformed_domain();
+    let t_span = t_max - t_min;
+    if !t_span.is_finite() || t_span <= 0.0 {
+        return false;
+    }
+    let decade_pt = axis_len_pt / t_span;
+    match log.spacing {
+        LogTickSpacing::SubDecade125 => decade_pt >= MIN_LOG_SUB_DECADE_PT,
+        LogTickSpacing::Decade { stride } if stride <= 1 => decade_pt >= MIN_LOG_SUB_DECADE_PT,
+        LogTickSpacing::Decade { .. } => decade_pt >= MIN_LOG_MULTI_DECADE_PT,
+        LogTickSpacing::NarrowLinearFallback => false,
+    }
 }
 
 fn emit_xy_axis_labels_and_ticks(
@@ -1841,7 +1907,8 @@ fn emit_xy_axis_labels_and_ticks(
     let px = f64::from(plot_box.x().get());
     let py = f64::from(plot_box.y().get());
     let pw = f64::from(plot_box.width().get());
-    let bottom = py + f64::from(plot_box.height().get());
+    let ph = f64::from(plot_box.height().get());
+    let bottom = py + ph;
     let left_pad_f64 = f64::from(env.spec.left_pad.get());
     let bottom_pad_f64 = f64::from(env.spec.bottom_pad.get());
     let x_tick_mark_len = if env.spec.chrome.tick_marks.show_x() {
@@ -1859,6 +1926,11 @@ fn emit_xy_axis_labels_and_ticks(
         width: pt_non_neg_from_f64("tick_mark.width", AXIS_LINE_WIDTH_PT)?,
         style: StrokeStyle::Solid,
     };
+    let minor_tick_mark_stroke = ChartStroke {
+        color: env.theme.axis_color,
+        width: pt_non_neg_from_f64("minor_tick_mark.width", GRIDLINE_WIDTH_PT)?,
+        style: StrokeStyle::Solid,
+    };
 
     // Y ticks (left, right-aligned CapCenter, tnum: true) and optional leftward Y tick marks.
     match env.spec.chrome.y_axis {
@@ -1872,7 +1944,7 @@ fn emit_xy_axis_labels_and_ticks(
             for (idx, (&tick_val, label)) in env
                 .solved
                 .y_domain
-                .ticks
+                .ticks()
                 .iter()
                 .zip(env.solved.y_formatted_ticks.iter())
                 .enumerate()
@@ -1902,6 +1974,27 @@ fn emit_xy_axis_labels_and_ticks(
                     env.metrics.y_tick_metrics.get(idx).copied(),
                 )?;
             }
+            match &env.solved.y_domain {
+                NiceAxisDomain::Linear(_) => {}
+                NiceAxisDomain::Log10(log) => {
+                    if env.spec.chrome.tick_marks.show_y()
+                        && should_emit_log_minor_ticks(log, env.y_scale, ph)
+                    {
+                        let y_minor_x1 = pt_from_f64(
+                            "y_minor_tick_mark.x1",
+                            px - env.spacing.minor_tick_mark_len,
+                        )?;
+                        for &minor_val in &log.minor_ticks {
+                            let y = env.y_scale.map(minor_val)?;
+                            primitives.push(ChartPrimitive::Line {
+                                start: Point { x: y_mark_x0, y },
+                                end: Point { x: y_minor_x1, y },
+                                stroke: minor_tick_mark_stroke,
+                            });
+                        }
+                    }
+                }
+            }
         }
         ChartVisibility::Hidden => {}
     }
@@ -1909,32 +2002,38 @@ fn emit_xy_axis_labels_and_ticks(
     // X ticks (bottom Hanging or top Alphabetic, centered, tnum: true) and optional X tick marks.
     match env.spec.chrome.x_axis {
         ChartVisibility::Visible => {
-            let (x_tick_y, baseline, x_mark_y0, x_mark_y1) = match env.spec.chrome.x_axis_position {
-                XAxisPosition::Bottom => (
-                    pt_from_f64(
-                        "x_tick.y",
-                        bottom + bottom_pad_f64 + x_tick_mark_len + env.spacing.tick_gap,
-                    )?,
-                    ChartTextBaseline::Hanging,
-                    pt_from_f64("x_tick_mark.y0", bottom)?,
-                    pt_from_f64("x_tick_mark.y1", bottom + x_tick_mark_len)?,
-                ),
-                XAxisPosition::Top => (
-                    pt_from_f64(
-                        "x_tick.y",
-                        py - env.metrics.top_tick_offset
-                            - env.spacing.tick_gap
-                            - env.metrics.x_tick_max_descent,
-                    )?,
-                    ChartTextBaseline::Alphabetic,
-                    pt_from_f64("x_tick_mark.y0", py)?,
-                    pt_from_f64("x_tick_mark.y1", py - x_tick_mark_len)?,
-                ),
-            };
+            let (x_tick_y, baseline, x_mark_y0, x_mark_y1, x_minor_y1) =
+                match env.spec.chrome.x_axis_position {
+                    XAxisPosition::Bottom => (
+                        pt_from_f64(
+                            "x_tick.y",
+                            bottom + bottom_pad_f64 + x_tick_mark_len + env.spacing.tick_gap,
+                        )?,
+                        ChartTextBaseline::Hanging,
+                        pt_from_f64("x_tick_mark.y0", bottom)?,
+                        pt_from_f64("x_tick_mark.y1", bottom + x_tick_mark_len)?,
+                        pt_from_f64(
+                            "x_minor_tick_mark.y1",
+                            bottom + env.spacing.minor_tick_mark_len,
+                        )?,
+                    ),
+                    XAxisPosition::Top => (
+                        pt_from_f64(
+                            "x_tick.y",
+                            py - env.metrics.top_tick_offset
+                                - env.spacing.tick_gap
+                                - env.metrics.x_tick_max_descent,
+                        )?,
+                        ChartTextBaseline::Alphabetic,
+                        pt_from_f64("x_tick_mark.y0", py)?,
+                        pt_from_f64("x_tick_mark.y1", py - x_tick_mark_len)?,
+                        pt_from_f64("x_minor_tick_mark.y1", py - env.spacing.minor_tick_mark_len)?,
+                    ),
+                };
             for (idx, (&tick_val, label)) in env
                 .solved
                 .x_domain
-                .ticks
+                .ticks()
                 .iter()
                 .zip(env.solved.x_formatted_ticks.iter())
                 .enumerate()
@@ -1963,6 +2062,23 @@ fn emit_xy_axis_labels_and_ticks(
                     },
                     env.metrics.x_tick_metrics.get(idx).copied(),
                 )?;
+            }
+            match &env.solved.x_domain {
+                NiceAxisDomain::Linear(_) => {}
+                NiceAxisDomain::Log10(log) => {
+                    if env.spec.chrome.tick_marks.show_x()
+                        && should_emit_log_minor_ticks(log, env.x_scale, pw)
+                    {
+                        for &minor_val in &log.minor_ticks {
+                            let x = env.x_scale.map(minor_val)?;
+                            primitives.push(ChartPrimitive::Line {
+                                start: Point { x, y: x_mark_y0 },
+                                end: Point { x, y: x_minor_y1 },
+                                stroke: minor_tick_mark_stroke,
+                            });
+                        }
+                    }
+                }
             }
         }
         ChartVisibility::Hidden => {}

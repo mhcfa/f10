@@ -9,7 +9,7 @@ use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub(crate) use crate::spec::ChartMarkerShape;
-use crate::spec::{Rgba, StrokeStyle, TreemapTiling};
+use crate::spec::{NumericScaleKind, Rgba, StrokeStyle, TreemapTiling};
 use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine};
 
 /// Line-to-line visual gap ratio (`line_gap = 0.20 * font_size`) between consecutive lines
@@ -422,6 +422,8 @@ pub enum ChartResolvedDomains {
     Xy {
         x: ChartAxisBounds,
         y: ChartAxisBounds,
+        x_scale: NumericScaleKind,
+        y_scale: NumericScaleKind,
     },
 }
 

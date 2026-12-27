@@ -2,14 +2,14 @@
 //! `stackedHorizontalBars`, and `footballField`).
 
 use super::common::{
-    AutoDomainInputs, GroupedBarPrefixInput, StackedBarPrefixInput, check_formatted_value,
-    lower_value_label_mode, validate_auto_domain_with_mark_attribution, validate_cartesian_chrome,
-    validate_categories_list, validate_category_index, validate_explicit_lim, validate_finite_f64,
-    validate_grouped_bar_prefix, validate_legend_ncol, validate_multiline_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_override_labels, validate_optional_value_fmt,
-    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
-    validate_zero_anchored_bar_limits,
+    AutoDomainInputs, ExplicitLimInputs, GroupedBarPrefixInput, StackedBarPrefixInput,
+    check_formatted_value, lower_value_label_mode, validate_auto_domain_with_mark_attribution,
+    validate_cartesian_chrome, validate_categories_list, validate_category_index,
+    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
+    validate_multiline_non_blank_text, validate_optional_color_spec,
+    validate_optional_non_blank_text, validate_optional_override_labels,
+    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
+    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
 };
 use super::marks::{ChartMarksContext, collect_validated_mark_values, validate_chart_marks};
 use super::{
@@ -199,6 +199,7 @@ pub(super) fn validate_horizontal_bars(
         AutoDomainInputs {
             domain_values: &values,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: value_fmt.as_ref(),
             tick_units: chrome.tick_units,
             data_path: &values_path,
@@ -298,6 +299,7 @@ pub(super) fn validate_grouped_horizontal_bars(
         AutoDomainInputs {
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: prefix.value_fmt.as_ref(),
             tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
@@ -373,6 +375,7 @@ pub(super) fn validate_stacked_horizontal_bars(
         AutoDomainInputs {
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: prefix.value_fmt.as_ref(),
             tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
@@ -718,20 +721,22 @@ pub(super) fn validate_football_field(
     let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
     let x_lim = match spec.x_lim {
-        Some(lim) => Some(validate_explicit_lim(
+        Some(lim) => Some(validate_explicit_lim(ExplicitLimInputs {
             lim,
-            "xLim",
-            &domain_values,
-            effective_domain_mode,
-            value_fmt.as_ref(),
-            chrome.tick_units,
+            lim_field: "xLim",
+            domain_values: &domain_values,
+            scale: crate::spec::NumericScaleKind::Linear,
+            domain_mode: effective_domain_mode,
+            value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
-        )?),
+        })?),
         None => {
             validate_auto_domain_with_mark_attribution(
                 AutoDomainInputs {
                     domain_values: &domain_values,
                     mark_values: &mark_values,
+                    scale: crate::spec::NumericScaleKind::Linear,
                     value_fmt: value_fmt.as_ref(),
                     tick_units: chrome.tick_units,
                     data_path: &ranges_path,

@@ -46,10 +46,10 @@ pub(crate) use cartesian::{
     BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, ChartLegendLoc, LegendEntry,
     LegendSwatch, SecondaryValueAxisSpec, XyCartesianFrameSpec, render_cartesian_frame,
     render_cartesian_frame_with, render_xy_cartesian_frame, render_xy_cartesian_frame_with,
-    solve_plot_box, solve_xy_plot_box,
+    solve_plot_box, solve_value_domain, solve_xy_plot_box,
 };
 pub(crate) use cartesian::{
-    CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, solve_value_domain,
+    CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, solve_axis_domain,
 };
 #[cfg(test)]
 pub(crate) use football_field::FOOTBALL_FIELD_BAND_PADDING;
@@ -90,7 +90,7 @@ pub(crate) use sankey::DEFAULT_SANKEY_FILL_OPACITY;
 pub(crate) use sankey::{
     SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, render_sankey,
 };
-pub(crate) use scales::format_ticks_with_mode;
+pub(crate) use scales::format_axis_ticks_with_mode;
 #[cfg(test)]
 pub(crate) use scales::{BandScale, LinearScale};
 pub(crate) use scene::{

@@ -321,6 +321,26 @@ pub enum ValueDomainMode {
     AutoFit,
 }
 
+/// Numeric axis scale transformation mode for dual-numeric XY charts (`scatter`, `bubble`,
+/// `xyLines`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NumericScaleKind {
+    #[default]
+    Linear,
+    Log10,
+}
+
+impl NumericScaleKind {
+    /// Returns `true` when this scale kind is the default `Linear`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Linear => true,
+            Self::Log10 => false,
+        }
+    }
+}
+
 /// Direct endpoint label mode for line-series charts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1745,6 +1765,10 @@ pub struct ScatterSpec {
     pub x_domain_mode: Option<ValueDomainMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub x_scale: NumericScaleKind,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub y_scale: NumericScaleKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1825,6 +1849,10 @@ pub struct BubbleSpec {
     pub x_domain_mode: Option<ValueDomainMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub x_scale: NumericScaleKind,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub y_scale: NumericScaleKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1922,6 +1950,10 @@ pub struct XyLinesSpec {
     pub x_domain_mode: Option<ValueDomainMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub x_scale: NumericScaleKind,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub y_scale: NumericScaleKind,
     #[serde(default, skip_serializing_if = "LineInterpolation::is_default")]
     pub interpolation: LineInterpolation,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]

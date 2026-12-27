@@ -33,12 +33,14 @@ fn base_xy_frame_spec() -> XyCartesianFrameSpec {
     XyCartesianFrameSpec {
         x_domain_values: vec![-40.0, 60.0],
         x_extra_domain_values: Vec::new(),
+        x_scale: crate::spec::NumericScaleKind::Linear,
         x_domain_mode: ValueDomainMode::AutoFit,
         x_explicit_lim: Some((-40.0, 60.0)),
         x_axis_label: Some("Risk (%)".to_owned()),
         x_value_fmt: Some(ValueFormatSpec::parse("{:.0f}%").unwrap()),
         y_domain_values: vec![-20.0, 80.0],
         y_extra_domain_values: Vec::new(),
+        y_scale: crate::spec::NumericScaleKind::Linear,
         y_domain_mode: ValueDomainMode::AutoFit,
         y_explicit_lim: Some((-20.0, 80.0)),
         y_axis_label: Some("Return (%)".to_owned()),
@@ -67,8 +69,8 @@ fn c08_scenario_2_xy_frame_geometry_ticks_gridlines_and_elevated_zeros() {
     let recorder = RecordingMeasurer::new(&shaper);
     let solved_reg = solve_xy_plot_box(&spec, reg_vp, &theme, &recorder).unwrap();
     assert!(!solved_reg.too_small);
-    assert!(solved_reg.x_domain.ticks.len() <= 6 && solved_reg.x_domain.ticks.len() >= 2);
-    assert!(solved_reg.y_domain.ticks.len() <= 6 && solved_reg.y_domain.ticks.len() >= 2);
+    assert!(solved_reg.x_domain.ticks().len() <= 6 && solved_reg.x_domain.ticks().len() >= 2);
+    assert!(solved_reg.y_domain.ticks().len() <= 6 && solved_reg.y_domain.ticks().len() >= 2);
 
     // Every tick measurement used tnum: true; axis labels used tnum: false.
     let queries = recorder.queries.borrow();
@@ -160,15 +162,15 @@ fn c08_scenario_2_xy_frame_geometry_ticks_gridlines_and_elevated_zeros() {
 
     let expected_h_grid = solved_reg
         .y_domain
-        .ticks
+        .ticks()
         .iter()
-        .filter(|&&t| t != solved_reg.y_domain.min && t != 0.0)
+        .filter(|&&t| t != solved_reg.y_domain.min() && t != 0.0)
         .count();
     let expected_v_grid = solved_reg
         .x_domain
-        .ticks
+        .ticks()
         .iter()
-        .filter(|&&t| t != solved_reg.x_domain.min && t != 0.0)
+        .filter(|&&t| t != solved_reg.x_domain.min() && t != 0.0)
         .count();
     assert_eq!(h_grid, expected_h_grid);
     assert_eq!(v_grid, expected_v_grid);
@@ -231,12 +233,12 @@ fn c08_scenario_2_xy_frame_geometry_ticks_gridlines_and_elevated_zeros() {
         &shaper,
     )
     .unwrap();
-    assert_eq!(s_reg.x_domain.ticks.len(), 6);
-    assert_eq!(s_reg.y_domain.ticks.len(), 6);
-    assert!(s_narrow.x_domain.ticks.len() <= 5);
-    assert_eq!(s_narrow.y_domain.ticks.len(), 6);
-    assert_eq!(s_short.x_domain.ticks.len(), 6);
-    assert!(s_short.y_domain.ticks.len() <= 5);
+    assert_eq!(s_reg.x_domain.ticks().len(), 6);
+    assert_eq!(s_reg.y_domain.ticks().len(), 6);
+    assert!(s_narrow.x_domain.ticks().len() <= 5);
+    assert_eq!(s_narrow.y_domain.ticks().len(), 6);
+    assert_eq!(s_short.x_domain.ticks().len(), 6);
+    assert!(s_short.y_domain.ticks().len() <= 5);
 
     // Extreme X tick half-widths are reserved in left & right margins so ticks stay inside viewport.
     let extreme_x = XyCartesianFrameSpec {
@@ -328,6 +330,8 @@ fn c08_scenario_3_multi_series_scatter_shape_cycling_palette_and_legend() {
         y_lim: Some((0.0, 30.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -501,6 +505,8 @@ fn c08_scenario_4_bubble_scaling_size_max_painters_order_opacity_and_zoom_invari
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         size_label: None,
         size_fmt: None,
         size_max: None,
@@ -704,6 +710,8 @@ fn c08_scenario_5_bubble_size_legend_samples_stacking_wrapping_and_collisions() 
             y_lim: Some((0.0, 100.0)),
             x_domain_mode: None,
             y_domain_mode: None,
+            x_scale: crate::spec::NumericScaleKind::Linear,
+            y_scale: crate::spec::NumericScaleKind::Linear,
             size_label: Some("Revenue".to_owned()),
             size_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
             size_max: None,
@@ -1081,6 +1089,8 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         size_label: None,
         size_fmt: None,
         size_max: None,
@@ -1182,6 +1192,8 @@ fn c08_scenario_6_direct_point_labels_inside_fit_fallback_edge_and_collisions() 
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1323,6 +1335,7 @@ fn c08_scenario_7_auto_domain_headroom_and_explicit_limit_clipping() {
     assert_eq!(
         compute_xy_auto_headroom(
             &[10.0, 100.0],
+            crate::spec::NumericScaleKind::Linear,
             ValueDomainMode::ZeroAnchored,
             SCATTER_AUTO_PAD_FRACTION,
             "series",
@@ -1334,6 +1347,7 @@ fn c08_scenario_7_auto_domain_headroom_and_explicit_limit_clipping() {
     assert_eq!(
         compute_xy_auto_headroom(
             &[-100.0, -10.0],
+            crate::spec::NumericScaleKind::Linear,
             ValueDomainMode::ZeroAnchored,
             BUBBLE_AUTO_PAD_FRACTION,
             "series",
@@ -1345,6 +1359,7 @@ fn c08_scenario_7_auto_domain_headroom_and_explicit_limit_clipping() {
     assert_eq!(
         compute_xy_auto_headroom(
             &[-50.0, 50.0],
+            crate::spec::NumericScaleKind::Linear,
             ValueDomainMode::AutoFit,
             SCATTER_AUTO_PAD_FRACTION,
             "series",
@@ -1356,6 +1371,7 @@ fn c08_scenario_7_auto_domain_headroom_and_explicit_limit_clipping() {
     assert!(
         compute_xy_auto_headroom(
             &[42.0],
+            crate::spec::NumericScaleKind::Linear,
             ValueDomainMode::AutoFit,
             BUBBLE_AUTO_PAD_FRACTION,
             "series",
@@ -1367,6 +1383,7 @@ fn c08_scenario_7_auto_domain_headroom_and_explicit_limit_clipping() {
     assert!(
         compute_xy_auto_headroom(
             &[-1e308, 1e308],
+            crate::spec::NumericScaleKind::Linear,
             ValueDomainMode::AutoFit,
             SCATTER_AUTO_PAD_FRACTION,
             "series",
@@ -1394,6 +1411,8 @@ fn c08_scenario_7_auto_domain_headroom_and_explicit_limit_clipping() {
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -1486,6 +1505,8 @@ fn c08_scenario_9_too_small_and_missing_glyph_parity() {
         y_lim: None,
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         size_label: Some("Sz \u{4E08}".to_owned()),
         size_fmt: None,
         size_max: None,
@@ -1565,12 +1586,14 @@ fn xy_frame_populates_resolved_domains_for_readable_and_too_small_viewports() {
     let spec = XyCartesianFrameSpec {
         x_domain_values: vec![10.0, 45.0],
         x_extra_domain_values: Vec::new(),
+        x_scale: crate::spec::NumericScaleKind::Linear,
         x_domain_mode: ValueDomainMode::AutoFit,
         x_explicit_lim: Some((0.0, 50.0)),
         x_axis_label: Some("X".to_owned()),
         x_value_fmt: None,
         y_domain_values: vec![-15.0, 35.0],
         y_extra_domain_values: Vec::new(),
+        y_scale: crate::spec::NumericScaleKind::Linear,
         y_domain_mode: ValueDomainMode::AutoFit,
         y_explicit_lim: None,
         y_axis_label: Some("Y".to_owned()),
@@ -1593,8 +1616,13 @@ fn xy_frame_populates_resolved_domains_for_readable_and_too_small_viewports() {
         out_readable.scene.domains,
         Some(ChartResolvedDomains::Xy {
             x: ChartAxisBounds::new(0.0, 50.0).unwrap(),
-            y: ChartAxisBounds::new(solved_readable.y_domain.min, solved_readable.y_domain.max)
-                .unwrap(),
+            y: ChartAxisBounds::new(
+                solved_readable.y_domain.min(),
+                solved_readable.y_domain.max()
+            )
+            .unwrap(),
+            x_scale: crate::spec::NumericScaleKind::Linear,
+            y_scale: crate::spec::NumericScaleKind::Linear,
         })
     );
     assert_eq!(out_readable.scene.segment_labels, None);
@@ -1612,7 +1640,10 @@ fn xy_frame_populates_resolved_domains_for_readable_and_too_small_viewports() {
         out_tiny.scene.domains,
         Some(ChartResolvedDomains::Xy {
             x: ChartAxisBounds::new(0.0, 50.0).unwrap(),
-            y: ChartAxisBounds::new(solved_tiny.y_domain.min, solved_tiny.y_domain.max).unwrap(),
+            y: ChartAxisBounds::new(solved_tiny.y_domain.min(), solved_tiny.y_domain.max())
+                .unwrap(),
+            x_scale: crate::spec::NumericScaleKind::Linear,
+            y_scale: crate::spec::NumericScaleKind::Linear,
         })
     );
     assert_eq!(out_tiny.scene.segment_labels, None);
@@ -1654,6 +1685,8 @@ fn telemetry_xy_corner_legend_overlap_and_bubble_size_legend_culprits() {
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1711,6 +1744,8 @@ fn telemetry_xy_corner_legend_overlap_and_bubble_size_legend_culprits() {
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         fill_opacity: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -2075,6 +2110,8 @@ fn editorial_tier_1a_scenarios_2_3_4_5_6_xy_chrome_top_axis_row_sharing_and_tick
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         size_label: Some("Revenue".to_owned()),
         size_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         size_max: None,
@@ -2093,4 +2130,473 @@ fn editorial_tier_1a_scenarios_2_3_4_5_6_xy_chrome_top_axis_row_sharing_and_tick
     let out_bub = render_bubble(&bubble_top, wide_vp, &theme, &shaper).unwrap();
     assert!(out_bub.diagnostics.is_empty(), "{:?}", out_bub.diagnostics);
     assert!(pb_s3.width().get() > 0.0);
+}
+
+#[test]
+fn editorial_2b_scenario_3_log10_frame_chrome_minor_ticks_density_zero_baseline_and_hidden_axis() {
+    use crate::charts::scene::{ChartAxisBounds, ChartResolvedDomains};
+    use crate::charts::tag::{ChartChromeKind, ChartTag};
+    use crate::charts::{
+        ChartVisibility, TickUnitMode, XAxisPosition, XyChrome, XyGridlinesMode, XyTickMarksMode,
+        XyZeroBaselineMode,
+    };
+    use crate::spec::NumericScaleKind;
+
+    const GRIDLINE_WIDTH_PT: f32 = 0.5;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let wide_vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
+    let compact_vp = ChartViewport::new(pt(240.0), pt(170.0)).unwrap();
+
+    let mut base = base_xy_frame_spec();
+    base.x_domain_values = vec![1.0, 1_000.0];
+    base.x_scale = NumericScaleKind::Log10;
+    base.x_explicit_lim = Some((1.0, 1_000.0));
+    base.x_value_fmt = None;
+    base.y_domain_values = vec![10.0, 10_000.0];
+    base.y_scale = NumericScaleKind::Log10;
+    base.y_explicit_lim = Some((10.0, 10_000.0));
+    base.y_value_fmt = None;
+
+    // 1. Default `tickMarks: "none"` emits zero minor ticks and skips zero baselines on both log axes.
+    let mut default_log = base.clone();
+    default_log.chrome.zero_baseline = XyZeroBaselineMode::Both;
+    let out_def = render_xy_cartesian_frame(&default_log, wide_vp, &theme, &shaper).unwrap();
+    assert!(out_def.diagnostics.is_empty(), "{:?}", out_def.diagnostics);
+    assert_eq!(out_def.scene.zero_baseline, None);
+    assert_eq!(
+        out_def.scene.domains,
+        Some(ChartResolvedDomains::Xy {
+            x: ChartAxisBounds::new(1.0, 1_000.0).unwrap(),
+            y: ChartAxisBounds::new(10.0, 10_000.0).unwrap(),
+            x_scale: NumericScaleKind::Log10,
+            y_scale: NumericScaleKind::Log10,
+        })
+    );
+    let pb_def = out_def.scene.plot_box;
+    let minor_like_def = iter_unclipped_leaves(&out_def.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                        && ((start.x.get() - end.x.get()).hypot(start.y.get() - end.y.get()) < 3.0)
+            )
+        })
+        .count();
+    assert_eq!(
+        minor_like_def, 0,
+        "tickMarks: none must emit zero minor tick marks"
+    );
+    // Gridlines draw on major ticks only: [1, 10, 100, 1000] = 4 vertical gridlines (minus spine at x=1 -> 3 interior),
+    // [10, 100, 1000, 10000] = 4 horizontal gridlines (minus spine at y=10 -> 3 interior).
+    let vert_grids = iter_unclipped_leaves(&out_def.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.grid_color
+                        && (start.x.get() - end.x.get()).abs() < 1e-4
+            )
+        })
+        .count();
+    let horiz_grids = iter_unclipped_leaves(&out_def.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.grid_color
+                        && (start.y.get() - end.y.get()).abs() < 1e-4
+            )
+        })
+        .count();
+    assert_eq!(vert_grids, 3, "major-only vertical gridlines for [1, 1000]");
+    assert_eq!(
+        horiz_grids, 3,
+        "major-only horizontal gridlines for [10, 10000]"
+    );
+    assert!(pb_def.width().get() > 0.0);
+
+    // 2. Semi-log X (`xScale: Log10`, `yScale: Linear` crossing 0) with `zeroBaseline: Both` and hidden spines:
+    //    skips vertical zero baseline on log X, keeps horizontal zero baseline on linear Y.
+    let mut semilog_zb = base.clone();
+    semilog_zb.y_scale = NumericScaleKind::Linear;
+    semilog_zb.y_domain_values = vec![-20.0, 40.0];
+    semilog_zb.y_explicit_lim = Some((-20.0, 40.0));
+    semilog_zb.chrome = XyChrome {
+        x_spine: ChartVisibility::Hidden,
+        y_spine: ChartVisibility::Hidden,
+        zero_baseline: XyZeroBaselineMode::Both,
+        gridlines: XyGridlinesMode::None,
+        ..XyChrome::default()
+    };
+    let out_sl_zb = render_xy_cartesian_frame(&semilog_zb, wide_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_sl_zb.diagnostics.is_empty(),
+        "{:?}",
+        out_sl_zb.diagnostics
+    );
+    let axis_lines_sl: Vec<_> = iter_unclipped_leaves(&out_sl_zb.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke } if stroke.color == theme.axis_color => {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        axis_lines_sl.len(),
+        1,
+        "semi-log with hidden spines + zeroBaseline=both must draw exactly 1 line (horizontal linear y=0)"
+    );
+    assert!(
+        (axis_lines_sl[0].0.y.get() - axis_lines_sl[0].1.y.get()).abs() < 1e-4,
+        "sole zero baseline must be horizontal"
+    );
+
+    // 3. `tickMarks: Both | X | Y` emits minor tick marks: 2.0pt regular / 1.5pt compact, 0.5pt stroke,
+    //    `theme.axis_color`, tagged `Chrome(Axis)`.
+    for (vp, expected_minor_len) in [(wide_vp, 2.0_f32), (compact_vp, 1.5_f32)] {
+        let mut tm_both = base.clone();
+        tm_both.chrome.tick_marks = XyTickMarksMode::Both;
+        let out_tm = render_xy_cartesian_frame(&tm_both, vp, &theme, &shaper).unwrap();
+        assert!(out_tm.diagnostics.is_empty(), "{:?}", out_tm.diagnostics);
+        let pb = out_tm.scene.plot_box;
+
+        let mut x_minor_count = 0_usize;
+        let mut y_minor_count = 0_usize;
+        for prim in &out_tm.scene.primitives {
+            if let ChartPrimitive::Tagged { tag, children } = prim {
+                let is_axis_tag = matches!(tag, ChartTag::Chrome(ChartChromeKind::Axis));
+                for leaf in ChartPrimitive::iter_leaves(children) {
+                    if let ChartPrimitive::Line { start, end, stroke } = leaf
+                        && stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                    {
+                        if (start.x.get() - end.x.get()).abs() < 1e-4
+                            && (start.y.get() - pb.bottom().unwrap().get()).abs() < 1e-3
+                            && ((end.y.get() - start.y.get()) - expected_minor_len).abs() < 1e-3
+                        {
+                            assert!(is_axis_tag, "X minor tick must be tagged Chrome(Axis)");
+                            x_minor_count += 1;
+                        } else if (start.y.get() - end.y.get()).abs() < 1e-4
+                            && (start.x.get() - pb.x().get()).abs() < 1e-3
+                            && ((start.x.get() - end.x.get()) - expected_minor_len).abs() < 1e-3
+                        {
+                            assert!(is_axis_tag, "Y minor tick must be tagged Chrome(Axis)");
+                            y_minor_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // 3 decades * 8 sub-decade minor ticks = 24 each (decade_pt well above 28pt on both viewports).
+        assert_eq!(x_minor_count, 24, "expected 24 X minor ticks on {vp:?}");
+        assert_eq!(y_minor_count, 24, "expected 24 Y minor ticks on {vp:?}");
+    }
+
+    // `tickMarks: X` emits X minor ticks only; `tickMarks: Y` emits Y minor ticks only.
+    for (mode, expect_x, expect_y) in [
+        (XyTickMarksMode::X, true, false),
+        (XyTickMarksMode::Y, false, true),
+    ] {
+        let mut tm_one = base.clone();
+        tm_one.chrome.tick_marks = mode;
+        let out_one = render_xy_cartesian_frame(&tm_one, wide_vp, &theme, &shaper).unwrap();
+        let pb = out_one.scene.plot_box;
+        let has_x = iter_unclipped_leaves(&out_one.scene.primitives).any(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                        && (start.x.get() - end.x.get()).abs() < 1e-4
+                        && ((end.y.get() - start.y.get()) - 2.0).abs() < 1e-3
+                        && (start.y.get() - pb.bottom().unwrap().get()).abs() < 1e-3
+            )
+        });
+        let has_y = iter_unclipped_leaves(&out_one.scene.primitives).any(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                        && (start.y.get() - end.y.get()).abs() < 1e-4
+                        && ((start.x.get() - end.x.get()) - 2.0).abs() < 1e-3
+                        && (start.x.get() - pb.x().get()).abs() < 1e-3
+            )
+        });
+        assert_eq!(has_x, expect_x, "mode={mode:?}");
+        assert_eq!(has_y, expect_y, "mode={mode:?}");
+    }
+
+    // 4. `xAxisPosition: Top` emits X minor ticks upward from `plot_box.y()`.
+    let mut top_log = base.clone();
+    top_log.chrome.x_axis_position = XAxisPosition::Top;
+    top_log.chrome.tick_marks = XyTickMarksMode::X;
+    let out_top = render_xy_cartesian_frame(&top_log, wide_vp, &theme, &shaper).unwrap();
+    assert!(out_top.diagnostics.is_empty(), "{:?}", out_top.diagnostics);
+    let pb_top = out_top.scene.plot_box;
+    let upward_x_minors = iter_unclipped_leaves(&out_top.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                        && (start.x.get() - end.x.get()).abs() < 1e-4
+                        && (start.y.get() - pb_top.y().get()).abs() < 1e-3
+                        && ((start.y.get() - end.y.get()) - 2.0).abs() < 1e-3
+            )
+        })
+        .count();
+    assert_eq!(
+        upward_x_minors, 24,
+        "xAxisPosition: Top must draw 24 upward X minor ticks from plot_box.y()"
+    );
+
+    // 5. Density suppression thresholds:
+    //    (a) Sub-decade / stride == 1 suppressed when `decade_pt < 28.0pt`:
+    //        y in [1, 1e4] (4 decades, 5 major ticks -> stride == 1 even on compact short height)
+    //        on height 155pt -> plot height ~95pt -> ~23.75pt/decade < 28pt -> 0 Y minor ticks!
+    let mut dense_sub = base.clone();
+    dense_sub.y_domain_values = vec![1.0, 1e4];
+    dense_sub.y_explicit_lim = Some((1.0, 1e4));
+    dense_sub.chrome.tick_marks = XyTickMarksMode::Y;
+    let tight_h_vp = ChartViewport::new(pt(420.0), pt(155.0)).unwrap();
+    let solved_ds = solve_xy_plot_box(&dense_sub, tight_h_vp, &theme, &shaper).unwrap();
+    assert!(
+        matches!(
+            solved_ds.y_domain,
+            crate::charts::scales::NiceAxisDomain::Log10(ref d)
+                if d.spacing == crate::charts::scales::LogTickSpacing::Decade { stride: 1 }
+        ),
+        "test setup must use stride=1 spacing, got {:?}",
+        solved_ds.y_domain
+    );
+    let out_dense_sub = render_xy_cartesian_frame(&dense_sub, tight_h_vp, &theme, &shaper).unwrap();
+    let pb_ds = out_dense_sub.scene.plot_box;
+    assert!(
+        pb_ds.height().get() / 4.0 < 28.0,
+        "test setup must have decade_pt < 28pt, got {}",
+        pb_ds.height().get() / 4.0
+    );
+    let ds_y_minors = iter_unclipped_leaves(&out_dense_sub.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                        && (start.y.get() - end.y.get()).abs() < 1e-4
+                        && (start.x.get() - pb_ds.x().get()).abs() < 1e-3
+            )
+        })
+        .count();
+    assert_eq!(
+        ds_y_minors, 0,
+        "stride=1 minor ticks must be suppressed when decade_pt < 28pt"
+    );
+
+    //    (b) `stride >= 2` suppressed when `decade_pt < 4.0pt` and emitted when `>= 4.0pt`:
+    //        [1, 1e20] (20 decades, stride >= 4): on short height ~115pt -> plot_h ~72pt ->
+    //        ~3.6pt/decade < 4pt (suppressed), while on wide X ~370pt -> ~18.5pt/decade >= 4pt (emitted)!
+    let mut stride_spec = base.clone();
+    stride_spec.x_axis_label = None;
+    stride_spec.y_axis_label = None;
+    stride_spec.x_domain_values = vec![1.0, 1e20];
+    stride_spec.x_explicit_lim = Some((1.0, 1e20));
+    stride_spec.y_domain_values = vec![1.0, 1e20];
+    stride_spec.y_explicit_lim = Some((1.0, 1e20));
+    stride_spec.x_value_fmt = None;
+    stride_spec.y_value_fmt = None;
+    stride_spec.chrome.tick_marks = XyTickMarksMode::Both;
+    let wide_short_vp = ChartViewport::new(pt(540.0), pt(95.0)).unwrap();
+    let out_stride =
+        render_xy_cartesian_frame(&stride_spec, wide_short_vp, &theme, &shaper).unwrap();
+    let pb_st = out_stride.scene.plot_box;
+    assert!(
+        pb_st.width().get() / 20.0 >= 4.0,
+        "expected X decade_pt >= 4.0, got {}",
+        pb_st.width().get() / 20.0
+    );
+    assert!(
+        pb_st.height().get() / 20.0 < 4.0,
+        "expected Y decade_pt < 4.0, got {}",
+        pb_st.height().get() / 20.0
+    );
+    let st_x_minors = iter_unclipped_leaves(&out_stride.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                        && (start.x.get() - end.x.get()).abs() < 1e-4
+                        && (start.y.get() - pb_st.bottom().unwrap().get()).abs() < 1e-3
+            )
+        })
+        .count();
+    let st_y_minors = iter_unclipped_leaves(&out_stride.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (stroke.width.get() - GRIDLINE_WIDTH_PT).abs() < 1e-4
+                        && (start.y.get() - end.y.get()).abs() < 1e-4
+                        && (start.x.get() - pb_st.x().get()).abs() < 1e-3
+            )
+        })
+        .count();
+    assert!(
+        st_x_minors > 0,
+        "stride>=2 X minor ticks must emit when decade_pt >= 4pt"
+    );
+    assert_eq!(
+        st_y_minors, 0,
+        "stride>=2 Y minor ticks must suppress when decade_pt < 4pt"
+    );
+
+    // 6. Hidden log axis reclaims margin, suppresses MISSING_GLYPH on unmapped glyph in valueFmt,
+    //    and still eagerly rejects PercentageOverflow!
+    let mut hidden_log = base.clone();
+    hidden_log.x_value_fmt = Some(ValueFormatSpec::parse("\u{4E00}{:.0f}").unwrap());
+    hidden_log.y_value_fmt = Some(ValueFormatSpec::parse("\u{4E01}{:.0f}").unwrap());
+    hidden_log.chrome.x_axis = ChartVisibility::Hidden;
+    hidden_log.chrome.y_axis = ChartVisibility::Hidden;
+    hidden_log.chrome.tick_units = TickUnitMode::TopOnly;
+    let out_hid = render_xy_cartesian_frame(&hidden_log, wide_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_hid.diagnostics.is_empty(),
+        "hidden log axes must not emit phantom MISSING_GLYPH: {:?}",
+        out_hid.diagnostics
+    );
+    assert!(
+        out_hid.scene.plot_box.x().get() < out_def.scene.plot_box.x().get(),
+        "hidden log yAxis must reclaim left margin"
+    );
+    assert!(
+        out_hid.scene.plot_box.height().get() > out_def.scene.plot_box.height().get(),
+        "hidden log xAxis must reclaim vertical margin"
+    );
+
+    let mut hidden_pct_overflow = hidden_log;
+    hidden_pct_overflow.y_domain_values = vec![1e305, 1e307];
+    hidden_pct_overflow.y_explicit_lim = Some((1e305, 1e307));
+    hidden_pct_overflow.y_value_fmt = Some(ValueFormatSpec::parse("{:.0%}").unwrap());
+    assert!(
+        matches!(
+            render_xy_cartesian_frame(&hidden_pct_overflow, wide_vp, &theme, &shaper),
+            Err(ChartError::Format(_))
+        ),
+        "hidden log axis must still eagerly reject PercentageOverflow"
+    );
+}
+
+#[test]
+fn editorial_2b_log10_auto_headroom_unit_checks() {
+    use crate::charts::xy::{
+        BUBBLE_AUTO_PAD_FRACTION, SCATTER_AUTO_PAD_FRACTION, compute_xy_auto_headroom,
+    };
+    use crate::spec::NumericScaleKind;
+
+    // Multiplicative headroom on [10, 1000] (log_span = 2.0) with 5% pad -> factor = 10^(0.1).
+    let padded = compute_xy_auto_headroom(
+        &[10.0, 1_000.0],
+        NumericScaleKind::Log10,
+        ValueDomainMode::AutoFit,
+        SCATTER_AUTO_PAD_FRACTION,
+        "series",
+    )
+    .unwrap();
+    assert_eq!(padded.len(), 2);
+    let expected_factor = 10.0_f64.powf(2.0 * SCATTER_AUTO_PAD_FRACTION);
+    assert!((padded[0] - 10.0 / expected_factor).abs() < 1e-12);
+    assert!((padded[1] - 1_000.0 * expected_factor).abs() < 1e-9);
+    assert!(padded[0] < 10.0 && padded[1] > 1_000.0);
+
+    // Bubble 12% headroom on [1, 100] (log_span = 2.0) -> factor = 10^(0.24).
+    let bub_padded = compute_xy_auto_headroom(
+        &[1.0, 100.0],
+        NumericScaleKind::Log10,
+        ValueDomainMode::AutoFit,
+        BUBBLE_AUTO_PAD_FRACTION,
+        "series",
+    )
+    .unwrap();
+    let bub_factor = 10.0_f64.powf(2.0 * BUBBLE_AUTO_PAD_FRACTION);
+    assert!((bub_padded[0] - 1.0 / bub_factor).abs() < 1e-12);
+    assert!((bub_padded[1] - 100.0 * bub_factor).abs() < 1e-10);
+
+    // Constant / collapsed log_span == 0.0 returns empty headroom.
+    assert!(
+        compute_xy_auto_headroom(
+            &[42.0],
+            NumericScaleKind::Log10,
+            ValueDomainMode::AutoFit,
+            SCATTER_AUTO_PAD_FRACTION,
+            "series",
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        compute_xy_auto_headroom(
+            &[1e15, 1e15 + 1.0],
+            NumericScaleKind::Log10,
+            ValueDomainMode::AutoFit,
+            SCATTER_AUTO_PAD_FRACTION,
+            "series",
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // Rejects ZeroAnchored, non-positive values, overflow, and underflow.
+    assert!(
+        compute_xy_auto_headroom(
+            &[1.0, 10.0],
+            NumericScaleKind::Log10,
+            ValueDomainMode::ZeroAnchored,
+            SCATTER_AUTO_PAD_FRACTION,
+            "series",
+        )
+        .is_err()
+    );
+    for bad in [0.0, -0.0, -5.0] {
+        assert!(
+            compute_xy_auto_headroom(
+                &[bad, 10.0],
+                NumericScaleKind::Log10,
+                ValueDomainMode::AutoFit,
+                SCATTER_AUTO_PAD_FRACTION,
+                "series",
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        compute_xy_auto_headroom(
+            &[1.0, 1e308],
+            NumericScaleKind::Log10,
+            ValueDomainMode::AutoFit,
+            BUBBLE_AUTO_PAD_FRACTION,
+            "series",
+        )
+        .is_err()
+    );
+    assert!(
+        compute_xy_auto_headroom(
+            &[1e-307, 1e100],
+            NumericScaleKind::Log10,
+            ValueDomainMode::AutoFit,
+            BUBBLE_AUTO_PAD_FRACTION,
+            "series",
+        )
+        .is_err()
+    );
 }

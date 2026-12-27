@@ -55,6 +55,7 @@ import type {
   MarkerPlacement,
   MultiScenarioLinesSpec,
   NodeSpec,
+  NumericScaleKind,
   PieLegendLoc,
   PieSliceSpec,
   PieSpec,
@@ -520,6 +521,8 @@ export interface ScatterOptions extends XyChromeOptions {
   readonly yLim?: AxisLimitsInput;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly Maybe<XyChartMarkSpec>[];
@@ -535,6 +538,8 @@ export interface XyLinesOptions extends XyChromeOptions {
   readonly yLim?: AxisLimitsInput;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly interpolation?: LineInterpolation;
   readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;
@@ -552,6 +557,8 @@ export interface BubbleOptions extends XyChromeOptions {
   readonly yLim?: AxisLimitsInput;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly sizeLabel?: string;
   readonly sizeFmt?: string;
   readonly sizeMax?: number;

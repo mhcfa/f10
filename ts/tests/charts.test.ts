@@ -7928,4 +7928,257 @@ describe("Editorial Tier 1a (Scenarios 1–9): E2E WASM frame subtraction, top X
       "pages[0].root.spec.series[0].points[2].x",
     );
   });
+
+  it("compiles Increment 4 (Tier 2b) log10 XY scales across PDF, PPTX (<a:cubicBezTo>), PNG, layout markdown, linear parity, and Pass 1 semantic rejections via WASM", () => {
+    const light = makeLightTheme();
+
+    const buildTier2bDeck = () =>
+      document({
+        metadata: { title: "Editorial Charts Tier 2b Log10 XY WASM E2E" },
+        defaultPageSize: pageSize("16:9"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "t2b-scatter-bubble", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    scatter({
+                      xScale: "log10",
+                      xLim: [1, 1000],
+                      yLim: [-20, 80],
+                      tickMarks: "both",
+                      series: [
+                        scatterSeries("SemiX", [
+                          { x: 2, y: -10, label: "Seed" },
+                          { x: 25, y: 20, label: "Series A" },
+                          { x: 400, y: 65, label: "Growth" },
+                        ]),
+                      ],
+                      marks: [
+                        xReferenceLine(100, { label: "100x" }),
+                        yReferenceLine(0, { label: "Breakeven" }),
+                      ],
+                    }),
+                    { id: "c-sc-semi-x", label: "t2b-semi-x" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    bubble({
+                      yScale: "log10",
+                      xLim: [-10, 50],
+                      yLim: [1, 1000],
+                      tickMarks: "y",
+                      sizeLegendLoc: "top",
+                      sizeLegendStyle: "nested",
+                      series: [
+                        bubbleSeries("SemiY", [
+                          { x: -5, y: 5, size: 15, label: "Alpha" },
+                          { x: 15, y: 60, size: 60, label: "Beta" },
+                          { x: 40, y: 500, size: 140, label: "Gamma" },
+                        ]),
+                      ],
+                    }),
+                    { id: "c-bub-semi-y", label: "t2b-semi-y" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "t2b-loglog-xy", fill: "canvas" },
+            box(
+              { padding: 20 },
+              chart(
+                xyLines({
+                  xScale: "log10",
+                  yScale: "log10",
+                  interpolation: "smooth",
+                  tickMarks: "both",
+                  xLim: [1, 1000],
+                  yLim: [1, 1000],
+                  series: [
+                    xyLineSeries(
+                      "PowerRamp",
+                      [
+                        { x: 1, y: 2 },
+                        { x: 5, y: 15 },
+                        { x: 25, y: 80 },
+                        { x: 150, y: 300 },
+                        { x: 600, y: 800 },
+                      ],
+                      { marker: "circle", emphasis: "primary" },
+                    ),
+                  ],
+                  marks: [
+                    xBand(10, 100, { label: "Scale Zone" }),
+                    yBand(50, 500, { label: "Target Y" }),
+                    xyPointMarker({ x: 25, y: 80, label: "Inflection" }),
+                    xyCallout({ x: 150, y: 300, text: "Breakout" }),
+                  ],
+                  endLabels: "name",
+                }),
+                { id: "c-xl-loglog", label: "t2b-loglog" },
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildTier2bDeck());
+    using compiledB = compile(buildTier2bDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+
+    // Layout markdown telemetry emits conditional `x(log10)` / `y(log10)` labels.
+    const md = compiledA.toMarkdown("layout");
+    expect(lineForChart(md, "t2b-semi-x")).toContain("| x(log10): [1, 1000] | y: [-20, 80]");
+    expect(lineForChart(md, "t2b-semi-y")).toContain("| x: [-10, 50] | y(log10): [1, 1000]");
+    expect(lineForChart(md, "t2b-loglog")).toContain("| x(log10): [1, 1000] | y(log10): [1, 1000]");
+
+    // Deterministic PDF, PPTX (`<a:cubicBezTo>` preserved on smooth log-log slide 2), and PNG.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    expect(pptxA).toEqual(compiledB.emitPptx());
+    const pptxZip = parseZip(pptxA);
+    const slide2Xml = pptxZip.readText("ppt/slides/slide2.xml");
+    expect(slide2Xml).toContain("<a:cubicBezTo>");
+
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Bit-for-bit linear parity between omitted and explicit "linear".
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec, { label: "parity" }))],
+      });
+
+    using linOmit = compile(
+      wrapSpec(
+        scatter({
+          series: [
+            scatterSeries("S", [
+              { x: 10, y: 20 },
+              { x: 80, y: 90 },
+            ]),
+          ],
+        }),
+      ),
+    );
+    using linExplicit = compile(
+      wrapSpec(
+        scatter({
+          xScale: "linear",
+          yScale: "linear",
+          series: [
+            scatterSeries("S", [
+              { x: 10, y: 20 },
+              { x: 80, y: 90 },
+            ]),
+          ],
+        }),
+      ),
+    );
+    expect(linOmit.toMarkdown("layout")).toBe(linExplicit.toMarkdown("layout"));
+    expect(linOmit.toMarkdown("layout")).not.toContain("log10");
+    expect(Buffer.compare(Buffer.from(linOmit.emitPdf()), Buffer.from(linExplicit.emitPdf()))).toBe(
+      0,
+    );
+
+    // Pass 1 WASM semantic rejections with exact astPaths.
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              xScale: "log10",
+              xDomainMode: "zeroAnchored",
+              xLim: [1, 100],
+              series: [scatterSeries("S", [{ x: 10, y: 20 }])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.xDomainMode",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            bubble({
+              yScale: "log10",
+              series: [bubbleSeries("B", [{ x: 10, y: 0, size: 10 }])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[0].y",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              xScale: "log10",
+              xLim: [1, 100],
+              series: [scatterSeries("S", [{ x: 10, y: 20 }])],
+              marks: [xReferenceLine(0)],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].value",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              yScale: "log10",
+              yLim: [1, 100],
+              series: [scatterSeries("S", [{ x: 10, y: 20 }])],
+              marks: [xyCallout({ x: 10, y: -5, text: "Neg" })],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].y",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            xyLines({
+              xScale: "log10",
+              interpolation: "smooth",
+              series: [
+                xyLineSeries("Collapsed", [
+                  { x: 1e15, y: 1 },
+                  { x: 1e15 + 1, y: 2 },
+                ]),
+              ],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[1].x",
+    );
+  });
 });

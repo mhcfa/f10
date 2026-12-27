@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use crate::charts::cartesian::{
     ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec, XyChrome,
     XyPlotContext, max_ticks_for_compact, render_xy_cartesian_frame_with_premeasured,
-    solve_value_domain,
+    solve_axis_domain,
 };
 use crate::charts::curves::{CurveXAxis, emit_monotone_cubic_run};
 use crate::charts::marks::{
@@ -27,7 +27,7 @@ use crate::charts::multi_scenario_lines::{
     RightEdgeLabelParams, RightEdgeTieBreak, cap_center_offsets, emit_early_ending_labels,
     emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_series_name};
+use crate::charts::scales::{normalize_f64_zero, transform_axis_value, validate_series_name};
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
     LabeledRect, TextBoxMetrics, marker_primitive, pt_non_neg_from_f64,
@@ -37,8 +37,8 @@ use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
 use crate::spec::{
-    ChartVisibility, EndLabelMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis,
-    SeriesMarker, StrokeStyle, XAxisPosition,
+    ChartVisibility, EndLabelMode, LineInterpolation, MarkerPlacement, NumericScaleKind, Rgba,
+    SeriesEmphasis, SeriesMarker, StrokeStyle, XAxisPosition,
 };
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -79,6 +79,8 @@ pub struct XyLinesInput {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub x_scale: NumericScaleKind,
+    pub y_scale: NumericScaleKind,
     pub interpolation: LineInterpolation,
     pub end_labels: EndLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
@@ -121,7 +123,7 @@ pub fn render_xy_lines(
             message: "series must contain at least one series".to_owned(),
         });
     }
-    validate_xy_marks(&spec.marks)?;
+    validate_xy_marks(&spec.marks, spec.x_scale, spec.y_scale)?;
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let is_compact = resolved_vp.is_compact;
     let end_label_tnum = match spec.end_labels {
@@ -156,8 +158,8 @@ pub fn render_xy_lines(
         let marker_placement = series.marker_placement.unwrap_or(MarkerPlacement::All);
         let mut points = Vec::with_capacity(series.points.len());
         for (p_idx, pt) in series.points.iter().enumerate() {
-            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x)?;
-            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y)?;
+            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x, spec.x_scale)?;
+            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y, spec.y_scale)?;
             x_values.push(x);
             y_values.push(y);
             points.push(XyLinePointInput { x, y });
@@ -166,18 +168,44 @@ pub fn render_xy_lines(
             LineInterpolation::Linear => {}
             LineInterpolation::Smooth => {
                 for (p_idx, pair) in points.windows(2).enumerate() {
-                    if let [prev, next] = pair
-                        && prev.x >= next.x
-                    {
-                        return Err(ChartError::InvalidInput {
-                            field: "series",
-                            message: format!(
-                                "series[{s_idx}].points[{}].x ({}) must be strictly greater than points[{p_idx}].x ({}) when interpolation is Smooth",
-                                p_idx + 1,
-                                next.x,
-                                prev.x
-                            ),
-                        });
+                    if let [prev, next] = pair {
+                        if prev.x >= next.x {
+                            return Err(ChartError::InvalidInput {
+                                field: "series",
+                                message: format!(
+                                    "series[{s_idx}].points[{}].x ({}) must be strictly greater than points[{p_idx}].x ({}) when interpolation is Smooth",
+                                    p_idx + 1,
+                                    next.x,
+                                    prev.x
+                                ),
+                            });
+                        }
+                        match spec.x_scale {
+                            NumericScaleKind::Linear => {}
+                            NumericScaleKind::Log10 => {
+                                let prev_tx = transform_axis_value(
+                                    NumericScaleKind::Log10,
+                                    "series",
+                                    prev.x,
+                                )?;
+                                let next_tx = transform_axis_value(
+                                    NumericScaleKind::Log10,
+                                    "series",
+                                    next.x,
+                                )?;
+                                if prev_tx >= next_tx {
+                                    return Err(ChartError::InvalidInput {
+                                        field: "series",
+                                        message: format!(
+                                            "series[{s_idx}].points[{}].x ({}) collapses to the same log10 coordinate as points[{p_idx}].x ({}) when interpolation is Smooth",
+                                            p_idx + 1,
+                                            next.x,
+                                            prev.x
+                                        ),
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -223,16 +251,19 @@ pub fn render_xy_lines(
 
     // Pre-solve `x_domain` identically to `XyCartesianFrameSpec` (`is_narrow` tick budget, 0%
     // headroom) to gate out-of-X-range end labels and right-edge PAV pad reservation.
-    let pre_x_domain = solve_value_domain(
+    let pre_x_domain = solve_axis_domain(
+        spec.x_scale,
         &x_values,
         &x_extra_domain_values,
         x_domain_mode,
         spec.x_lim,
         max_ticks_for_compact(resolved_vp.is_narrow),
     )?;
-    let pre_x_min = pre_x_domain.min;
-    let pre_x_max = pre_x_domain.max;
-    let pre_x_span = pre_x_max - pre_x_min;
+    let pre_x_min = pre_x_domain.min();
+    let pre_x_max = pre_x_domain.max();
+    let pre_tx_min = transform_axis_value(spec.x_scale, "x_domain.min", pre_x_min)?;
+    let pre_tx_max = transform_axis_value(spec.x_scale, "x_domain.max", pre_x_max)?;
+    let pre_tx_span = pre_tx_max - pre_tx_min;
 
     let mut max_in_range_terminal_x: Option<f64> = None;
     let mut max_in_range_point_x: Option<f64> = None;
@@ -257,13 +288,16 @@ pub fn render_xy_lines(
         EndLabelMode::None => None,
         EndLabelMode::NameAndValue | EndLabelMode::Name => {
             match (max_in_range_terminal_x, max_in_range_point_x) {
-                (Some(term_x), Some(point_x))
-                    if term_x.to_bits() == point_x.to_bits()
-                        && pre_x_span.is_finite()
-                        && pre_x_span > 0.0
-                        && (pre_x_max - term_x) <= RIGHT_EDGE_PROXIMITY_FRACTION * pre_x_span =>
-                {
-                    Some(term_x)
+                (Some(term_x), Some(point_x)) if term_x.to_bits() == point_x.to_bits() => {
+                    let term_tx = transform_axis_value(spec.x_scale, "x", term_x)?;
+                    if pre_tx_span.is_finite()
+                        && pre_tx_span > 0.0
+                        && (pre_tx_max - term_tx) <= RIGHT_EDGE_PROXIMITY_FRACTION * pre_tx_span
+                    {
+                        Some(term_x)
+                    } else {
+                        None
+                    }
                 }
                 (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) | (None, None) => None,
             }
@@ -365,12 +399,14 @@ pub fn render_xy_lines(
     let frame_spec = XyCartesianFrameSpec {
         x_domain_values: x_values,
         x_extra_domain_values,
+        x_scale: spec.x_scale,
         x_domain_mode,
         x_explicit_lim: spec.x_lim,
         x_axis_label: spec.x_axis_label.clone(),
         x_value_fmt: spec.x_value_fmt.clone(),
         y_domain_values: y_values,
         y_extra_domain_values,
+        y_scale: spec.y_scale,
         y_domain_mode,
         y_explicit_lim: spec.y_lim,
         y_axis_label: spec.y_axis_label.clone(),
@@ -559,6 +595,10 @@ fn emit_xy_polylines_and_markers(
 ) -> Result<SeriesObstacles, ChartError> {
     let (x_min, x_max) = ctx.x_scale.domain();
     let (y_min, y_max) = ctx.y_scale.domain();
+    let tx_scale = ctx.x_scale.as_transformed_linear_scale();
+    let ty_scale = ctx.y_scale.as_transformed_linear_scale();
+    let (tx_min, tx_max) = tx_scale.domain();
+    let (ty_min, ty_max) = ty_scale.domain();
     let is_compact = ctx.resolved_viewport.is_compact;
     let marker_halo_stroke = ChartStroke {
         color: ctx.theme.marker_halo_color,
@@ -596,27 +636,33 @@ fn emit_xy_polylines_and_markers(
                         let [prev_pt, pt] = pair else {
                             continue;
                         };
+                        let prev_tx = ctx.x_scale.transform(prev_pt.x)?;
+                        let prev_ty = ctx.y_scale.transform(prev_pt.y)?;
+                        let curr_tx = ctx.x_scale.transform(pt.x)?;
+                        let curr_ty = ctx.y_scale.transform(pt.y)?;
                         if let Some(((cx0, cy0), (cx1, cy1))) = clip_segment_2d(
-                            (prev_pt.x, prev_pt.y),
-                            (pt.x, pt.y),
-                            (x_min, x_max),
-                            (y_min, y_max),
+                            (prev_tx, prev_ty),
+                            (curr_tx, curr_ty),
+                            (tx_min, tx_max),
+                            (ty_min, ty_max),
                         ) {
                             let p0 = Point {
-                                x: ctx.x_scale.map(cx0)?,
-                                y: ctx.y_scale.map(cy0)?,
+                                x: tx_scale.map(cx0)?,
+                                y: ty_scale.map(cy0)?,
                             };
                             let p1 = Point {
-                                x: ctx.x_scale.map(cx1)?,
-                                y: ctx.y_scale.map(cy1)?,
+                                x: tx_scale.map(cx1)?,
+                                y: ty_scale.map(cy1)?,
                             };
                             if p0 == p1 {
-                                let prev_out = prev_pt.x < x_min
-                                    || prev_pt.x > x_max
-                                    || prev_pt.y < y_min
-                                    || prev_pt.y > y_max;
-                                let curr_out =
-                                    pt.x < x_min || pt.x > x_max || pt.y < y_min || pt.y > y_max;
+                                let prev_out = prev_tx < tx_min
+                                    || prev_tx > tx_max
+                                    || prev_ty < ty_min
+                                    || prev_ty > ty_max;
+                                let curr_out = curr_tx < tx_min
+                                    || curr_tx > tx_max
+                                    || curr_ty < ty_min
+                                    || curr_ty > ty_max;
                                 if prev_out || curr_out {
                                     flush_polyline_chain(
                                         &mut stroke_primitives,
@@ -646,13 +692,14 @@ fn emit_xy_polylines_and_markers(
                     flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
                 }
                 LineInterpolation::Smooth => {
-                    let run: Vec<(f64, f64)> = s.points.iter().map(|pt| (pt.x, pt.y)).collect();
+                    let mut run = Vec::with_capacity(s.points.len());
+                    for pt in &s.points {
+                        run.push((ctx.x_scale.transform(pt.x)?, ctx.y_scale.transform(pt.y)?));
+                    }
                     emit_monotone_cubic_run(
                         &run,
-                        CurveXAxis::Linear {
-                            x_scale: ctx.x_scale,
-                        },
-                        ctx.y_scale,
+                        CurveXAxis::Linear { x_scale: &tx_scale },
+                        &ty_scale,
                         plot_aabb,
                         stroke,
                         &mut stroke_primitives,

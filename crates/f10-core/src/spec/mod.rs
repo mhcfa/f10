@@ -18,14 +18,14 @@ pub(crate) use chart::{
     EndLabelMode, FootballFieldColorMode, FootballFieldSpec, FootballFieldStyle, GroupedBarsSpec,
     GroupedHorizontalBarsSpec, GroupedTreemapSpec, GrowthArrowStyle, HorizontalBarsSpec,
     LineGapMode, LineInterpolation, LineOverlayAxisSpec, MarkLabelPlacement, MarkerPlacement,
-    MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode,
-    SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode, SeriesEmphasis, SeriesMarker,
-    SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
-    StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode,
-    TreemapLegendLoc, TreemapPercentBase, TreemapSort, TreemapSpec, TreemapTiling, ValueDomainMode,
-    ValueLabelPlacement, VarianceBridgeSpec, XAxisPosition, XyAxis, XyBandSpanSpec,
-    XyChartMarkSpec, XyGridlinesMode, XyLinesSpec, XyTickMarksMode, XyZeroBaselineMode,
-    resolve_marker_cycle,
+    MultiScenarioLinesSpec, NumericScaleKind, PieLegendLoc, PieSliceSpec, PieSpec,
+    SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode,
+    SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec,
+    StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec,
+    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort,
+    TreemapSpec, TreemapTiling, ValueDomainMode, ValueLabelPlacement, VarianceBridgeSpec,
+    XAxisPosition, XyAxis, XyBandSpanSpec, XyChartMarkSpec, XyGridlinesMode, XyLinesSpec,
+    XyTickMarksMode, XyZeroBaselineMode, resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
@@ -3236,6 +3236,8 @@ mod tests {
                 }),
                 x_domain_mode: Some(ValueDomainMode::AutoFit),
                 y_domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                x_scale: crate::spec::NumericScaleKind::Linear,
+                y_scale: crate::spec::NumericScaleKind::Linear,
                 legend_loc: Some(ChartLegendLoc::Bottom),
                 legend_ncol: Some(2),
                 x_axis: crate::spec::ChartVisibility::Visible,
@@ -3380,6 +3382,8 @@ mod tests {
                 }),
                 x_domain_mode: Some(ValueDomainMode::ZeroAnchored),
                 y_domain_mode: Some(ValueDomainMode::AutoFit),
+                x_scale: crate::spec::NumericScaleKind::Linear,
+                y_scale: crate::spec::NumericScaleKind::Linear,
                 size_label: Some("Revenue".to_owned()),
                 size_fmt: Some("${:,.0f}M".to_owned()),
                 size_max: Some(200.0),
@@ -5068,6 +5072,8 @@ mod tests {
                 y_lim: Some(AxisLimitsSpec { min: 0.0, max: 1.0 }),
                 x_domain_mode: Some(ValueDomainMode::ZeroAnchored),
                 y_domain_mode: Some(ValueDomainMode::AutoFit),
+                x_scale: crate::spec::NumericScaleKind::Linear,
+                y_scale: crate::spec::NumericScaleKind::Linear,
                 end_labels: EndLabelMode::Name,
                 legend_loc: Some(ChartLegendLoc::Top),
                 legend_ncol: Some(2),
@@ -5129,6 +5135,110 @@ mod tests {
                 "expected rejection for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn editorial_2b_xy_numeric_scale_serde_roundtrip_omits_linear_and_rejects_invalid() {
+        use crate::spec::NumericScaleKind;
+
+        for (preset, base_series) in [
+            (
+                "scatter",
+                json!([{ "name": "A", "points": [{ "x": 10.0, "y": 100.0 }] }]),
+            ),
+            (
+                "bubble",
+                json!([{ "name": "A", "points": [{ "x": 10.0, "y": 100.0, "size": 5.0 }] }]),
+            ),
+            (
+                "xyLines",
+                json!([{ "name": "A", "points": [{ "x": 10.0, "y": 100.0 }] }]),
+            ),
+        ] {
+            let log_spec: ChartSpec = serde_json::from_value(json!({
+                "type": preset,
+                "series": base_series,
+                "xScale": "log10",
+                "yScale": "log10"
+            }))
+            .unwrap();
+            match &log_spec {
+                ChartSpec::Scatter(s) => {
+                    assert_eq!(s.x_scale, NumericScaleKind::Log10);
+                    assert_eq!(s.y_scale, NumericScaleKind::Log10);
+                }
+                ChartSpec::Bubble(b) => {
+                    assert_eq!(b.x_scale, NumericScaleKind::Log10);
+                    assert_eq!(b.y_scale, NumericScaleKind::Log10);
+                }
+                ChartSpec::XyLines(l) => {
+                    assert_eq!(l.x_scale, NumericScaleKind::Log10);
+                    assert_eq!(l.y_scale, NumericScaleKind::Log10);
+                }
+                _ => panic!("unexpected variant"),
+            }
+            let serialized = serde_json::to_value(&log_spec).unwrap();
+            assert_eq!(serialized["xScale"], json!("log10"));
+            assert_eq!(serialized["yScale"], json!("log10"));
+            assert_eq!(
+                serde_json::from_value::<ChartSpec>(serialized).unwrap(),
+                log_spec
+            );
+
+            // Explicit `"linear"` deserializes cleanly and is omitted on canonical re-serialization.
+            let linear_spec: ChartSpec = serde_json::from_value(json!({
+                "type": preset,
+                "series": base_series,
+                "xScale": "linear",
+                "yScale": "linear"
+            }))
+            .unwrap();
+            let linear_serialized = serde_json::to_value(&linear_spec).unwrap();
+            assert!(linear_serialized.get("xScale").is_none());
+            assert!(linear_serialized.get("yScale").is_none());
+
+            // Unsupported scale strings are rejected strictly.
+            for bad_scale in ["log", "log2", "symlog", "Log10"] {
+                assert!(
+                    serde_json::from_value::<ChartSpec>(json!({
+                        "type": preset,
+                        "series": base_series,
+                        "xScale": bad_scale
+                    }))
+                    .is_err(),
+                    "expected rejection for {preset} xScale={bad_scale}"
+                );
+                assert!(
+                    serde_json::from_value::<ChartSpec>(json!({
+                        "type": preset,
+                        "series": base_series,
+                        "yScale": bad_scale
+                    }))
+                    .is_err(),
+                    "expected rejection for {preset} yScale={bad_scale}"
+                );
+            }
+        }
+
+        // Categorical presets reject `xScale` / `yScale` via deny_unknown_fields.
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "timelineBars",
+                "categories": ["Q1"],
+                "values": [10.0],
+                "yScale": "log10"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1"],
+                "series": [{ "name": "A", "values": [10.0] }],
+                "yScale": "log10"
+            }))
+            .is_err()
+        );
     }
 
     #[test]

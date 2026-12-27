@@ -73,12 +73,13 @@ impl ViewportDensity {
     }
 }
 
-/// Density-scaled outer padding, tick/axis-label gaps, tick mark length, and legend grid metrics.
+/// Density-scaled outer padding, tick/axis-label gaps, tick mark lengths, and legend grid metrics.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FrameSpacing {
     pub(crate) pad_outer: f64,
     pub(crate) tick_gap: f64,
     pub(crate) tick_mark_len: f64,
+    pub(crate) minor_tick_mark_len: f64,
     pub(crate) axis_label_gap: f64,
     pub(crate) legend_gap: f64,
     pub(crate) legend_col_gap: f64,
@@ -95,6 +96,7 @@ impl FrameSpacing {
                 pad_outer: 4.0,
                 tick_gap: 4.0,
                 tick_mark_len: 2.5,
+                minor_tick_mark_len: 1.5,
                 axis_label_gap: 4.0,
                 legend_gap: 6.0,
                 legend_col_gap: 9.0,
@@ -107,6 +109,7 @@ impl FrameSpacing {
                 pad_outer: 6.0,
                 tick_gap: 6.0,
                 tick_mark_len: 3.5,
+                minor_tick_mark_len: 2.0,
                 axis_label_gap: 6.0,
                 legend_gap: 8.0,
                 legend_col_gap: 12.0,

@@ -423,6 +423,7 @@ export type {
   MarkerPlacement,
   MultiScenarioLinesSpec,
   NodeSpec,
+  NumericScaleKind,
   OffsetSpec,
   PageEntrySpec,
   PageSizeSpec,

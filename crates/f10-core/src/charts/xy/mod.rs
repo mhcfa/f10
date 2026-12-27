@@ -22,7 +22,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{Point, Rect};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{NumericScaleKind, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 /// Auto-domain data headroom fraction for `scatter` axes when explicit limits are omitted.
@@ -55,17 +55,32 @@ pub(super) struct PointLabelEnv<'a> {
 }
 
 /// Computes Pass-1-deterministic auto-domain headroom values for an XY axis before
-/// `solve_value_domain`.
+/// `solve_axis_domain`.
 ///
-/// Returns `Ok(Vec::new())` on degenerate zero-span inputs so `compute_nice_linear_domain`
-/// applies its standard expansion. Under `ZeroAnchored`, preserves `0.0` strictly when all
-/// data values share one sign.
+/// For `Linear`, returns `Ok(Vec::new())` on degenerate zero-span inputs so
+/// `compute_nice_linear_domain` applies its standard expansion, and under `ZeroAnchored`
+/// preserves `0.0` strictly when all data values share one sign.
+/// For `Log10`, rejects `ValueDomainMode::ZeroAnchored` and non-positive values, returns
+/// `Ok(Vec::new())` when `log_span == 0.0`, else applies multiplicative headroom
+/// `factor = 10^(log_span * pad_fraction)` returning `[min_v / factor, max_v * factor]`.
 pub(crate) fn compute_xy_auto_headroom(
     values: &[f64],
+    scale: NumericScaleKind,
     mode: ValueDomainMode,
     pad_fraction: f64,
     field: &'static str,
 ) -> Result<Vec<f64>, ChartError> {
+    match (scale, mode) {
+        (NumericScaleKind::Log10, ValueDomainMode::ZeroAnchored) => {
+            return Err(ChartError::InvalidInput {
+                field,
+                message: "zeroAnchored domain mode is incompatible with log10 scale".to_owned(),
+            });
+        }
+        (NumericScaleKind::Linear, ValueDomainMode::ZeroAnchored | ValueDomainMode::AutoFit)
+        | (NumericScaleKind::Log10, ValueDomainMode::AutoFit) => {}
+    }
+
     let mut min_v = f64::INFINITY;
     let mut max_v = f64::NEG_INFINITY;
     let mut saw_any = false;
@@ -77,6 +92,17 @@ pub(crate) fn compute_xy_auto_headroom(
             });
         }
         let v = normalize_f64_zero(raw);
+        match scale {
+            NumericScaleKind::Linear => {}
+            NumericScaleKind::Log10 => {
+                if v <= 0.0 {
+                    return Err(ChartError::InvalidInput {
+                        field,
+                        message: format!("auto-domain value must be > 0 for log10 scale (got {v})"),
+                    });
+                }
+            }
+        }
         saw_any = true;
         if v < min_v {
             min_v = v;
@@ -92,68 +118,121 @@ pub(crate) fn compute_xy_auto_headroom(
         });
     }
 
-    let (lo, hi) = match mode {
-        ValueDomainMode::AutoFit => (min_v, max_v),
-        ValueDomainMode::ZeroAnchored => (min_v.min(0.0), max_v.max(0.0)),
-    };
-    let span = hi - lo;
-    if !span.is_finite() {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: "auto-domain span overflows finite f64 range".to_owned(),
-        });
-    }
-    if span == 0.0 {
-        return Ok(Vec::new());
-    }
-    let pad = span * pad_fraction;
-    if !pad.is_finite() {
-        return Err(ChartError::InvalidInput {
-            field,
-            message: "auto-domain headroom overflows finite f64 range".to_owned(),
-        });
-    }
-
-    let (pad_lo, pad_hi) = match mode {
-        ValueDomainMode::AutoFit => (true, true),
-        ValueDomainMode::ZeroAnchored => {
-            if min_v >= 0.0 {
-                (false, true)
-            } else if max_v <= 0.0 {
-                (true, false)
-            } else {
-                (true, true)
+    match scale {
+        NumericScaleKind::Linear => {
+            let (lo, hi) = match mode {
+                ValueDomainMode::AutoFit => (min_v, max_v),
+                ValueDomainMode::ZeroAnchored => (min_v.min(0.0), max_v.max(0.0)),
+            };
+            let span = hi - lo;
+            if !span.is_finite() {
+                return Err(ChartError::InvalidInput {
+                    field,
+                    message: "auto-domain span overflows finite f64 range".to_owned(),
+                });
             }
-        }
-    };
+            if span == 0.0 {
+                return Ok(Vec::new());
+            }
+            let pad = span * pad_fraction;
+            if !pad.is_finite() {
+                return Err(ChartError::InvalidInput {
+                    field,
+                    message: "auto-domain headroom overflows finite f64 range".to_owned(),
+                });
+            }
 
-    let mut extra = Vec::with_capacity(usize::from(pad_lo) + usize::from(pad_hi));
-    if pad_lo {
-        let padded = lo - pad;
-        if !padded.is_finite() {
-            return Err(ChartError::InvalidInput {
-                field,
-                message: "lower auto-domain headroom overflows finite f64 range".to_owned(),
-            });
+            let (pad_lo, pad_hi) = match mode {
+                ValueDomainMode::AutoFit => (true, true),
+                ValueDomainMode::ZeroAnchored => {
+                    if min_v >= 0.0 {
+                        (false, true)
+                    } else if max_v <= 0.0 {
+                        (true, false)
+                    } else {
+                        (true, true)
+                    }
+                }
+            };
+
+            let mut extra = Vec::with_capacity(usize::from(pad_lo) + usize::from(pad_hi));
+            if pad_lo {
+                let padded = lo - pad;
+                if !padded.is_finite() {
+                    return Err(ChartError::InvalidInput {
+                        field,
+                        message: "lower auto-domain headroom overflows finite f64 range".to_owned(),
+                    });
+                }
+                extra.push(normalize_f64_zero(padded));
+            }
+            if pad_hi {
+                let padded = hi + pad;
+                if !padded.is_finite() {
+                    return Err(ChartError::InvalidInput {
+                        field,
+                        message: "upper auto-domain headroom overflows finite f64 range".to_owned(),
+                    });
+                }
+                extra.push(normalize_f64_zero(padded));
+            }
+            Ok(extra)
         }
-        extra.push(normalize_f64_zero(padded));
-    }
-    if pad_hi {
-        let padded = hi + pad;
-        if !padded.is_finite() {
-            return Err(ChartError::InvalidInput {
-                field,
-                message: "upper auto-domain headroom overflows finite f64 range".to_owned(),
-            });
+        NumericScaleKind::Log10 => {
+            let log_min = min_v.log10();
+            let log_max = max_v.log10();
+            if !log_min.is_finite() || !log_max.is_finite() {
+                return Err(ChartError::InvalidInput {
+                    field,
+                    message: "auto-domain log10 bounds must be finite".to_owned(),
+                });
+            }
+            let log_span = log_max - log_min;
+            if !log_span.is_finite() || log_span < 0.0 {
+                return Err(ChartError::InvalidInput {
+                    field,
+                    message: "auto-domain log10 span must be finite and non-negative".to_owned(),
+                });
+            }
+            if log_span == 0.0 {
+                return Ok(Vec::new());
+            }
+            let factor = 10.0_f64.powf(log_span * pad_fraction);
+            if !factor.is_finite() || factor <= 0.0 {
+                return Err(ChartError::InvalidInput {
+                    field,
+                    message: "auto-domain log10 headroom factor overflowed finite positive range"
+                        .to_owned(),
+                });
+            }
+            let padded_lo = (min_v / factor).min(min_v);
+            let padded_hi = (max_v * factor).max(max_v);
+            if !padded_lo.is_finite() || padded_lo <= 0.0 {
+                return Err(ChartError::InvalidInput {
+                    field,
+                    message: "lower log10 auto-domain headroom underflowed positive f64 range"
+                        .to_owned(),
+                });
+            }
+            if !padded_hi.is_finite() {
+                return Err(ChartError::InvalidInput {
+                    field,
+                    message: "upper log10 auto-domain headroom overflowed finite f64 range"
+                        .to_owned(),
+                });
+            }
+            Ok(vec![
+                normalize_f64_zero(padded_lo),
+                normalize_f64_zero(padded_hi),
+            ])
         }
-        extra.push(normalize_f64_zero(padded));
     }
-    Ok(extra)
 }
 
 pub(super) fn build_xy_extra_domain_values(
     values: &[f64],
     explicit_lim: Option<(f64, f64)>,
+    scale: NumericScaleKind,
     mode: ValueDomainMode,
     pad_fraction: f64,
     mark_values: Vec<f64>,
@@ -162,7 +241,7 @@ pub(super) fn build_xy_extra_domain_values(
     if explicit_lim.is_some() {
         return Ok(Vec::new());
     }
-    let mut extra = compute_xy_auto_headroom(values, mode, pad_fraction, field)?;
+    let mut extra = compute_xy_auto_headroom(values, scale, mode, pad_fraction, field)?;
     extra.extend(mark_values);
     Ok(extra)
 }
@@ -186,6 +265,7 @@ pub(super) fn validate_xy_coord(
     point_idx: usize,
     coord: &str,
     raw: f64,
+    scale: NumericScaleKind,
 ) -> Result<f64, ChartError> {
     if !raw.is_finite() {
         return Err(ChartError::InvalidInput {
@@ -195,7 +275,21 @@ pub(super) fn validate_xy_coord(
             ),
         });
     }
-    Ok(normalize_f64_zero(raw))
+    let val = normalize_f64_zero(raw);
+    match scale {
+        NumericScaleKind::Linear => Ok(val),
+        NumericScaleKind::Log10 => {
+            if val <= 0.0 {
+                return Err(ChartError::InvalidInput {
+                    field: "series",
+                    message: format!(
+                        "series[{series_idx}].points[{point_idx}].{coord} must be > 0 for log10 scale (got {val})"
+                    ),
+                });
+            }
+            Ok(val)
+        }
+    }
 }
 
 pub(super) fn premeasure_point_label(

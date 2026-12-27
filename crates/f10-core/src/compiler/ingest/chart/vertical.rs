@@ -2,16 +2,16 @@
 //! `groupedBars`, `varianceBridge`, `multiScenarioLines`, and `stackedArea`).
 
 use super::common::{
-    AutoDomainInputs, GroupedBarPrefixInput, StackedBarPrefixInput, check_formatted_value,
-    lower_value_label_mode, parse_value_format_spec, validate_area_series_list,
-    validate_auto_domain_with_mark_attribution, validate_cartesian_chrome,
-    validate_categories_list, validate_category_index, validate_category_tick_step,
-    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
-    validate_marker_placement, validate_multiline_non_blank_text, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_override_labels, validate_optional_value_fmt,
-    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
-    validate_zero_anchored_bar_limits,
+    AutoDomainInputs, ExplicitLimInputs, GroupedBarPrefixInput, StackedBarPrefixInput,
+    check_formatted_value, lower_value_label_mode, parse_value_format_spec,
+    validate_area_series_list, validate_auto_domain_with_mark_attribution,
+    validate_cartesian_chrome, validate_categories_list, validate_category_index,
+    validate_category_tick_step, validate_explicit_lim, validate_finite_f64,
+    validate_grouped_bar_prefix, validate_legend_ncol, validate_marker_placement,
+    validate_multiline_non_blank_text, validate_non_blank_text, validate_optional_color_spec,
+    validate_optional_non_blank_text, validate_optional_override_labels,
+    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
+    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
 };
 use super::marks::{
     ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
@@ -202,6 +202,7 @@ pub(super) fn validate_timeline_bars(
         AutoDomainInputs {
             domain_values: &values,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: value_fmt.as_ref(),
             tick_units: chrome.tick_units,
             data_path: &values_path,
@@ -308,6 +309,7 @@ pub(super) fn validate_stacked_timeline_bars(
         AutoDomainInputs {
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: prefix.value_fmt.as_ref(),
             tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
@@ -401,6 +403,7 @@ pub(super) fn validate_grouped_bars(
         AutoDomainInputs {
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: prefix.value_fmt.as_ref(),
             tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
@@ -560,20 +563,22 @@ pub(super) fn validate_multi_scenario_lines(
     let effective_domain_mode = spec.domain_mode.unwrap_or(ValueDomainMode::AutoFit);
 
     let y_lim = match spec.y_lim {
-        Some(lim) => Some(validate_explicit_lim(
+        Some(lim) => Some(validate_explicit_lim(ExplicitLimInputs {
             lim,
-            "yLim",
-            &all_series_values,
-            effective_domain_mode,
-            value_fmt.as_ref(),
-            chrome.tick_units,
+            lim_field: "yLim",
+            domain_values: &all_series_values,
+            scale: crate::spec::NumericScaleKind::Linear,
+            domain_mode: effective_domain_mode,
+            value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
-        )?),
+        })?),
         None => {
             validate_auto_domain_with_mark_attribution(
                 AutoDomainInputs {
                     domain_values: &all_series_values,
                     mark_values: &mark_values,
+                    scale: crate::spec::NumericScaleKind::Linear,
                     value_fmt: value_fmt.as_ref(),
                     tick_units: chrome.tick_units,
                     data_path: &series_path,
@@ -764,6 +769,7 @@ pub(super) fn validate_stacked_area(
         AutoDomainInputs {
             domain_values: totals,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: effective_value_fmt.as_deref(),
             tick_units: chrome.tick_units,
             data_path: &series_path,
@@ -942,6 +948,7 @@ pub(super) fn validate_variance_bridge(
         AutoDomainInputs {
             domain_values: &domain_values,
             mark_values: &mark_values,
+            scale: crate::spec::NumericScaleKind::Linear,
             value_fmt: value_fmt.as_ref(),
             tick_units: chrome.tick_units,
             data_path: &steps_path,

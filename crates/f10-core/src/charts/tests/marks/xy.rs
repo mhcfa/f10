@@ -117,6 +117,8 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
@@ -287,40 +289,52 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
 
     // Programmatic validation rejects bad marks.
     assert!(
-        validate_xy_marks(&[XyChartMark::Band(XyBandMark {
-            span: XyBandSpan::X {
-                start: 10.0,
-                end: 10.0
-            },
-            label: None,
-            label_placement: None,
-            color: None,
-            opacity: None,
-            edge_style: None,
-        })])
+        validate_xy_marks(
+            &[XyChartMark::Band(XyBandMark {
+                span: XyBandSpan::X {
+                    start: 10.0,
+                    end: 10.0
+                },
+                label: None,
+                label_placement: None,
+                color: None,
+                opacity: None,
+                edge_style: None,
+            })],
+            crate::spec::NumericScaleKind::Linear,
+            crate::spec::NumericScaleKind::Linear,
+        )
         .is_err()
     );
     assert!(
-        validate_xy_marks(&[XyChartMark::ReferenceLine(XyReferenceLineMark {
-            axis: XyAxis::Y,
-            value: 10.0,
-            label: None,
-            label_placement: Some(MarkLabelPlacement::Legend),
-            color: None,
-            line_style: None,
-        })])
+        validate_xy_marks(
+            &[XyChartMark::ReferenceLine(XyReferenceLineMark {
+                axis: XyAxis::Y,
+                value: 10.0,
+                label: None,
+                label_placement: Some(MarkLabelPlacement::Legend),
+                color: None,
+                line_style: None,
+            })],
+            crate::spec::NumericScaleKind::Linear,
+            crate::spec::NumericScaleKind::Linear,
+        )
         .is_err()
     );
     assert!(
-        validate_xy_marks(&[XyChartMark::Callout(XyCalloutMark {
-            x: f64::NAN,
-            y: 1.0,
-            text: "Bad".to_owned(),
-            color: None,
-            style: crate::spec::CalloutStyle::Card,
-            leader_style: crate::spec::CalloutLeaderStyle::Straight,
-            pointer: crate::spec::CalloutPointer::None,
-        })])
+        validate_xy_marks(
+            &[XyChartMark::Callout(XyCalloutMark {
+                x: f64::NAN,
+                y: 1.0,
+                text: "Bad".to_owned(),
+                color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
+            })],
+            crate::spec::NumericScaleKind::Linear,
+            crate::spec::NumericScaleKind::Linear,
+        )
         .is_err()
     );
 }
@@ -377,6 +391,8 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: Some(std::num::NonZeroUsize::new(1).unwrap()),
         marks: vec![XyChartMark::Callout(XyCalloutMark {
@@ -491,6 +507,8 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         size_label: None,
         size_fmt: None,
         size_max: None,
@@ -671,4 +689,295 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
     };
     let out_b_clip = render_bubble(&bubble_clip_check, vp, &theme, &shaper).unwrap();
     assert_eq!(out_b_clip.scene.clip_state, ChartClipState::Unclipped);
+}
+
+#[test]
+fn editorial_2b_xy_marks_on_log10_and_semilog_axes_mapping_clipping_and_validation() {
+    use crate::spec::NumericScaleKind;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(300.0)).unwrap();
+
+    // 1. Direct `validate_xy_marks` enforces `> 0` on log axes across all 4 variants while
+    //    permitting `<= 0` on a linear companion axis.
+    let bad_x_marks = [
+        XyChartMark::ReferenceLine(XyReferenceLineMark {
+            axis: XyAxis::X,
+            value: 0.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        }),
+        XyChartMark::Band(XyBandMark {
+            span: XyBandSpan::X {
+                start: -1.0,
+                end: 10.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        XyChartMark::PointMarker(XyPointMarkerMark {
+            x: -0.0,
+            y: 10.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            shape: None,
+        }),
+        XyChartMark::Callout(XyCalloutMark {
+            x: -5.0,
+            y: 10.0,
+            text: "Bad X".to_owned(),
+            color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
+        }),
+    ];
+    for mark in &bad_x_marks {
+        assert!(
+            validate_xy_marks(
+                std::slice::from_ref(mark),
+                NumericScaleKind::Log10,
+                NumericScaleKind::Linear
+            )
+            .is_err(),
+            "log X must reject non-positive mark {mark:?}"
+        );
+        assert!(
+            validate_xy_marks(
+                std::slice::from_ref(mark),
+                NumericScaleKind::Linear,
+                NumericScaleKind::Log10
+            )
+            .is_ok(),
+            "linear X with log Y must permit non-positive X mark {mark:?}"
+        );
+    }
+
+    let bad_y_marks = [
+        XyChartMark::ReferenceLine(XyReferenceLineMark {
+            axis: XyAxis::Y,
+            value: -2.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        }),
+        XyChartMark::Band(XyBandMark {
+            span: XyBandSpan::Y {
+                start: 0.0,
+                end: 100.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: None,
+        }),
+        XyChartMark::PointMarker(XyPointMarkerMark {
+            x: 10.0,
+            y: 0.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            shape: None,
+        }),
+        XyChartMark::Callout(XyCalloutMark {
+            x: 10.0,
+            y: -0.0,
+            text: "Bad Y".to_owned(),
+            color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
+        }),
+    ];
+    for mark in &bad_y_marks {
+        assert!(
+            validate_xy_marks(
+                std::slice::from_ref(mark),
+                NumericScaleKind::Linear,
+                NumericScaleKind::Log10
+            )
+            .is_err(),
+            "log Y must reject non-positive mark {mark:?}"
+        );
+        assert!(
+            validate_xy_marks(
+                std::slice::from_ref(mark),
+                NumericScaleKind::Log10,
+                NumericScaleKind::Linear
+            )
+            .is_ok(),
+            "log X with linear Y must permit non-positive Y mark {mark:?}"
+        );
+    }
+
+    // 2. Render all 4 XY mark variants on a log-log scatter (`xLim: [1, 1000]`, `yLim: [1, 1000]`):
+    //    reference line at x=10 sits at 1/3 plot width; band [0.5, 10] clips cleanly to [1, 10]
+    //    (1/3 width); pointMarker at (100, 100) sits at (2/3 width, 1/3 from top); callout at
+    //    (10, 100) resolves with 0 diagnostics.
+    let band_color = rgb(16, 185, 129);
+    let ref_color = rgb(220, 38, 38);
+    let pm_color = rgb(124, 58, 237);
+    let co_color = rgb(217, 119, 6);
+
+    let log_scatter = ScatterInput {
+        series: vec![ScatterSeriesInput {
+            name: "Cohort".to_owned(),
+            points: vec![
+                ScatterPointInput {
+                    x: 2.0,
+                    y: 5.0,
+                    label: None,
+                },
+                ScatterPointInput {
+                    x: 500.0,
+                    y: 600.0,
+                    label: None,
+                },
+            ],
+            color: Some(rgb(37, 99, 235)),
+            shape: Some(ChartMarkerShape::Circle),
+        }],
+        x_axis_label: Some("Revenue ($M)".to_owned()),
+        y_axis_label: Some("EV ($M)".to_owned()),
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((1.0, 1_000.0)),
+        y_lim: Some((1.0, 1_000.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        x_scale: NumericScaleKind::Log10,
+        y_scale: NumericScaleKind::Log10,
+        legend_loc: Some(crate::charts::ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![
+            XyChartMark::Band(XyBandMark {
+                span: XyBandSpan::X {
+                    start: 0.5, // clipped against xLim.min = 1.0 (still > 0!)
+                    end: 10.0,
+                },
+                label: Some("Early".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: Some(band_color),
+                opacity: Some(0.15),
+                edge_style: Some(StrokeStyle::Dotted),
+            }),
+            XyChartMark::ReferenceLine(XyReferenceLineMark {
+                axis: XyAxis::X,
+                value: 10.0,
+                label: Some("10M".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: Some(ref_color),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            XyChartMark::PointMarker(XyPointMarkerMark {
+                x: 100.0,
+                y: 100.0,
+                label: Some("Benchmark".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: Some(pm_color),
+                shape: Some(ChartMarkerShape::Diamond),
+            }),
+            XyChartMark::Callout(XyCalloutMark {
+                x: 10.0,
+                y: 100.0,
+                text: "Inflection".to_owned(),
+                color: Some(co_color),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
+            }),
+        ],
+        chrome: crate::charts::XyChrome::default(),
+    };
+
+    let out = render_scatter(&log_scatter, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert_eq!(out.scene.clip_state, ChartClipState::Clipped);
+
+    let pb = out.scene.plot_box;
+    let x_at_10 = pb.x().get() + pb.width().get() / 3.0;
+    let x_at_100 = pb.x().get() + pb.width().get() * (2.0 / 3.0);
+    let y_at_100 = pb.bottom().unwrap().get() - pb.height().get() * (2.0 / 3.0);
+
+    // Band rect clipped to [pb.x, x_at_10].
+    let band_rect = clipped_children_for_plot(&out.scene.primitives, pb)
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Rect {
+                rect,
+                fill: Some(c),
+                ..
+            } if c.r == band_color.r && c.g == band_color.g && c.b == band_color.b => Some(*rect),
+            _ => None,
+        })
+        .expect("expected log-mapped clipped X band rect");
+    assert!((band_rect.x().get() - pb.x().get()).abs() < 0.25);
+    assert!((band_rect.width().get() - (pb.width().get() / 3.0)).abs() < 0.25);
+
+    // Vertical reference line segments at x=10 sit at exact 1/3 plot width.
+    let ref_xs: Vec<f32> = clipped_children_for_plot(&out.scene.primitives, pb)
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if stroke.color == ref_color && (start.x.get() - end.x.get()).abs() < 1e-3 =>
+            {
+                Some(start.x.get())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !ref_xs.is_empty(),
+        "expected vertical reference line at x=10"
+    );
+    for rx in ref_xs {
+        assert!(
+            (rx - x_at_10).abs() < 0.25,
+            "expected ref line at x_at_10={x_at_10}, got {rx}"
+        );
+    }
+
+    // PointMarker diamond center sits at (x_at_100, y_at_100).
+    let pm_center = clipped_children_for_plot(&out.scene.primitives, pb)
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Polygon {
+                points,
+                fill: Some(c),
+                ..
+            } if *c == pm_color && points.len() == 4 => {
+                let cx = points.iter().map(|pt| pt.x.get()).sum::<f32>() / 4.0;
+                let cy = points.iter().map(|pt| pt.y.get()).sum::<f32>() / 4.0;
+                Some((cx, cy))
+            }
+            _ => None,
+        })
+        .expect("expected log-mapped pointMarker diamond");
+    assert!((pm_center.0 - x_at_100).abs() < 0.25);
+    assert!((pm_center.1 - y_at_100).abs() < 0.25);
+
+    // Even when a mark lies outside explicit limits, non-positive values on a log axis still fail Pass 3!
+    let mut oob_bad_mark = log_scatter;
+    oob_bad_mark.marks = vec![XyChartMark::ReferenceLine(XyReferenceLineMark {
+        axis: XyAxis::Y,
+        value: -10.0,
+        label: None,
+        label_placement: None,
+        color: None,
+        line_style: None,
+    })];
+    assert!(
+        render_scatter(&oob_bad_mark, vp, &theme, &shaper).is_err(),
+        "Pass 3 must reject non-positive log mark even outside explicit yLim"
+    );
 }

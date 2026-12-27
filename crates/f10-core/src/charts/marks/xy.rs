@@ -24,12 +24,13 @@ use crate::charts::marks::{
     resolve_point_marker_color, resolve_reference_line_color, validate_band_opacity,
     validate_mark_finite_f64, validate_mark_label_and_placement, validate_numeric_band_span,
 };
-use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_multiline_chart_text};
+use crate::charts::scales::{NumericScale, normalize_f64_zero, validate_multiline_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, LabeledRect};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::Pt;
 use crate::spec::{
-    CalloutLeaderStyle, CalloutPointer, CalloutStyle, MarkLabelPlacement, Rgba, StrokeStyle, XyAxis,
+    CalloutLeaderStyle, CalloutPointer, CalloutStyle, MarkLabelPlacement, NumericScaleKind, Rgba,
+    StrokeStyle, XyAxis,
 };
 
 /// Bound span covered by a dual-linear XY `band` overlay mark along either `x` or `y`.
@@ -198,17 +199,55 @@ pub fn collect_xy_mark_domain_values(
     Ok((x_vals, y_vals))
 }
 
-/// Validates programmatic `XyChartMark` entries.
-pub(crate) fn validate_xy_marks(marks: &[XyChartMark]) -> Result<(), ChartError> {
+fn validate_xy_mark_axis_value(
+    idx: usize,
+    field: &'static str,
+    value: f64,
+    scale: NumericScaleKind,
+) -> Result<f64, ChartError> {
+    let val = validate_mark_finite_f64(idx, field, value)?;
+    match scale {
+        NumericScaleKind::Linear => Ok(val),
+        NumericScaleKind::Log10 => {
+            if val <= 0.0 {
+                return Err(ChartError::InvalidInput {
+                    field: "marks",
+                    message: format!(
+                        "marks[{idx}].{field} must be > 0 for log10 scale (got {val})"
+                    ),
+                });
+            }
+            Ok(val)
+        }
+    }
+}
+
+/// Validates programmatic `XyChartMark` entries against the chart's X and Y numeric scales.
+pub(crate) fn validate_xy_marks(
+    marks: &[XyChartMark],
+    x_scale: NumericScaleKind,
+    y_scale: NumericScaleKind,
+) -> Result<(), ChartError> {
     for (idx, mark) in marks.iter().enumerate() {
         match mark {
             XyChartMark::ReferenceLine(rl) => {
-                validate_mark_finite_f64(idx, "value", rl.value)?;
+                let axis_scale = match rl.axis {
+                    XyAxis::X => x_scale,
+                    XyAxis::Y => y_scale,
+                };
+                validate_xy_mark_axis_value(idx, "value", rl.value, axis_scale)?;
                 validate_mark_label_and_placement(idx, rl.label.as_deref(), rl.label_placement)?;
             }
             XyChartMark::Band(band) => {
                 match band.span {
-                    XyBandSpan::X { start, end } | XyBandSpan::Y { start, end } => {
+                    XyBandSpan::X { start, end } => {
+                        validate_xy_mark_axis_value(idx, "span.start", start, x_scale)?;
+                        validate_xy_mark_axis_value(idx, "span.end", end, x_scale)?;
+                        validate_numeric_band_span(idx, start, end)?;
+                    }
+                    XyBandSpan::Y { start, end } => {
+                        validate_xy_mark_axis_value(idx, "span.start", start, y_scale)?;
+                        validate_xy_mark_axis_value(idx, "span.end", end, y_scale)?;
                         validate_numeric_band_span(idx, start, end)?;
                     }
                 }
@@ -220,13 +259,13 @@ pub(crate) fn validate_xy_marks(marks: &[XyChartMark]) -> Result<(), ChartError>
                 validate_band_opacity(idx, band.opacity)?;
             }
             XyChartMark::PointMarker(pm) => {
-                validate_mark_finite_f64(idx, "x", pm.x)?;
-                validate_mark_finite_f64(idx, "y", pm.y)?;
+                validate_xy_mark_axis_value(idx, "x", pm.x, x_scale)?;
+                validate_xy_mark_axis_value(idx, "y", pm.y, y_scale)?;
                 validate_mark_label_and_placement(idx, pm.label.as_deref(), pm.label_placement)?;
             }
             XyChartMark::Callout(co) => {
-                validate_mark_finite_f64(idx, "x", co.x)?;
-                validate_mark_finite_f64(idx, "y", co.y)?;
+                validate_xy_mark_axis_value(idx, "x", co.x, x_scale)?;
+                validate_xy_mark_axis_value(idx, "y", co.y, y_scale)?;
                 validate_multiline_chart_text("marks", &format!("marks[{idx}].text"), &co.text)?;
             }
         }
@@ -242,8 +281,8 @@ fn mark_axis_clip(limit_kind: AxisLimitKind, clip_state: &mut ChartClipState) {
 }
 
 fn resolve_xy_anchor(
-    x_scale: LinearScale,
-    y_scale: LinearScale,
+    x_scale: NumericScale,
+    y_scale: NumericScale,
     raw_x: f64,
     raw_y: f64,
     limits: XyAxisLimitKinds,
@@ -269,8 +308,8 @@ fn resolve_xy_anchor(
 
 fn render_xy_overlay_marks(
     canvas: &mut PlotCanvas<'_>,
-    x_scale: LinearScale,
-    y_scale: LinearScale,
+    x_scale: NumericScale,
+    y_scale: NumericScale,
     marks: &[XyChartMark],
     limits: XyAxisLimitKinds,
     primary_label_boxes: &[LabeledRect],

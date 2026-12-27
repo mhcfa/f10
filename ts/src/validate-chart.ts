@@ -46,6 +46,7 @@ import type {
   MarkLabelPlacement,
   MarkerPlacement,
   MultiScenarioLinesSpec,
+  NumericScaleKind,
   PieLegendLoc,
   PieSliceSpec,
   PieSpec,
@@ -539,6 +540,8 @@ export const SCATTER_KEYS = taggedKeys<ScatterSpec>({
   yLim: true,
   xDomainMode: true,
   yDomainMode: true,
+  xScale: true,
+  yScale: true,
   legendLoc: true,
   legendNcol: true,
   ...XY_CHROME_KEY_RECORD,
@@ -554,6 +557,8 @@ export const BUBBLE_KEYS = taggedKeys<BubbleSpec>({
   yLim: true,
   xDomainMode: true,
   yDomainMode: true,
+  xScale: true,
+  yScale: true,
   sizeLabel: true,
   sizeFmt: true,
   sizeMax: true,
@@ -575,6 +580,8 @@ export const XY_LINES_KEYS = taggedKeys<XyLinesSpec>({
   yLim: true,
   xDomainMode: true,
   yDomainMode: true,
+  xScale: true,
+  yScale: true,
   interpolation: true,
   endLabels: true,
   legendLoc: true,
@@ -1459,6 +1466,8 @@ function assignXyChartAxes<TLimits>(
     yLim?: AxisLimitsSpec;
     xDomainMode?: ValueDomainMode;
     yDomainMode?: ValueDomainMode;
+    xScale?: NumericScaleKind;
+    yScale?: NumericScaleKind;
   },
   spec: {
     readonly xAxisLabel?: string;
@@ -1469,6 +1478,8 @@ function assignXyChartAxes<TLimits>(
     readonly yLim?: TLimits;
     readonly xDomainMode?: ValueDomainMode;
     readonly yDomainMode?: ValueDomainMode;
+    readonly xScale?: NumericScaleKind;
+    readonly yScale?: NumericScaleKind;
   },
   astPath: string,
   seen: Set<object>,
@@ -1486,6 +1497,8 @@ function assignXyChartAxes<TLimits>(
   }
   if (spec.xDomainMode !== undefined) out.xDomainMode = spec.xDomainMode;
   if (spec.yDomainMode !== undefined) out.yDomainMode = spec.yDomainMode;
+  if (spec.xScale !== undefined) out.xScale = spec.xScale;
+  if (spec.yScale !== undefined) out.yScale = spec.yScale;
 }
 
 interface MutableCartesianChrome {
@@ -2395,6 +2408,8 @@ export function normalizeScatterFields<TLimits>(
       yLim?: AxisLimitsSpec;
       xDomainMode?: ValueDomainMode;
       yDomainMode?: ValueDomainMode;
+      xScale?: NumericScaleKind;
+      yScale?: NumericScaleKind;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly XyChartMarkSpec[];
@@ -2500,6 +2515,8 @@ export function normalizeBubbleFields<TLimits>(
       yLim?: AxisLimitsSpec;
       xDomainMode?: ValueDomainMode;
       yDomainMode?: ValueDomainMode;
+      xScale?: NumericScaleKind;
+      yScale?: NumericScaleKind;
       sizeLabel?: string;
       sizeFmt?: string;
       sizeMax?: number;
@@ -2624,6 +2641,8 @@ export function normalizeXyLinesFields<TLimits>(
       yLim?: AxisLimitsSpec;
       xDomainMode?: ValueDomainMode;
       yDomainMode?: ValueDomainMode;
+      xScale?: NumericScaleKind;
+      yScale?: NumericScaleKind;
       interpolation?: LineInterpolation;
       endLabels?: EndLabelMode;
       legendLoc?: ChartLegendLoc;

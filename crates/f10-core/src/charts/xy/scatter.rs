@@ -22,7 +22,7 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt};
-use crate::spec::{Rgba, StrokeStyle, resolve_marker_cycle};
+use crate::spec::{NumericScaleKind, Rgba, StrokeStyle, resolve_marker_cycle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::{
@@ -61,6 +61,8 @@ pub struct ScatterInput {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub x_scale: NumericScaleKind,
+    pub y_scale: NumericScaleKind,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub chrome: XyChrome,
@@ -93,7 +95,7 @@ pub fn render_scatter(
             message: "series must contain at least one series".to_owned(),
         });
     }
-    validate_xy_marks(&spec.marks)?;
+    validate_xy_marks(&spec.marks, spec.x_scale, spec.y_scale)?;
     let resolved_vp = theme.resolve_viewport(viewport)?;
 
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
@@ -124,8 +126,8 @@ pub fn render_scatter(
         let shape = series.shape.unwrap_or_else(|| resolve_marker_cycle(s_idx));
         let mut points = Vec::with_capacity(series.points.len());
         for (p_idx, pt) in series.points.iter().enumerate() {
-            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x)?;
-            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y)?;
+            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x, spec.x_scale)?;
+            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y, spec.y_scale)?;
             let label = premeasure_point_label(
                 pt.label.as_deref(),
                 s_idx,
@@ -159,6 +161,7 @@ pub fn render_scatter(
     let x_extra_domain_values = build_xy_extra_domain_values(
         &x_values,
         spec.x_lim,
+        spec.x_scale,
         x_domain_mode,
         SCATTER_AUTO_PAD_FRACTION,
         mark_x,
@@ -167,6 +170,7 @@ pub fn render_scatter(
     let y_extra_domain_values = build_xy_extra_domain_values(
         &y_values,
         spec.y_lim,
+        spec.y_scale,
         y_domain_mode,
         SCATTER_AUTO_PAD_FRACTION,
         mark_y,
@@ -195,12 +199,14 @@ pub fn render_scatter(
     let frame_spec = XyCartesianFrameSpec {
         x_domain_values: x_values,
         x_extra_domain_values,
+        x_scale: spec.x_scale,
         x_domain_mode,
         x_explicit_lim: spec.x_lim,
         x_axis_label: spec.x_axis_label.clone(),
         x_value_fmt: spec.x_value_fmt.clone(),
         y_domain_values: y_values,
         y_extra_domain_values,
+        y_scale: spec.y_scale,
         y_domain_mode,
         y_explicit_lim: spec.y_lim,
         y_axis_label: spec.y_axis_label.clone(),

@@ -8,8 +8,8 @@ use crate::charts::bars::{
 };
 use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
 use crate::charts::{
-    CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, format_ticks_with_mode,
-    solve_value_domain,
+    CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, format_axis_ticks_with_mode,
+    solve_axis_domain,
 };
 use crate::compiler::ingest::validate::{
     ActiveTheme, NewlinePolicy, check_control_chars, validate_color_spec,
@@ -18,16 +18,28 @@ use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
     AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, ChartVisibility, ColorSpec, EndLabelMode,
-    MarkerPlacement, SegmentLabelMode, SeriesMarker, TickUnitMode, ValueLabelPlacement,
-    XAxisPosition, XyTickMarksMode,
+    MarkerPlacement, NumericScaleKind, SegmentLabelMode, SeriesMarker, TickUnitMode,
+    ValueLabelPlacement, XAxisPosition, XyTickMarksMode,
 };
 
 pub(super) struct AutoDomainInputs<'a> {
     pub(super) domain_values: &'a [f64],
     pub(super) mark_values: &'a [f64],
+    pub(super) scale: NumericScaleKind,
     pub(super) value_fmt: Option<&'a ValueFormatSpec>,
     pub(super) tick_units: TickUnitMode,
     pub(super) data_path: &'a str,
+    pub(super) spec_path: &'a str,
+}
+
+pub(super) struct ExplicitLimInputs<'a> {
+    pub(super) lim: AxisLimitsSpec,
+    pub(super) lim_field: &'a str,
+    pub(super) domain_values: &'a [f64],
+    pub(super) scale: NumericScaleKind,
+    pub(super) domain_mode: ValueDomainMode,
+    pub(super) value_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) tick_units: TickUnitMode,
     pub(super) spec_path: &'a str,
 }
 
@@ -622,45 +634,83 @@ pub(super) fn validate_category_tick_step(
     validate_positive_u32_field(raw, "categoryTickStep", spec_path)
 }
 
-pub(super) fn validate_explicit_lim(
-    lim: AxisLimitsSpec,
-    lim_field: &str,
-    domain_values: &[f64],
-    domain_mode: ValueDomainMode,
-    value_fmt: Option<&ValueFormatSpec>,
-    tick_units: TickUnitMode,
-    spec_path: &str,
-) -> Result<(f64, f64), F10Error> {
-    let lim_path = format!("{spec_path}.{lim_field}");
-    let min = validate_finite_f64(lim.min, &format!("{lim_path}.min"))?;
-    let max = validate_finite_f64(lim.max, &format!("{lim_path}.max"))?;
+pub(super) fn validate_explicit_lim(inputs: ExplicitLimInputs<'_>) -> Result<(f64, f64), F10Error> {
+    let lim_path = format!("{}.{}", inputs.spec_path, inputs.lim_field);
+    let min_path = format!("{lim_path}.min");
+    let max_path = format!("{lim_path}.max");
+    let min = validate_finite_f64(inputs.lim.min, &min_path)?;
+    let max = validate_finite_f64(inputs.lim.max, &max_path)?;
+    match inputs.scale {
+        NumericScaleKind::Linear => {}
+        NumericScaleKind::Log10 => {
+            if min <= 0.0 {
+                return Err(F10Error::InvalidChart {
+                    ast_path: min_path,
+                    reason: format!(
+                        "`{}.min` ({min}) must be strictly greater than 0 when axis scale is `\"log10\"`",
+                        inputs.lim_field
+                    ),
+                });
+            }
+            if max <= 0.0 {
+                return Err(F10Error::InvalidChart {
+                    ast_path: max_path,
+                    reason: format!(
+                        "`{}.max` ({max}) must be strictly greater than 0 when axis scale is `\"log10\"`",
+                        inputs.lim_field
+                    ),
+                });
+            }
+        }
+    }
     if min >= max {
         return Err(F10Error::InvalidChart {
             ast_path: lim_path,
             reason: format!(
-                "`{lim_field}.min` ({min}) must be strictly less than `{lim_field}.max` ({max})"
+                "`{}.min` ({min}) must be strictly less than `{}.max` ({max})",
+                inputs.lim_field, inputs.lim_field
             ),
         });
     }
     if !(max - min).is_finite() {
         return Err(F10Error::InvalidChart {
             ast_path: lim_path,
-            reason: format!("`{lim_field}` span overflows finite f64 range"),
+            reason: format!("`{}` span overflows finite f64 range", inputs.lim_field),
         });
     }
+    match inputs.scale {
+        NumericScaleKind::Linear => {}
+        NumericScaleKind::Log10 => {
+            if min.log10() >= max.log10() {
+                return Err(F10Error::InvalidChart {
+                    ast_path: lim_path,
+                    reason: format!(
+                        "`{}` bounds ({min}, {max}) collapse to the same log10 coordinate",
+                        inputs.lim_field
+                    ),
+                });
+            }
+        }
+    }
     for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
-        let domain =
-            solve_value_domain(domain_values, &[], domain_mode, Some((min, max)), max_ticks)
-                .map_err(|err| F10Error::InvalidChart {
-                    ast_path: lim_path.clone(),
-                    reason: err.to_string(),
-                })?;
-        format_ticks_with_mode(&domain, value_fmt, tick_units).map_err(|err| {
-            F10Error::InvalidChart {
+        let domain = solve_axis_domain(
+            inputs.scale,
+            inputs.domain_values,
+            &[],
+            inputs.domain_mode,
+            Some((min, max)),
+            max_ticks,
+        )
+        .map_err(|err| F10Error::InvalidChart {
+            ast_path: lim_path.clone(),
+            reason: err.to_string(),
+        })?;
+        format_axis_ticks_with_mode(&domain, inputs.value_fmt, inputs.tick_units).map_err(
+            |err| F10Error::InvalidChart {
                 ast_path: lim_path.clone(),
                 reason: err.to_string(),
-            }
-        })?;
+            },
+        )?;
     }
     Ok((min, max))
 }
@@ -673,15 +723,16 @@ pub(super) fn validate_zero_anchored_bar_limits(
     data_field: &'static str,
 ) -> Result<Option<(f64, f64)>, F10Error> {
     match explicit_lim {
-        Some(lim) => Ok(Some(validate_explicit_lim(
+        Some(lim) => Ok(Some(validate_explicit_lim(ExplicitLimInputs {
             lim,
             lim_field,
-            inputs.domain_values,
-            ValueDomainMode::ZeroAnchored,
-            inputs.value_fmt,
-            inputs.tick_units,
-            inputs.spec_path,
-        )?)),
+            domain_values: inputs.domain_values,
+            scale: inputs.scale,
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            value_fmt: inputs.value_fmt,
+            tick_units: inputs.tick_units,
+            spec_path: inputs.spec_path,
+        })?)),
         None => {
             let headroom_extra =
                 compute_bar_label_headroom(inputs.domain_values, headroom, data_field).map_err(
@@ -710,6 +761,7 @@ pub(super) fn validate_auto_domain_with_mark_attribution(
     combined_extra.extend_from_slice(inputs.mark_values);
 
     let Err(combined_reason) = check_auto_domain_and_ticks(
+        inputs.scale,
         inputs.domain_values,
         &combined_extra,
         domain_mode,
@@ -726,6 +778,7 @@ pub(super) fn validate_auto_domain_with_mark_attribution(
     }
     // Check data + base_extra alone on the error path to attribute ast_path accurately.
     if let Err(data_reason) = check_auto_domain_and_ticks(
+        inputs.scale,
         inputs.domain_values,
         base_extra,
         domain_mode,
@@ -761,6 +814,7 @@ pub(super) fn validate_optional_color_spec(
 }
 
 pub(super) fn check_auto_domain_and_ticks(
+    scale: NumericScaleKind,
     domain_values: &[f64],
     extra_values: &[f64],
     domain_mode: ValueDomainMode,
@@ -768,9 +822,17 @@ pub(super) fn check_auto_domain_and_ticks(
     tick_units: TickUnitMode,
 ) -> Result<(), String> {
     for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
-        let domain = solve_value_domain(domain_values, extra_values, domain_mode, None, max_ticks)
+        let domain = solve_axis_domain(
+            scale,
+            domain_values,
+            extra_values,
+            domain_mode,
+            None,
+            max_ticks,
+        )
+        .map_err(|err| err.to_string())?;
+        format_axis_ticks_with_mode(&domain, value_fmt, tick_units)
             .map_err(|err| err.to_string())?;
-        format_ticks_with_mode(&domain, value_fmt, tick_units).map_err(|err| err.to_string())?;
     }
     Ok(())
 }

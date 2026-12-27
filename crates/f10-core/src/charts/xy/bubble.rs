@@ -26,7 +26,9 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_fixed_grouped};
 use crate::geometry::{Point, Pt};
-use crate::spec::{BubbleSizeLegendLoc, BubbleSizeLegendStyle, Rgba, StrokeStyle};
+use crate::spec::{
+    BubbleSizeLegendLoc, BubbleSizeLegendStyle, NumericScaleKind, Rgba, StrokeStyle,
+};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::{
@@ -79,6 +81,8 @@ pub struct BubbleInput {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub x_scale: NumericScaleKind,
+    pub y_scale: NumericScaleKind,
     pub size_label: Option<String>,
     pub size_fmt: Option<ValueFormatSpec>,
     pub size_max: Option<f64>,
@@ -234,7 +238,7 @@ pub fn render_bubble(
             message: "size_legend_style cannot be set when size_legend_loc is None".to_owned(),
         });
     }
-    validate_xy_marks(&spec.marks)?;
+    validate_xy_marks(&spec.marks, spec.x_scale, spec.y_scale)?;
 
     let fill_opacity = match spec.fill_opacity {
         Some(raw) => {
@@ -297,8 +301,8 @@ pub fn render_bubble(
             },
         });
         for (p_idx, pt) in series.points.iter().enumerate() {
-            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x)?;
-            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y)?;
+            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x, spec.x_scale)?;
+            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y, spec.y_scale)?;
             if !pt.size.is_finite() || pt.size <= 0.0 {
                 return Err(ChartError::InvalidInput {
                     field: "series",
@@ -404,6 +408,7 @@ pub fn render_bubble(
     let x_extra_domain_values = build_xy_extra_domain_values(
         &x_values,
         spec.x_lim,
+        spec.x_scale,
         x_domain_mode,
         BUBBLE_AUTO_PAD_FRACTION,
         mark_x,
@@ -412,6 +417,7 @@ pub fn render_bubble(
     let y_extra_domain_values = build_xy_extra_domain_values(
         &y_values,
         spec.y_lim,
+        spec.y_scale,
         y_domain_mode,
         BUBBLE_AUTO_PAD_FRACTION,
         mark_y,
@@ -429,12 +435,14 @@ pub fn render_bubble(
     let frame_spec = XyCartesianFrameSpec {
         x_domain_values: x_values,
         x_extra_domain_values,
+        x_scale: spec.x_scale,
         x_domain_mode,
         x_explicit_lim: spec.x_lim,
         x_axis_label: spec.x_axis_label.clone(),
         x_value_fmt: spec.x_value_fmt.clone(),
         y_domain_values: y_values,
         y_extra_domain_values,
+        y_scale: spec.y_scale,
         y_domain_mode,
         y_explicit_lim: spec.y_lim,
         y_axis_label: spec.y_axis_label.clone(),

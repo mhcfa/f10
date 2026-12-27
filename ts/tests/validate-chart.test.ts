@@ -4589,4 +4589,100 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       "spec.interpolation",
     );
   });
+
+  it("preserves Increment 4 (Tier 2b) xScale and yScale on XY specs in canonical order and rejects disallowed keys", () => {
+    const sc = normalizeScatterSpec(
+      {
+        yScale: "log10",
+        xScale: "linear",
+        yDomainMode: "autoFit",
+        xDomainMode: "zeroAnchored",
+        series: [{ name: "S", points: [{ x: 1, y: 10 }] }],
+      },
+      "spec",
+    );
+    expect(Object.keys(sc)).toEqual([
+      "type",
+      "series",
+      "xDomainMode",
+      "yDomainMode",
+      "xScale",
+      "yScale",
+    ]);
+
+    const bub = normalizeBubbleSpec(
+      {
+        yScale: "log10",
+        xScale: "log10",
+        series: [{ name: "B", points: [{ x: 1, y: 10, size: 5 }] }],
+      },
+      "spec",
+    );
+    expect(Object.keys(bub)).toEqual(["type", "series", "xScale", "yScale"]);
+
+    const xl = normalizeXyLinesSpec(
+      {
+        interpolation: "smooth",
+        yScale: "log10",
+        xScale: "log10",
+        series: [
+          {
+            name: "L",
+            points: [
+              { x: 1, y: 10 },
+              { x: 10, y: 100 },
+            ],
+          },
+        ],
+      },
+      "spec",
+    );
+    expect(Object.keys(xl)).toEqual(["type", "series", "xScale", "yScale", "interpolation"]);
+
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        { node: { type: "chart", spec: sc } },
+        { node: { type: "chart", spec: bub } },
+        { node: { type: "chart", spec: xl } },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Reject xScale/yScale on non-XY presets and snake_case on XY presets.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1"], values: [10], yScale: "log10" },
+          "spec",
+        ]),
+      "spec.yScale",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "multiScenarioLines",
+            categories: ["Q1", "Q2"],
+            series: [{ name: "A", values: [1, 2] }],
+            xScale: "log10",
+          },
+          "spec",
+        ]),
+      "spec.xScale",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "scatter",
+            series: [{ name: "S", points: [{ x: 1, y: 2 }] }],
+            x_scale: "log10",
+          },
+          "spec",
+        ]),
+      "spec.x_scale",
+    );
+  });
 });

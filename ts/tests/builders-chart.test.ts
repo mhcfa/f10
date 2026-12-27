@@ -120,6 +120,7 @@ import type {
   LineOverlayOptions,
   MarkLabelPlacement,
   MarkerPlacement,
+  NumericScaleKind,
   PieLegendLoc,
   PieOptions,
   PieSliceOptions,
@@ -4360,6 +4361,93 @@ describe("Editorial Tier 1a Scenario 9: Chrome, emphasis, markerPlacement, highl
         interpolation: "smooth",
       }),
       "interpolation",
+    );
+  });
+
+  it("supports Increment 4 (Tier 2b) xScale and yScale on XY presets in canonical order and rejects unsupported keys", () => {
+    expectTypeOf<NumericScaleKind>().toEqualTypeOf<"linear" | "log10">();
+
+    const sc = scatter({
+      series: [scatterSeries("Peers", [{ x: 1, y: 10 }])],
+      xDomainMode: "autoFit",
+      yDomainMode: "autoFit",
+      xScale: "log10",
+      yScale: "linear",
+    });
+    expect(Object.keys(sc)).toEqual([
+      "type",
+      "series",
+      "xDomainMode",
+      "yDomainMode",
+      "xScale",
+      "yScale",
+    ]);
+    expect(sc.xScale).toBe("log10");
+    expect(sc.yScale).toBe("linear");
+
+    const scOmitted = scatter({
+      series: [scatterSeries("Peers", [{ x: 1, y: 10 }])],
+    });
+    expect("xScale" in scOmitted).toBe(false);
+    expect("yScale" in scOmitted).toBe(false);
+
+    const bub = bubble({
+      series: [bubbleSeries("Cohort", [{ x: 10, y: 20, size: 5 }])],
+      xScale: "log10",
+      yScale: "log10",
+    });
+    expect(Object.keys(bub)).toEqual(["type", "series", "xScale", "yScale"]);
+
+    const xl = xyLines({
+      series: [
+        xyLineSeries("Ramp", [
+          { x: 1, y: 10 },
+          { x: 100, y: 1000 },
+        ]),
+      ],
+      xScale: "log10",
+      yScale: "log10",
+      interpolation: "smooth",
+    });
+    expect(Object.keys(xl)).toEqual(["type", "series", "xScale", "yScale", "interpolation"]);
+
+    // Reject snake_case keys on XY presets and xScale/yScale on categorical Cartesian presets.
+    expectInvalidValueAt(
+      invoke(scatter, {
+        series: [scatterSeries("S", [{ x: 1, y: 2 }])],
+        x_scale: "log10",
+      }),
+      "x_scale",
+    );
+    expectInvalidValueAt(
+      invoke(bubble, {
+        series: [bubbleSeries("B", [{ x: 1, y: 2, size: 3 }])],
+        y_scale: "log10",
+      }),
+      "y_scale",
+    );
+    expectInvalidValueAt(
+      invoke(xyLines, {
+        series: [xyLineSeries("L", [{ x: 1, y: 2 }])],
+        x_scale: "log10",
+      }),
+      "x_scale",
+    );
+    expectInvalidValueAt(
+      invoke(timelineBars, {
+        categories: ["Q1"],
+        values: [10],
+        xScale: "log10",
+      }),
+      "xScale",
+    );
+    expectInvalidValueAt(
+      invoke(multiScenarioLines, {
+        categories: ["Q1", "Q2"],
+        series: [lineSeries("Base", [10, 20])],
+        yScale: "log10",
+      }),
+      "yScale",
     );
   });
 });
