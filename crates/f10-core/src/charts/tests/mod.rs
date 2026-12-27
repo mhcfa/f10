@@ -2,6 +2,7 @@
 //! (`f10-fonts` + `TextShaper`) and mock `FontMeasurer`s.
 
 mod cartesian;
+mod editorial_1b;
 mod football_field;
 mod grouped_bars;
 mod grouped_horizontal_bars;
@@ -206,7 +207,8 @@ fn base_timeline_bars_input() -> TimelineBarsInput {
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -379,7 +381,8 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:+.1f} pp").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -420,7 +423,8 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 10.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,

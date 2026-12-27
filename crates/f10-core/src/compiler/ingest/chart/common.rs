@@ -2,9 +2,9 @@
 
 use std::num::NonZeroUsize;
 
-use super::ValidatedBarSeries;
+use super::{ValidatedAreaSeries, ValidatedBarSeries};
 use crate::charts::bars::{
-    ValueLabelHeadroom, accumulate_stacked_bars, compute_bar_label_headroom,
+    ValueLabelHeadroom, ValueLabelMode, accumulate_stacked_bars, compute_bar_label_headroom,
 };
 use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
 use crate::charts::{
@@ -17,8 +17,9 @@ use crate::compiler::ingest::validate::{
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    AxisLimitsSpec, BarSeriesSpec, ChartVisibility, ColorSpec, MarkerPlacement, SegmentLabelMode,
-    SeriesMarker, TickUnitMode, XAxisPosition, XyTickMarksMode,
+    AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, ChartVisibility, ColorSpec, MarkerPlacement,
+    SegmentLabelMode, SeriesMarker, TickUnitMode, ValueLabelPlacement, XAxisPosition,
+    XyTickMarksMode,
 };
 
 pub(super) struct AutoDomainInputs<'a> {
@@ -124,32 +125,94 @@ pub(super) struct ValidatedGroupedBarPrefix {
     pub(super) value_fmt: Option<ValueFormatSpec>,
 }
 
+pub(super) fn lower_value_label_mode(
+    show_values: bool,
+    placement: Option<ValueLabelPlacement>,
+    spec_path: &str,
+) -> Result<ValueLabelMode, F10Error> {
+    match (show_values, placement) {
+        (false, None) => Ok(ValueLabelMode::None),
+        (false, Some(_)) => Err(F10Error::InvalidChart {
+            ast_path: format!("{spec_path}.valueLabelPlacement"),
+            reason: "`valueLabelPlacement` cannot be set when `showValues` is false".to_owned(),
+        }),
+        (true, None | Some(ValueLabelPlacement::Outside)) => Ok(ValueLabelMode::Outside),
+        (true, Some(ValueLabelPlacement::InsideCenter)) => Ok(ValueLabelMode::InsideCenter),
+        (true, Some(ValueLabelPlacement::InsideEnd)) => Ok(ValueLabelMode::InsideEnd),
+    }
+}
+
+pub(super) fn validate_optional_override_labels(
+    raw: Option<&[Option<String>]>,
+    category_count: usize,
+    enabled: bool,
+    disabled_reason: &str,
+    field_name: &str,
+    field_path: &str,
+) -> Result<Option<Vec<Option<String>>>, F10Error> {
+    let Some(labels) = raw else {
+        return Ok(None);
+    };
+    if !enabled {
+        return Err(F10Error::InvalidChart {
+            ast_path: field_path.to_owned(),
+            reason: disabled_reason.to_owned(),
+        });
+    }
+    if labels.len() != category_count {
+        return Err(F10Error::InvalidChart {
+            ast_path: field_path.to_owned(),
+            reason: format!(
+                "`{field_name}` length ({}) must match `categories` length ({category_count})",
+                labels.len(),
+            ),
+        });
+    }
+    for (idx, opt) in labels.iter().enumerate() {
+        if let Some(text) = opt.as_deref() {
+            validate_multiline_non_blank_text(text, field_name, &format!("{field_path}[{idx}]"))?;
+        }
+    }
+    Ok(Some(labels.to_vec()))
+}
+
+pub(super) struct GroupedBarPrefixInput<'a> {
+    pub(super) preset_name: &'static str,
+    pub(super) categories: &'a [String],
+    pub(super) series: &'a [BarSeriesSpec],
+    pub(super) axis_label: Option<&'a str>,
+    pub(super) value_fmt: Option<&'a str>,
+    pub(super) allow_series_value_labels: bool,
+}
+
 pub(super) fn validate_grouped_bar_prefix(
-    preset_name: &'static str,
-    categories: &[String],
-    series: &[BarSeriesSpec],
-    axis_label: Option<&str>,
-    value_fmt: Option<&str>,
+    input: GroupedBarPrefixInput<'_>,
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<ValidatedGroupedBarPrefix, F10Error> {
-    validate_categories_list(categories, preset_name, spec_path)?;
+    validate_categories_list(input.categories, input.preset_name, spec_path)?;
 
     let series_path = format!("{spec_path}.series");
     let validated_series = validate_bar_series_list(
-        series,
-        categories.len(),
-        preset_name,
+        input.series,
+        input.categories.len(),
+        input.preset_name,
         &series_path,
+        input.allow_series_value_labels,
+        "`valueLabels` cannot be set when `showValues` is false",
         active_theme,
     )?;
 
-    let total_values = categories
+    let total_values = input
+        .categories
         .len()
         .checked_mul(validated_series.len())
         .ok_or_else(|| F10Error::InvalidChart {
             ast_path: series_path.clone(),
-            reason: format!("{preset_name} total series value count overflows platform bounds"),
+            reason: format!(
+                "{} total series value count overflows platform bounds",
+                input.preset_name
+            ),
         })?;
     let mut domain_values = Vec::with_capacity(total_values);
     for s in &validated_series {
@@ -157,21 +220,22 @@ pub(super) fn validate_grouped_bar_prefix(
     }
 
     let axis_label = validate_optional_non_blank_text(
-        axis_label,
+        input.axis_label,
         "axisLabel",
         &format!("{spec_path}.axisLabel"),
     )?;
 
-    let value_fmt = validate_optional_value_fmt(value_fmt, "valueFmt", spec_path, |parsed| {
-        for (s_idx, s) in validated_series.iter().enumerate() {
-            for (v_idx, &val) in s.values.iter().enumerate() {
-                check_formatted_value(parsed.format(val), "valueFmt", || {
-                    format!("{series_path}[{s_idx}].values[{v_idx}]")
-                })?;
+    let value_fmt =
+        validate_optional_value_fmt(input.value_fmt, "valueFmt", spec_path, |parsed| {
+            for (s_idx, s) in validated_series.iter().enumerate() {
+                for (v_idx, &val) in s.values.iter().enumerate() {
+                    check_formatted_value(parsed.format(val), "valueFmt", || {
+                        format!("{series_path}[{s_idx}].values[{v_idx}]")
+                    })?;
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
 
     Ok(ValidatedGroupedBarPrefix {
         series: validated_series,
@@ -212,6 +276,11 @@ pub(super) fn validate_stacked_bar_prefix(
         input.categories.len(),
         input.preset_name,
         &series_path,
+        match input.segment_labels {
+            SegmentLabelMode::Fit => true,
+            SegmentLabelMode::None => false,
+        },
+        "`valueLabels` cannot be set when `segmentLabels: \"none\"`",
         active_theme,
     )?;
 
@@ -275,11 +344,63 @@ pub(super) fn validate_stacked_bar_prefix(
     })
 }
 
+pub(super) fn validate_area_series_list(
+    series: &[AreaSeriesSpec],
+    category_count: usize,
+    preset_name: &str,
+    series_path: &str,
+    active_theme: ActiveTheme<'_>,
+) -> Result<Vec<ValidatedAreaSeries>, F10Error> {
+    if series.is_empty() {
+        return Err(F10Error::InvalidChart {
+            ast_path: series_path.to_owned(),
+            reason: format!("{preset_name} `series` must not be empty"),
+        });
+    }
+
+    let mut validated_series = Vec::with_capacity(series.len());
+    for (s_idx, s) in series.iter().enumerate() {
+        let s_path = format!("{series_path}[{s_idx}]");
+        validate_non_blank_text(&s.name, "series name", &format!("{s_path}.name"))?;
+
+        let s_values_path = format!("{s_path}.values");
+        if s.values.len() != category_count {
+            return Err(F10Error::InvalidChart {
+                ast_path: s_values_path,
+                reason: format!(
+                    "{preset_name} `series[{s_idx}].values` length ({}) must match `categories` length ({category_count})",
+                    s.values.len(),
+                ),
+            });
+        }
+
+        let mut normalized_vals = Vec::with_capacity(s.values.len());
+        for (v_idx, &raw) in s.values.iter().enumerate() {
+            normalized_vals.push(validate_finite_f64(
+                raw,
+                &format!("{s_values_path}[{v_idx}]"),
+            )?);
+        }
+
+        let color =
+            validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
+
+        validated_series.push(ValidatedAreaSeries {
+            name: s.name.clone(),
+            values: normalized_vals,
+            color,
+        });
+    }
+    Ok(validated_series)
+}
+
 pub(super) fn validate_bar_series_list(
     series: &[BarSeriesSpec],
     category_count: usize,
     preset_name: &str,
     series_path: &str,
+    allow_value_labels: bool,
+    disabled_value_labels_reason: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<Vec<ValidatedBarSeries>, F10Error> {
     if series.is_empty() {
@@ -315,11 +436,20 @@ pub(super) fn validate_bar_series_list(
 
         let color =
             validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
+        let value_labels = validate_optional_override_labels(
+            s.value_labels.as_deref(),
+            category_count,
+            allow_value_labels,
+            disabled_value_labels_reason,
+            "valueLabels",
+            &format!("{s_path}.valueLabels"),
+        )?;
 
         validated_series.push(ValidatedBarSeries {
             name: s.name.clone(),
             values: normalized_vals,
             color,
+            value_labels,
         });
     }
     Ok(validated_series)
@@ -401,7 +531,11 @@ pub(super) fn validate_categories_list(
         });
     }
     for (idx, cat) in categories.iter().enumerate() {
-        validate_non_blank_text(cat, "chart category", &format!("{categories_path}[{idx}]"))?;
+        validate_multiline_non_blank_text(
+            cat,
+            "chart category",
+            &format!("{categories_path}[{idx}]"),
+        )?;
     }
     Ok(())
 }
@@ -668,6 +802,35 @@ pub(super) fn validate_optional_non_blank_text(
     match raw {
         Some(text) => {
             validate_non_blank_text(text, label, ast_path)?;
+            Ok(Some(text.to_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+pub(super) fn validate_multiline_non_blank_text(
+    raw: &str,
+    label: &str,
+    ast_path: &str,
+) -> Result<(), F10Error> {
+    check_control_chars(raw, NewlinePolicy::AllowLineFeed, ast_path)?;
+    if raw.split('\n').any(|line| line.trim().is_empty()) {
+        return Err(F10Error::InvalidValue {
+            ast_path: ast_path.to_owned(),
+            reason: format!("{label} must not be empty or contain blank lines"),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_optional_multiline_non_blank_text(
+    raw: Option<&str>,
+    label: &str,
+    ast_path: &str,
+) -> Result<Option<String>, F10Error> {
+    match raw {
+        Some(text) => {
+            validate_multiline_non_blank_text(text, label, ast_path)?;
             Ok(Some(text.to_owned()))
         }
         None => Ok(None),

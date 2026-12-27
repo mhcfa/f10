@@ -11,17 +11,18 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use chart::{
-    AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind, BubbleSizeLegendLoc,
-    BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartVisibility, DonutSpec,
-    EndLabelMode, FootballFieldColorMode, FootballFieldSpec, GroupedBarsSpec,
-    GroupedHorizontalBarsSpec, GroupedTreemapSpec, HorizontalBarsSpec, LineGapMode,
-    LineOverlayAxisSpec, MarkLabelPlacement, MarkerPlacement, MultiScenarioLinesSpec, PieLegendLoc,
-    PieSliceSpec, PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec,
-    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
-    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TickUnitMode,
-    TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort,
-    TreemapSpec, ValueDomainMode, VarianceBridgeSpec, XAxisPosition, XyAxis, XyBandSpanSpec,
+    AreaSeriesSpec, AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind,
+    BubbleSizeLegendLoc, BubbleSpec, CalloutLeaderStyle, CalloutPointer, CalloutStyle,
+    CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape, ChartNodeSpec,
+    ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartVisibility, DonutSpec, EndLabelMode,
+    FootballFieldColorMode, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
+    GroupedTreemapSpec, GrowthArrowStyle, HorizontalBarsSpec, LineGapMode, LineOverlayAxisSpec,
+    MarkLabelPlacement, MarkerPlacement, MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec,
+    PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode,
+    SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec,
+    StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec,
+    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort, TreemapSpec, ValueDomainMode,
+    ValueLabelPlacement, VarianceBridgeSpec, XAxisPosition, XyAxis, XyBandSpanSpec,
     XyChartMarkSpec, XyGridlinesMode, XyLinesSpec, XyTickMarksMode, XyZeroBaselineMode,
     resolve_marker_cycle,
 };
@@ -129,23 +130,25 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AnchorId, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec, BarColorMode,
-        BarHighlightSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind, BusBranchSpec,
-        BusConnectorSpec, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc,
-        ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec,
-        ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, ColorId, ConnectorLabelSpec,
-        ConnectorSpec, DiagramSpec, Direction, DocumentMetadata, DocumentSpec, EdgeConnectorSpec,
-        EdgeRouteSpec, EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
-        FootballFieldColorMode, FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec,
-        GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec,
-        GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec,
+        Align, AnchorId, AreaSeriesSpec, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec,
+        BarColorMode, BarHighlightSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind,
+        BusBranchSpec, BusConnectorSpec, CalloutLeaderStyle, CalloutMarkSpec, CalloutPointer,
+        CalloutStyle, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
+        ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
+        ChartTypographySpec, ColorId, ConnectorLabelSpec, ConnectorSpec, DiagramSpec, Direction,
+        DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec,
+        EndLabelMode, FillSpec, FlexItemSpec, FontRoleId, FootballFieldColorMode,
+        FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
+        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
+        GroupedHorizontalBarsSpec, GrowthArrowStyle, HorizontalBarsSpec, ImageFit, ImageSpec,
         InlineSpec, Justify, LayerItemSpec, LayerSpec, LineGapMode, LineOverlayMarkSpec,
         LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec,
         OffsetSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec,
         ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec,
         SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
         StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
-        ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec, VarianceBridgeStepSpec,
+        ThemeSpec, TimelineBarsSpec, ValueDomainMode, ValueLabelPlacement, VarianceBridgeSpec,
+        VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -2890,6 +2893,7 @@ mod tests {
                 end_value: 185.5,
                 label: "+16.7% CAGR".to_owned(),
                 color: Some("accent".to_owned()),
+                style: GrowthArrowStyle::Pill,
             })
         );
         assert_eq!(serde_json::to_value(&parsed).unwrap(), with_color);
@@ -2930,6 +2934,7 @@ mod tests {
                 end_value: 90.0,
                 label: "+50".to_owned(),
                 color: None,
+                style: GrowthArrowStyle::Pill,
             })
         );
         assert_eq!(serde_json::to_value(&parsed_series).unwrap(), with_series);
@@ -3272,6 +3277,9 @@ mod tests {
                         y: 42.5,
                         text: "Outlier".to_owned(),
                         color: Some("ink".to_owned()),
+                        style: CalloutStyle::Card,
+                        leader_style: CalloutLeaderStyle::Straight,
+                        pointer: CalloutPointer::None,
                     }),
                 ],
             }
@@ -3827,12 +3835,12 @@ mod tests {
             ChartSpec::StackedArea(StackedAreaSpec {
                 categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
                 series: vec![
-                    BarSeriesSpec {
+                    AreaSeriesSpec {
                         name: "Core".to_owned(),
                         values: vec![40.0, 45.0, 50.0],
                         color: None,
                     },
-                    BarSeriesSpec {
+                    AreaSeriesSpec {
                         name: "Cloud".to_owned(),
                         values: vec![20.0, 28.0, 35.0],
                         color: None,
@@ -5254,6 +5262,134 @@ mod tests {
                 "indices": [0],
                 "color": "accent",
                 "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn editorial_1b_default_serialization_omits_new_fields_and_roundtrips_non_defaults() {
+        // 1. Exhaustive default / is_default() checks on every new Increment 2 enum.
+        assert_eq!(ValueLabelPlacement::default(), ValueLabelPlacement::Outside);
+
+        assert!(CalloutStyle::Card.is_default());
+        assert!(!CalloutStyle::Plain.is_default());
+
+        assert!(CalloutLeaderStyle::Straight.is_default());
+        assert!(!CalloutLeaderStyle::Curved.is_default());
+
+        assert!(CalloutPointer::None.is_default());
+        assert!(!CalloutPointer::Anchor.is_default());
+        assert!(!CalloutPointer::Label.is_default());
+
+        assert!(GrowthArrowStyle::Pill.is_default());
+        assert!(!GrowthArrowStyle::Plain.is_default());
+
+        // 2. Minimal default serialization omits all new Increment 2 fields.
+        let min_tb: ChartSpec = serde_json::from_value(json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [
+                { "type": "callout", "categoryIndex": 0, "value": 10.0, "text": "Note" },
+                { "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 10.0, "endValue": 20.0, "label": "+100%" }
+            ]
+        }))
+        .unwrap();
+        let min_tb_str = serde_json::to_string(&min_tb).unwrap();
+        for omitted in [
+            "valueLabelPlacement",
+            "valueLabels",
+            "totalLabels",
+            "valueLabel",
+            "\"style\"",
+            "leaderStyle",
+            "pointer",
+        ] {
+            assert!(
+                !min_tb_str.contains(omitted),
+                "default JSON must omit {omitted}, got: {min_tb_str}"
+            );
+        }
+
+        // 3. Non-default fields round-trip cleanly across all specs & marks.
+        let full_tb = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "showValues": true,
+            "valueLabelPlacement": "insideEnd",
+            "valueLabels": ["$10M\nBase", null],
+            "marks": [
+                {
+                    "type": "callout",
+                    "categoryIndex": 1,
+                    "value": 20.0,
+                    "text": "Peak\nNote",
+                    "style": "plain",
+                    "leaderStyle": "curved",
+                    "pointer": "anchor"
+                },
+                {
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 1,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "+100%",
+                    "style": "plain"
+                }
+            ]
+        });
+        let parsed_tb: ChartSpec = serde_json::from_value(full_tb.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_tb).unwrap(), full_tb);
+
+        let full_stb = json!({
+            "type": "stackedTimelineBars",
+            "categories": ["Q1", "Q2"],
+            "series": [
+                { "name": "Core", "values": [60.0, 70.0], "valueLabels": ["60\n(60%)", null] }
+            ],
+            "showTotals": true,
+            "totalLabels": ["60\nTot", null]
+        });
+        let parsed_stb: ChartSpec = serde_json::from_value(full_stb.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_stb).unwrap(), full_stb);
+
+        let full_vb = json!({
+            "type": "varianceBridge",
+            "steps": [
+                { "label": "Start", "kind": "total", "value": 100.0, "valueLabel": "$100M" },
+                { "label": "FX", "kind": "delta", "value": -10.0, "valueLabel": "-10\n(FX)" }
+            ],
+            "showValues": true,
+            "valueLabelPlacement": "insideCenter"
+        });
+        let parsed_vb: ChartSpec = serde_json::from_value(full_vb.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_vb).unwrap(), full_vb);
+
+        let full_xy = json!({
+            "type": "scatter",
+            "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 2.0 }] }],
+            "marks": [{
+                "type": "callout",
+                "x": 1.0,
+                "y": 2.0,
+                "text": "Outlier",
+                "style": "plain",
+                "leaderStyle": "curved",
+                "pointer": "label"
+            }]
+        });
+        let parsed_xy: ChartSpec = serde_json::from_value(full_xy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_xy).unwrap(), full_xy);
+
+        // 4. StackedArea uses AreaSeriesSpec and rejects valueLabels at serde boundary.
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "A", "values": [1.0, 2.0], "valueLabels": ["1", "2"] }]
             }))
             .is_err()
         );

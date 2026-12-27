@@ -504,6 +504,7 @@ fn c06_scenario_2_growth_arrow_pass1_validation_normalization_and_attribution() 
             end_value: bad_end,
             label: "+1".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         })];
         let err = validate_document(&parsed).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidValue);

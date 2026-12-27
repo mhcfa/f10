@@ -205,6 +205,39 @@ pub(crate) fn collect_xy_hard_obstacles(
     .0
 }
 
+/// Read-only resolution of an overlay mark's `(x, y)` anchor in plot coordinates from explicit
+/// scales without mutating clip state; returns `Ok(None)` when `raw_value` falls outside the
+/// active value-axis domain.
+pub(super) fn resolve_in_domain_mark_anchor_from_scales(
+    orientation: ChartOrientation,
+    category_scale: &crate::charts::scales::BandScale,
+    value_scale: &crate::charts::scales::LinearScale,
+    mark_kind: &str,
+    category_index: usize,
+    raw_value: f64,
+) -> Result<Option<(Pt, Pt)>, ChartError> {
+    let (d_min, d_max) = value_scale.domain();
+    let val = normalize_f64_zero(raw_value);
+    if val < d_min || val > d_max {
+        return Ok(None);
+    }
+    let cat_pos_pt =
+        category_scale
+            .center(category_index)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "marks",
+                message: format!(
+                    "{mark_kind} category_index {category_index} out of band scale bounds"
+                ),
+            })?;
+    let val_pos_pt = value_scale.map(val)?;
+    let anchor = match orientation {
+        ChartOrientation::Vertical => (cat_pos_pt, val_pos_pt),
+        ChartOrientation::Horizontal => (val_pos_pt, cat_pos_pt),
+    };
+    Ok(Some(anchor))
+}
+
 /// Read-only resolution of an overlay mark's `(x, y)` anchor in plot coordinates without mutating
 /// clip state; returns `Ok(None)` when `raw_value` falls outside the active value-axis domain.
 pub(super) fn resolve_in_domain_mark_anchor(
@@ -213,26 +246,14 @@ pub(super) fn resolve_in_domain_mark_anchor(
     category_index: usize,
     raw_value: f64,
 ) -> Result<Option<(Pt, Pt)>, ChartError> {
-    let (d_min, d_max) = ctx.value_scale.domain();
-    let val = normalize_f64_zero(raw_value);
-    if val < d_min || val > d_max {
-        return Ok(None);
-    }
-    let cat_pos_pt =
-        ctx.category_scale
-            .center(category_index)
-            .ok_or_else(|| ChartError::InvalidInput {
-                field: "marks",
-                message: format!(
-                    "{mark_kind} category_index {category_index} out of band scale bounds"
-                ),
-            })?;
-    let val_pos_pt = ctx.value_scale.map(val)?;
-    let anchor = match ctx.orientation {
-        ChartOrientation::Vertical => (cat_pos_pt, val_pos_pt),
-        ChartOrientation::Horizontal => (val_pos_pt, cat_pos_pt),
-    };
-    Ok(Some(anchor))
+    resolve_in_domain_mark_anchor_from_scales(
+        ctx.orientation,
+        ctx.category_scale,
+        ctx.value_scale,
+        mark_kind,
+        category_index,
+        raw_value,
+    )
 }
 
 /// Resolves an overlay mark's `(x, y)` anchor in plot coordinates, updating `outcome.clip_state`

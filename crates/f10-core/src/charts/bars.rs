@@ -10,11 +10,13 @@ use crate::charts::marks::{
     PrimaryBarLabelHost, PrimaryLabelEntry, SeriesObstacles, apply_growth_arrow_frame_pads,
 };
 use crate::charts::scales::{
-    CompensatedSum, LinearScale, normalize_f64_zero, validate_series_name,
+    CompensatedSum, LinearScale, normalize_f64_zero, validate_multiline_chart_text,
+    validate_series_name,
 };
 use crate::charts::scene::{
-    ChartAxisBounds, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
-    TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64, rect_center,
+    ChartAxisBounds, ChartError, ChartPrimitive, ChartTextAnchor, ChartTextBaseline,
+    ChartTextRenderStyle, MeasuredMultilineText, TextBlockMetrics, chart_text_block_aabb,
+    layout_multiline_text, measure_multiline_text, pt_from_f64, pt_non_neg_from_f64, rect_center,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
@@ -42,6 +44,292 @@ pub(crate) const fn bar_label_gap_pt(resolved_vp: ResolvedChartViewport) -> f64 
     }
 }
 
+pub(crate) const fn inside_bar_inset_pt(resolved_vp: ResolvedChartViewport) -> f64 {
+    if resolved_vp.is_compact {
+        INSIDE_BAR_INSET_COMPACT_PT
+    } else {
+        INSIDE_BAR_INSET_REGULAR_PT
+    }
+}
+
+/// Returns `true` iff any non-null override label in `labels` contains a line feed `'\n'`.
+pub(crate) fn has_multiline_override(labels: Option<&[Option<String>]>) -> bool {
+    labels.is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|opt| opt.as_deref().is_some_and(|s| s.contains('\n')))
+    })
+}
+
+/// Resolves a per-datum label override when present, falling back to `format_fallback`.
+pub(crate) fn resolve_override_or_format(
+    overrides: Option<&[Option<String>]>,
+    idx: usize,
+    format_fallback: impl FnOnce() -> Result<String, ChartError>,
+) -> Result<String, ChartError> {
+    match overrides
+        .and_then(|entries| entries.get(idx))
+        .and_then(Option::as_deref)
+    {
+        Some(text) => Ok(text.to_owned()),
+        None => format_fallback(),
+    }
+}
+
+/// Placement mode for `compute_inside_bar_label` shared across inside-bar value labels,
+/// inside-segment labels, and inside-bar crown relocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InsideBarLabelPlacement {
+    Center,
+    VerticalEnd(VerticalLabelPlacement),
+    HorizontalEnd(HorizontalLabelPlacement),
+}
+
+/// Pure inside-bar label geometry and fit test for single- and multi-line `TextBlockMetrics`.
+///
+/// Returns `Ok(Some((position, anchor, baseline, rect)))` iff the quantized block fits strictly
+/// inside `bar` with orientation-specific insets (and clears optional `inner_obstacle_x`), or
+/// `Ok(None)` when the bar is too small or obstructed.
+pub(crate) fn compute_inside_bar_label(
+    bar: Aabb,
+    metrics: TextBlockMetrics,
+    placement: InsideBarLabelPlacement,
+    orientation: ChartOrientation,
+    resolved_vp: ResolvedChartViewport,
+    inner_obstacle_x: Option<(f64, f64)>,
+) -> Result<Option<(Point, ChartTextAnchor, ChartTextBaseline, Rect)>, ChartError> {
+    let inset_along = bar_label_gap_pt(resolved_vp);
+    let inset_perp = inside_bar_inset_pt(resolved_vp);
+
+    match placement {
+        InsideBarLabelPlacement::Center => {
+            let cx = 0.5 * (bar.left + bar.right);
+            let cy = 0.5 * (bar.top + bar.bottom);
+            let pos = Point {
+                x: pt_from_f64("inside_label.x", cx)?,
+                y: pt_from_f64("inside_label.y", cy)?,
+            };
+            let rect = chart_text_block_aabb(
+                pos,
+                ChartTextAnchor::Middle,
+                ChartTextBaseline::CapCenter,
+                metrics,
+            )?;
+            let cand = Aabb::from_rect(rect);
+            let (inset_x, inset_y) = match orientation {
+                ChartOrientation::Horizontal => (inset_along, 0.0),
+                ChartOrientation::Vertical => (inset_perp, inset_perp),
+            };
+            let clears_inner = inner_obstacle_x
+                .is_none_or(|(ol, or)| cand.right + inset_x <= ol || cand.left >= or + inset_x);
+            let fits = cand.left >= bar.left + inset_x
+                && cand.right <= bar.right - inset_x
+                && cand.top >= bar.top + inset_y
+                && cand.bottom <= bar.bottom - inset_y
+                && clears_inner;
+            Ok(fits.then_some((
+                pos,
+                ChartTextAnchor::Middle,
+                ChartTextBaseline::CapCenter,
+                rect,
+            )))
+        }
+        InsideBarLabelPlacement::VerticalEnd(v_place) => {
+            let x = pt_from_f64("value_label.x", 0.5 * (bar.left + bar.right))?;
+            let above_cap = metrics.first_above_cap_pt();
+            let desc = f64::from(metrics.last_descent.get());
+            let inset_x = inset_perp;
+            let inset_y = inset_along;
+            let (y_f64, baseline) = match v_place {
+                VerticalLabelPlacement::Above => {
+                    (bar.top + inset_y + above_cap, ChartTextBaseline::Hanging)
+                }
+                VerticalLabelPlacement::Below => {
+                    (bar.bottom - inset_y - desc, ChartTextBaseline::Alphabetic)
+                }
+            };
+            let mut y_pt = pt_from_f64("value_label.y", y_f64)?;
+            let mut pos = Point { x, y: y_pt };
+            let mut cand_rect =
+                chart_text_block_aabb(pos, ChartTextAnchor::Middle, baseline, metrics)?;
+            let mut cand = Aabb::from_rect(cand_rect);
+            for _ in 0..2 {
+                let needs_nudge = match v_place {
+                    VerticalLabelPlacement::Above => cand.top < bar.top + inset_y,
+                    VerticalLabelPlacement::Below => cand.bottom > bar.bottom - inset_y,
+                };
+                if !needs_nudge {
+                    break;
+                }
+                let nudged = match v_place {
+                    VerticalLabelPlacement::Above => y_pt.get().next_up(),
+                    VerticalLabelPlacement::Below => y_pt.get().next_down(),
+                };
+                if !nudged.is_finite() {
+                    break;
+                }
+                y_pt = Pt::new("value_label.y", nudged)?;
+                pos = Point { x, y: y_pt };
+                cand_rect = chart_text_block_aabb(pos, ChartTextAnchor::Middle, baseline, metrics)?;
+                cand = Aabb::from_rect(cand_rect);
+            }
+            let fits = cand.left >= bar.left + inset_x
+                && cand.right <= bar.right - inset_x
+                && cand.top >= bar.top + inset_y
+                && cand.bottom <= bar.bottom - inset_y;
+            Ok(fits.then_some((pos, ChartTextAnchor::Middle, baseline, cand_rect)))
+        }
+        InsideBarLabelPlacement::HorizontalEnd(h_place) => {
+            let y = pt_from_f64("value_label.y", 0.5 * (bar.top + bar.bottom))?;
+            let (x_f64, anchor) = match h_place {
+                HorizontalLabelPlacement::Right => (bar.right - inset_along, ChartTextAnchor::End),
+                HorizontalLabelPlacement::Left => (bar.left + inset_along, ChartTextAnchor::Start),
+            };
+            let baseline = ChartTextBaseline::CapCenter;
+            let mut x_pt = pt_from_f64("value_label.x", x_f64)?;
+            let mut pos = Point { x: x_pt, y };
+            let mut cand_rect = chart_text_block_aabb(pos, anchor, baseline, metrics)?;
+            let mut cand = Aabb::from_rect(cand_rect);
+            for _ in 0..2 {
+                let needs_nudge = match h_place {
+                    HorizontalLabelPlacement::Right => cand.right > bar.right - inset_along,
+                    HorizontalLabelPlacement::Left => cand.left < bar.left + inset_along,
+                };
+                if !needs_nudge {
+                    break;
+                }
+                let nudged = match h_place {
+                    HorizontalLabelPlacement::Right => x_pt.get().next_down(),
+                    HorizontalLabelPlacement::Left => x_pt.get().next_up(),
+                };
+                if !nudged.is_finite() {
+                    break;
+                }
+                x_pt = Pt::new("value_label.x", nudged)?;
+                pos = Point { x: x_pt, y };
+                cand_rect = chart_text_block_aabb(pos, anchor, baseline, metrics)?;
+                cand = Aabb::from_rect(cand_rect);
+            }
+            let clears_inner = inner_obstacle_x.is_none_or(|(ol, or)| {
+                cand.right + inset_along <= ol || cand.left >= or + inset_along
+            });
+            let fits = cand.left >= bar.left + inset_along
+                && cand.right <= bar.right - inset_along
+                && cand.top >= bar.top
+                && cand.bottom <= bar.bottom
+                && clears_inner;
+            Ok(fits.then_some((pos, anchor, baseline, cand_rect)))
+        }
+    }
+}
+
+/// Side of a bar used by inside-bar fallback probing and `InsideEnd` placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InsideBarProbeSide {
+    Vertical(VerticalLabelPlacement),
+    Horizontal(HorizontalLabelPlacement),
+}
+
+/// Per-bar entry fed into single-probe Pass A + Pass B inside-bar fallback pad reservation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InsideBarProbeEntry {
+    pub(crate) category_index: usize,
+    pub(crate) series_index: Option<usize>,
+    pub(crate) span: Option<(f64, f64)>,
+    pub(crate) anchor_val: f64,
+    pub(crate) side: InsideBarProbeSide,
+    pub(crate) metrics: TextBlockMetrics,
+}
+
+/// Probe descriptor passed through `GrowthArrowPrimaryLabels::InsideBarFallback`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InsideBarFallbackProbe<'a> {
+    pub(crate) mode: ValueLabelMode,
+    pub(crate) entries: &'a [InsideBarProbeEntry],
+    pub(crate) clustered_inner_fill_ratio: Option<(usize, f64)>,
+    pub(crate) bottom_tick_mark_len: f64,
+}
+
+/// Input entry for eager inside-bar pre-measurement.
+pub(crate) struct PremeasureInsideEntry {
+    pub(crate) category_index: usize,
+    pub(crate) series_index: Option<usize>,
+    pub(crate) span: Option<(f64, f64)>,
+    pub(crate) text: String,
+    pub(crate) anchor_val: f64,
+    pub(crate) side: InsideBarProbeSide,
+    pub(crate) weight: u16,
+}
+
+/// Result of eager inside-bar pre-measurement (labels, probe inputs, and missing glyphs).
+#[derive(Default)]
+pub(crate) struct PremeasuredInsideLabels {
+    pub(crate) labels: Vec<PremeasuredLabel>,
+    pub(crate) probe_entries: Vec<InsideBarProbeEntry>,
+    pub(crate) missing_glyphs: Vec<MissingGlyph>,
+}
+
+/// Eagerly pre-measures all direct bar labels under `ValueLabelMode::InsideCenter | InsideEnd`
+/// before frame solving so `MISSING_GLYPH` parity holds under `CHART_TOO_SMALL` and single-probe
+/// Pass A + Pass B fallback pad reservation has exact `TextBlockMetrics` for every bar.
+pub(crate) fn premeasure_inside_bar_labels<F, I>(
+    explicit_lim: Option<(f64, f64)>,
+    capacity: usize,
+    resolved_vp: ResolvedChartViewport,
+    theme: &ChartTheme,
+    fonts: &dyn FontMeasurer,
+    build_entries: F,
+) -> Result<PremeasuredInsideLabels, ChartError>
+where
+    F: FnOnce(f64) -> I,
+    I: IntoIterator<Item = Result<PremeasureInsideEntry, ChartError>>,
+{
+    let baseline_val = match explicit_lim {
+        Some((raw_min, raw_max)) => {
+            if !is_valid_explicit_lim((raw_min, raw_max)) {
+                return Ok(PremeasuredInsideLabels::default());
+            }
+            let d_min = normalize_f64_zero(raw_min);
+            let d_max = normalize_f64_zero(raw_max);
+            normalize_f64_zero(0.0_f64.clamp(d_min, d_max))
+        }
+        None => 0.0,
+    };
+
+    let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
+    let mut labels = Vec::with_capacity(capacity);
+    let mut probe_entries = Vec::with_capacity(capacity);
+    let mut missing_glyphs = Vec::new();
+
+    for raw_entry in build_entries(baseline_val) {
+        let entry = raw_entry?;
+        let style = TextMeasureStyle {
+            families: &family_refs,
+            size: resolved_vp.typography.value_size,
+            weight: entry.weight,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        let measured = measure_multiline_text(&entry.text, &style, fonts, &mut missing_glyphs)?;
+        probe_entries.push(InsideBarProbeEntry {
+            category_index: entry.category_index,
+            series_index: entry.series_index,
+            span: entry.span,
+            anchor_val: entry.anchor_val,
+            side: entry.side,
+            metrics: measured.block,
+        });
+        labels.push(measured);
+    }
+
+    Ok(PremeasuredInsideLabels {
+        labels,
+        probe_entries,
+        missing_glyphs,
+    })
+}
+
 /// Returns `true` iff `(min, max)` defines a valid finite, strictly increasing, non-overflowing
 /// explicit axis limit span.
 pub(crate) fn is_valid_explicit_lim((min, max): (f64, f64)) -> bool {
@@ -53,6 +341,73 @@ pub(crate) fn is_valid_explicit_lim((min, max): (f64, f64)) -> bool {
 pub(crate) enum ValueLabelHeadroom {
     Disabled,
     Enabled,
+}
+
+/// Internal lowered value-label placement mode for non-stacked bar presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ValueLabelMode {
+    None,
+    Outside,
+    InsideCenter,
+    InsideEnd,
+}
+
+impl ValueLabelMode {
+    pub(crate) const fn is_enabled(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Outside | Self::InsideCenter | Self::InsideEnd => true,
+        }
+    }
+
+    pub(crate) const fn is_inside(self) -> bool {
+        match self {
+            Self::InsideCenter | Self::InsideEnd => true,
+            Self::None | Self::Outside => false,
+        }
+    }
+
+    pub(crate) const fn headroom(self) -> ValueLabelHeadroom {
+        match self {
+            Self::Outside => ValueLabelHeadroom::Enabled,
+            Self::None | Self::InsideCenter | Self::InsideEnd => ValueLabelHeadroom::Disabled,
+        }
+    }
+}
+
+/// Validates an optional per-datum override label array (`value_labels` / `total_labels`) in Pass 3.
+pub(crate) fn validate_optional_label_overrides(
+    field: &'static str,
+    subject_prefix: &str,
+    labels: Option<&[Option<String>]>,
+    expected_len: usize,
+    enabled: bool,
+    disabled_reason: &str,
+) -> Result<(), ChartError> {
+    let Some(entries) = labels else {
+        return Ok(());
+    };
+    if !enabled {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: disabled_reason.to_owned(),
+        });
+    }
+    if entries.len() != expected_len {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!(
+                "{subject_prefix} length ({}) must match categories length ({expected_len})",
+                entries.len(),
+            ),
+        });
+    }
+    for (idx, opt) in entries.iter().enumerate() {
+        if let Some(text) = opt.as_deref() {
+            validate_multiline_chart_text(field, &format!("{subject_prefix}[{idx}]"), text)?;
+        }
+    }
+    Ok(())
 }
 
 /// Side of a vertical bar endpoint where a direct value or total label anchors.
@@ -194,6 +549,7 @@ pub struct BarSeriesInput {
     pub name: String,
     pub values: Vec<f64>,
     pub color: Option<Rgba>,
+    pub value_labels: Option<Vec<Option<String>>>,
 }
 
 /// Validated, `-0.0`-normalized bar series with resolved theme palette color.
@@ -201,14 +557,17 @@ pub(crate) struct PreparedBarSeries {
     pub(crate) name: String,
     pub(crate) values: Vec<f64>,
     pub(crate) color: Rgba,
+    pub(crate) value_labels: Option<Vec<Option<String>>>,
 }
 
-/// Validates dense bar series names/lengths/finiteness, normalizes `-0.0` to `+0.0`,
-/// and resolves omitted colors against `theme.series` with modulo cycling.
+/// Validates dense bar series names/lengths/finiteness/optional `value_labels`, normalizes `-0.0`
+/// to `+0.0`, and resolves omitted colors against `theme.series` with modulo cycling.
 pub(crate) fn prepare_bar_series(
     series: &[BarSeriesInput],
     category_count: usize,
     theme: &ChartTheme,
+    allow_value_labels: bool,
+    disabled_value_labels_reason: &str,
 ) -> Result<Vec<PreparedBarSeries>, ChartError> {
     if series.is_empty() {
         return Err(ChartError::InvalidInput {
@@ -243,6 +602,14 @@ pub(crate) fn prepare_bar_series(
             }
             normalized.push(normalize_f64_zero(val));
         }
+        validate_optional_label_overrides(
+            "series",
+            &format!("series[{s_idx}].value_labels"),
+            s.value_labels.as_deref(),
+            category_count,
+            allow_value_labels,
+            disabled_value_labels_reason,
+        )?;
         let palette_color = theme
             .series
             .get(s_idx % theme.series.len())
@@ -253,6 +620,7 @@ pub(crate) fn prepare_bar_series(
             name: s.name.clone(),
             values: normalized,
             color,
+            value_labels: s.value_labels.clone(),
         });
     }
     Ok(prepared_series)
@@ -339,10 +707,7 @@ pub(crate) struct PremeasureLabelEntry {
 
 /// Pre-measured direct bar label retained to avoid duplicate shaping and preserve
 /// `MISSING_GLYPH` parity under `CHART_TOO_SMALL`.
-pub(crate) struct PremeasuredLabel {
-    pub(crate) text: String,
-    pub(crate) metrics: TextBoxMetrics,
-}
+pub(crate) type PremeasuredLabel = MeasuredMultilineText;
 
 /// Per-label clearance demand recorded under explicit `y_lim` or auto-domain bottom tick-mark
 /// guarding for unified closed-form pad solving.
@@ -361,6 +726,7 @@ enum VerticalLabelDemandState {
     Hidden,
     Unreserved,
     Explicit(Vec<VerticalLabelDemand>),
+    AutoMultilineGuard(Vec<VerticalLabelDemand>),
     AutoBelowTickGuard(Vec<VerticalLabelDemand>),
 }
 
@@ -400,6 +766,7 @@ pub(crate) struct VerticalPremeasureArgs<'a> {
     pub(crate) auto_domain_values: &'a [f64],
     pub(crate) mark_domain_values: &'a [f64],
     pub(crate) bottom_tick_mark_len: f64,
+    pub(crate) has_multiline_overrides: bool,
     pub(crate) capacity: usize,
     pub(crate) resolved_vp: ResolvedChartViewport,
     pub(crate) theme: &'a ChartTheme,
@@ -409,6 +776,7 @@ pub(crate) struct VerticalPremeasureArgs<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DemandCollectionMode {
     ExplicitAll,
+    AutoMultilineAll,
     AutoBelowTickOnly,
     Skip,
 }
@@ -431,9 +799,9 @@ fn measure_vertical_bar_labels(
     let mut cached = Vec::with_capacity(capacity);
     let mut missing_glyphs = Vec::new();
     let mut demands = match demand_mode {
-        DemandCollectionMode::ExplicitAll | DemandCollectionMode::AutoBelowTickOnly => {
-            Vec::with_capacity(capacity)
-        }
+        DemandCollectionMode::ExplicitAll
+        | DemandCollectionMode::AutoMultilineAll
+        | DemandCollectionMode::AutoBelowTickOnly => Vec::with_capacity(capacity),
         DemandCollectionMode::Skip => Vec::new(),
     };
     let mut max_above_ascent = 0.0_f64;
@@ -452,23 +820,22 @@ fn measure_vertical_bar_labels(
             letter_spacing: Pt::ZERO,
             tnum: true,
         };
-        let measured = args.fonts.measure_text(&entry.text, &style);
-        missing_glyphs.extend(measured.missing_glyphs.iter().copied());
-        let cap_h = f64::from(measured.cap_height.get());
-        let asc = f64::from(measured.ascent.get()).max(cap_h);
-        let desc = f64::from(measured.descent.get());
-        let below_h = cap_h + desc;
-        let below_asc_plus_desc = asc + desc;
+        let measured =
+            measure_multiline_text(&entry.text, &style, args.fonts, &mut missing_glyphs)?;
+        let block = measured.block;
+        let total_h = block.total_height_f64();
+        let above_h = block.above_baseline_height_pt();
+        let below_h = block.hanging_below_height_pt();
         let below_tick_shifted_extent = match entry.placement {
             VerticalLabelPlacement::Below if args.bottom_tick_mark_len > 0.0 => {
-                args.bottom_tick_mark_len + label_gap + below_asc_plus_desc
+                args.bottom_tick_mark_len + label_gap + total_h
             }
             VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => 0.0,
         };
         match demand_mode {
-            DemandCollectionMode::ExplicitAll => {
+            DemandCollectionMode::ExplicitAll | DemandCollectionMode::AutoMultilineAll => {
                 let extent = match entry.placement {
-                    VerticalLabelPlacement::Above => label_gap + asc,
+                    VerticalLabelPlacement::Above => label_gap + above_h,
                     VerticalLabelPlacement::Below => label_gap + below_h,
                 };
                 demands.push(VerticalLabelDemand {
@@ -495,21 +862,18 @@ fn measure_vertical_bar_labels(
                 if above_min_anchor.is_some_and(|min_anchor| entry.anchor_val >= min_anchor) =>
             {
                 has_above_label = true;
-                max_above_ascent = max_above_ascent.max(asc);
+                max_above_ascent = max_above_ascent.max(above_h);
             }
             VerticalLabelPlacement::Below
                 if below_max_anchor.is_some_and(|max_anchor| entry.anchor_val <= max_anchor) =>
             {
                 has_below_label = true;
                 max_below_height = max_below_height.max(below_h);
-                max_below_asc_plus_desc = max_below_asc_plus_desc.max(below_asc_plus_desc);
+                max_below_asc_plus_desc = max_below_asc_plus_desc.max(total_h);
             }
             VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => {}
         }
-        cached.push(PremeasuredLabel {
-            text: entry.text,
-            metrics: TextBoxMetrics::from_measured(&measured),
-        });
+        cached.push(measured);
     }
 
     let top_pad = if has_above_label {
@@ -529,6 +893,9 @@ fn measure_vertical_bar_labels(
     };
     let demand_state = match demand_mode {
         DemandCollectionMode::ExplicitAll => VerticalLabelDemandState::Explicit(demands),
+        DemandCollectionMode::AutoMultilineAll => {
+            VerticalLabelDemandState::AutoMultilineGuard(demands)
+        }
         DemandCollectionMode::AutoBelowTickOnly => {
             VerticalLabelDemandState::AutoBelowTickGuard(demands)
         }
@@ -570,6 +937,22 @@ where
             Some(f64::NEG_INFINITY),
             Some(f64::INFINITY),
             DemandCollectionMode::ExplicitAll,
+        );
+    }
+
+    if args.has_multiline_overrides {
+        let mut entries = Vec::with_capacity(args.capacity);
+        for raw_entry in build_entries(0.0) {
+            entries.push(raw_entry?);
+        }
+        let entry_len = entries.len();
+        return measure_vertical_bar_labels(
+            args,
+            entries.into_iter().map(Ok),
+            entry_len,
+            None,
+            None,
+            DemandCollectionMode::AutoMultilineAll,
         );
     }
 
@@ -653,6 +1036,9 @@ pub(crate) fn apply_vertical_bar_frame_pads(
         VerticalLabelDemandState::Explicit(demands) => {
             GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(demands)
         }
+        VerticalLabelDemandState::AutoMultilineGuard(demands) => {
+            GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(demands)
+        }
         VerticalLabelDemandState::AutoBelowTickGuard(demands) => {
             GrowthArrowPrimaryLabels::AutoBelowTickGuard(demands)
         }
@@ -671,22 +1057,19 @@ pub(crate) fn apply_vertical_bar_frame_pads(
     )
 }
 
-/// Returns cached pre-measured label text/metrics when present, otherwise formats, measures,
+/// Returns cached pre-measured label when present, otherwise formats, measures,
 /// and records `missing_glyphs` on `ctx`.
 pub(crate) fn resolve_bar_label(
     cached: Option<&PremeasuredLabel>,
     format_text: impl FnOnce() -> Result<String, ChartError>,
     ctx: &mut CartesianPlotContext<'_>,
     style: &TextMeasureStyle<'_>,
-) -> Result<(String, TextBoxMetrics), ChartError> {
+) -> Result<MeasuredMultilineText, ChartError> {
     match cached {
-        Some(entry) => Ok((entry.text.clone(), entry.metrics)),
+        Some(entry) => Ok(entry.clone()),
         None => {
             let text = format_text()?;
-            let measured = ctx.fonts.measure_text(&text, style);
-            ctx.missing_glyphs
-                .extend(measured.missing_glyphs.iter().copied());
-            Ok((text, TextBoxMetrics::from_measured(&measured)))
+            measure_multiline_text(&text, style, ctx.fonts, &mut ctx.missing_glyphs)
         }
     }
 }
@@ -792,8 +1175,7 @@ pub(crate) struct VerticalBarLabel {
     pub(crate) weight: u16,
     pub(crate) color: Rgba,
     pub(crate) y_field: &'static str,
-    pub(crate) text: String,
-    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) measured: MeasuredMultilineText,
     pub(crate) target: ChartTarget,
 }
 
@@ -804,7 +1186,7 @@ pub(crate) fn compute_vertical_bar_label_geometry(
     x: Pt,
     anchor_val: f64,
     placement: VerticalLabelPlacement,
-    metrics: TextBoxMetrics,
+    metrics: TextBlockMetrics,
     y_field: &'static str,
 ) -> Result<(Point, ChartTextBaseline, Rect), ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
@@ -816,11 +1198,9 @@ pub(crate) fn compute_vertical_bar_label_geometry(
             let pos_y = if ctx.bottom_tick_mark_len > 0.0 {
                 let plot_bottom =
                     f64::from(ctx.plot_box.y().get()) + f64::from(ctx.plot_box.height().get());
-                let cap_h = f64::from(metrics.cap_height.get());
-                let asc = f64::from(metrics.ascent.get()).max(cap_h);
-                let desc = f64::from(metrics.descent.get());
-                let above_cap = (asc - cap_h).max(0.0);
-                if anchor_val <= d_min || raw_y + cap_h + desc > plot_bottom {
+                let above_cap = metrics.first_above_cap_pt();
+                let below_h = metrics.hanging_below_height_pt();
+                if anchor_val <= d_min || raw_y + below_h > plot_bottom {
                     raw_y.max(plot_bottom + ctx.bottom_tick_mark_len + label_gap + above_cap)
                 } else {
                     raw_y
@@ -836,46 +1216,50 @@ pub(crate) fn compute_vertical_bar_label_geometry(
         x,
         y: pt_from_f64(y_field, pos_y_f64)?,
     };
-    let rect = chart_text_aabb(position, ChartTextAnchor::Middle, baseline, metrics)?;
+    let rect = chart_text_block_aabb(position, ChartTextAnchor::Middle, baseline, metrics)?;
     Ok((position, baseline, rect))
 }
 
 /// Emits an unclipped `'tnum' 1` direct bar label anchored above or below `label.anchor_val`
-/// (clamped to the active value domain) and appends its measured AABB to `label_boxes`.
+/// (clamped to the active value domain) and appends its measured AABB to `labels`.
 pub(crate) fn emit_vertical_bar_label(
     ctx: &mut CartesianPlotContext<'_>,
     label: VerticalBarLabel,
     labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
-    let (position, baseline, rect) = compute_vertical_bar_label_geometry(
+    let (position, baseline, _) = compute_vertical_bar_label_geometry(
         ctx,
         label.x,
         label.anchor_val,
         label.placement,
-        label.metrics,
+        label.measured.block,
         label.y_field,
     )?;
-    let text_prim_idx = ctx.unclipped_primitives.len();
-    labels.push(PrimaryLabelEntry::new(
-        rect,
-        text_prim_idx,
-        label.text.clone(),
-        label.target.clone(),
-    ));
-    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
-        ChartTag::target(label.target, ChartPart::Label, None),
-        ChartPrimitive::Text(ChartText {
-            content: label.text,
-            position,
-            anchor: ChartTextAnchor::Middle,
-            baseline,
+    let (leaves, rect) = layout_multiline_text(
+        &label.measured,
+        position,
+        ChartTextAnchor::Middle,
+        baseline,
+        ChartTextRenderStyle {
             size: ctx.resolved_viewport.typography.value_size,
             weight: label.weight,
             italic: false,
             tnum: true,
             color: label.color,
-        }),
+        },
+    )?;
+    let text_prim_idx = ctx.unclipped_primitives.len();
+    labels.push(PrimaryLabelEntry::new(
+        rect,
+        text_prim_idx,
+        label.measured.text,
+        label.target.clone(),
     ));
+    ChartPrimitive::push_tagged(
+        &mut ctx.unclipped_primitives,
+        ChartTag::target(label.target, ChartPart::Label, None),
+        leaves,
+    );
     Ok(())
 }
 
@@ -955,9 +1339,8 @@ where
             letter_spacing: Pt::ZERO,
             tnum: true,
         };
-        let measured = fonts.measure_text(&entry.text, &style);
-        missing_glyphs.extend(measured.missing_glyphs.iter().copied());
-        let w = f64::from(measured.width.get());
+        let measured = measure_multiline_text(&entry.text, &style, fonts, &mut missing_glyphs)?;
+        let w = f64::from(measured.block.width.get());
         match entry.placement {
             HorizontalLabelPlacement::Left => {
                 has_left_label = true;
@@ -968,10 +1351,7 @@ where
                 max_right_w = max_right_w.max(w);
             }
         }
-        cached.push(PremeasuredLabel {
-            text: entry.text,
-            metrics: TextBoxMetrics::from_measured(&measured),
-        });
+        cached.push(measured);
     }
 
     let left_pad = if has_left_label {
@@ -1139,14 +1519,13 @@ pub(crate) struct HorizontalBarLabel {
     pub(crate) placement: HorizontalLabelPlacement,
     pub(crate) weight: u16,
     pub(crate) x_field: &'static str,
-    pub(crate) text: String,
-    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) measured: MeasuredMultilineText,
     pub(crate) target: ChartTarget,
 }
 
 /// Emits an unclipped `'tnum' 1` direct horizontal bar label anchored left or right of
 /// `label.anchor_val` (clamped to the active value domain) and appends its measured AABB to
-/// `label_boxes`.
+/// `labels`.
 pub(crate) fn emit_horizontal_bar_label(
     ctx: &mut CartesianPlotContext<'_>,
     label: HorizontalBarLabel,
@@ -1167,33 +1546,31 @@ pub(crate) fn emit_horizontal_bar_label(
         x: pt_from_f64(label.x_field, pos_x_f64)?,
         y: label.y,
     };
-    let rect = chart_text_aabb(
+    let (leaves, rect) = layout_multiline_text(
+        &label.measured,
         position,
         anchor,
         ChartTextBaseline::CapCenter,
-        label.metrics,
-    )?;
-    let text_prim_idx = ctx.unclipped_primitives.len();
-    labels.push(PrimaryLabelEntry::new(
-        rect,
-        text_prim_idx,
-        label.text.clone(),
-        label.target.clone(),
-    ));
-    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
-        ChartTag::target(label.target, ChartPart::Label, None),
-        ChartPrimitive::Text(ChartText {
-            content: label.text,
-            position,
-            anchor,
-            baseline: ChartTextBaseline::CapCenter,
+        ChartTextRenderStyle {
             size: ctx.resolved_viewport.typography.value_size,
             weight: label.weight,
             italic: false,
             tnum: true,
             color: ctx.theme.label_color,
-        }),
+        },
+    )?;
+    let text_prim_idx = ctx.unclipped_primitives.len();
+    labels.push(PrimaryLabelEntry::new(
+        rect,
+        text_prim_idx,
+        label.measured.text,
+        label.target.clone(),
     ));
+    ChartPrimitive::push_tagged(
+        &mut ctx.unclipped_primitives,
+        ChartTag::target(label.target, ChartPart::Label, None),
+        leaves,
+    );
     Ok(())
 }
 
@@ -1362,13 +1739,11 @@ pub(crate) fn premeasure_segment_labels(
                 entries.push(None);
                 continue;
             }
-            let text = format_number(val, value_fmt)?;
-            let measured = fonts.measure_text(&text, &style);
-            missing_glyphs.extend(measured.missing_glyphs.iter().copied());
-            entries.push(Some(PremeasuredLabel {
-                text,
-                metrics: TextBoxMetrics::from_measured(&measured),
-            }));
+            let text = resolve_override_or_format(s.value_labels.as_deref(), c_idx, || {
+                Ok(format_number(val, value_fmt)?)
+            })?;
+            let measured = measure_multiline_text(&text, &style, fonts, &mut missing_glyphs)?;
+            entries.push(Some(measured));
         }
     }
     Ok(PremeasuredSegmentLabels {
@@ -1378,13 +1753,89 @@ pub(crate) fn premeasure_segment_labels(
     })
 }
 
+/// Parameters for attempting an inside-bar direct value label on a drawn non-stacked bar.
+pub(crate) struct InsideBarValueLabel<'a> {
+    pub(crate) vis_aabb: Aabb,
+    pub(crate) own_rects: BarObstacleSpan,
+    pub(crate) bar_color: Rgba,
+    pub(crate) weight: u16,
+    pub(crate) placement: InsideBarLabelPlacement,
+    pub(crate) measured: &'a MeasuredMultilineText,
+    pub(crate) occluders: &'a [Aabb],
+    pub(crate) target: ChartTarget,
+}
+
+/// Emits a `'tnum' 1` direct bar value label inside `label.vis_aabb` with WCAG contrasting text
+/// color iff `compute_inside_bar_label` succeeds and clears all `label.occluders`.
+///
+/// Registers emitted labels in 1:1 lockstep across `labels`, `label_hosts` (`FixedInside`), and
+/// `ctx.unclipped_primitives`. Returns `Ok(true)` iff emitted inside; returns `Ok(false)` when
+/// caller should fall back outside.
+pub(crate) fn try_emit_inside_bar_value_label(
+    ctx: &mut CartesianPlotContext<'_>,
+    label: InsideBarValueLabel<'_>,
+    labels: &mut Vec<PrimaryLabelEntry>,
+    label_hosts: &mut Vec<PrimaryBarLabelHost>,
+) -> Result<bool, ChartError> {
+    let Some((position, anchor, baseline, rect)) = compute_inside_bar_label(
+        label.vis_aabb,
+        label.measured.block,
+        label.placement,
+        ctx.orientation,
+        ctx.resolved_viewport,
+        None,
+    )?
+    else {
+        return Ok(false);
+    };
+    let cand = Aabb::from_rect(rect);
+    if label.occluders.iter().any(|&occ| cand.overlaps(occ)) {
+        return Ok(false);
+    }
+
+    let color = choose_contrasting_color(
+        label.bar_color,
+        ctx.theme.marker_halo_color,
+        ctx.theme.label_color,
+        ctx.theme.marker_halo_color,
+    );
+    let (leaves, rect) = layout_multiline_text(
+        label.measured,
+        position,
+        anchor,
+        baseline,
+        ChartTextRenderStyle {
+            size: ctx.resolved_viewport.typography.value_size,
+            weight: label.weight,
+            italic: false,
+            tnum: true,
+            color,
+        },
+    )?;
+    label_hosts.push(PrimaryBarLabelHost::FixedInside {
+        own_rects: label.own_rects,
+    });
+    let text_prim_idx = ctx.unclipped_primitives.len();
+    labels.push(PrimaryLabelEntry::new(
+        rect,
+        text_prim_idx,
+        label.measured.text.clone(),
+        label.target.clone(),
+    ));
+    ChartPrimitive::push_tagged(
+        &mut ctx.unclipped_primitives,
+        ChartTag::target(label.target, ChartPart::Label, None),
+        leaves,
+    );
+    Ok(true)
+}
+
 /// Parameters for attempting a centered inside-segment label on a drawn stacked bar segment.
 pub(crate) struct InsideSegmentLabel<'a> {
     pub(crate) vis_aabb: Aabb,
     pub(crate) seg_obs_idx: usize,
     pub(crate) seg_color: Rgba,
-    pub(crate) text: String,
-    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) measured: MeasuredMultilineText,
     pub(crate) occluders: &'a [Aabb],
     pub(crate) target: ChartTarget,
 }
@@ -1393,7 +1844,7 @@ pub(crate) struct InsideSegmentLabel<'a> {
 /// contrasting text color iff its `f32`-quantized AABB fits strictly inside the orientation's
 /// inside-bar insets and does not overlap any `label.occluders`.
 ///
-/// Registers emitted labels in 1:1 lockstep across `label_boxes`, `label_hosts` (`FixedInside`
+/// Registers emitted labels in 1:1 lockstep across `labels`, `label_hosts` (`FixedInside`
 /// excluding only `seg_obs_idx..seg_obs_idx + 1`), and `ctx.unclipped_primitives`. Returns
 /// `Ok(true)` iff emitted, or `Ok(false)` when omitted silently.
 pub(crate) fn try_emit_inside_segment_label(
@@ -1402,71 +1853,21 @@ pub(crate) fn try_emit_inside_segment_label(
     labels: &mut Vec<PrimaryLabelEntry>,
     label_hosts: &mut Vec<PrimaryBarLabelHost>,
 ) -> Result<bool, ChartError> {
-    let vis = label.vis_aabb;
-    let cx = 0.5 * (vis.left + vis.right);
-    let cy = 0.5 * (vis.top + vis.bottom);
-    let position = Point {
-        x: pt_from_f64("segment_label.x", cx)?,
-        y: pt_from_f64("segment_label.y", cy)?,
-    };
-    let rect = chart_text_aabb(
-        position,
-        ChartTextAnchor::Middle,
-        ChartTextBaseline::CapCenter,
-        label.metrics,
-    )?;
-    let cand = Aabb::from_rect(rect);
-
-    let (inset_x, inset_y) = match ctx.orientation {
-        ChartOrientation::Horizontal => (bar_label_gap_pt(ctx.resolved_viewport), 0.0),
-        ChartOrientation::Vertical => {
-            let inset = if ctx.resolved_viewport.is_compact {
-                INSIDE_BAR_INSET_COMPACT_PT
-            } else {
-                INSIDE_BAR_INSET_REGULAR_PT
-            };
-            (inset, inset)
-        }
-    };
-    let fits = cand.left >= vis.left + inset_x
-        && cand.right <= vis.right - inset_x
-        && cand.top >= vis.top + inset_y
-        && cand.bottom <= vis.bottom - inset_y;
-    if !fits || label.occluders.iter().any(|&occ| cand.overlaps(occ)) {
-        return Ok(false);
-    }
-
-    let color = choose_contrasting_color(
-        label.seg_color,
-        ctx.theme.marker_halo_color,
-        ctx.theme.label_color,
-        ctx.theme.marker_halo_color,
-    );
-    label_hosts.push(PrimaryBarLabelHost::FixedInside {
-        own_rects: BarObstacleSpan::new(label.seg_obs_idx, label.seg_obs_idx + 1),
-    });
-    let text_prim_idx = ctx.unclipped_primitives.len();
-    labels.push(PrimaryLabelEntry::new(
-        rect,
-        text_prim_idx,
-        label.text.clone(),
-        label.target.clone(),
-    ));
-    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
-        ChartTag::target(label.target, ChartPart::Label, None),
-        ChartPrimitive::Text(ChartText {
-            content: label.text,
-            position,
-            anchor: ChartTextAnchor::Middle,
-            baseline: ChartTextBaseline::CapCenter,
-            size: ctx.resolved_viewport.typography.value_size,
+    try_emit_inside_bar_value_label(
+        ctx,
+        InsideBarValueLabel {
+            vis_aabb: label.vis_aabb,
+            own_rects: BarObstacleSpan::new(label.seg_obs_idx, label.seg_obs_idx + 1),
+            bar_color: label.seg_color,
             weight: VALUE_LABEL_WEIGHT,
-            italic: false,
-            tnum: true,
-            color,
-        }),
-    ));
-    Ok(true)
+            placement: InsideBarLabelPlacement::Center,
+            measured: &label.measured,
+            occluders: label.occluders,
+            target: label.target,
+        },
+        labels,
+        label_hosts,
+    )
 }
 
 /// Returns the canonical `CHART_LABEL_COLLISION` message prefix for stacked bar presets.
@@ -1568,11 +1969,13 @@ mod tests {
                 name: "A".to_owned(),
                 values: vec![10.0, 0.0],
                 color: rgb(30, 58, 138),
+                value_labels: None,
             },
             PreparedBarSeries {
                 name: "B".to_owned(),
                 values: vec![20.0, -5.0],
                 color: rgb(250, 204, 21),
+                value_labels: None,
             },
         ];
 
@@ -1625,12 +2028,14 @@ mod tests {
         let shaper = TextShaper::new(&fonts);
         let theme = sample_theme();
         let vp = ChartViewport::new(pt(400.0), pt(220.0)).unwrap();
-        let metrics = TextBoxMetrics {
+        let metrics = crate::charts::scene::TextBoxMetrics {
             width: pt(20.0),
             ascent: pt(7.0),
             descent: pt(2.0),
             cap_height: pt(6.0),
         };
+        let label_42 = MeasuredMultilineText::from_single_line("42%".to_owned(), metrics);
+        let label_60 = MeasuredMultilineText::from_single_line("60%".to_owned(), metrics);
 
         for orientation in [ChartOrientation::Horizontal, ChartOrientation::Vertical] {
             let frame_spec = CartesianFrameSpec {
@@ -1667,8 +2072,7 @@ mod tests {
                         vis_aabb: vis,
                         seg_obs_idx: 3,
                         seg_color: rgb(30, 58, 138),
-                        text: "42%".to_owned(),
-                        metrics,
+                        measured: label_42.clone(),
                         occluders: &[],
                         target: ChartTarget::StackedSegment {
                             category_index: 0,
@@ -1719,8 +2123,7 @@ mod tests {
                         vis_aabb: wide,
                         seg_obs_idx: 4,
                         seg_color: rgb(250, 204, 21),
-                        text: "60%".to_owned(),
-                        metrics,
+                        measured: label_60.clone(),
                         occluders: &occ,
                         target: ChartTarget::StackedSegment {
                             category_index: 0,
@@ -1738,8 +2141,7 @@ mod tests {
                         vis_aabb: wide,
                         seg_obs_idx: 4,
                         seg_color: rgb(250, 204, 21),
-                        text: "60%".to_owned(),
-                        metrics,
+                        measured: label_60.clone(),
                         occluders: &[],
                         target: ChartTarget::StackedSegment {
                             category_index: 0,
@@ -1758,6 +2160,282 @@ mod tests {
                     panic!("expected emitted Text primitive");
                 };
                 assert_eq!(light_txt.color, theme.label_color);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn single_line_vertical_bar_metrics_match_pre_increment_2_f64_bit_for_bit() {
+        use crate::text::{FontMeasurer, MeasuredText, WrappedText};
+
+        struct FixedMetricsMeasurer {
+            width: Pt,
+            ascent: Pt,
+            descent: Pt,
+            cap_height: Pt,
+        }
+
+        impl FontMeasurer for FixedMetricsMeasurer {
+            fn cap_height_pt(&self, _style: &TextMeasureStyle<'_>) -> Pt {
+                self.cap_height
+            }
+
+            fn measure_text(&self, _text: &str, _style: &TextMeasureStyle<'_>) -> MeasuredText {
+                MeasuredText {
+                    width: self.width,
+                    ascent: self.ascent,
+                    descent: self.descent,
+                    cap_height: self.cap_height,
+                    missing_glyphs: Vec::new(),
+                }
+            }
+
+            fn wrap_text(
+                &self,
+                _text: &str,
+                _style: &TextMeasureStyle<'_>,
+                _max_width: Pt,
+            ) -> WrappedText {
+                WrappedText {
+                    lines: Vec::new(),
+                    missing_glyphs: Vec::new(),
+                }
+            }
+        }
+
+        // 1. Bundled JetBrains Mono at valueSize = 9.5pt: ascent + descent rounds up by 1 ULP in f32
+        //    inside `TextBlockMetrics::from_box`, so reading `block.height` causes 1-ULP Pt drift.
+        let fonts = bundled_latin_fonts();
+        let shaper = TextShaper::new(&fonts);
+        let mut jb_theme = sample_theme();
+        jb_theme.font_families = vec!["JetBrains Mono".to_owned()];
+        jb_theme.typography.regular.value_size = pt(9.5);
+        let vp = ChartViewport::new(pt(400.0), pt(220.0)).unwrap();
+        let resolved_vp = jb_theme.resolve_viewport(vp).unwrap();
+        let label_gap = bar_label_gap_pt(resolved_vp);
+        let family_refs: Vec<&str> = jb_theme.font_families.iter().map(String::as_str).collect();
+        let style = TextMeasureStyle {
+            families: &family_refs,
+            size: resolved_vp.typography.value_size,
+            weight: VALUE_LABEL_WEIGHT,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        let raw_above = shaper.measure_text("100", &style);
+        let raw_below = shaper.measure_text("-20", &style);
+        let expect_above_asc =
+            f64::from(raw_above.ascent.get()).max(f64::from(raw_above.cap_height.get()));
+        let expect_below_cap = f64::from(raw_below.cap_height.get());
+        let expect_below_asc = f64::from(raw_below.ascent.get()).max(expect_below_cap);
+        let expect_below_desc = f64::from(raw_below.descent.get());
+        let expect_below_h = expect_below_cap + expect_below_desc;
+        let expect_below_total = expect_below_asc + expect_below_desc;
+
+        let tick_len = 3.0_f64;
+        let pads = premeasure_vertical_bar_labels(
+            &VerticalPremeasureArgs {
+                y_lim: Some((-20.0, 100.0)),
+                auto_domain_values: &[],
+                mark_domain_values: &[],
+                capacity: 2,
+                resolved_vp,
+                theme: &jb_theme,
+                fonts: &shaper,
+                bottom_tick_mark_len: tick_len,
+                has_multiline_overrides: false,
+            },
+            |_| {
+                [
+                    Ok(PremeasureLabelEntry {
+                        text: "100".to_owned(),
+                        anchor_val: 100.0,
+                        placement: VerticalLabelPlacement::Above,
+                        weight: VALUE_LABEL_WEIGHT,
+                    }),
+                    Ok(PremeasureLabelEntry {
+                        text: "-20".to_owned(),
+                        anchor_val: -20.0,
+                        placement: VerticalLabelPlacement::Below,
+                        weight: VALUE_LABEL_WEIGHT,
+                    }),
+                ]
+            },
+        )
+        .unwrap();
+
+        let expected_top_pad =
+            pt_non_neg_from_f64("top_pad", label_gap + expect_above_asc).unwrap();
+        let expected_bottom_pad =
+            pt_non_neg_from_f64("bottom_pad", tick_len + label_gap + expect_below_total).unwrap();
+        assert_eq!(
+            pads.top_pad.get().to_bits(),
+            expected_top_pad.get().to_bits(),
+            "JetBrains Mono 9.5pt top_pad drifted from pre-Increment-2 f64 arithmetic"
+        );
+        assert_eq!(
+            pads.bottom_pad.get().to_bits(),
+            expected_bottom_pad.get().to_bits(),
+            "JetBrains Mono 9.5pt bottom_pad drifted from pre-Increment-2 f64 arithmetic"
+        );
+        let VerticalLabelDemandState::Explicit(demands) = &pads.demand_state else {
+            panic!("expected Explicit demands");
+        };
+        assert_eq!(
+            demands[0].extent.to_bits(),
+            (label_gap + expect_above_asc).to_bits(),
+            "JetBrains Mono 9.5pt Above demand extent drifted from pre-Increment-2 f64"
+        );
+        assert_eq!(
+            demands[1].extent.to_bits(),
+            (label_gap + expect_below_h).to_bits(),
+            "JetBrains Mono 9.5pt Below demand extent drifted from pre-Increment-2 f64"
+        );
+        assert_eq!(
+            demands[1].below_tick_shifted_extent.to_bits(),
+            (tick_len + label_gap + expect_below_total).to_bits(),
+            "JetBrains Mono 9.5pt Below tick-shifted extent drifted from pre-Increment-2 f64"
+        );
+
+        // 2. Exact JetBrains Mono 9.5pt metrics + cap_height > ascent via synthetic FontMeasurer
+        //    covering both `premeasure_vertical_bar_labels` and `compute_vertical_bar_label_geometry`.
+        for (ascent_f32, descent_f32, cap_f32) in
+            [(9.69_f32, 2.85_f32, 6.935_f32), (6.0_f32, 2.0_f32, 7.5_f32)]
+        {
+            let measurer = FixedMetricsMeasurer {
+                width: pt(20.0),
+                ascent: pt(ascent_f32),
+                descent: pt(descent_f32),
+                cap_height: pt(cap_f32),
+            };
+            let cap_h = f64::from(cap_f32);
+            let asc = f64::from(ascent_f32).max(cap_h);
+            let desc = f64::from(descent_f32);
+            let pre_below_h = cap_h + desc;
+            let pre_total_h = asc + desc;
+
+            let syn_pads = premeasure_vertical_bar_labels(
+                &VerticalPremeasureArgs {
+                    y_lim: Some((-10.0, 100.0)),
+                    auto_domain_values: &[],
+                    mark_domain_values: &[],
+                    capacity: 2,
+                    resolved_vp,
+                    theme: &jb_theme,
+                    fonts: &measurer,
+                    bottom_tick_mark_len: 0.0,
+                    has_multiline_overrides: false,
+                },
+                |_| {
+                    [
+                        Ok(PremeasureLabelEntry {
+                            text: "100".to_owned(),
+                            anchor_val: 100.0,
+                            placement: VerticalLabelPlacement::Above,
+                            weight: VALUE_LABEL_WEIGHT,
+                        }),
+                        Ok(PremeasureLabelEntry {
+                            text: "-10".to_owned(),
+                            anchor_val: -10.0,
+                            placement: VerticalLabelPlacement::Below,
+                            weight: VALUE_LABEL_WEIGHT,
+                        }),
+                    ]
+                },
+            )
+            .unwrap();
+            let VerticalLabelDemandState::Explicit(syn_demands) = &syn_pads.demand_state else {
+                panic!("expected Explicit demands");
+            };
+            assert_eq!(syn_demands[0].extent.to_bits(), (label_gap + asc).to_bits());
+            assert_eq!(
+                syn_demands[1].extent.to_bits(),
+                (label_gap + pre_below_h).to_bits()
+            );
+            assert_eq!(
+                syn_pads.bottom_pad.get().to_bits(),
+                pt_non_neg_from_f64("bottom_pad", label_gap + pre_below_h)
+                    .unwrap()
+                    .get()
+                    .to_bits()
+            );
+
+            // Verify `compute_vertical_bar_label_geometry` threshold (`raw_y + cap_h + desc > plot_bottom`)
+            // matches pre-Increment-2 f64 arithmetic with zero f32 round-trip drift.
+            let frame_spec = CartesianFrameSpec {
+                orientation: ChartOrientation::Vertical,
+                categories: vec!["A".to_owned(), "B".to_owned()],
+                domain_values: vec![-100.0, 0.0],
+                extra_domain_values: Vec::new(),
+                domain_mode: ValueDomainMode::ZeroAnchored,
+                explicit_lim: Some((-100.0, 0.0)),
+                band_padding: 0.34,
+                axis_label: None,
+                value_fmt: None,
+                secondary_axis: None,
+                forecast_start: None,
+                forecast_tick_color: None,
+                category_tick_step: None,
+                legend_entries: Vec::new(),
+                legend_loc: None,
+                legend_ncol: None,
+                top_pad: Pt::ZERO,
+                bottom_pad: Pt::ZERO,
+                right_pad: Pt::ZERO,
+                left_pad: Pt::ZERO,
+                chrome: crate::charts::CartesianChrome {
+                    tick_marks: crate::spec::ChartVisibility::Visible,
+                    ..crate::charts::CartesianChrome::default()
+                },
+            };
+            let single_block = TextBlockMetrics::from_box(crate::charts::scene::TextBoxMetrics {
+                width: pt(20.0),
+                ascent: pt(ascent_f32),
+                descent: pt(descent_f32),
+                cap_height: pt(cap_f32),
+            });
+            assert_eq!(
+                single_block.total_height_f64().to_bits(),
+                pre_total_h.to_bits()
+            );
+            render_cartesian_frame_with(&frame_spec, vp, &jb_theme, &measurer, |ctx| {
+                // Choose an anchor value whose `raw_y + pre_below_h` sits strictly below `plot_bottom`
+                // while `raw_y + (f64::from(block.height.get()) - above_cap)` would cross `plot_bottom`
+                // if `block.height` rounded up by 1 ULP!
+                let plot_bottom =
+                    f64::from(ctx.plot_box.y().get()) + f64::from(ctx.plot_box.height().get());
+                let plot_top = f64::from(ctx.plot_box.y().get());
+                let target_anchor_y = (plot_bottom - label_gap - pre_below_h).next_down();
+                let frac = (target_anchor_y - plot_top) / (plot_bottom - plot_top);
+                let anchor_val = -100.0 * frac;
+                let mapped_y = f64::from(ctx.value_scale.map(anchor_val)?.get());
+                let raw_y = mapped_y + label_gap;
+                let pre_shifted = raw_y + pre_below_h > plot_bottom;
+                let expected_y = if pre_shifted {
+                    raw_y.max(
+                        plot_bottom
+                            + ctx.bottom_tick_mark_len
+                            + label_gap
+                            + (asc - cap_h).max(0.0),
+                    )
+                } else {
+                    raw_y
+                };
+                let (pos, _, _) = compute_vertical_bar_label_geometry(
+                    ctx,
+                    ctx.category_scale.center(0).unwrap(),
+                    anchor_val,
+                    VerticalLabelPlacement::Below,
+                    single_block,
+                    "value_label.y",
+                )?;
+                assert_eq!(
+                    pos.y.get().to_bits(),
+                    pt_from_f64("value_label.y", expected_y)?.get().to_bits(),
+                    "compute_vertical_bar_label_geometry Below threshold drifted from pre-Increment-2 f64"
+                );
                 Ok(())
             })
             .unwrap();

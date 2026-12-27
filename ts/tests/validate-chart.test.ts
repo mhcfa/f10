@@ -4238,4 +4238,220 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       "spec.highlights[0].unknown",
     );
   });
+
+  it("preserves all Increment 2 (Tier 1b) fields without stripping, rejects sparse/invalid label arrays, and rejects valueLabels on stackedArea", () => {
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["FY22\nAct", "FY23\nAct"],
+              values: [1e100, -0],
+              valueLabelPlacement: "insideEnd",
+              valueLabels: ["$100M\nBase", null],
+              marks: [
+                {
+                  type: "callout",
+                  categoryIndex: 1,
+                  value: -0,
+                  text: "Note\nLine2",
+                  style: "plain",
+                  leaderStyle: "curved",
+                  pointer: "anchor",
+                },
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 1e100,
+                  endValue: 2e100,
+                  label: "+100%",
+                  style: "plain",
+                },
+              ],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [60, 70], valueLabels: ["60\n(60%)", null] }],
+              totalLabels: ["60\nTot", null],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [
+                { label: "Start", kind: "total", value: 100, valueLabel: "$100M" },
+                {
+                  label: "FX",
+                  kind: "delta",
+                  value: -10,
+                  color: "accent",
+                  valueLabel: "-10\n(FX)",
+                },
+              ],
+              valueLabelPlacement: "insideCenter",
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "S", points: [{ x: 1, y: 2, label: "A\nB" }] }],
+              marks: [
+                {
+                  type: "callout",
+                  x: 1,
+                  y: 2,
+                  text: "Outlier\nPoint",
+                  style: "plain",
+                  leaderStyle: "curved",
+                  pointer: "label",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Direct chart mark normalizers preserve style / leaderStyle / pointer.
+    expect(
+      normalizeChartMark(
+        {
+          type: "callout",
+          categoryIndex: 0,
+          value: -0,
+          text: "Hi",
+          style: "plain",
+          leaderStyle: "curved",
+          pointer: "label",
+        },
+        "marks[0]",
+      ),
+    ).toEqual({
+      type: "callout",
+      categoryIndex: 0,
+      value: 0,
+      text: "Hi",
+      style: "plain",
+      leaderStyle: "curved",
+      pointer: "label",
+    });
+    expect(
+      normalizeXyChartMark(
+        {
+          type: "callout",
+          x: -0,
+          y: 1e100,
+          text: "Hi",
+          style: "plain",
+          leaderStyle: "curved",
+          pointer: "anchor",
+        },
+        "marks[0]",
+      ),
+    ).toEqual({
+      type: "callout",
+      x: 0,
+      y: 1e100,
+      text: "Hi",
+      style: "plain",
+      leaderStyle: "curved",
+      pointer: "anchor",
+    });
+    expect(
+      normalizeChartMark(
+        {
+          type: "growthArrow",
+          startIndex: 0,
+          endIndex: 1,
+          startValue: 1,
+          endValue: 2,
+          label: "+100%",
+          style: "plain",
+        },
+        "marks[0]",
+      ),
+    ).toEqual({
+      type: "growthArrow",
+      startIndex: 0,
+      endIndex: 1,
+      startValue: 1,
+      endValue: 2,
+      label: "+100%",
+      style: "plain",
+    });
+
+    // Sparse holes & non-string/non-null elements rejected with exact astPath.
+    const sparse: (string | null)[] = [];
+    sparse[0] = "ok";
+    sparse[2] = "after-hole";
+    expectInvalidValueAt(
+      () =>
+        normalizeChartSpec(
+          {
+            type: "timelineBars",
+            categories: ["A", "B", "C"],
+            values: [1, 2, 3],
+            valueLabels: sparse,
+          },
+          "spec",
+        ),
+      "spec.valueLabels[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartSpec(
+          {
+            type: "stackedHorizontalBars",
+            categories: ["A", "B", "C"],
+            series: [{ name: "S", values: [1, 2, 3] }],
+            totalLabels: sparse,
+          },
+          "spec",
+        ),
+      "spec.totalLabels[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "groupedBars",
+            categories: ["A"],
+            series: [{ name: "S", values: [1], valueLabels: [42] }],
+          },
+          "spec",
+        ]),
+      "spec.series[0].valueLabels[0]",
+    );
+
+    // stackedArea rejects valueLabels on AreaSeriesSpec via normalizeStackedAreaSpec.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeStackedAreaSpec, undefined, [
+          {
+            categories: ["Q1", "Q2"],
+            series: [{ name: "S", values: [1, 2], valueLabels: ["1", "2"] }],
+          },
+          "spec",
+        ]),
+      "spec.series[0].valueLabels",
+    );
+  });
 });

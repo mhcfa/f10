@@ -1115,16 +1115,18 @@ fn direct_api_render_sankey_validates_inputs_strictly() {
         })
     ));
 
-    // Control char in stage label.
-    let mut bad_hdr = base.clone();
-    bad_hdr.stages[0].label = Some("A\nB".to_owned());
-    assert!(matches!(
-        render_sankey(&bad_hdr, vp, &theme, &shaper),
-        Err(ChartError::InvalidInput {
-            field: "stages",
-            ..
-        })
-    ));
+    // Control char (`\r`) and blank line (`\n\n`) in multi-line stage label.
+    for bad_label in ["A\rB", "A\n\nB"] {
+        let mut bad_hdr = base.clone();
+        bad_hdr.stages[0].label = Some(bad_label.to_owned());
+        assert!(matches!(
+            render_sankey(&bad_hdr, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput {
+                field: "stages",
+                ..
+            })
+        ));
+    }
 
     // Blank node id.
     let mut blank_id = base.clone();

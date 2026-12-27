@@ -1024,6 +1024,7 @@ fn paint_chart_scene_zero_area_clip_rect_keeps_text_cursor_aligned() {
         domains: None,
         category_ticks: None,
         legend: None,
+        value_labels: None,
         segment_labels: None,
         end_labels: None,
         stacked_area: None,

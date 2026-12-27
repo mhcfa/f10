@@ -4,7 +4,8 @@ use crate::charts::legend::FrameSpacing;
 use crate::charts::scales::{BandScale, LinearScale, NiceLinearDomain};
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
-    LabeledRect, TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    ChartTextRenderStyle, LabeledRect, MeasuredMultilineText, TextBoxMetrics, chart_text_aabb,
+    layout_multiline_text, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartChromeKind, ChartTag};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
@@ -364,6 +365,47 @@ pub(super) fn push_frame_text(
     Ok(emitted_box)
 }
 
+struct FrameTextPlacement {
+    position: Point,
+    anchor: ChartTextAnchor,
+    baseline: ChartTextBaseline,
+}
+
+fn push_frame_multiline_text(
+    primitives: &mut Vec<ChartPrimitive>,
+    label_boxes: &mut Vec<Rect>,
+    measured: Option<&MeasuredMultilineText>,
+    fallback_content: &str,
+    placement: FrameTextPlacement,
+    style: ChartTextRenderStyle,
+) -> Result<Option<Rect>, ChartError> {
+    if let Some(m) = measured {
+        let (leaves, rect) = layout_multiline_text(
+            m,
+            placement.position,
+            placement.anchor,
+            placement.baseline,
+            style,
+        )?;
+        label_boxes.push(rect);
+        primitives.extend(leaves);
+        Ok(Some(rect))
+    } else {
+        primitives.push(ChartPrimitive::Text(ChartText {
+            content: fallback_content.to_owned(),
+            position: placement.position,
+            anchor: placement.anchor,
+            baseline: placement.baseline,
+            size: style.size,
+            weight: style.weight,
+            italic: style.italic,
+            tnum: style.tnum,
+            color: style.color,
+        }));
+        Ok(None)
+    }
+}
+
 pub(super) fn emit_axis_labels_and_ticks(
     primitives: &mut Vec<ChartPrimitive>,
     label_boxes: &mut Vec<Rect>,
@@ -467,21 +509,26 @@ pub(super) fn emit_axis_labels_and_ticks(
                     } else {
                         (TICK_WEIGHT, env.theme.label_color)
                     };
-                    let emitted = push_frame_text(
+                    let emitted = push_frame_multiline_text(
                         primitives,
                         label_boxes,
-                        ChartText {
-                            content: cat.clone(),
+                        env.metrics
+                            .category_metrics
+                            .get(idx)
+                            .and_then(Option::as_ref),
+                        cat,
+                        FrameTextPlacement {
                             position: Point { x: cx, y: cat_y },
                             anchor: ChartTextAnchor::Middle,
                             baseline: ChartTextBaseline::Hanging,
+                        },
+                        ChartTextRenderStyle {
                             size: typo.tick_size,
                             weight,
                             italic: false,
                             tnum: false,
                             color,
                         },
-                        env.metrics.category_metrics.get(idx).copied().flatten(),
                     )?;
                     if let Some(rect) = emitted {
                         category_tick_boxes.push(LabeledRect {
@@ -659,22 +706,33 @@ pub(super) fn emit_axis_labels_and_ticks(
                     } else {
                         (TICK_WEIGHT, env.theme.label_color)
                     };
-                    push_frame_text(
+                    let emitted = push_frame_multiline_text(
                         primitives,
                         label_boxes,
-                        ChartText {
-                            content: cat.clone(),
+                        env.metrics
+                            .category_metrics
+                            .get(idx)
+                            .and_then(Option::as_ref),
+                        cat,
+                        FrameTextPlacement {
                             position: Point { x: cat_x, y: cy },
                             anchor: ChartTextAnchor::End,
                             baseline: ChartTextBaseline::CapCenter,
+                        },
+                        ChartTextRenderStyle {
                             size: typo.tick_size,
                             weight,
                             italic: false,
                             tnum: false,
                             color,
                         },
-                        env.metrics.category_metrics.get(idx).copied().flatten(),
                     )?;
+                    if let Some(rect) = emitted {
+                        category_tick_boxes.push(LabeledRect {
+                            rect,
+                            text: cat.clone(),
+                        });
+                    }
                 }
             }
 

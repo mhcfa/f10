@@ -89,7 +89,7 @@ impl MeasuredCandidate {
 /// Pre-measured progressive tile label candidates for one treemap item.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedTileLabel {
-    pub(super) name: MeasuredCandidate,
+    pub(super) name_lines: Vec<MeasuredCandidate>,
     pub(super) metric: Option<MeasuredCandidate>,
     pub(super) metric_split: Option<(String, String)>,
     pub(super) inline: Option<MeasuredCandidate>,
@@ -275,22 +275,34 @@ pub(super) fn premeasure_tile_labels(
 
     let mut out = Vec::with_capacity(items.len());
     for &(label, value, grand_share) in items {
-        let name = measure_candidate(label.to_owned(), &name_style, env.fonts, missing_glyphs);
+        let name_lines: Vec<MeasuredCandidate> = label
+            .split('\n')
+            .map(|line| measure_candidate(line.to_owned(), &name_style, env.fonts, missing_glyphs))
+            .collect();
+        let has_explicit_newline = label.contains('\n');
         let formatted_metric =
             format_metric(value, grand_share, mode, env.value_fmt, effective_pct)?;
         let (metric, metric_split, inline) = match formatted_metric {
             Some(m) => {
-                let inline_str = format!("{label} {}", m.combined);
+                let inline_cand = if has_explicit_newline {
+                    None
+                } else {
+                    let inline_str = format!("{label} {}", m.combined);
+                    Some(measure_candidate(
+                        inline_str,
+                        &inline_style,
+                        env.fonts,
+                        missing_glyphs,
+                    ))
+                };
                 let metric_cand =
                     measure_candidate(m.combined, &metric_style, env.fonts, missing_glyphs);
-                let inline_cand =
-                    measure_candidate(inline_str, &inline_style, env.fonts, missing_glyphs);
-                (Some(metric_cand), m.split, Some(inline_cand))
+                (Some(metric_cand), m.split, inline_cand)
             }
             None => (None, None, None),
         };
         out.push(Some(PreparedTileLabel {
-            name,
+            name_lines,
             metric,
             metric_split,
             inline,
@@ -375,6 +387,7 @@ pub(super) enum TreemapLabelOutcome {
 
 enum TileBlock<'a> {
     Single(&'a MeasuredCandidate),
+    Borrowed(&'a [MeasuredCandidate]),
     Multi(Vec<MeasuredCandidate>),
 }
 
@@ -382,6 +395,7 @@ impl<'a> TileBlock<'a> {
     fn as_slice(&self) -> &[MeasuredCandidate] {
         match self {
             Self::Single(cand) => std::slice::from_ref(*cand),
+            Self::Borrowed(lines) => lines,
             Self::Multi(lines) => lines.as_slice(),
         }
     }
@@ -565,30 +579,49 @@ pub(super) fn try_emit_tile_label(
     );
     let x = inner_left + LABEL_QUANT_MARGIN_PT;
 
-    // Resolve horizontal name block once lazily (zero wrap_text calls when 1-line fits).
-    let name_block: Option<TileBlock<'_>> =
-        if candidate_fits_right(x, inner_top, inner_right, &prepared.name)? {
-            Some(TileBlock::Single(&prepared.name))
-        } else {
-            let wrap_max_w = pt_non_neg_from_f64(
-                "treemap.tile_label.wrap_max_w",
-                (inner_right - x - LABEL_QUANT_MARGIN_PT).max(0.0),
-            )?;
-            let name_style = tile_name_style(family_refs, typo);
-            let wrapped = fonts.wrap_text(&prepared.name.text, &name_style, wrap_max_w);
-            if (2..=MAX_WRAPPED_NAME_LINES).contains(&wrapped.lines.len())
-                && !wrapped.lines.iter().any(|l| l.text.is_empty())
-            {
-                let lines = wrapped
-                    .lines
-                    .into_iter()
-                    .map(|l| candidate_from_wrapped_line(l, false))
-                    .collect();
-                Some(TileBlock::Multi(lines))
+    // Resolve horizontal name block once lazily (zero wrap_text calls when every explicit line fits).
+    let mut all_explicit_fit = true;
+    for line in &prepared.name_lines {
+        if !candidate_fits_right(x, inner_top, inner_right, line)? {
+            all_explicit_fit = false;
+            break;
+        }
+    }
+    let name_block: Option<TileBlock<'_>> = if all_explicit_fit {
+        Some(TileBlock::Borrowed(&prepared.name_lines))
+    } else {
+        let max_lines = prepared.name_lines.len().max(MAX_WRAPPED_NAME_LINES);
+        let wrap_max_w = pt_non_neg_from_f64(
+            "treemap.tile_label.wrap_max_w",
+            (inner_right - x - LABEL_QUANT_MARGIN_PT).max(0.0),
+        )?;
+        let name_style = tile_name_style(family_refs, typo);
+        let mut expanded = Vec::with_capacity(max_lines);
+        let mut valid = true;
+        for line in &prepared.name_lines {
+            if candidate_fits_right(x, inner_top, inner_right, line)? {
+                expanded.push(line.clone());
             } else {
-                None
+                let wrapped = fonts.wrap_text(&line.text, &name_style, wrap_max_w);
+                if wrapped.lines.len() < 2 || wrapped.lines.iter().any(|l| l.text.is_empty()) {
+                    valid = false;
+                    break;
+                }
+                for wl in wrapped.lines {
+                    expanded.push(candidate_from_wrapped_line(wl, false));
+                }
             }
-        };
+            if expanded.len() > max_lines {
+                valid = false;
+                break;
+            }
+        }
+        if valid && !expanded.is_empty() && expanded.len() <= max_lines {
+            Some(TileBlock::Multi(expanded))
+        } else {
+            None
+        }
+    };
 
     // 1. Stacked Full (multi-part modes only): name_block + metric_block.
     if let (Some(metric), Some(name_lines)) = (prepared.metric.as_ref(), name_block.as_ref()) {

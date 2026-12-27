@@ -2,8 +2,9 @@
 
 use super::common::{
     check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim, validate_finite_f64,
-    validate_marker_placement, validate_non_blank_text, validate_optional_color_spec,
-    validate_optional_non_blank_text, validate_optional_value_fmt, validate_slot_index,
+    validate_marker_placement, validate_multiline_non_blank_text, validate_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    validate_slot_index,
 };
 use super::{
     ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedCategoryLineMark,
@@ -259,7 +260,11 @@ pub(super) fn validate_chart_marks(
                     &mark_path,
                 )?;
                 let value = validate_finite_f64(co.value, &format!("{mark_path}.value"))?;
-                validate_non_blank_text(&co.text, "callout text", &format!("{mark_path}.text"))?;
+                validate_multiline_non_blank_text(
+                    &co.text,
+                    "callout text",
+                    &format!("{mark_path}.text"),
+                )?;
                 let color = validate_optional_color_spec(
                     co.color.as_deref(),
                     active_theme,
@@ -271,6 +276,9 @@ pub(super) fn validate_chart_marks(
                     value,
                     text: co.text.clone(),
                     color,
+                    style: co.style,
+                    leader_style: co.leader_style,
+                    pointer: co.pointer,
                 }));
             }
             ChartMarkSpec::GrowthArrow(ga) => {
@@ -353,6 +361,7 @@ pub(super) fn validate_chart_marks(
                     end_value,
                     label: ga.label.clone(),
                     color,
+                    style: ga.style,
                 }));
             }
             ChartMarkSpec::LineOverlay(lo) => {

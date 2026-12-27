@@ -28,8 +28,8 @@ use crate::charts::multi_scenario_lines::series::{
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
-    ChartTextBaseline, pt_non_neg_from_f64, quote_collision_text,
+    ChartClipState, ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
+    pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::ChartTarget;
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
@@ -91,15 +91,15 @@ fn resolve_line_overlay_scale<'a>(
     }
 }
 
-/// Appends `plot_aabb`-clamped optical `lineOverlay` marker AABBs without mutating clip state.
-pub(super) fn collect_line_overlay_fixed_marker_obstacles(
-    ctx: &CartesianPlotContext<'_>,
+/// Appends `plot_aabb`-clamped optical `lineOverlay` marker AABBs from explicit scales without
+/// mutating clip state (shared by Pass 3 obstacle collection and inside-bar fallback probing).
+pub(super) fn collect_line_overlay_fixed_marker_obstacles_from_scales(
+    scales: crate::charts::marks::FixedMarkObstacleScales<'_>,
     lo: &LineOverlayMark,
     overlay_idx: usize,
-    plot_aabb: Aabb,
     out: &mut Vec<Aabb>,
 ) -> Result<(), ChartError> {
-    match ctx.orientation {
+    match scales.orientation {
         ChartOrientation::Vertical => {}
         ChartOrientation::Horizontal => {
             return Err(ChartError::InvalidInput {
@@ -108,16 +108,15 @@ pub(super) fn collect_line_overlay_fixed_marker_obstacles(
             });
         }
     }
-    let style = resolve_line_overlay_style(lo, overlay_idx, ctx.theme);
+    let style = resolve_line_overlay_style(lo, overlay_idx, scales.theme);
     let Some(shape) = style.marker else {
         return Ok(());
     };
     let Some((first_idx, last_idx)) = sparse_non_null_bounds(&lo.values) else {
         return Ok(());
     };
-    let marker_radius_f64 =
-        emphasis_marker_radius_pt(style.emphasis, ctx.resolved_viewport.is_compact);
-    let scale = resolve_line_overlay_scale(lo, ctx.value_scale, ctx.secondary_value_scale)?;
+    let marker_radius_f64 = emphasis_marker_radius_pt(style.emphasis, scales.is_compact);
+    let scale = resolve_line_overlay_scale(lo, scales.primary_scale, scales.secondary_scale)?;
     let (d_min, d_max) = scale.domain();
     for (idx, opt_val) in lo.values.iter().enumerate() {
         let Some(raw_val) = opt_val else {
@@ -130,9 +129,16 @@ pub(super) fn collect_line_overlay_fixed_marker_obstacles(
         if val < d_min || val > d_max {
             continue;
         }
-        let cx = category_center(ctx, idx)?;
+        let cx = scales
+            .category_scale
+            .center(idx)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "categories",
+                message: format!("category index {idx} out of band scale bounds"),
+            })?;
         let cy = scale.map(val)?;
-        if let Some(aabb) = clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, plot_aabb)
+        if let Some(aabb) =
+            clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, scales.plot_aabb)
         {
             out.push(aabb);
         }
@@ -394,16 +400,13 @@ fn protect_primary_labels_over_overlays(
             primary_labels.set_segment_backdrop(i, pill_rect, hard_obstacles);
         }
         if let Some(t_idx) = text_prim_idx
-            && let Some(text) = ctx
-                .unclipped_primitives
-                .get_mut(t_idx)
-                .and_then(ChartPrimitive::as_text_mut)
+            && let Some(prim) = ctx.unclipped_primitives.get_mut(t_idx)
         {
-            text.color = resolve_legible_label_color(
-                text.color,
-                ctx.theme.callout_fill,
-                ctx.theme.label_color,
-            );
+            let backdrop_fill = ctx.theme.callout_fill;
+            let fallback_color = ctx.theme.label_color;
+            prim.for_each_text_mut(&mut |text| {
+                text.color = resolve_legible_label_color(text.color, backdrop_fill, fallback_color);
+            });
         }
     }
 

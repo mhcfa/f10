@@ -181,7 +181,7 @@ fn s20_scenario_2_pass1_chart_and_chart_theme_fail_fast_validation_and_exact_pat
 
     // (d) Control chars (before format/blank), blank strings, `legendNcol: 0`, and non-finite `values`/`yLim`.
     let mut ctrl_cat = base.clone();
-    ctrl_cat["pages"][0]["root"]["spec"]["categories"][1] = json!("FY\n23");
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][1] = json!("FY\r23");
     let err = ingest_value(&ctrl_cat).unwrap_err();
     assert_eq!(err.code(), ErrorCode::ControlCharacter);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
@@ -309,7 +309,7 @@ fn stacked_timeline_bars_pass1_validation_and_exact_ast_paths() {
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
 
     let mut ctrl_cat = base.clone();
-    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("FY\n22");
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("FY\r22");
     let err = ingest_value(&ctrl_cat).unwrap_err();
     assert_eq!(err.code(), ErrorCode::ControlCharacter);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[0]"));
@@ -571,7 +571,7 @@ fn grouped_bars_pass1_validation_and_exact_ast_paths() {
     let ValidatedChartSpec::GroupedBars(ref gb) = chart.spec else {
         panic!("expected ValidatedChartSpec::GroupedBars");
     };
-    assert!(gb.show_values);
+    assert_eq!(gb.value_label_mode, crate::charts::ValueLabelMode::Outside);
     assert_eq!(gb.series[0].values[1], 0.0);
     assert!(gb.series[0].values[1].is_sign_positive());
     assert_eq!(gb.series[1].values[2], 0.0);
@@ -635,7 +635,7 @@ fn grouped_bars_pass1_validation_and_exact_ast_paths() {
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
 
     let mut ctrl_cat = base.clone();
-    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("No\nrth");
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("No\rrth");
     let err = ingest_value(&ctrl_cat).unwrap_err();
     assert_eq!(err.code(), ErrorCode::ControlCharacter);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[0]"));
@@ -876,7 +876,7 @@ fn c02_scenario_1_and_7_theme_slots_and_variance_bridge_pass1_validation() {
     assert_eq!(vb.steps[1].kind, BridgeStepKind::Delta);
     assert_eq!(vb.steps[1].value, 0.0);
     assert!(vb.steps[1].value.is_sign_positive());
-    assert!(vb.show_values);
+    assert_eq!(vb.value_label_mode, crate::charts::ValueLabelMode::Outside);
 
     // 1. Empty `steps` -> InvalidChart at `...steps`.
     let mut empty = base.clone();

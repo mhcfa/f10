@@ -34,7 +34,8 @@ fn base_horizontal_bars(categories: &[&str], values: Vec<f64>) -> HorizontalBars
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
@@ -321,7 +322,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
 
     // showValues: false sets both left_pad and right_pad to 0pt, expanding plot width.
     let mut pos_hidden = pos.clone();
-    pos_hidden.show_values = false;
+    pos_hidden.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_hidden = render_horizontal_bars(&pos_hidden, vp, &theme, &shaper).unwrap();
     assert!(out_hidden.scene.plot_box.width() > out_pos.scene.plot_box.width());
     assert_eq!(out_hidden.scene.plot_box.x(), out_pos.scene.plot_box.x());
@@ -719,6 +720,9 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
             value: 5.0,
             text: "Bad".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         legend_ncol: NonZeroUsize::new(1),
         ..base_horizontal_bars(&["A"], vec![10.0])

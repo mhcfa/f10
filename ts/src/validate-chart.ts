@@ -11,7 +11,10 @@ import type {
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
   BubbleSpec,
+  CalloutLeaderStyle,
   CalloutMarkSpec,
+  CalloutPointer,
+  CalloutStyle,
   CartesianChromeOptions,
   CategoryBandSpanSpec,
   CategoryLineMarkSpec,
@@ -30,6 +33,7 @@ import type {
   GroupedHorizontalBarsSpec,
   GroupedTreemapSpec,
   GrowthArrowMarkSpec,
+  GrowthArrowStyle,
   HorizontalBarsSpec,
   HorizontalCartesianChromeOptions,
   LineGapMode,
@@ -75,6 +79,7 @@ import type {
   TreemapSpec,
   ValueBandSpanSpec,
   ValueDomainMode,
+  ValueLabelPlacement,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
   XAxisPosition,
@@ -166,6 +171,9 @@ const XY_CALLOUT_MARK_KEYS = keysOf<XyCalloutMarkSpec>({
   y: true,
   text: true,
   color: true,
+  style: true,
+  leaderStyle: true,
+  pointer: true,
 });
 const PRIMARY_LINE_OVERLAY_AXIS_KEYS = keysOf<PrimaryLineOverlayAxisSpec>({ type: true });
 const SECONDARY_LINE_OVERLAY_AXIS_KEYS = keysOf<SecondaryLineOverlayAxisSpec>({
@@ -227,6 +235,9 @@ const CALLOUT_MARK_KEYS = keysOf<CalloutMarkSpec>({
   value: true,
   text: true,
   color: true,
+  style: true,
+  leaderStyle: true,
+  pointer: true,
 });
 const GROWTH_ARROW_MARK_KEYS = keysOf<GrowthArrowMarkSpec>({
   type: true,
@@ -238,8 +249,15 @@ const GROWTH_ARROW_MARK_KEYS = keysOf<GrowthArrowMarkSpec>({
   endValue: true,
   label: true,
   color: true,
+  style: true,
 });
-const BAR_SERIES_KEYS = keysOf<BarSeriesSpec>({ name: true, values: true, color: true });
+const AREA_SERIES_KEYS = keysOf<AreaSeriesSpec>({ name: true, values: true, color: true });
+const BAR_SERIES_KEYS = keysOf<BarSeriesSpec>({
+  name: true,
+  values: true,
+  color: true,
+  valueLabels: true,
+});
 const BAR_HIGHLIGHT_KEYS = keysOf<BarHighlightSpec>({ indices: true, color: true, label: true });
 const LINE_SERIES_KEYS = keysOf<LineSeriesSpec>({
   name: true,
@@ -255,6 +273,7 @@ const VARIANCE_BRIDGE_STEP_KEYS = keysOf<VarianceBridgeStepSpec>({
   kind: true,
   value: true,
   color: true,
+  valueLabel: true,
 });
 const FOOTBALL_FIELD_RANGE_KEYS = keysOf<FootballFieldRangeSpec>({
   label: true,
@@ -340,6 +359,8 @@ export const TIMELINE_BARS_KEYS = taggedKeys<TimelineBarsSpec>({
   valueFmt: true,
   yLim: true,
   showValues: true,
+  valueLabelPlacement: true,
+  valueLabels: true,
   categoryTickStep: true,
   legendLoc: true,
   legendNcol: true,
@@ -354,6 +375,7 @@ export const STACKED_TIMELINE_BARS_KEYS = taggedKeys<StackedTimelineBarsSpec>({
   valueFmt: true,
   yLim: true,
   showTotals: true,
+  totalLabels: true,
   segmentLabels: true,
   categoryTickStep: true,
   legendLoc: true,
@@ -368,6 +390,7 @@ export const GROUPED_BARS_KEYS = taggedKeys<GroupedBarsSpec>({
   valueFmt: true,
   yLim: true,
   showValues: true,
+  valueLabelPlacement: true,
   categoryTickStep: true,
   legendLoc: true,
   legendNcol: true,
@@ -418,6 +441,7 @@ export const VARIANCE_BRIDGE_KEYS = taggedKeys<VarianceBridgeSpec>({
   valueFmt: true,
   yLim: true,
   showValues: true,
+  valueLabelPlacement: true,
   categoryTickStep: true,
   legendLoc: true,
   legendNcol: true,
@@ -441,6 +465,8 @@ export const HORIZONTAL_BARS_KEYS = taggedKeys<HorizontalBarsSpec>({
   valueFmt: true,
   xLim: true,
   showValues: true,
+  valueLabelPlacement: true,
+  valueLabels: true,
   legendLoc: true,
   legendNcol: true,
   ...HORIZONTAL_CARTESIAN_CHROME_KEY_RECORD,
@@ -453,6 +479,7 @@ export const GROUPED_HORIZONTAL_BARS_KEYS = taggedKeys<GroupedHorizontalBarsSpec
   valueFmt: true,
   xLim: true,
   showValues: true,
+  valueLabelPlacement: true,
   legendLoc: true,
   legendNcol: true,
   ...HORIZONTAL_CARTESIAN_CHROME_KEY_RECORD,
@@ -465,6 +492,7 @@ export const STACKED_HORIZONTAL_BARS_KEYS = taggedKeys<StackedHorizontalBarsSpec
   valueFmt: true,
   xLim: true,
   showTotals: true,
+  totalLabels: true,
   segmentLabels: true,
   legendLoc: true,
   legendNcol: true,
@@ -768,6 +796,9 @@ export function normalizeXyChartMark(
           y: number;
           text: string;
           color?: string;
+          style?: CalloutStyle;
+          leaderStyle?: CalloutLeaderStyle;
+          pointer?: CalloutPointer;
         } = {
           type: "callout",
           x: normalizeFiniteF64(mark.x, joinAstPath(astPath, "x")),
@@ -775,6 +806,9 @@ export function normalizeXyChartMark(
           text: mark.text,
         };
         if (mark.color !== undefined) out.color = mark.color;
+        if (mark.style !== undefined) out.style = mark.style;
+        if (mark.leaderStyle !== undefined) out.leaderStyle = mark.leaderStyle;
+        if (mark.pointer !== undefined) out.pointer = mark.pointer;
         return out;
       });
     default:
@@ -1002,6 +1036,9 @@ export function normalizeChartMark(
           value: number;
           text: string;
           color?: string;
+          style?: CalloutStyle;
+          leaderStyle?: CalloutLeaderStyle;
+          pointer?: CalloutPointer;
         } = {
           type: "callout",
           categoryIndex: normalizeFiniteNumber(
@@ -1012,6 +1049,9 @@ export function normalizeChartMark(
           text: mark.text,
         };
         if (mark.color !== undefined) out.color = mark.color;
+        if (mark.style !== undefined) out.style = mark.style;
+        if (mark.leaderStyle !== undefined) out.leaderStyle = mark.leaderStyle;
+        if (mark.pointer !== undefined) out.pointer = mark.pointer;
         return out;
       });
     case "growthArrow":
@@ -1027,6 +1067,7 @@ export function normalizeChartMark(
           endValue: number;
           label: string;
           color?: string;
+          style?: GrowthArrowStyle;
         } = {
           type: "growthArrow",
           startIndex: normalizeFiniteNumber(mark.startIndex, joinAstPath(astPath, "startIndex")),
@@ -1048,6 +1089,7 @@ export function normalizeChartMark(
           );
         }
         if (mark.color !== undefined) out.color = mark.color;
+        if (mark.style !== undefined) out.style = mark.style;
         return out;
       });
     case "lineOverlay":
@@ -1069,13 +1111,45 @@ function normalizeDenseValuesArray(
   );
 }
 
-export function normalizeBarSeries(
-  series: BarSeriesSpec,
+function normalizeOptionalSparseLabelsArray(
+  rawLabels: readonly (string | null)[] | undefined,
+  fieldPath: string,
+  seen: Set<object>,
+): readonly (string | null)[] | undefined {
+  if (rawLabels === undefined) return undefined;
+  assertArrayInput(rawLabels, fieldPath);
+  return withCycleGuard(rawLabels, fieldPath, seen, () => {
+    const out: (string | null)[] = [];
+    for (let idx = 0; idx < rawLabels.length; idx += 1) {
+      const entryPath = `${fieldPath}[${idx}]`;
+      if (!(idx in rawLabels)) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `invalid value at \`${entryPath}\`: sparse array hole is not allowed`,
+          { astPath: entryPath },
+        );
+      }
+      const entry: unknown = rawLabels[idx];
+      if (entry !== null && typeof entry !== "string") {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `invalid value at \`${entryPath}\`: expected string or null`,
+          { astPath: entryPath },
+        );
+      }
+      out.push(entry);
+    }
+    return out;
+  });
+}
+
+export function normalizeAreaSeries(
+  series: AreaSeriesSpec,
   astPath: string,
   seen: Set<object> = new Set(),
-): BarSeriesSpec {
+): AreaSeriesSpec {
   return withObjectCycleGuard(series, astPath, seen, () => {
-    assertAllowedKeys(series, BAR_SERIES_KEYS, "bar series", astPath);
+    assertAllowedKeys(series, AREA_SERIES_KEYS, "area series", astPath);
     const values = normalizeDenseValuesArray(series.values, astPath, seen);
     const out: {
       name: string;
@@ -1086,6 +1160,34 @@ export function normalizeBarSeries(
       values,
     };
     if (series.color !== undefined) out.color = series.color;
+    return out;
+  });
+}
+
+export function normalizeBarSeries(
+  series: BarSeriesSpec,
+  astPath: string,
+  seen: Set<object> = new Set(),
+): BarSeriesSpec {
+  return withObjectCycleGuard(series, astPath, seen, () => {
+    assertAllowedKeys(series, BAR_SERIES_KEYS, "bar series", astPath);
+    const values = normalizeDenseValuesArray(series.values, astPath, seen);
+    const valueLabels = normalizeOptionalSparseLabelsArray(
+      series.valueLabels,
+      joinAstPath(astPath, "valueLabels"),
+      seen,
+    );
+    const out: {
+      name: string;
+      values: readonly number[];
+      color?: string;
+      valueLabels?: readonly (string | null)[];
+    } = {
+      name: series.name,
+      values,
+    };
+    if (series.color !== undefined) out.color = series.color;
+    if (valueLabels !== undefined) out.valueLabels = valueLabels;
     return out;
   });
 }
@@ -1460,6 +1562,8 @@ export function normalizeTimelineBarsFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showValues?: boolean;
+      valueLabelPlacement?: ValueLabelPlacement;
+      valueLabels?: readonly (string | null)[];
       categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
@@ -1493,6 +1597,13 @@ export function normalizeTimelineBarsFields<TLimits>(
     }
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.valueLabelPlacement !== undefined) out.valueLabelPlacement = spec.valueLabelPlacement;
+    const valueLabels = normalizeOptionalSparseLabelsArray(
+      spec.valueLabels,
+      joinAstPath(astPath, "valueLabels"),
+      seen,
+    );
+    if (valueLabels !== undefined) out.valueLabels = valueLabels;
     assignCategoryTickStep(out, spec, astPath);
     assignCartesianLegendChromeAndMarks(out, spec, astPath, seen);
     return out;
@@ -1539,6 +1650,7 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showTotals?: boolean;
+      totalLabels?: readonly (string | null)[];
       segmentLabels?: SegmentLabelMode;
       categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
@@ -1558,6 +1670,12 @@ export function normalizeStackedTimelineBarsFields<TLimits>(
     }
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showTotals !== undefined) out.showTotals = spec.showTotals;
+    const totalLabels = normalizeOptionalSparseLabelsArray(
+      spec.totalLabels,
+      joinAstPath(astPath, "totalLabels"),
+      seen,
+    );
+    if (totalLabels !== undefined) out.totalLabels = totalLabels;
     if (spec.segmentLabels !== undefined) out.segmentLabels = spec.segmentLabels;
     assignCategoryTickStep(out, spec, astPath);
     assignCartesianLegendChromeAndMarks(out, spec, astPath, seen);
@@ -1604,6 +1722,7 @@ export function normalizeGroupedBarsFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showValues?: boolean;
+      valueLabelPlacement?: ValueLabelPlacement;
       categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
@@ -1616,6 +1735,7 @@ export function normalizeGroupedBarsFields<TLimits>(
 
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.valueLabelPlacement !== undefined) out.valueLabelPlacement = spec.valueLabelPlacement;
     assignCategoryTickStep(out, spec, astPath);
     assignCartesianLegendChromeAndMarks(out, spec, astPath, seen);
     return out;
@@ -1718,7 +1838,7 @@ export function normalizeStackedAreaFields<TLimits>(
       spec.series,
       joinAstPath(astPath, "series"),
       seen,
-      normalizeBarSeries,
+      normalizeAreaSeries,
     );
 
     const out: MutableCartesianChrome & {
@@ -1784,12 +1904,14 @@ export function normalizeVarianceBridgeStep(
       kind: VarianceBridgeStepSpec["kind"];
       value: number;
       color?: string;
+      valueLabel?: string;
     } = {
       label: step.label,
       kind: step.kind,
       value: normalizeDenseF64(step.value, joinAstPath(astPath, "value")),
     };
     if (step.color !== undefined) out.color = step.color;
+    if (step.valueLabel !== undefined) out.valueLabel = step.valueLabel;
     return out;
   });
 }
@@ -1828,6 +1950,7 @@ export function normalizeVarianceBridgeFields<TLimits>(
       valueFmt?: string;
       yLim?: AxisLimitsSpec;
       showValues?: boolean;
+      valueLabelPlacement?: ValueLabelPlacement;
       categoryTickStep?: number;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
@@ -1845,6 +1968,7 @@ export function normalizeVarianceBridgeFields<TLimits>(
     if (spec.negativeLabel !== undefined) out.negativeLabel = spec.negativeLabel;
     assignChartAxisAndYLim(out, spec, astPath, seen, normalizeYLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.valueLabelPlacement !== undefined) out.valueLabelPlacement = spec.valueLabelPlacement;
     assignCategoryTickStep(out, spec, astPath);
     assignCartesianLegendChromeAndMarks(out, spec, astPath, seen);
     return out;
@@ -1895,6 +2019,8 @@ export function normalizeHorizontalBarsFields<TLimits>(
       valueFmt?: string;
       xLim?: AxisLimitsSpec;
       showValues?: boolean;
+      valueLabelPlacement?: ValueLabelPlacement;
+      valueLabels?: readonly (string | null)[];
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -1921,6 +2047,13 @@ export function normalizeHorizontalBarsFields<TLimits>(
     if (spec.highlightLabel !== undefined) out.highlightLabel = spec.highlightLabel;
     assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.valueLabelPlacement !== undefined) out.valueLabelPlacement = spec.valueLabelPlacement;
+    const valueLabels = normalizeOptionalSparseLabelsArray(
+      spec.valueLabels,
+      joinAstPath(astPath, "valueLabels"),
+      seen,
+    );
+    if (valueLabels !== undefined) out.valueLabels = valueLabels;
     assignHorizontalCartesianLegendChromeAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -1965,6 +2098,7 @@ export function normalizeGroupedHorizontalBarsFields<TLimits>(
       valueFmt?: string;
       xLim?: AxisLimitsSpec;
       showValues?: boolean;
+      valueLabelPlacement?: ValueLabelPlacement;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
       marks?: readonly ChartMarkSpec[];
@@ -1976,6 +2110,7 @@ export function normalizeGroupedHorizontalBarsFields<TLimits>(
 
     assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
     if (spec.showValues !== undefined) out.showValues = spec.showValues;
+    if (spec.valueLabelPlacement !== undefined) out.valueLabelPlacement = spec.valueLabelPlacement;
     assignHorizontalCartesianLegendChromeAndMarks(out, spec, astPath, seen);
     return out;
   });
@@ -2020,6 +2155,7 @@ export function normalizeStackedHorizontalBarsFields<TLimits>(
       valueFmt?: string;
       xLim?: AxisLimitsSpec;
       showTotals?: boolean;
+      totalLabels?: readonly (string | null)[];
       segmentLabels?: SegmentLabelMode;
       legendLoc?: ChartLegendLoc;
       legendNcol?: number;
@@ -2032,6 +2168,12 @@ export function normalizeStackedHorizontalBarsFields<TLimits>(
 
     assignChartAxisAndXLim(out, spec, astPath, seen, normalizeXLim);
     if (spec.showTotals !== undefined) out.showTotals = spec.showTotals;
+    const totalLabels = normalizeOptionalSparseLabelsArray(
+      spec.totalLabels,
+      joinAstPath(astPath, "totalLabels"),
+      seen,
+    );
+    if (totalLabels !== undefined) out.totalLabels = totalLabels;
     if (spec.segmentLabels !== undefined) out.segmentLabels = spec.segmentLabels;
     assignHorizontalCartesianLegendChromeAndMarks(out, spec, astPath, seen);
     return out;

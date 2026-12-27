@@ -562,6 +562,14 @@ impl<'a> RenderContext<'a> {
                     if let Some(legend) = scene.legend {
                         write_chart_legend_segment(out, legend);
                     }
+                    if let Some(val_labels) = scene.value_labels {
+                        let _ = write!(
+                            out,
+                            " | valLabels: {}in/{}out",
+                            val_labels.inside(),
+                            val_labels.outside(),
+                        );
+                    }
                     if let Some(stats) = scene.segment_labels {
                         let _ = write!(out, " | segLabels: {}/{}", stats.fitted(), stats.drawn());
                     }

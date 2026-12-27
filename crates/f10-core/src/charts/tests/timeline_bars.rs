@@ -122,7 +122,8 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -188,7 +189,8 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -197,7 +199,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         highlights: Vec::new(),
     };
     let out_no_vals = render_timeline_bars(&input_c_no_vals, vp, &theme, &shaper).unwrap();
-    input_c_no_vals.show_values = true;
+    input_c_no_vals.value_label_mode = crate::charts::ValueLabelMode::Outside;
     let out_with_vals = render_timeline_bars(&input_c_no_vals, vp, &theme, &shaper).unwrap();
     assert!(out_no_vals.diagnostics.is_empty());
     assert!(out_with_vals.diagnostics.is_empty());
@@ -295,7 +297,8 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((20.0, 150.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -366,7 +369,8 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -403,7 +407,8 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperRight),
         legend_ncol: None,
@@ -431,7 +436,8 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         axis_label: Some("收入".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}元").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -518,7 +524,8 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -559,7 +566,7 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
 
     // Same spec with `show_values: false` emits zero diagnostics and taller plot_box (no bottom_pad).
     let mut neg_hidden = neg_clipped.clone();
-    neg_hidden.show_values = false;
+    neg_hidden.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_hidden = render_timeline_bars(&neg_hidden, vp, &theme, &shaper).unwrap();
     assert!(
         out_hidden.diagnostics.is_empty(),
@@ -594,7 +601,8 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 1.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -681,7 +689,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -762,7 +771,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -803,7 +813,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -844,7 +855,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -919,7 +931,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, 0.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Bottom),
         legend_ncol: None,
@@ -959,7 +972,8 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1001,7 +1015,8 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((50.0, 150.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1065,7 +1080,8 @@ fn timeline_bars_explicit_ylim_missing_glyph_parity_under_chart_too_small() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1116,7 +1132,7 @@ fn timeline_bars_explicit_ylim_missing_glyph_parity_under_chart_too_small() {
         ..spec
     };
     let mut below_hidden = below_only.clone();
-    below_hidden.show_values = false;
+    below_hidden.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_below = render_timeline_bars(&below_only, vp, &theme, &shaper).unwrap();
     let out_below_hidden = render_timeline_bars(&below_hidden, vp, &theme, &shaper).unwrap();
     assert_eq!(
@@ -1142,7 +1158,8 @@ fn polish_scenario_2_timeline_bars_zero_boundary_and_explicit_ylim_clearance() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1215,11 +1232,11 @@ fn polish_scenario_2_timeline_bars_zero_boundary_and_explicit_ylim_clearance() {
         let shown = TimelineBarsInput {
             values,
             y_lim: None,
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
             ..all_neg.clone()
         };
         let hidden = TimelineBarsInput {
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
             ..shown.clone()
         };
         let vp_std = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
@@ -1319,7 +1336,8 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1477,7 +1495,8 @@ fn editorial_tier_1a_scenario_4_vertical_below_bar_labels_clear_bottom_tick_mark
             axis_label: None,
             value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
             y_lim,
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -1607,7 +1626,8 @@ fn editorial_tier_1a_scenario_8_timeline_bars_highlights_weight_tinting_legends_
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,

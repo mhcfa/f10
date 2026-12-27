@@ -45,7 +45,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -231,7 +232,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -508,7 +510,8 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 50.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -577,7 +580,8 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 50.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
@@ -635,7 +639,8 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -768,7 +773,8 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -967,7 +973,8 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
             axis_label: None,
             value_fmt: None,
             y_lim,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -1137,7 +1144,8 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1260,7 +1268,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
     //    band) while breaking around another mark's inline label.
     let probe_pm = TimelineBarsInput {
         values: vec![20.0, 20.0, 60.0],
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         marks: vec![ChartMark::PointMarker(PointMarkerMark {
             category_index: 1,
             value: 35.0,
@@ -1291,7 +1299,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
 
     let thin_band = TimelineBarsInput {
         values: vec![80.0, 20.0, 80.0],
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         marks: vec![
             ChartMark::Band(BandMark {
                 span: BandSpan::Value {
@@ -1390,7 +1398,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
     );
     // Unoccluded band parity: start edge emitted before end edge (single Line each).
     let unocc = TimelineBarsInput {
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         marks: vec![ChartMark::Band(BandMark {
             span: BandSpan::Value {
                 start: 30.0,
@@ -1437,7 +1445,8 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),

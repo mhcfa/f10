@@ -75,6 +75,9 @@ import type {
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
   BubbleSpec,
+  CalloutLeaderStyle,
+  CalloutPointer,
+  CalloutStyle,
   CartesianChromeOptions,
   CategoryBandSpanSpec,
   CategoryLineMarkSpec,
@@ -105,6 +108,7 @@ import type {
   GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   GrowthArrowOptions,
+  GrowthArrowStyle,
   HorizontalBarsOptions,
   HorizontalBarsSpec,
   HorizontalCartesianChromeOptions,
@@ -166,6 +170,7 @@ import type {
   TreemapSort,
   TreemapSpec,
   ValueBandSpanSpec,
+  ValueLabelPlacement,
   VarianceBridgeOptions,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
@@ -826,7 +831,11 @@ describe("S22 Scenario 2: exhibit() composition helper", () => {
     expectTypeOf(core).toEqualTypeOf<BarSeriesSpec>();
     expectTypeOf(spec).toEqualTypeOf<StackedTimelineBarsSpec>();
     expectTypeOf<StackedTimelineBarsSpec>().toMatchTypeOf<ChartSpec>();
-    expectTypeOf<BarSeriesOptions>().toEqualTypeOf<{ readonly color?: string }>();
+    expectTypeOf<BarSeriesOptions>().toEqualTypeOf<{
+      readonly color?: string;
+      readonly valueLabels?: readonly (string | null)[];
+    }>();
+    expectTypeOf<AreaSeriesOptions>().toEqualTypeOf<{ readonly color?: string }>();
     expectTypeOf(stackedTimelineBars).parameter(0).toEqualTypeOf<StackedTimelineBarsOptions>();
   });
 
@@ -2768,10 +2777,15 @@ describe("C11 Scenario 9: areaSeries and stackedArea canonical builders", () => 
     expect(cycleErr.astPath).toBe("series[0]");
     expect(cycleErr.message).toMatch(/cyclic reference/);
 
-    // Type-level parity checks.
+    // Type-level parity checks (`AreaSeriesSpec`/`AreaSeriesOptions` are strictly separate from
+    // `BarSeriesSpec`/`BarSeriesOptions` and omit `valueLabels`).
     expectTypeOf(s0).toEqualTypeOf<AreaSeriesSpec>();
-    expectTypeOf<AreaSeriesSpec>().toEqualTypeOf<BarSeriesSpec>();
-    expectTypeOf<AreaSeriesOptions>().toEqualTypeOf<BarSeriesOptions>();
+    expectTypeOf<AreaSeriesSpec>().toEqualTypeOf<{
+      readonly name: string;
+      readonly values: readonly number[];
+      readonly color?: string;
+    }>();
+    expectTypeOf<AreaSeriesOptions>().toEqualTypeOf<{ readonly color?: string }>();
     expectTypeOf(fullSpec).toEqualTypeOf<StackedAreaSpec>();
     expectTypeOf<StackedAreaSpec>().toMatchTypeOf<ChartSpec>();
     expectTypeOf(areaSeries).parameter(2).toEqualTypeOf<AreaSeriesOptions | undefined>();
@@ -3767,7 +3781,10 @@ describe("Editorial Tier 1a Scenario 9: Chrome, emphasis, markerPlacement, highl
     expectTypeOf<SeriesEmphasis>().toEqualTypeOf<"primary" | "secondary" | "muted">();
     expectTypeOf<MarkerPlacement>().toEqualTypeOf<"all" | "last" | "endpoints">();
     expectTypeOf<BarHighlightOptions>().toEqualTypeOf<{ readonly label?: string }>();
-    expectTypeOf<BridgeStepOptions>().toEqualTypeOf<{ readonly color?: string }>();
+    expectTypeOf<BridgeStepOptions>().toEqualTypeOf<{
+      readonly color?: string;
+      readonly valueLabel?: string;
+    }>();
     expectTypeOf<BarHighlightSpec>().toMatchTypeOf<{
       readonly indices: readonly number[];
       readonly color: string;
@@ -4071,5 +4088,175 @@ describe("Editorial Tier 1a Scenario 9: Chrome, emphasis, markerPlacement, highl
       }),
       "gridlines",
     );
+  });
+
+  it("supports Increment 2 (Tier 1b) inside-bar placements, label overrides, borderless/curved/pointer callouts, plain growthArrow, and AreaSeriesSpec split", () => {
+    // Type-level parity on newly exported Increment 2 unions.
+    expectTypeOf<ValueLabelPlacement>().toEqualTypeOf<"outside" | "insideCenter" | "insideEnd">();
+    expectTypeOf<CalloutStyle>().toEqualTypeOf<"card" | "plain">();
+    expectTypeOf<CalloutLeaderStyle>().toEqualTypeOf<"straight" | "curved">();
+    expectTypeOf<CalloutPointer>().toEqualTypeOf<"none" | "anchor" | "label">();
+    expectTypeOf<GrowthArrowStyle>().toEqualTypeOf<"pill" | "plain">();
+    expectTypeOf<AreaSeriesSpec>().toEqualTypeOf<{
+      readonly name: string;
+      readonly values: readonly number[];
+      readonly color?: string;
+    }>();
+
+    // 1. Bar builders: valueLabelPlacement + valueLabels + totalLabels + step valueLabel + marks.
+    const tb = timelineBars({
+      categories: ["FY22\nAct", "FY23\nAct"],
+      values: [100, 125],
+      valueLabelPlacement: "insideEnd",
+      valueLabels: ["$100M\nBase", null],
+      marks: [
+        callout({
+          categoryIndex: 1,
+          value: 125,
+          text: "Peak\nNote",
+          style: "plain",
+          leaderStyle: "curved",
+          pointer: "anchor",
+        }),
+        growthArrow({
+          startIndex: 0,
+          endIndex: 1,
+          startValue: 100,
+          endValue: 125,
+          label: "+25%",
+          style: "plain",
+        }),
+      ],
+    });
+    assertNoUndefinedOwnProperties(tb);
+    expect(tb).toEqual({
+      type: "timelineBars",
+      categories: ["FY22\nAct", "FY23\nAct"],
+      values: [100, 125],
+      valueLabelPlacement: "insideEnd",
+      valueLabels: ["$100M\nBase", null],
+      marks: [
+        {
+          type: "callout",
+          categoryIndex: 1,
+          value: 125,
+          text: "Peak\nNote",
+          style: "plain",
+          leaderStyle: "curved",
+          pointer: "anchor",
+        },
+        {
+          type: "growthArrow",
+          startIndex: 0,
+          endIndex: 1,
+          startValue: 100,
+          endValue: 125,
+          label: "+25%",
+          style: "plain",
+        },
+      ],
+    });
+
+    const gb = groupedBars({
+      categories: ["Q1", "Q2"],
+      series: [barSeries("Core", [80, 95], { valueLabels: ["80\n(+5%)", null] })],
+      valueLabelPlacement: "insideCenter",
+    });
+    expect(gb.valueLabelPlacement).toBe("insideCenter");
+    expect(gb.series[0]?.valueLabels).toEqual(["80\n(+5%)", null]);
+
+    const hb = horizontalBars({
+      categories: ["North", "South"],
+      values: [90, 70],
+      valueLabelPlacement: "insideEnd",
+      valueLabels: [null, "70\n(Lag)"],
+    });
+    expect(hb.valueLabelPlacement).toBe("insideEnd");
+    expect(hb.valueLabels).toEqual([null, "70\n(Lag)"]);
+
+    const ghb = groupedHorizontalBars({
+      categories: ["North"],
+      series: [barSeries("Core", [90], { valueLabels: ["90"] })],
+      valueLabelPlacement: "insideCenter",
+    });
+    expect(ghb.valueLabelPlacement).toBe("insideCenter");
+    expect(ghb.series[0]?.valueLabels).toEqual(["90"]);
+
+    const vb = varianceBridge({
+      steps: [
+        bridgeTotal("Start", 100, { valueLabel: "$100M" }),
+        bridgeDelta("Mix", 25, { color: "accent", valueLabel: "25\n(mix)" }),
+      ],
+      valueLabelPlacement: "insideCenter",
+    });
+    expect(vb.valueLabelPlacement).toBe("insideCenter");
+    expect(vb.steps[0]?.valueLabel).toBe("$100M");
+    expect(vb.steps[1]?.valueLabel).toBe("25\n(mix)");
+
+    const stb = stackedTimelineBars({
+      categories: ["Q1", "Q2"],
+      series: [barSeries("Core", [60, 70], { valueLabels: ["60\n(60%)", null] })],
+      totalLabels: ["60\nTot", null],
+    });
+    expect(stb.totalLabels).toEqual(["60\nTot", null]);
+
+    const shb = stackedHorizontalBars({
+      categories: ["A", "B"],
+      series: [barSeries("Core", [60, 70], { valueLabels: [null, "70"] })],
+      totalLabels: [null, "70\nNet"],
+    });
+    expect(shb.totalLabels).toEqual([null, "70\nNet"]);
+
+    const xyCo = xyCallout({
+      x: 10,
+      y: 20,
+      text: "Outlier\nPoint",
+      style: "plain",
+      leaderStyle: "curved",
+      pointer: "label",
+    });
+    expect(xyCo).toEqual({
+      type: "callout",
+      x: 10,
+      y: 20,
+      text: "Outlier\nPoint",
+      style: "plain",
+      leaderStyle: "curved",
+      pointer: "label",
+    });
+
+    // 2. areaSeries rejects valueLabels while stackedArea accepts AreaSeriesSpec cleanly.
+    expectInvalidValueAt(
+      invoke(areaSeries, "Base", [10, 20], { valueLabels: ["10", "20"] }),
+      "valueLabels",
+    );
+    const sa = stackedArea({
+      categories: ["Q1", "Q2"],
+      series: [areaSeries("Base", [10, 20], { color: "accent" })],
+    });
+    expect(sa.series[0]).toEqual({ name: "Base", values: [10, 20], color: "accent" });
+
+    // 3. Reject snake_case keys and sparse/invalid label override entries.
+    expectInvalidValueAt(
+      invoke(timelineBars, {
+        categories: ["A"],
+        values: [1],
+        value_label_placement: "insideEnd",
+      }),
+      "value_label_placement",
+    );
+    expectInvalidValueAt(
+      invoke(callout, { categoryIndex: 0, value: 1, text: "x", leader_style: "curved" }),
+      "leader_style",
+    );
+    const sparseLabels: (string | null)[] = [];
+    sparseLabels[0] = "ok";
+    sparseLabels[2] = "gap";
+    expectInvalidValueAt(
+      () =>
+        timelineBars({ categories: ["A", "B", "C"], values: [1, 2, 3], valueLabels: sparseLabels }),
+      "valueLabels[1]",
+    );
+    expectInvalidValueAt(invoke(barSeries, "S", [1], { valueLabels: [123] }), "valueLabels[0]");
   });
 });

@@ -2,11 +2,12 @@
 //! `stackedHorizontalBars`, and `footballField`).
 
 use super::common::{
-    AutoDomainInputs, StackedBarPrefixInput, check_formatted_value,
-    validate_auto_domain_with_mark_attribution, validate_cartesian_chrome,
+    AutoDomainInputs, GroupedBarPrefixInput, StackedBarPrefixInput, check_formatted_value,
+    lower_value_label_mode, validate_auto_domain_with_mark_attribution, validate_cartesian_chrome,
     validate_categories_list, validate_category_index, validate_explicit_lim, validate_finite_f64,
-    validate_grouped_bar_prefix, validate_legend_ncol, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    validate_grouped_bar_prefix, validate_legend_ncol, validate_multiline_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_override_labels, validate_optional_value_fmt,
     validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
     validate_zero_anchored_bar_limits,
 };
@@ -207,6 +208,17 @@ pub(super) fn validate_horizontal_bars(
         "values",
     )?;
 
+    let value_label_mode =
+        lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
+    let value_labels = validate_optional_override_labels(
+        spec.value_labels.as_deref(),
+        spec.categories.len(),
+        value_label_mode.is_enabled(),
+        "`valueLabels` cannot be set when `showValues` is false",
+        "valueLabels",
+        &format!("{spec_path}.valueLabels"),
+    )?;
+
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedHorizontalBars {
@@ -225,7 +237,8 @@ pub(super) fn validate_horizontal_bars(
         axis_label,
         value_fmt,
         x_lim,
-        show_values: spec.show_values,
+        value_label_mode,
+        value_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,
         chrome,
@@ -238,12 +251,17 @@ pub(super) fn validate_grouped_horizontal_bars(
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<ValidatedGroupedHorizontalBars, F10Error> {
+    let value_label_mode =
+        lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
     let prefix = validate_grouped_bar_prefix(
-        "groupedHorizontalBars",
-        &spec.categories,
-        &spec.series,
-        spec.axis_label.as_deref(),
-        spec.value_fmt.as_deref(),
+        GroupedBarPrefixInput {
+            preset_name: "groupedHorizontalBars",
+            categories: &spec.categories,
+            series: &spec.series,
+            axis_label: spec.axis_label.as_deref(),
+            value_fmt: spec.value_fmt.as_deref(),
+            allow_series_value_labels: value_label_mode.is_enabled(),
+        },
         spec_path,
         active_theme,
     )?;
@@ -296,7 +314,7 @@ pub(super) fn validate_grouped_horizontal_bars(
         axis_label: prefix.axis_label,
         value_fmt: prefix.value_fmt,
         x_lim,
-        show_values: spec.show_values,
+        value_label_mode,
         legend_loc: spec.legend_loc,
         legend_ncol,
         chrome,
@@ -362,6 +380,14 @@ pub(super) fn validate_stacked_horizontal_bars(
         ValueLabelHeadroom::Disabled,
         "series",
     )?;
+    let total_labels = validate_optional_override_labels(
+        spec.total_labels.as_deref(),
+        spec.categories.len(),
+        spec.show_totals,
+        "`totalLabels` cannot be set when `showTotals` is false",
+        "totalLabels",
+        &format!("{spec_path}.totalLabels"),
+    )?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
     Ok(ValidatedStackedHorizontalBars {
@@ -371,6 +397,7 @@ pub(super) fn validate_stacked_horizontal_bars(
         value_fmt: prefix.value_fmt,
         x_lim,
         show_totals: spec.show_totals,
+        total_labels,
         segment_labels: spec.segment_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,
@@ -401,7 +428,7 @@ pub(super) fn validate_football_field(
             let mut validated_ranges = Vec::with_capacity(range_count);
             for (idx, range) in spec.ranges.iter().enumerate() {
                 let range_path = format!("{ranges_path}[{idx}]");
-                validate_non_blank_text(
+                validate_multiline_non_blank_text(
                     &range.label,
                     "range label",
                     &format!("{range_path}.label"),
@@ -515,7 +542,7 @@ pub(super) fn validate_football_field(
             let mut validated_ranges = Vec::with_capacity(range_count);
             for (idx, range) in spec.ranges.iter().enumerate() {
                 let range_path = format!("{ranges_path}[{idx}]");
-                validate_non_blank_text(
+                validate_multiline_non_blank_text(
                     &range.label,
                     "range label",
                     &format!("{range_path}.label"),

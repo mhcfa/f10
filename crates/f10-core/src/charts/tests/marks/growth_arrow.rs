@@ -48,6 +48,7 @@ fn arrow(
         end_value,
         label: label.to_owned(),
         color,
+        style: crate::spec::GrowthArrowStyle::Pill,
     })
 }
 
@@ -69,7 +70,12 @@ fn timeline_spec(
         axis_label: None,
         value_fmt: None,
         y_lim,
-        show_values,
+        value_label_mode: if show_values {
+            crate::charts::ValueLabelMode::Outside
+        } else {
+            crate::charts::ValueLabelMode::None
+        },
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -102,7 +108,12 @@ fn horizontal_spec(
         axis_label: None,
         value_fmt: None,
         x_lim,
-        show_values,
+        value_label_mode: if show_values {
+            crate::charts::ValueLabelMode::Outside
+        } else {
+            crate::charts::ValueLabelMode::None
+        },
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
@@ -1246,6 +1257,9 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
             value: 90.0,
             text: "Note".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ];
 
@@ -1456,6 +1470,9 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
                     value: callout_val,
                     text: "Hi".to_owned(),
                     color: None,
+                    style: crate::spec::CalloutStyle::Card,
+                    leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                    pointer: crate::spec::CalloutPointer::None,
                 }));
                 crate::charts::marks::finalize_overlay_marks_and_collisions(
                     ctx,
@@ -1600,6 +1617,9 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
                     value: callout_val,
                     text: wing_label.to_owned(),
                     color: None,
+                    style: crate::spec::CalloutStyle::Card,
+                    leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                    pointer: crate::spec::CalloutPointer::None,
                 }));
                 crate::charts::marks::finalize_overlay_marks_and_collisions(
                     ctx,
@@ -1862,11 +1882,13 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 name: "Core".to_owned(),
                 values: vec![60.0, 75.0, 90.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![40.0, 55.0, 70.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1880,6 +1902,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_ncol: None,
         marks: vec![arrow(0, 2, 100.0, 160.0, "+60%", None)],
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     assert_preset_clean_and_deterministic("stackedTimelineBars", "+60%", &|| {
         render_stacked_timeline_bars(&stb_yes, vp, &theme, &shaper)
@@ -1893,17 +1916,19 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 name: "S1".to_owned(),
                 values: vec![80.0, 100.0, 120.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![90.0, 110.0, 140.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -1922,24 +1947,28 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 kind: BridgeStepKind::Total,
                 value: 100.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Vol".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 25.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "FX".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -10.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "FY25".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 115.0,
                 color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -1951,7 +1980,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -2016,17 +2045,19 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 name: "FY24".to_owned(),
                 values: vec![70.0, 95.0, 120.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "FY25".to_owned(),
                 values: vec![85.0, 110.0, 145.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![arrow(0, 2, 85.0, 145.0, "+71%", None)],
@@ -2147,7 +2178,8 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
         axis_label: Some("USD Millions".to_owned()),
         value_fmt: Some(crate::format::ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -3242,6 +3274,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             end_value: ev,
             label: lbl.to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         })
     };
 
@@ -3251,16 +3284,19 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             name: "GP".to_owned(),
             values: vec![100.0, 140.0, 180.0],
             color: None,
+            value_labels: None,
         },
         BarSeriesInput {
             name: "EBITDA".to_owned(),
             values: vec![60.0, 85.0, 120.0],
             color: None,
+            value_labels: None,
         },
         BarSeriesInput {
             name: "FCF".to_owned(),
             values: vec![40.0, 55.0, 80.0],
             color: None,
+            value_labels: None,
         },
     ];
 
@@ -3295,7 +3331,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::Top),
             legend_ncol: None,
@@ -3370,7 +3406,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -3422,7 +3458,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             axis_label: None,
             value_fmt: None,
             x_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
             legend_loc: Some(ChartLegendLoc::Top),
             legend_ncol: None,
             marks: vec![mark],
@@ -3646,11 +3682,13 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                 name: "S1".to_owned(),
                 values: vec![20.0, 30.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![25.0, 35.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -3664,6 +3702,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     assert_eq!(
         render_stacked_timeline_bars(&stb_base, vp, &theme, &shaper)
@@ -3693,17 +3732,19 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                 name: "S1".to_owned(),
                 values: vec![40.0, 60.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![30.0, 50.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -3718,7 +3759,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
             .y(),
         render_grouped_bars(
             &GroupedBarsInput {
-                show_values: false,
+                value_label_mode: crate::charts::ValueLabelMode::None,
                 ..gb_base
             },
             vp,
@@ -3738,12 +3779,14 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                 kind: BridgeStepKind::Total,
                 value: 60.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Up".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 20.0,
                 color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -3755,7 +3798,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -3770,7 +3813,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
             .y(),
         render_variance_bridge(
             &VarianceBridgeInput {
-                show_values: false,
+                value_label_mode: crate::charts::ValueLabelMode::None,
                 ..vb_base
             },
             vp,
@@ -4494,6 +4537,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                     name: "S0".to_owned(),
                     values: vec![60.0, 80.0, 95.0, trough],
                     color: None,
+                    value_labels: None,
                 }],
                 forecast_start: None,
                 axis_label: None,
@@ -4506,6 +4550,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                 legend_ncol: None,
                 marks: high_marks.clone(),
                 chrome: crate::charts::CartesianChrome::default(),
+                total_labels: None,
             };
             let out_sb = render_stacked_timeline_bars(&sb, vp, &theme, &shaper).unwrap();
             assert!(
@@ -4521,17 +4566,19 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                         name: "S0".to_owned(),
                         values: vec![60.0, 80.0, 95.0, trough],
                         color: None,
+                        value_labels: None,
                     },
                     BarSeriesInput {
                         name: "S1".to_owned(),
                         values: vec![20.0, 30.0, 40.0, -10.0],
                         color: None,
+                        value_labels: None,
                     },
                 ],
                 axis_label: None,
                 value_fmt: None,
                 y_lim: Some((-100.0, 100.0)),
-                show_values: true,
+                value_label_mode: crate::charts::ValueLabelMode::Outside,
                 category_tick_step: None,
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,
@@ -4552,24 +4599,28 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                         kind: BridgeStepKind::Total,
                         value: 60.0,
                         color: None,
+                        value_label: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY24".to_owned(),
                         kind: BridgeStepKind::Delta,
                         value: 20.0,
                         color: None,
+                        value_label: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY25".to_owned(),
                         kind: BridgeStepKind::Delta,
                         value: 15.0,
                         color: None,
+                        value_label: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY26E".to_owned(),
                         kind: BridgeStepKind::Total,
                         value: trough,
                         color: None,
+                        value_label: None,
                     },
                 ],
                 total_color: None,
@@ -4581,7 +4632,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                 axis_label: None,
                 value_fmt: None,
                 y_lim: Some((-100.0, 100.0)),
-                show_values: true,
+                value_label_mode: crate::charts::ValueLabelMode::Outside,
                 category_tick_step: None,
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,

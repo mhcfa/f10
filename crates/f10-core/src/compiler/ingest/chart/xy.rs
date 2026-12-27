@@ -4,7 +4,8 @@
 use super::common::{
     AutoDomainInputs, check_formatted_value, validate_auto_domain_with_mark_attribution,
     validate_explicit_lim, validate_finite_f64, validate_legend_ncol, validate_marker_placement,
-    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_multiline_non_blank_text, validate_non_blank_text, validate_optional_color_spec,
+    validate_optional_multiline_non_blank_text, validate_optional_non_blank_text,
     validate_optional_value_fmt, validate_xy_chrome,
 };
 use super::marks::validate_mark_label_and_placement;
@@ -186,7 +187,11 @@ fn validate_xy_marks(
             XyChartMarkSpec::Callout(co) => {
                 let x = validate_finite_f64(co.x, &format!("{mark_path}.x"))?;
                 let y = validate_finite_f64(co.y, &format!("{mark_path}.y"))?;
-                validate_non_blank_text(&co.text, "callout text", &format!("{mark_path}.text"))?;
+                validate_multiline_non_blank_text(
+                    &co.text,
+                    "callout text",
+                    &format!("{mark_path}.text"),
+                )?;
                 let color = validate_optional_color_spec(
                     co.color.as_deref(),
                     active_theme,
@@ -198,6 +203,9 @@ fn validate_xy_marks(
                     y,
                     text: co.text.clone(),
                     color,
+                    style: co.style,
+                    leader_style: co.leader_style,
+                    pointer: co.pointer,
                 }));
             }
         }
@@ -297,7 +305,7 @@ pub(super) fn validate_scatter(
             let p_path = format!("{points_path}[{p_idx}]");
             let x = validate_finite_f64(pt.x, &format!("{p_path}.x"))?;
             let y = validate_finite_f64(pt.y, &format!("{p_path}.y"))?;
-            let label = validate_optional_non_blank_text(
+            let label = validate_optional_multiline_non_blank_text(
                 pt.label.as_deref(),
                 "point label",
                 &format!("{p_path}.label"),
@@ -470,7 +478,7 @@ pub(super) fn validate_bubble(
             if size > max_data_size {
                 max_data_size = size;
             }
-            let label = validate_optional_non_blank_text(
+            let label = validate_optional_multiline_non_blank_text(
                 pt.label.as_deref(),
                 "point label",
                 &format!("{p_path}.label"),

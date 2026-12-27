@@ -470,7 +470,7 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     for (label_field, spec_obj, expected_path) in [
         (
             "ranges[0].label",
-            json!({ "type": "footballField", "ranges": [{ "label": " \n ", "low": 1.0, "high": 2.0 }] }),
+            json!({ "type": "footballField", "ranges": [{ "label": " \r ", "low": 1.0, "high": 2.0 }] }),
             "pages[0].root.spec.ranges[0].label",
         ),
         (

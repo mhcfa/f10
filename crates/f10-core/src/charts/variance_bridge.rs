@@ -3,11 +3,13 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom,
-    VerticalBarLabel, VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement,
-    VerticalPlotBounds, VerticalPremeasureArgs, apply_vertical_bar_frame_pads,
-    compute_bar_label_headroom, compute_vertical_bar_label_geometry, emit_vertical_bar_label,
-    premeasure_vertical_bar_labels, resolve_bar_label, value_label_placement,
+    InsideBarFallbackProbe, InsideBarLabelPlacement, InsideBarProbeSide, PremeasureInsideEntry,
+    PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelMode, VerticalBarLabel,
+    VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement, VerticalPlotBounds,
+    VerticalPremeasureArgs, apply_vertical_bar_frame_pads, compute_bar_label_headroom,
+    compute_inside_bar_label, compute_vertical_bar_label_geometry, emit_vertical_bar_label,
+    premeasure_inside_bar_labels, premeasure_vertical_bar_labels, resolve_bar_label,
+    value_label_placement,
 };
 use crate::charts::cartesian::{
     AXIS_LINE_WIDTH_PT, CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
@@ -16,19 +18,22 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
-    PresetLegendDefault, PrimaryBarLabelHost, PrimaryOverlayContext, Segment2D, SeriesObstacles,
-    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
-    resolve_chart_legend, validate_marks,
+    GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
+    PrimaryLabelEntry, PrimaryOverlayContext, Segment2D, SeriesObstacles,
+    apply_growth_arrow_frame_pads, collect_fixed_mark_marker_obstacles, collect_mark_domain_values,
+    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
+    validate_marks,
 };
 use crate::charts::scales::{
-    normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
+    normalize_f64_zero, validate_multiline_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
-    TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
+    ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartTextAnchor,
+    ChartTextBaseline, ChartTextRenderStyle, ChartValueLabelStats, ChartViewport,
+    MeasuredMultilineText, layout_multiline_text, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
-use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
+use crate::charts::theme::{ChartTheme, choose_contrasting_color, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
 use crate::geometry::{Point, Pt};
 use crate::spec::{BridgeStepKind, ChartVisibility, Rgba, StrokeStyle};
@@ -50,6 +55,7 @@ pub struct VarianceBridgeStepInput {
     pub kind: BridgeStepKind,
     pub value: f64,
     pub color: Option<Rgba>,
+    pub value_label: Option<String>,
 }
 
 /// Bound, theme-token-free input for the `varianceBridge` chart preset.
@@ -65,7 +71,7 @@ pub struct VarianceBridgeInput {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -170,6 +176,18 @@ fn format_step_label(
     }
 }
 
+fn resolve_step_label_text(
+    override_label: Option<&str>,
+    kind: BridgeStepKind,
+    value: f64,
+    value_fmt: Option<&ValueFormatSpec>,
+) -> Result<String, ChartError> {
+    match override_label {
+        Some(text) => Ok(text.to_owned()),
+        None => format_step_label(kind, value, value_fmt),
+    }
+}
+
 fn step_label_anchor_and_placement(
     step: &AccumulatedBridgeStep,
     baseline_val: f64,
@@ -263,12 +281,23 @@ pub fn render_variance_bridge(
     }
     let mut categories = Vec::with_capacity(spec.steps.len());
     for (idx, step) in spec.steps.iter().enumerate() {
-        validate_chart_text("steps", &format!("steps[{idx}].label"), &step.label)?;
+        validate_multiline_chart_text("steps", &format!("steps[{idx}].label"), &step.label)?;
         if !step.value.is_finite() {
             return Err(ChartError::InvalidInput {
                 field: "steps",
                 message: format!("steps[{idx}].value must be finite (got {})", step.value),
             });
+        }
+        if let Some(vl) = step.value_label.as_deref() {
+            if !spec.value_label_mode.is_enabled() {
+                return Err(ChartError::InvalidInput {
+                    field: "steps",
+                    message: format!(
+                        "steps[{idx}].value_label cannot be set when show_values is false"
+                    ),
+                });
+            }
+            validate_multiline_chart_text("steps", &format!("steps[{idx}].value_label"), vl)?;
         }
         categories.push(step.label.clone());
     }
@@ -296,47 +325,14 @@ pub fn render_variance_bridge(
     let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
         (Vec::new(), Vec::new())
     } else {
-        let headroom = if spec.show_values {
-            ValueLabelHeadroom::Enabled
-        } else {
-            ValueLabelHeadroom::Disabled
-        };
-        let mut extra = compute_bar_label_headroom(&domain_values, headroom, "steps")?;
+        let mut extra =
+            compute_bar_label_headroom(&domain_values, spec.value_label_mode.headroom(), "steps")?;
         let mark_vals = collect_mark_domain_values(&spec.marks)?;
         extra.extend_from_slice(&mark_vals);
         (extra, mark_vals)
     };
 
     let bottom_tick_mark_len = tick_mark_len_for_viewport(resolved_vp, spec.chrome.tick_marks);
-    let mut label_pads = if spec.show_values {
-        premeasure_vertical_bar_labels(
-            &VerticalPremeasureArgs {
-                y_lim: spec.y_lim,
-                auto_domain_values: &domain_values,
-                mark_domain_values: &mark_domain_values,
-                bottom_tick_mark_len,
-                capacity: accumulated.steps.len(),
-                resolved_vp,
-                theme,
-                fonts,
-            },
-            |baseline_val| {
-                let value_fmt = spec.value_fmt.as_ref();
-                accumulated.steps.iter().map(move |step| {
-                    let (anchor_val, placement) =
-                        step_label_anchor_and_placement(step, baseline_val);
-                    Ok(PremeasureLabelEntry {
-                        text: format_step_label(step.kind, step.value, value_fmt)?,
-                        anchor_val,
-                        placement,
-                        weight: step_label_weight(step.kind),
-                    })
-                })
-            },
-        )?
-    } else {
-        VerticalLabelPads::default()
-    };
 
     let total_color = spec.total_color.unwrap_or(theme.actual_color);
     let positive_color = spec.positive_color.unwrap_or(theme.positive_color);
@@ -375,24 +371,143 @@ pub fn render_variance_bridge(
         legend_loc,
         legend_ncol: spec.legend_ncol,
         chrome: spec.chrome,
-        top_pad: label_pads.top_pad,
-        bottom_pad: label_pads.bottom_pad,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
     };
-    apply_vertical_bar_frame_pads(
-        &mut frame_spec,
-        &mut label_pads,
-        &spec.marks,
-        None,
-        resolved_vp,
-        theme,
-        fonts,
-    )?;
-    let premeasured_labels = label_pads.labels;
-    let premeasured_missing_glyphs = label_pads.missing_glyphs;
 
-    render_cartesian_frame_with_premeasured(
+    let (premeasured_labels, premeasured_missing_glyphs) = match spec.value_label_mode {
+        ValueLabelMode::None => {
+            let mut label_pads = VerticalLabelPads::default();
+            apply_vertical_bar_frame_pads(
+                &mut frame_spec,
+                &mut label_pads,
+                &spec.marks,
+                None,
+                resolved_vp,
+                theme,
+                fonts,
+            )?;
+            (label_pads.labels, label_pads.missing_glyphs)
+        }
+        ValueLabelMode::Outside => {
+            let has_multiline_overrides = spec
+                .steps
+                .iter()
+                .any(|s| s.value_label.as_deref().is_some_and(|v| v.contains('\n')));
+            let mut label_pads = premeasure_vertical_bar_labels(
+                &VerticalPremeasureArgs {
+                    y_lim: spec.y_lim,
+                    auto_domain_values: &frame_spec.domain_values,
+                    mark_domain_values: &mark_domain_values,
+                    bottom_tick_mark_len,
+                    has_multiline_overrides,
+                    capacity: accumulated.steps.len(),
+                    resolved_vp,
+                    theme,
+                    fonts,
+                },
+                |baseline_val| {
+                    let value_fmt = spec.value_fmt.as_ref();
+                    let input_steps = spec.steps.as_slice();
+                    accumulated
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .map(move |(idx, step)| {
+                            let (anchor_val, placement) =
+                                step_label_anchor_and_placement(step, baseline_val);
+                            let override_lbl =
+                                input_steps.get(idx).and_then(|s| s.value_label.as_deref());
+                            Ok(PremeasureLabelEntry {
+                                text: resolve_step_label_text(
+                                    override_lbl,
+                                    step.kind,
+                                    step.value,
+                                    value_fmt,
+                                )?,
+                                anchor_val,
+                                placement,
+                                weight: step_label_weight(step.kind),
+                            })
+                        })
+                },
+            )?;
+            frame_spec.top_pad = label_pads.top_pad;
+            frame_spec.bottom_pad = label_pads.bottom_pad;
+            apply_vertical_bar_frame_pads(
+                &mut frame_spec,
+                &mut label_pads,
+                &spec.marks,
+                None,
+                resolved_vp,
+                theme,
+                fonts,
+            )?;
+            (label_pads.labels, label_pads.missing_glyphs)
+        }
+        ValueLabelMode::InsideCenter | ValueLabelMode::InsideEnd => {
+            let mut inside_pre = premeasure_inside_bar_labels(
+                spec.y_lim,
+                accumulated.steps.len(),
+                resolved_vp,
+                theme,
+                fonts,
+                |baseline_val| {
+                    let value_fmt = spec.value_fmt.as_ref();
+                    let input_steps = spec.steps.as_slice();
+                    accumulated
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .map(move |(idx, step)| {
+                            let (anchor_val, placement) =
+                                step_label_anchor_and_placement(step, baseline_val);
+                            let override_lbl =
+                                input_steps.get(idx).and_then(|s| s.value_label.as_deref());
+                            Ok(PremeasureInsideEntry {
+                                category_index: idx,
+                                series_index: None,
+                                span: (step.value != 0.0).then_some((step.lo, step.hi)),
+                                text: resolve_step_label_text(
+                                    override_lbl,
+                                    step.kind,
+                                    step.value,
+                                    value_fmt,
+                                )?,
+                                anchor_val,
+                                side: InsideBarProbeSide::Vertical(placement),
+                                weight: step_label_weight(step.kind),
+                            })
+                        })
+                },
+            )?;
+            apply_growth_arrow_frame_pads(
+                &mut frame_spec,
+                &spec.marks,
+                GrowthArrowPadOptions {
+                    primary_labels: GrowthArrowPrimaryLabels::InsideBarFallback(
+                        InsideBarFallbackProbe {
+                            mode: spec.value_label_mode,
+                            entries: &inside_pre.probe_entries,
+                            clustered_inner_fill_ratio: None,
+                            bottom_tick_mark_len,
+                        },
+                    ),
+                    clustered_series_count: None,
+                },
+                resolved_vp,
+                theme,
+                fonts,
+                &mut inside_pre.missing_glyphs,
+            )?;
+            (inside_pre.labels, inside_pre.missing_glyphs)
+        }
+    };
+
+    let mut value_label_stats: Option<ChartValueLabelStats> = None;
+    let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
         theme,
@@ -517,7 +632,9 @@ pub fn render_variance_bridge(
             }
 
             // 3. Emit direct unclipped step labels in exact step order `0..n`.
-            if spec.show_values {
+            let mut inside_count = 0_usize;
+            let mut outside_count = 0_usize;
+            if spec.value_label_mode.is_enabled() {
                 let family_refs: Vec<&str> =
                     ctx.theme.font_families.iter().map(String::as_str).collect();
                 let total_label_style = TextMeasureStyle {
@@ -548,14 +665,36 @@ pub fn render_variance_bridge(
                     ctx.theme.label_color,
                 );
 
+                let mut inside_occluders = if spec.value_label_mode.is_inside() {
+                    collect_fixed_mark_marker_obstacles(ctx, &spec.marks)?
+                } else {
+                    Vec::new()
+                };
+                if spec.value_label_mode.is_inside()
+                    && let Some(legend_card) = ctx.legend_card_box
+                {
+                    inside_occluders.push(Aabb::from_rect(legend_card));
+                }
+
+                enum StepLabelMode {
+                    Inside {
+                        position: Point,
+                        anchor: ChartTextAnchor,
+                        baseline: ChartTextBaseline,
+                        color: Rgba,
+                    },
+                    Outside {
+                        anchor_val: f64,
+                        placement: VerticalLabelPlacement,
+                        color: Rgba,
+                    },
+                }
+
                 struct PreparedStepLabel {
                     x: Pt,
-                    anchor_val: f64,
-                    placement: VerticalLabelPlacement,
+                    mode: StepLabelMode,
                     weight: u16,
-                    color: Rgba,
-                    text: String,
-                    metrics: TextBoxMetrics,
+                    measured: MeasuredMultilineText,
                     aabb: Aabb,
                     bar_rect: Option<Aabb>,
                     own_rects: BarObstacleSpan,
@@ -575,41 +714,23 @@ pub fn render_variance_bridge(
                         BridgeStepKind::Total => &total_label_style,
                         BridgeStepKind::Delta => &delta_label_style,
                     };
-                    let (text, metrics) = resolve_bar_label(
+                    let override_lbl = spec.steps.get(idx).and_then(|s| s.value_label.as_deref());
+                    let measured = resolve_bar_label(
                         premeasured_labels.get(idx),
-                        || format_step_label(step.kind, step.value, spec.value_fmt.as_ref()),
+                        || {
+                            resolve_step_label_text(
+                                override_lbl,
+                                step.kind,
+                                step.value,
+                                spec.value_fmt.as_ref(),
+                            )
+                        },
                         ctx,
                         style,
                     )?;
                     let (anchor_val, placement) =
                         step_label_anchor_and_placement(step, baseline_val);
-                    let (_, _, default_rect) = compute_vertical_bar_label_geometry(
-                        ctx,
-                        bar_cx,
-                        anchor_val,
-                        placement,
-                        metrics,
-                        "value_label.y",
-                    )?;
                     let step_override_color = spec.steps.get(idx).and_then(|s| s.color);
-                    let label_color = match step.kind {
-                        BridgeStepKind::Total => ctx.theme.label_color,
-                        BridgeStepKind::Delta => {
-                            if let Some(custom_color) = step_override_color {
-                                resolve_legible_label_color(
-                                    custom_color,
-                                    ctx.theme.marker_halo_color,
-                                    ctx.theme.label_color,
-                                )
-                            } else if step.value > 0.0 {
-                                positive_label_color
-                            } else if step.value < 0.0 {
-                                negative_label_color
-                            } else {
-                                ctx.theme.label_color
-                            }
-                        }
-                    };
                     let (bar_rect, bar_color, own_rects) = match drawn_bars.get(idx).copied() {
                         Some((Some((rect, color)), span)) => (Some(rect), color, span),
                         Some((None, span)) => {
@@ -621,15 +742,99 @@ pub fn render_variance_bridge(
                             BarObstacleSpan::default(),
                         ),
                     };
+
+                    // Evaluate inside-fit before the zero-spine flip pass so inside-placed steps
+                    // skip flipping while keeping their AABBs in `prepared_labels` for sibling checks.
+                    let inside_fit = match (spec.value_label_mode, bar_rect) {
+                        (ValueLabelMode::InsideCenter, Some(bar_aabb)) => compute_inside_bar_label(
+                            bar_aabb,
+                            measured.block,
+                            InsideBarLabelPlacement::Center,
+                            ChartOrientation::Vertical,
+                            ctx.resolved_viewport,
+                            None,
+                        )?,
+                        (ValueLabelMode::InsideEnd, Some(bar_aabb)) => compute_inside_bar_label(
+                            bar_aabb,
+                            measured.block,
+                            InsideBarLabelPlacement::VerticalEnd(placement),
+                            ChartOrientation::Vertical,
+                            ctx.resolved_viewport,
+                            None,
+                        )?,
+                        (
+                            ValueLabelMode::None
+                            | ValueLabelMode::Outside
+                            | ValueLabelMode::InsideCenter
+                            | ValueLabelMode::InsideEnd,
+                            _,
+                        ) => None,
+                    }
+                    .filter(|(_, _, _, rect)| {
+                        let cand = Aabb::from_rect(*rect);
+                        !inside_occluders.iter().any(|&occ| cand.overlaps(occ))
+                    });
+
+                    let (mode, aabb) = if let Some((position, anchor, baseline, rect)) = inside_fit
+                    {
+                        let inside_color = choose_contrasting_color(
+                            bar_color,
+                            ctx.theme.marker_halo_color,
+                            ctx.theme.label_color,
+                            ctx.theme.marker_halo_color,
+                        );
+                        (
+                            StepLabelMode::Inside {
+                                position,
+                                anchor,
+                                baseline,
+                                color: inside_color,
+                            },
+                            Aabb::from_rect(rect),
+                        )
+                    } else {
+                        let (_, _, default_rect) = compute_vertical_bar_label_geometry(
+                            ctx,
+                            bar_cx,
+                            anchor_val,
+                            placement,
+                            measured.block,
+                            "value_label.y",
+                        )?;
+                        let label_color = match step.kind {
+                            BridgeStepKind::Total => ctx.theme.label_color,
+                            BridgeStepKind::Delta => {
+                                if let Some(custom_color) = step_override_color {
+                                    resolve_legible_label_color(
+                                        custom_color,
+                                        ctx.theme.marker_halo_color,
+                                        ctx.theme.label_color,
+                                    )
+                                } else if step.value > 0.0 {
+                                    positive_label_color
+                                } else if step.value < 0.0 {
+                                    negative_label_color
+                                } else {
+                                    ctx.theme.label_color
+                                }
+                            }
+                        };
+                        (
+                            StepLabelMode::Outside {
+                                anchor_val,
+                                placement,
+                                color: label_color,
+                            },
+                            Aabb::from_rect(default_rect),
+                        )
+                    };
+
                     prepared_labels.push(PreparedStepLabel {
                         x: bar_cx,
-                        anchor_val,
-                        placement,
+                        mode,
                         weight: step_label_weight(step.kind),
-                        color: label_color,
-                        text,
-                        metrics,
-                        aabb: Aabb::from_rect(default_rect),
+                        measured,
+                        aabb,
                         bar_rect,
                         own_rects,
                         bar_color,
@@ -656,6 +861,10 @@ pub fn render_variance_bridge(
                         let Some(entry) = prepared_labels.get(idx) else {
                             continue;
                         };
+                        match entry.mode {
+                            StepLabelMode::Inside { .. } => continue,
+                            StepLabelMode::Outside { .. } => {}
+                        }
                         let flipped_placement = if step.value < 0.0
                             && step.end >= 0.0
                             && entry.aabb.bottom >= y_zero - spine_half
@@ -677,7 +886,7 @@ pub fn render_variance_bridge(
                             entry.x,
                             step.start,
                             flipped,
-                            entry.metrics,
+                            entry.measured.block,
                             "value_label.y",
                         )?;
                         let cand = Aabb::from_rect(cand_rect);
@@ -704,44 +913,100 @@ pub fn render_variance_bridge(
                             && clear_of_other_bars
                             && let Some(slot) = prepared_labels.get_mut(idx)
                         {
-                            slot.anchor_val = step.start;
-                            slot.placement = flipped;
+                            if let StepLabelMode::Outside {
+                                anchor_val,
+                                placement,
+                                ..
+                            } = &mut slot.mode
+                            {
+                                *anchor_val = step.start;
+                                *placement = flipped;
+                            }
                             slot.aabb = cand;
                         }
                     }
                 }
 
                 for (idx, entry) in prepared_labels.into_iter().enumerate() {
-                    label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                        bar_rect: BarHostRect::from_option(entry.bar_rect),
-                        own_rects: entry.own_rects,
-                        bar_color: entry.bar_color,
-                        placement: BarLabelPlacement::Vertical {
-                            placement: entry.placement,
-                            x: entry.x,
-                        },
-                        metrics: entry.metrics,
-                        color: entry.color,
-                    }));
-                    emit_vertical_bar_label(
-                        ctx,
-                        VerticalBarLabel {
-                            x: entry.x,
-                            anchor_val: entry.anchor_val,
-                            placement: entry.placement,
-                            weight: entry.weight,
-                            color: entry.color,
-                            y_field: "value_label.y",
-                            text: entry.text,
-                            metrics: entry.metrics,
-                            target: ChartTarget::BridgeStep { step_index: idx },
-                        },
-                        &mut label_boxes,
-                    )?;
+                    let target = ChartTarget::BridgeStep { step_index: idx };
+                    match entry.mode {
+                        StepLabelMode::Inside {
+                            position,
+                            anchor,
+                            baseline,
+                            color,
+                        } => {
+                            inside_count += 1;
+                            let (leaves, rect) = layout_multiline_text(
+                                &entry.measured,
+                                position,
+                                anchor,
+                                baseline,
+                                ChartTextRenderStyle {
+                                    size: ctx.resolved_viewport.typography.value_size,
+                                    weight: entry.weight,
+                                    italic: false,
+                                    tnum: true,
+                                    color,
+                                },
+                            )?;
+                            label_hosts.push(PrimaryBarLabelHost::FixedInside {
+                                own_rects: entry.own_rects,
+                            });
+                            let text_prim_idx = ctx.unclipped_primitives.len();
+                            label_boxes.push(PrimaryLabelEntry::new(
+                                rect,
+                                text_prim_idx,
+                                entry.measured.text,
+                                target.clone(),
+                            ));
+                            ChartPrimitive::push_tagged(
+                                &mut ctx.unclipped_primitives,
+                                ChartTag::target(target, ChartPart::Label, None),
+                                leaves,
+                            );
+                        }
+                        StepLabelMode::Outside {
+                            anchor_val,
+                            placement,
+                            color,
+                        } => {
+                            outside_count += 1;
+                            label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
+                                bar_rect: BarHostRect::from_option(entry.bar_rect),
+                                own_rects: entry.own_rects,
+                                bar_color: entry.bar_color,
+                                placement: BarLabelPlacement::Vertical {
+                                    placement,
+                                    x: entry.x,
+                                },
+                                metrics: entry.measured.block,
+                                color,
+                            }));
+                            emit_vertical_bar_label(
+                                ctx,
+                                VerticalBarLabel {
+                                    x: entry.x,
+                                    anchor_val,
+                                    placement,
+                                    weight: entry.weight,
+                                    color,
+                                    y_field: "value_label.y",
+                                    measured: entry.measured,
+                                    target,
+                                },
+                                &mut label_boxes,
+                            )?;
+                        }
+                    }
                 }
             }
 
-            let collision_prefix = if spec.show_values {
+            if spec.value_label_mode.is_inside() && inside_count + outside_count > 0 {
+                value_label_stats = Some(ChartValueLabelStats::new(inside_count, outside_count)?);
+            }
+
+            let collision_prefix = if spec.value_label_mode.is_enabled() {
                 "chart value labels overlap"
             } else {
                 "chart labels overlap"
@@ -754,10 +1019,15 @@ pub fn render_variance_bridge(
                 &mut label_boxes,
                 &series_obstacles,
                 PrimaryOverlayContext {
-                    bar_label_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    bar_label_hosts: spec
+                        .value_label_mode
+                        .is_enabled()
+                        .then_some(label_hosts.as_slice()),
                     ..PrimaryOverlayContext::default()
                 },
             )
         },
-    )
+    )?;
+    output.scene.value_labels = value_label_stats;
+    Ok(output)
 }

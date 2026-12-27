@@ -1,8 +1,9 @@
 //! Pass 1 validation for `sankey` staged flow diagram charts.
 
 use super::common::{
-    check_formatted_value, validate_finite_f64, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    check_formatted_value, validate_finite_f64, validate_multiline_non_blank_text,
+    validate_non_blank_text, validate_optional_color_spec,
+    validate_optional_multiline_non_blank_text, validate_optional_value_fmt,
 };
 use super::{ValidatedSankey, ValidatedSankeyLink, ValidatedSankeyNode, ValidatedSankeyStage};
 use crate::charts::sankey::{
@@ -33,7 +34,7 @@ pub(super) fn validate_sankey(
 
     for (s_idx, stage) in spec.stages.iter().enumerate() {
         let stage_path = format!("{stages_path}[{s_idx}]");
-        let stage_label = validate_optional_non_blank_text(
+        let stage_label = validate_optional_multiline_non_blank_text(
             stage.label.as_deref(),
             "stage label",
             &format!("{stage_path}.label"),
@@ -52,7 +53,11 @@ pub(super) fn validate_sankey(
         for (n_idx, node) in stage.nodes.iter().enumerate() {
             let node_path = format!("{nodes_path}[{n_idx}]");
             validate_non_blank_text(&node.id, "node id", &format!("{node_path}.id"))?;
-            validate_non_blank_text(&node.label, "node label", &format!("{node_path}.label"))?;
+            validate_multiline_non_blank_text(
+                &node.label,
+                "node label",
+                &format!("{node_path}.label"),
+            )?;
             let color = validate_optional_color_spec(
                 node.color.as_deref(),
                 active_theme,

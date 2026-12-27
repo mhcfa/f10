@@ -10,7 +10,11 @@ use crate::format::FormatError;
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub(crate) use crate::spec::ChartMarkerShape;
 use crate::spec::{Rgba, StrokeStyle};
-use crate::text::{MeasuredText, WrappedLine};
+use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine};
+
+/// Line-to-line visual gap ratio (`line_gap = 0.20 * font_size`) between consecutive lines
+/// in a multi-line chart text block.
+pub(crate) const MULTILINE_LINE_GAP_RATIO: f64 = 0.20;
 
 /// Half-arm thickness ratio relative to unscaled radius for `ChartMarkerShape::Plus`.
 const PLUS_HALF_ARM_RATIO: f64 = 0.42;
@@ -189,24 +193,75 @@ impl ChartPrimitive {
         }
     }
 
-    /// Returns a mutable reference to the inner `ChartText` when this primitive is `Text`
-    /// or a single-child `Tagged` wrapper around `Text`.
-    pub(crate) fn as_text_mut(&mut self) -> Option<&mut ChartText> {
+    /// Invokes `f` on every `ChartText` leaf inside `self`, descending through `Tagged` and
+    /// `ClipRect` containers in paint order.
+    pub(crate) fn for_each_text_mut(&mut self, f: &mut impl FnMut(&mut ChartText)) {
         match self {
-            Self::Text(text) => Some(text),
-            Self::Tagged { children, .. } => {
-                if let [child] = children.as_mut_slice() {
-                    child.as_text_mut()
-                } else {
-                    None
+            Self::Text(text) => f(text),
+            Self::Tagged { children, .. } | Self::ClipRect { children, .. } => {
+                for child in children {
+                    child.for_each_text_mut(f);
                 }
             }
             Self::Rect { .. }
             | Self::Line { .. }
             | Self::Path { .. }
             | Self::Polygon { .. }
-            | Self::Circle { .. }
-            | Self::ClipRect { .. } => None,
+            | Self::Circle { .. } => {}
+        }
+    }
+
+    fn text_leaf_count(&self) -> usize {
+        match self {
+            Self::Text(_) => 1,
+            Self::Tagged { children, .. } | Self::ClipRect { children, .. } => {
+                children.iter().map(Self::text_leaf_count).sum()
+            }
+            Self::Rect { .. }
+            | Self::Line { .. }
+            | Self::Path { .. }
+            | Self::Polygon { .. }
+            | Self::Circle { .. } => 0,
+        }
+    }
+
+    /// Relocates one or more `ChartText` leaves inside `self` (descending through `Tagged` and
+    /// `ClipRect`). Single-leaf primitives update `position`, `anchor`, `baseline`, and `color`
+    /// identically to direct assignment; multi-leaf stacked blocks shift every leaf's `position.y`
+    /// by `new_rect.y() - old_rect.y()`, update `position.x`, `anchor`, and `color`, and preserve
+    /// each leaf's `Alphabetic` baseline so anchor flips and vertical moves stay exact across
+    /// chained relocations.
+    pub(crate) fn relocate_texts_mut(
+        &mut self,
+        position: Point,
+        anchor: ChartTextAnchor,
+        baseline: ChartTextBaseline,
+        color: Rgba,
+        old_rect: Rect,
+        new_rect: Rect,
+    ) {
+        match self.text_leaf_count() {
+            0 => {}
+            1 => {
+                self.for_each_text_mut(&mut |text| {
+                    text.position = position;
+                    text.anchor = anchor;
+                    text.baseline = baseline;
+                    text.color = color;
+                });
+            }
+            _ => {
+                let dy = f64::from(new_rect.y().get()) - f64::from(old_rect.y().get());
+                self.for_each_text_mut(&mut |text| {
+                    let next_y = f64::from(text.position.y.get()) + dy;
+                    text.position = Point {
+                        x: position.x,
+                        y: pt_from_f64_saturated(next_y),
+                    };
+                    text.anchor = anchor;
+                    text.color = color;
+                });
+            }
         }
     }
 
@@ -368,6 +423,42 @@ pub enum ChartResolvedDomains {
         x: ChartAxisBounds,
         y: ChartAxisBounds,
     },
+}
+
+/// Inside/outside direct bar value-label placement counts (`inside + outside >= 1`) when
+/// non-default `valueLabelPlacement` (`insideCenter` / `insideEnd`) is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChartValueLabelStats {
+    inside: usize,
+    outside: usize,
+}
+
+impl ChartValueLabelStats {
+    /// Constructs validated value-label placement counts, rejecting `inside + outside == 0` or
+    /// `usize` overflow.
+    pub fn new(inside: usize, outside: usize) -> Result<Self, ChartError> {
+        let Some(total) = inside.checked_add(outside) else {
+            return Err(ChartError::InvalidInput {
+                field: "value_labels",
+                message: format!("inside ({inside}) + outside ({outside}) overflows usize"),
+            });
+        };
+        if total == 0 {
+            return Err(ChartError::InvalidInput {
+                field: "value_labels",
+                message: "inside + outside must be at least 1".to_owned(),
+            });
+        }
+        Ok(Self { inside, outside })
+    }
+
+    pub const fn inside(self) -> usize {
+        self.inside
+    }
+
+    pub const fn outside(self) -> usize {
+        self.outside
+    }
 }
 
 /// Inside-segment label placement counts (`fitted <= drawn`) for `segmentLabels: "fit"`.
@@ -1148,6 +1239,7 @@ pub struct ChartScene {
     pub domains: Option<ChartResolvedDomains>,
     pub category_ticks: Option<ChartCategoryTickStats>,
     pub legend: Option<ChartLegendStats>,
+    pub value_labels: Option<ChartValueLabelStats>,
     pub segment_labels: Option<ChartSegmentLabelStats>,
     pub end_labels: Option<ChartEndLabelStats>,
     pub stacked_area: Option<ChartStackedAreaStats>,
@@ -1338,6 +1430,296 @@ impl TextBoxMetrics {
             cap_height: line.cap_height,
         }
     }
+}
+
+/// Summary bounding metrics for a single- or multi-line chart text block (`Copy` for `BarLabelHost`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextBlockMetrics {
+    pub width: Pt,
+    pub height: Pt,
+    pub first_ascent: Pt,
+    pub first_cap_height: Pt,
+    pub last_descent: Pt,
+    pub line_count: usize,
+}
+
+impl TextBlockMetrics {
+    pub(crate) fn from_box(metrics: TextBoxMetrics) -> Self {
+        let asc = f64::from(metrics.ascent.get()).max(f64::from(metrics.cap_height.get()));
+        let desc = f64::from(metrics.descent.get());
+        let height = pt_non_neg_from_f64_saturated((asc + desc).max(0.0));
+        Self {
+            width: metrics.width,
+            height,
+            first_ascent: metrics.ascent,
+            first_cap_height: metrics.cap_height,
+            last_descent: metrics.descent,
+            line_count: 1,
+        }
+    }
+
+    pub(crate) const fn single_line_box(self) -> TextBoxMetrics {
+        TextBoxMetrics {
+            width: self.width,
+            ascent: self.first_ascent,
+            descent: self.last_descent,
+            cap_height: self.first_cap_height,
+        }
+    }
+
+    pub(crate) fn first_above_cap_pt(self) -> f64 {
+        let cap_h = f64::from(self.first_cap_height.get());
+        let eff_asc = f64::from(self.first_ascent.get()).max(cap_h);
+        (eff_asc - cap_h).max(0.0)
+    }
+
+    /// Full visual height (`asc.max(cap) + desc` directly in `f64` on single-line blocks to avoid
+    /// `f32` round-trip drift, or `height` on multi-line blocks).
+    pub(crate) fn total_height_f64(self) -> f64 {
+        if self.line_count <= 1 {
+            let cap_h = f64::from(self.first_cap_height.get());
+            let asc = f64::from(self.first_ascent.get()).max(cap_h);
+            let desc = f64::from(self.last_descent.get());
+            asc + desc
+        } else {
+            f64::from(self.height.get())
+        }
+    }
+
+    /// Extent above the last line's alphabetic baseline (`asc.max(cap)` in `f64` on single-line
+    /// blocks, or `(height - last_descent).max(0.0)` on multi-line blocks).
+    pub(crate) fn above_baseline_height_pt(self) -> f64 {
+        if self.line_count <= 1 {
+            f64::from(self.first_ascent.get()).max(f64::from(self.first_cap_height.get()))
+        } else {
+            (f64::from(self.height.get()) - f64::from(self.last_descent.get())).max(0.0)
+        }
+    }
+
+    /// Extent below the first line's cap top (`cap_height + descent` in `f64` on single-line
+    /// blocks, or `(height - first_above_cap_pt()).max(0.0)` on multi-line blocks).
+    pub(crate) fn hanging_below_height_pt(self) -> f64 {
+        if self.line_count <= 1 {
+            f64::from(self.first_cap_height.get()) + f64::from(self.last_descent.get())
+        } else {
+            (f64::from(self.height.get()) - self.first_above_cap_pt()).max(0.0)
+        }
+    }
+
+    /// Vertical line-band height matching `legend::measured_line_height` bit-for-bit on
+    /// single-line blocks (`(ascent + descent).max(cap_height).max(font_size)`) and
+    /// `height.max(font_size)` on multi-line blocks.
+    pub(crate) fn line_height_pt(self, font_size: Pt) -> f64 {
+        if self.line_count <= 1 {
+            let ascent_descent =
+                f64::from(self.first_ascent.get()) + f64::from(self.last_descent.get());
+            let cap = f64::from(self.first_cap_height.get());
+            ascent_descent.max(cap).max(f64::from(font_size.get()))
+        } else {
+            f64::from(self.height.get()).max(f64::from(font_size.get()))
+        }
+    }
+}
+
+/// Measured single line within a `MeasuredMultilineText` block with offsets relative to `block_top`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MeasuredTextLine {
+    pub text: String,
+    pub metrics: TextBoxMetrics,
+    pub rel_top: f64,
+    pub rel_base: f64,
+}
+
+/// Complete measured representation of a single- or multi-line chart text label.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MeasuredMultilineText {
+    pub text: String,
+    pub lines: Vec<MeasuredTextLine>,
+    pub block: TextBlockMetrics,
+}
+
+impl MeasuredMultilineText {
+    /// Wraps an already-measured single-line `TextBoxMetrics` without re-shaping.
+    pub(crate) fn from_single_line(text: String, metrics: TextBoxMetrics) -> Self {
+        let eff_asc = f64::from(metrics.ascent.get()).max(f64::from(metrics.cap_height.get()));
+        let block = TextBlockMetrics::from_box(metrics);
+        Self {
+            text: text.clone(),
+            lines: vec![MeasuredTextLine {
+                text,
+                metrics,
+                rel_top: 0.0,
+                rel_base: eff_asc,
+            }],
+            block,
+        }
+    }
+}
+
+/// Visual styling properties passed to `layout_multiline_text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChartTextRenderStyle {
+    pub size: Pt,
+    pub weight: u16,
+    pub italic: bool,
+    pub tnum: bool,
+    pub color: Rgba,
+}
+
+/// Measures a single- or multi-line (`'\n'`-delimited) chart text label, recording all missing
+/// glyphs in exact line order and computing `TextBlockMetrics` with `MULTILINE_LINE_GAP_RATIO`
+/// (`0.20 * style.size`) visual line spacing.
+pub(crate) fn measure_multiline_text(
+    text: &str,
+    style: &TextMeasureStyle<'_>,
+    fonts: &dyn FontMeasurer,
+    missing_glyphs: &mut Vec<MissingGlyph>,
+) -> Result<MeasuredMultilineText, ChartError> {
+    let raw_lines: Vec<&str> = text.split('\n').collect();
+    if raw_lines.len() <= 1 {
+        let line_str = raw_lines.first().copied().unwrap_or(text);
+        let measured = fonts.measure_text(line_str, style);
+        missing_glyphs.extend(measured.missing_glyphs.iter().copied());
+        let metrics = TextBoxMetrics::from_measured(&measured);
+        return Ok(MeasuredMultilineText::from_single_line(
+            text.to_owned(),
+            metrics,
+        ));
+    }
+
+    let line_gap = MULTILINE_LINE_GAP_RATIO * f64::from(style.size.get());
+    let mut lines = Vec::with_capacity(raw_lines.len());
+    let mut cursor_y = 0.0_f64;
+    let mut max_w = 0.0_f64;
+
+    for (idx, &raw_line) in raw_lines.iter().enumerate() {
+        let measured = fonts.measure_text(raw_line, style);
+        missing_glyphs.extend(measured.missing_glyphs.iter().copied());
+        let metrics = TextBoxMetrics::from_measured(&measured);
+        let eff_asc = f64::from(metrics.ascent.get()).max(f64::from(metrics.cap_height.get()));
+        let desc = f64::from(metrics.descent.get());
+        let line_h = (eff_asc + desc).max(0.0);
+        let rel_top = cursor_y;
+        let rel_base = rel_top + eff_asc;
+        cursor_y += line_h;
+        if idx + 1 < raw_lines.len() {
+            cursor_y += line_gap;
+        }
+        max_w = max_w.max(f64::from(metrics.width.get()));
+        lines.push(MeasuredTextLine {
+            text: raw_line.to_owned(),
+            metrics,
+            rel_top,
+            rel_base,
+        });
+    }
+
+    let first = lines.first().map(|l| l.metrics).unwrap_or(TextBoxMetrics {
+        width: Pt::ZERO,
+        ascent: Pt::ZERO,
+        descent: Pt::ZERO,
+        cap_height: Pt::ZERO,
+    });
+    let last = lines.last().map(|l| l.metrics).unwrap_or(first);
+    let block = TextBlockMetrics {
+        width: pt_non_neg_from_f64("text_block.width", max_w)?,
+        height: pt_non_neg_from_f64("text_block.height", cursor_y)?,
+        first_ascent: first.ascent,
+        first_cap_height: first.cap_height,
+        last_descent: last.descent,
+        line_count: lines.len(),
+    };
+    Ok(MeasuredMultilineText {
+        text: text.to_owned(),
+        lines,
+        block,
+    })
+}
+
+/// Computes the exact axis-aligned bounding `Rect` for a single- or multi-line `TextBlockMetrics`.
+///
+/// Delegates directly to `chart_text_aabb` when `block.line_count <= 1` for bit-for-bit parity.
+pub(crate) fn chart_text_block_aabb(
+    position: Point,
+    anchor: ChartTextAnchor,
+    baseline: ChartTextBaseline,
+    block: TextBlockMetrics,
+) -> Result<Rect, ChartError> {
+    if block.line_count <= 1 {
+        return chart_text_aabb(position, anchor, baseline, block.single_line_box());
+    }
+    let x = f64::from(position.x.get());
+    let w = f64::from(block.width.get());
+    let left = match anchor {
+        ChartTextAnchor::Start => x,
+        ChartTextAnchor::Middle => x - 0.5 * w,
+        ChartTextAnchor::End => x - w,
+    };
+    let total_h = f64::from(block.height.get());
+    let pos_y = f64::from(position.y.get());
+    let block_top = match baseline {
+        ChartTextBaseline::Hanging => pos_y - block.first_above_cap_pt(),
+        ChartTextBaseline::Alphabetic => {
+            let desc_last = f64::from(block.last_descent.get());
+            pos_y + desc_last - total_h
+        }
+        ChartTextBaseline::CapCenter => pos_y - 0.5 * total_h,
+    };
+    Ok(Rect::new(
+        pt_from_f64("text_block_aabb.x", left)?,
+        pt_from_f64("text_block_aabb.y", block_top)?,
+        block.width,
+        block.height,
+    )?)
+}
+
+/// Emits one `ChartPrimitive::Text` leaf (single-line, requested `baseline`) or stacked
+/// `ChartPrimitive::Text` leaves (`Alphabetic` baseline when `line_count >= 2`) alongside the
+/// exact union bounding `Rect`.
+pub(crate) fn layout_multiline_text(
+    measured: &MeasuredMultilineText,
+    position: Point,
+    anchor: ChartTextAnchor,
+    baseline: ChartTextBaseline,
+    style: ChartTextRenderStyle,
+) -> Result<(Vec<ChartPrimitive>, Rect), ChartError> {
+    if measured.lines.len() <= 1 {
+        let rect = chart_text_aabb(position, anchor, baseline, measured.block.single_line_box())?;
+        let leaf = ChartPrimitive::Text(ChartText {
+            content: measured.text.clone(),
+            position,
+            anchor,
+            baseline,
+            size: style.size,
+            weight: style.weight,
+            italic: style.italic,
+            tnum: style.tnum,
+            color: style.color,
+        });
+        return Ok((vec![leaf], rect));
+    }
+
+    let rect = chart_text_block_aabb(position, anchor, baseline, measured.block)?;
+    let block_top = f64::from(rect.y().get());
+    let mut leaves = Vec::with_capacity(measured.lines.len());
+    for line in &measured.lines {
+        let leaf_y = pt_from_f64("multiline_text.y", block_top + line.rel_base)?;
+        leaves.push(ChartPrimitive::Text(ChartText {
+            content: line.text.clone(),
+            position: Point {
+                x: position.x,
+                y: leaf_y,
+            },
+            anchor,
+            baseline: ChartTextBaseline::Alphabetic,
+            size: style.size,
+            weight: style.weight,
+            italic: style.italic,
+            tnum: style.tnum,
+            color: style.color,
+        }));
+    }
+    Ok((leaves, rect))
 }
 
 /// Computes the axis-aligned bounding `Rect` for a positioned `ChartText` anchor and measured metrics.
@@ -1533,6 +1915,14 @@ fn pt_from_f64_saturated(value: f64) -> Pt {
     Pt::new("y", clamped).unwrap_or(Pt::ZERO)
 }
 
+fn pt_non_neg_from_f64_saturated(value: f64) -> Pt {
+    if !value.is_finite() || value <= 0.0 {
+        return Pt::ZERO;
+    }
+    let clamped = value.min(f64::from(f32::MAX)) as f32;
+    Pt::non_negative("height", clamped).unwrap_or(Pt::ZERO)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::hash_map::DefaultHasher;
@@ -1544,13 +1934,15 @@ mod tests {
         ChartExternalLegendLoc, ChartLegendStats, ChartMarkerShape, ChartPolarStats,
         ChartPrimitive, ChartResolvedDomains, ChartSankeyDisplacedStats, ChartSankeyStats,
         ChartScene, ChartSegmentLabelStats, ChartSliceLabelStats, ChartStackedAreaStats,
-        ChartStroke, ChartTextBaseline, ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel,
-        ChartTreemapStats, ChartViewport, CollisionDetailList, MAX_COLLISION_TEXT_CHARS,
-        format_collision_details, marker_primitive, quote_collision_text, resolve_baseline_y,
-        truncate_inline_text,
+        ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle,
+        ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel, ChartTreemapStats, ChartViewport,
+        CollisionDetailList, MAX_COLLISION_TEXT_CHARS, MeasuredMultilineText, chart_text_aabb,
+        chart_text_block_aabb, format_collision_details, layout_multiline_text, marker_primitive,
+        measure_multiline_text, quote_collision_text, resolve_baseline_y, truncate_inline_text,
     };
-    use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Size};
+    use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
     use crate::spec::{Rgba, StrokeStyle};
+    use crate::text::TextMeasureStyle;
 
     fn pt(v: f32) -> Pt {
         Pt::new("test", v).unwrap()
@@ -2515,5 +2907,385 @@ mod tests {
         assert_eq!(stats_a, stats_b);
         assert_eq!(hash_of(&stats_a), hash_of(&stats_b));
         assert_ne!(stats_a, stats_c);
+    }
+
+    #[test]
+    fn for_each_text_mut_mutates_every_leaf_across_nested_containers_in_paint_order() {
+        use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+
+        let make_text = |content: &str, y: f32| {
+            ChartPrimitive::Text(ChartText {
+                content: content.to_owned(),
+                position: Point {
+                    x: pt(10.0),
+                    y: pt(y),
+                },
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Alphabetic,
+                size: pt(9.0),
+                weight: 400,
+                italic: false,
+                tnum: true,
+                color: HALO,
+            })
+        };
+
+        let non_text_rect = ChartPrimitive::Rect {
+            rect: Rect::new(pt(0.0), pt(0.0), pt(20.0), pt(10.0)).unwrap(),
+            radius: Pt::ZERO,
+            fill: Some(HALO),
+            stroke: None,
+        };
+        let non_text_line = ChartPrimitive::Line {
+            start: Point {
+                x: pt(0.0),
+                y: pt(0.0),
+            },
+            end: Point {
+                x: pt(10.0),
+                y: pt(10.0),
+            },
+            stroke: ChartStroke {
+                color: HALO,
+                width: pt(1.0),
+                style: StrokeStyle::Solid,
+            },
+        };
+
+        let mut prim = ChartPrimitive::Tagged {
+            tag: ChartTag::target(
+                ChartTarget::Bar { category_index: 0 },
+                ChartPart::Label,
+                None,
+            ),
+            children: vec![
+                non_text_rect.clone(),
+                make_text("Line 1", 20.0),
+                make_text("Line 2", 32.0),
+                ChartPrimitive::ClipRect {
+                    rect: Rect::new(pt(0.0), pt(0.0), pt(100.0), pt(100.0)).unwrap(),
+                    children: vec![non_text_line.clone(), make_text("Line 3", 44.0)],
+                },
+            ],
+        };
+
+        let mut visited = Vec::new();
+        prim.for_each_text_mut(&mut |text| {
+            visited.push(text.content.clone());
+            text.color = INK;
+            text.weight = 600;
+            text.italic = true;
+        });
+
+        assert_eq!(visited, vec!["Line 1", "Line 2", "Line 3"]);
+        let leaves: Vec<&ChartPrimitive> =
+            ChartPrimitive::iter_leaves(std::slice::from_ref(&prim)).collect();
+        assert_eq!(leaves.len(), 5);
+        assert_eq!(leaves[0], &non_text_rect);
+        assert_eq!(leaves[3], &non_text_line);
+        for (idx, expected) in [(1, "Line 1"), (2, "Line 2"), (4, "Line 3")] {
+            let ChartPrimitive::Text(t) = leaves[idx] else {
+                panic!("expected Text leaf at index {idx}");
+            };
+            assert_eq!(t.content, expected);
+            assert_eq!(t.color, INK);
+            assert_eq!(t.weight, 600);
+            assert!(t.italic);
+        }
+    }
+
+    #[test]
+    fn relocate_texts_mut_handles_chained_multiline_moves_anchor_flips_and_single_leaf() {
+        use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+        use crate::text::{FontMeasurer, MeasuredText, WrappedText};
+
+        struct PerLineMeasurer;
+
+        impl FontMeasurer for PerLineMeasurer {
+            fn cap_height_pt(&self, _style: &TextMeasureStyle<'_>) -> Pt {
+                pt(6.0)
+            }
+
+            fn measure_text(&self, text: &str, _style: &TextMeasureStyle<'_>) -> MeasuredText {
+                let width = match text {
+                    "Top" => pt(24.0),
+                    "Middle Line" => pt(48.0),
+                    "Bot" => pt(18.0),
+                    _ => pt(30.0),
+                };
+                MeasuredText {
+                    width,
+                    ascent: pt(8.0),
+                    descent: pt(2.0),
+                    cap_height: pt(6.0),
+                    missing_glyphs: Vec::new(),
+                }
+            }
+
+            fn wrap_text(
+                &self,
+                _text: &str,
+                _style: &TextMeasureStyle<'_>,
+                _max_width: Pt,
+            ) -> WrappedText {
+                WrappedText {
+                    lines: Vec::new(),
+                    missing_glyphs: Vec::new(),
+                }
+            }
+        }
+
+        let union_of_leaves = |prim: &ChartPrimitive, measured: &MeasuredMultilineText| -> Rect {
+            let text_leaves: Vec<&ChartText> =
+                ChartPrimitive::iter_leaves(std::slice::from_ref(prim))
+                    .filter_map(|leaf| match leaf {
+                        ChartPrimitive::Text(t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+            assert_eq!(text_leaves.len(), measured.lines.len());
+            let mut min_l = f64::INFINITY;
+            let mut min_t = f64::INFINITY;
+            let mut max_r = f64::NEG_INFINITY;
+            let mut max_b = f64::NEG_INFINITY;
+            for (leaf, line) in text_leaves.iter().zip(&measured.lines) {
+                let r = chart_text_aabb(leaf.position, leaf.anchor, leaf.baseline, line.metrics)
+                    .unwrap();
+                let l = f64::from(r.x().get());
+                let t = f64::from(r.y().get());
+                min_l = min_l.min(l);
+                min_t = min_t.min(t);
+                max_r = max_r.max(l + f64::from(r.width().get()));
+                max_b = max_b.max(t + f64::from(r.height().get()));
+            }
+            Rect::new(
+                pt(min_l as f32),
+                pt(min_t as f32),
+                pt((max_r - min_l) as f32),
+                pt((max_b - min_t) as f32),
+            )
+            .unwrap()
+        };
+
+        let style = TextMeasureStyle {
+            families: &["Test"],
+            size: pt(10.0),
+            weight: 500,
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: true,
+        };
+        let mut missing = Vec::new();
+        let measured = measure_multiline_text(
+            "Top\nMiddle Line\nBot",
+            &style,
+            &PerLineMeasurer,
+            &mut missing,
+        )
+        .unwrap();
+        assert_eq!(measured.block.line_count, 3);
+        // 3 lines of height 10pt + 2 gaps of 2pt = 34pt exact binary float.
+        assert_eq!(measured.block.height, pt(34.0));
+        assert_eq!(measured.block.width, pt(48.0));
+
+        let pos0 = Point {
+            x: pt(100.0),
+            y: pt(80.0),
+        };
+        let render_style = ChartTextRenderStyle {
+            size: pt(10.0),
+            weight: 500,
+            italic: false,
+            tnum: true,
+            color: INK,
+        };
+        let (leaves0, rect0) = layout_multiline_text(
+            &measured,
+            pos0,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::CapCenter,
+            render_style,
+        )
+        .unwrap();
+        let mut prim = ChartPrimitive::Tagged {
+            tag: ChartTag::target(
+                ChartTarget::Bar { category_index: 0 },
+                ChartPart::Label,
+                None,
+            ),
+            children: leaves0,
+        };
+        assert_eq!(union_of_leaves(&prim, &measured), rect0);
+
+        // Move 1: horizontal flip Start -> End + vertical shift + color change.
+        let pos1 = Point {
+            x: pt(160.0),
+            y: pt(120.0),
+        };
+        let color1 = HALO;
+        let rect1 = chart_text_block_aabb(
+            pos1,
+            ChartTextAnchor::End,
+            ChartTextBaseline::Hanging,
+            measured.block,
+        )
+        .unwrap();
+        prim.relocate_texts_mut(
+            pos1,
+            ChartTextAnchor::End,
+            ChartTextBaseline::Hanging,
+            color1,
+            rect0,
+            rect1,
+        );
+        let (expected_leaves1, _) = layout_multiline_text(
+            &measured,
+            pos1,
+            ChartTextAnchor::End,
+            ChartTextBaseline::Hanging,
+            ChartTextRenderStyle {
+                color: color1,
+                ..render_style
+            },
+        )
+        .unwrap();
+        let actual_leaves1: Vec<&ChartText> =
+            ChartPrimitive::iter_leaves(std::slice::from_ref(&prim))
+                .filter_map(|p| match p {
+                    ChartPrimitive::Text(t) => Some(t),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(actual_leaves1.len(), 3);
+        for (actual, exp_prim) in actual_leaves1.iter().zip(&expected_leaves1) {
+            let ChartPrimitive::Text(exp) = exp_prim else {
+                panic!("expected Text");
+            };
+            assert_eq!(actual.position, exp.position);
+            assert_eq!(actual.anchor, ChartTextAnchor::End);
+            assert_eq!(actual.baseline, ChartTextBaseline::Alphabetic);
+            assert_eq!(actual.color, color1);
+        }
+        assert_eq!(union_of_leaves(&prim, &measured), rect1);
+
+        // Move 2 (chained): flip End -> Middle + upward shift + new color.
+        let pos2 = Point {
+            x: pt(92.0),
+            y: pt(50.0),
+        };
+        let color2 = Rgba {
+            r: 22,
+            g: 101,
+            b: 52,
+            a: 255,
+        };
+        let rect2 = chart_text_block_aabb(
+            pos2,
+            ChartTextAnchor::Middle,
+            ChartTextBaseline::Alphabetic,
+            measured.block,
+        )
+        .unwrap();
+        prim.relocate_texts_mut(
+            pos2,
+            ChartTextAnchor::Middle,
+            ChartTextBaseline::Alphabetic,
+            color2,
+            rect1,
+            rect2,
+        );
+        let (expected_leaves2, _) = layout_multiline_text(
+            &measured,
+            pos2,
+            ChartTextAnchor::Middle,
+            ChartTextBaseline::Alphabetic,
+            ChartTextRenderStyle {
+                color: color2,
+                ..render_style
+            },
+        )
+        .unwrap();
+        let actual_leaves2: Vec<&ChartText> =
+            ChartPrimitive::iter_leaves(std::slice::from_ref(&prim))
+                .filter_map(|p| match p {
+                    ChartPrimitive::Text(t) => Some(t),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(actual_leaves2.len(), 3);
+        for (actual, exp_prim) in actual_leaves2.iter().zip(&expected_leaves2) {
+            let ChartPrimitive::Text(exp) = exp_prim else {
+                panic!("expected Text");
+            };
+            assert_eq!(actual.position, exp.position);
+            assert_eq!(actual.anchor, ChartTextAnchor::Middle);
+            assert_eq!(actual.baseline, ChartTextBaseline::Alphabetic);
+            assert_eq!(actual.color, color2);
+        }
+        assert_eq!(union_of_leaves(&prim, &measured), rect2);
+
+        // Move 3 (chained): flip Middle -> Start + downward shift.
+        let pos3 = Point {
+            x: pt(40.0),
+            y: pt(150.0),
+        };
+        let rect3 = chart_text_block_aabb(
+            pos3,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::CapCenter,
+            measured.block,
+        )
+        .unwrap();
+        prim.relocate_texts_mut(
+            pos3,
+            ChartTextAnchor::Start,
+            ChartTextBaseline::CapCenter,
+            INK,
+            rect2,
+            rect3,
+        );
+        for leaf in ChartPrimitive::iter_leaves(std::slice::from_ref(&prim)) {
+            let ChartPrimitive::Text(t) = leaf else {
+                panic!("expected Text");
+            };
+            assert_eq!(t.position.x, pos3.x);
+            assert_eq!(t.anchor, ChartTextAnchor::Start);
+            assert_eq!(t.baseline, ChartTextBaseline::Alphabetic);
+            assert_eq!(t.color, INK);
+        }
+        assert_eq!(union_of_leaves(&prim, &measured), rect3);
+
+        // Single-leaf primitive updates position, anchor, baseline, and color directly.
+        let mut single = ChartPrimitive::tagged_one(
+            ChartTag::target(
+                ChartTarget::Bar { category_index: 1 },
+                ChartPart::Label,
+                None,
+            ),
+            ChartPrimitive::Text(ChartText {
+                content: "Single".to_owned(),
+                position: pos0,
+                anchor: ChartTextAnchor::Start,
+                baseline: ChartTextBaseline::Alphabetic,
+                size: pt(10.0),
+                weight: 500,
+                italic: false,
+                tnum: true,
+                color: INK,
+            }),
+        );
+        single.relocate_texts_mut(
+            pos1,
+            ChartTextAnchor::End,
+            ChartTextBaseline::Hanging,
+            color1,
+            rect0,
+            rect1,
+        );
+        let single_text = single.as_text().unwrap();
+        assert_eq!(single_text.position, pos1);
+        assert_eq!(single_text.anchor, ChartTextAnchor::End);
+        assert_eq!(single_text.baseline, ChartTextBaseline::Hanging);
+        assert_eq!(single_text.color, color1);
     }
 }

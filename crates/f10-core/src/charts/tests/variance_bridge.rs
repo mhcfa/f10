@@ -24,6 +24,7 @@ fn total_step(label: &str, value: f64) -> VarianceBridgeStepInput {
         kind: BridgeStepKind::Total,
         value,
         color: None,
+        value_label: None,
     }
 }
 
@@ -33,6 +34,7 @@ fn delta_step(label: &str, value: f64) -> VarianceBridgeStepInput {
         kind: BridgeStepKind::Delta,
         value,
         color: None,
+        value_label: None,
     }
 }
 
@@ -48,7 +50,7 @@ fn base_bridge_input(steps: Vec<VarianceBridgeStepInput>) -> VarianceBridgeInput
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -429,7 +431,7 @@ fn c02_scenario_3_edge_step_geometries_and_auto_domain_headroom() {
         delta_step("TinyPos", 1.0),
         delta_step("TinyNeg", -1.0),
     ]);
-    absorbed.show_values = false;
+    absorbed.value_label_mode = crate::charts::ValueLabelMode::None;
     let abs_out = render_variance_bridge(&absorbed, vp, &theme, &shaper).unwrap();
     let abs_bars = extract_bar_rects(&abs_out.scene.primitives, abs_out.scene.plot_box);
     assert_eq!(
@@ -464,7 +466,11 @@ fn c02_scenario_3_edge_step_geometries_and_auto_domain_headroom() {
             delta_step("Drop", -30.0), // back down to 70.0
             total_step("End", 70.0),
         ]);
-        s.show_values = show_values;
+        s.value_label_mode = if show_values {
+            crate::charts::ValueLabelMode::Outside
+        } else {
+            crate::charts::ValueLabelMode::None
+        };
         s
     };
     let out_with_labels = render_variance_bridge(&make_peak(true), vp, &theme, &shaper).unwrap();
@@ -611,7 +617,7 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
         total_step("End", 0.0),
     ]);
     exact.y_lim = Some((0.0, 130.0));
-    exact.show_values = false;
+    exact.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_exact = render_variance_bridge(&exact, vp, &theme, &shaper).unwrap();
     assert_eq!(out_exact.scene.clip_state, ChartClipState::Unclipped);
     let exact_conns = extract_dotted_connectors(
@@ -628,7 +634,7 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
     // 2. Clipped non-zero baseline (0.0 < d_min) marks Clipped even when deltas fit inside range.
     let mut shifted = base_bridge_input(vec![total_step("Start", 80.0), delta_step("Up", 10.0)]);
     shifted.y_lim = Some((50.0, 100.0));
-    shifted.show_values = false;
+    shifted.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_shifted = render_variance_bridge(&shifted, vp, &theme, &shaper).unwrap();
     assert_eq!(out_shifted.scene.clip_state, ChartClipState::Clipped);
 
@@ -685,7 +691,7 @@ fn c02_scenario_5_explicit_ylim_clipping_connector_skipping_weight_top_pad_and_m
         total_step("End", 50.0),
     ]);
     clipped.y_lim = Some((20.0, 80.0));
-    clipped.show_values = false;
+    clipped.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_clipped = render_variance_bridge(&clipped, vp, &theme, &shaper).unwrap();
     assert_eq!(out_clipped.scene.clip_state, ChartClipState::Clipped);
     let clip_conns = extract_dotted_connectors(
@@ -917,6 +923,9 @@ fn c02_scenario_6_overlay_marks_connector_callout_avoidance_and_collision_prefix
             value: 50.0,
             text: "Note".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ];
     let out_mark = render_variance_bridge(&mark_domain, vp, &theme, &shaper).unwrap();
@@ -947,12 +956,15 @@ fn c02_scenario_6_overlay_marks_connector_callout_avoidance_and_collision_prefix
             delta_step("S3", 0.0),
         ]);
         s.y_lim = Some((0.0, 100.0));
-        s.show_values = false;
+        s.value_label_mode = crate::charts::ValueLabelMode::None;
         s.marks = vec![ChartMark::Callout(CalloutMark {
             category_index: 2,
             value: 50.0,
             text: "Long Connector Avoidance Card".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })];
         s
     };
@@ -1037,7 +1049,7 @@ fn c02_scenario_6_overlay_marks_connector_callout_avoidance_and_collision_prefix
     );
 
     let mut crowded_marks = base_bridge_input(vec![total_step("A", 50.0), total_step("B", 60.0)]);
-    crowded_marks.show_values = false;
+    crowded_marks.value_label_mode = crate::charts::ValueLabelMode::None;
     crowded_marks.marks = (0..6)
         .map(|i| {
             ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1084,6 +1096,9 @@ fn c02_direct_renderer_rejects_invalid_inputs() {
         value: 10.0,
         text: "OOB".to_owned(),
         color: None,
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     })];
 
     let cases: [(&str, VarianceBridgeInput); 9] = [
@@ -1211,7 +1226,7 @@ fn polish_scenario_2_variance_bridge_zero_boundary_label_clearance() {
         total_step("End", 120.0),
     ]);
     let mut normal_hidden = normal.clone();
-    normal_hidden.show_values = false;
+    normal_hidden.value_label_mode = crate::charts::ValueLabelMode::None;
     let vp_std = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
     assert_eq!(
         render_variance_bridge(&normal, vp_std, &theme, &shaper)
@@ -1606,30 +1621,35 @@ fn editorial_tier_1a_scenario_8_variance_bridge_step_color_legend_exclusion_and_
             kind: BridgeStepKind::Total,
             value: 100.0,
             color: Some(violet),
+            value_label: None,
         },
         VarianceBridgeStepInput {
             label: "OnlyPos".to_owned(),
             kind: BridgeStepKind::Delta,
             value: 25.0,
             color: Some(teal),
+            value_label: None,
         },
         VarianceBridgeStepInput {
             label: "ZeroOver".to_owned(),
             kind: BridgeStepKind::Delta,
             value: 0.0,
             color: Some(violet),
+            value_label: None,
         },
         VarianceBridgeStepInput {
             label: "PaleDrop".to_owned(),
             kind: BridgeStepKind::Delta,
             value: -10.0,
             color: Some(pale),
+            value_label: None,
         },
         VarianceBridgeStepInput {
             label: "End".to_owned(),
             kind: BridgeStepKind::Total,
             value: 115.0,
             color: None,
+            value_label: None,
         },
     ]);
     input.value_fmt = Some(ValueFormatSpec::parse("{:.0f}").unwrap());
@@ -1750,7 +1770,7 @@ fn editorial_tier_1a_auto_domain_lo_zero_below_delta_with_visible_tick_marks_avo
         base_bridge_input(vec![total_step("Start", 100.0), delta_step("Drop", -86.0)]);
     regular_spec.axis_label = Some("$ millions".to_owned());
     regular_spec.legend_loc = Some(ChartLegendLoc::Top);
-    regular_spec.show_values = true;
+    regular_spec.value_label_mode = crate::charts::ValueLabelMode::Outside;
     regular_spec.chrome = CartesianChrome {
         tick_marks: ChartVisibility::Visible,
         axis_spine: ChartVisibility::Hidden,
@@ -1792,7 +1812,7 @@ fn editorial_tier_1a_auto_domain_lo_zero_below_delta_with_visible_tick_marks_avo
         base_bridge_input(vec![total_step("Start", 100.0), delta_step("Drop", -40.0)]);
     non_crossing_vis.axis_label = Some("$ millions".to_owned());
     non_crossing_vis.legend_loc = Some(ChartLegendLoc::Top);
-    non_crossing_vis.show_values = true;
+    non_crossing_vis.value_label_mode = crate::charts::ValueLabelMode::Outside;
     non_crossing_vis.chrome = CartesianChrome {
         tick_marks: ChartVisibility::Visible,
         axis_spine: ChartVisibility::Hidden,
@@ -1852,7 +1872,7 @@ fn editorial_tier_1a_auto_domain_lo_zero_below_delta_with_visible_tick_marks_avo
     blocked_flip.value_fmt = Some(ValueFormatSpec::parse("${:,.4f}M").unwrap());
     blocked_flip.axis_label = Some("$ millions".to_owned());
     blocked_flip.legend_loc = Some(ChartLegendLoc::Top);
-    blocked_flip.show_values = true;
+    blocked_flip.value_label_mode = crate::charts::ValueLabelMode::Outside;
     blocked_flip.chrome = CartesianChrome {
         tick_marks: ChartVisibility::Visible,
         axis_spine: ChartVisibility::Visible,
@@ -1911,7 +1931,7 @@ fn editorial_tier_1a_auto_domain_lo_zero_below_delta_compact_with_visible_tick_m
         let compact_vp = ChartViewport::new(pt(w), pt(h)).unwrap();
         let mut compact_spec =
             base_bridge_input(vec![total_step("Start", 100.0), delta_step("Drop", -85.0)]);
-        compact_spec.show_values = true;
+        compact_spec.value_label_mode = crate::charts::ValueLabelMode::Outside;
         compact_spec.chrome = CartesianChrome {
             tick_marks: ChartVisibility::Visible,
             axis_spine: ChartVisibility::Hidden,

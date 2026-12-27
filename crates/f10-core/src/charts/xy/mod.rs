@@ -11,10 +11,11 @@ use crate::charts::marks::{
     Aabb, AxisLimitKind, LabelSlotScore, SeriesObstacles, XyAxisLimitKinds, emit_label_backdrop,
     point_marker_label_candidates, score_label_slot,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
+use crate::charts::scales::{normalize_f64_zero, validate_multiline_chart_text};
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
-    LabeledRect, TextBoxMetrics, chart_text_aabb,
+    ChartClipState, ChartError, ChartPrimitive, ChartTextAnchor, ChartTextBaseline,
+    ChartTextRenderStyle, LabeledRect, MeasuredMultilineText, chart_text_block_aabb,
+    layout_multiline_text, measure_multiline_text,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
@@ -34,8 +35,7 @@ pub(super) const XY_COLLISION_PREFIX: &str = "chart labels overlap";
 #[derive(Debug, Clone)]
 pub(super) struct PreparedPointLabel {
     pub(super) target: ChartTarget,
-    pub(super) text: String,
-    pub(super) metrics: TextBoxMetrics,
+    pub(super) measured: MeasuredMultilineText,
 }
 
 #[derive(Clone, Copy)]
@@ -200,20 +200,18 @@ pub(super) fn premeasure_point_label(
     let Some(text) = label else {
         return Ok(None);
     };
-    validate_chart_text(
+    validate_multiline_chart_text(
         "series",
         &format!("series[{series_idx}].points[{point_idx}].label"),
         text,
     )?;
-    let measured = fonts.measure_text(text, style);
-    missing_glyphs.extend(measured.missing_glyphs.iter().copied());
+    let measured = measure_multiline_text(text, style, fonts, missing_glyphs)?;
     Ok(Some(PreparedPointLabel {
         target: ChartTarget::XyPoint {
             series_index: series_idx,
             point_index: point_idx,
         },
-        text: text.to_owned(),
-        metrics: TextBoxMetrics::from_measured(&measured),
+        measured,
     }))
 }
 
@@ -272,7 +270,7 @@ pub(super) fn place_perimeter_point_label(
         LabelSlotScore,
     )> = None;
     for (slot_idx, (pos, text_anchor, baseline)) in candidates.into_iter().enumerate() {
-        let rect = chart_text_aabb(pos, text_anchor, baseline, label.metrics)?;
+        let rect = chart_text_block_aabb(pos, text_anchor, baseline, label.measured.block)?;
         let cand = Aabb::from_rect(rect);
         let (effective, needs_backdrop, score) = score_label_slot(
             cand,
@@ -315,23 +313,27 @@ pub(super) fn place_perimeter_point_label(
         };
         primary_label_boxes.push(LabeledRect {
             rect: recorded_rect,
-            text: label.text.clone(),
+            text: label.measured.text.clone(),
         });
         hard_obstacles.push(Aabb::from_rect(recorded_rect));
-        ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
-            ChartTag::target(label.target.clone(), ChartPart::Label, None),
-            ChartPrimitive::Text(ChartText {
-                content: label.text.clone(),
-                position: pos,
-                anchor: text_anchor,
-                baseline,
+        let (leaves, _) = layout_multiline_text(
+            &label.measured,
+            pos,
+            text_anchor,
+            baseline,
+            ChartTextRenderStyle {
                 size: value_size,
                 weight: POINT_LABEL_WEIGHT,
                 italic: false,
                 tnum: false,
                 color: ctx.theme.label_color,
-            }),
-        ));
+            },
+        )?;
+        ChartPrimitive::push_tagged(
+            &mut ctx.unclipped_primitives,
+            ChartTag::target(label.target.clone(), ChartPart::Label, None),
+            leaves,
+        );
     }
     Ok(())
 }

@@ -3,8 +3,10 @@
 use std::num::NonZeroUsize;
 
 use super::common::{
-    check_formatted_value, validate_finite_f64, validate_legend_ncol, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    check_formatted_value, validate_finite_f64, validate_legend_ncol,
+    validate_multiline_non_blank_text, validate_optional_color_spec,
+    validate_optional_multiline_non_blank_text, validate_optional_non_blank_text,
+    validate_optional_value_fmt,
 };
 use super::{ValidatedDonut, ValidatedPie, ValidatedPieSlice};
 use crate::charts::polar::{
@@ -44,7 +46,11 @@ fn validate_polar_common(
     let mut values = Vec::with_capacity(raw_slices.len());
     for (idx, slice) in raw_slices.iter().enumerate() {
         let slice_path = format!("{slices_path}[{idx}]");
-        validate_non_blank_text(&slice.label, "slice label", &format!("{slice_path}.label"))?;
+        validate_multiline_non_blank_text(
+            &slice.label,
+            "slice label",
+            &format!("{slice_path}.label"),
+        )?;
         let val_path = format!("{slice_path}.value");
         let value = validate_finite_f64(slice.value, &val_path)?;
         if value <= 0.0 {
@@ -184,7 +190,7 @@ pub(super) fn validate_donut(
         "centerValue",
         &format!("{spec_path}.centerValue"),
     )?;
-    let center_label = validate_optional_non_blank_text(
+    let center_label = validate_optional_multiline_non_blank_text(
         spec.center_label.as_deref(),
         "centerLabel",
         &format!("{spec_path}.centerLabel"),

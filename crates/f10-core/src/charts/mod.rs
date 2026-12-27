@@ -39,7 +39,7 @@ pub(crate) use crate::spec::{
     TreemapLegendLoc, TreemapSort, XAxisPosition, XyAxis, XyGridlinesMode, XyTickMarksMode,
     XyZeroBaselineMode,
 };
-pub(crate) use bars::BarSeriesInput;
+pub(crate) use bars::{BarSeriesInput, ValueLabelMode};
 #[cfg(test)]
 pub(crate) use cartesian::{
     BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, ChartLegendLoc, LegendEntry,
@@ -107,7 +107,7 @@ pub(crate) use scene::{
 };
 #[cfg(test)]
 pub(crate) use stacked_area::DEFAULT_STACKED_AREA_FILL_OPACITY;
-pub(crate) use stacked_area::{StackedAreaInput, render_stacked_area};
+pub(crate) use stacked_area::{AreaSeriesInput, StackedAreaInput, render_stacked_area};
 #[cfg(test)]
 pub(crate) use stacked_horizontal_bars::STACKED_HORIZONTAL_BARS_BAND_PADDING;
 pub(crate) use stacked_horizontal_bars::{

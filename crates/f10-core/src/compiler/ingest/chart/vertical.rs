@@ -2,14 +2,16 @@
 //! `groupedBars`, `varianceBridge`, `multiScenarioLines`, and `stackedArea`).
 
 use super::common::{
-    AutoDomainInputs, StackedBarPrefixInput, check_formatted_value, parse_value_format_spec,
-    validate_auto_domain_with_mark_attribution, validate_bar_series_list,
-    validate_cartesian_chrome, validate_categories_list, validate_category_index,
-    validate_category_tick_step, validate_explicit_lim, validate_finite_f64,
-    validate_grouped_bar_prefix, validate_legend_ncol, validate_marker_placement,
-    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
-    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
+    AutoDomainInputs, GroupedBarPrefixInput, StackedBarPrefixInput, check_formatted_value,
+    lower_value_label_mode, parse_value_format_spec, validate_area_series_list,
+    validate_auto_domain_with_mark_attribution, validate_cartesian_chrome,
+    validate_categories_list, validate_category_index, validate_category_tick_step,
+    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
+    validate_marker_placement, validate_multiline_non_blank_text, validate_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_override_labels, validate_optional_value_fmt,
+    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
+    validate_zero_anchored_bar_limits,
 };
 use super::marks::{
     ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
@@ -182,11 +184,18 @@ pub(super) fn validate_timeline_bars(
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
-    let headroom = if spec.show_values {
-        ValueLabelHeadroom::Enabled
-    } else {
-        ValueLabelHeadroom::Disabled
-    };
+    let value_label_mode =
+        lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
+    let value_labels = validate_optional_override_labels(
+        spec.value_labels.as_deref(),
+        spec.categories.len(),
+        value_label_mode.is_enabled(),
+        "`valueLabels` cannot be set when `showValues` is false",
+        "valueLabels",
+        &format!("{spec_path}.valueLabels"),
+    )?;
+
+    let headroom = value_label_mode.headroom();
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
         "yLim",
@@ -217,7 +226,8 @@ pub(super) fn validate_timeline_bars(
         axis_label,
         value_fmt,
         y_lim,
-        show_values: spec.show_values,
+        value_label_mode,
+        value_labels,
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
@@ -300,6 +310,15 @@ pub(super) fn validate_stacked_timeline_bars(
         "series",
     )?;
 
+    let total_labels = validate_optional_override_labels(
+        spec.total_labels.as_deref(),
+        spec.categories.len(),
+        spec.show_totals,
+        "`totalLabels` cannot be set when `showTotals` is false",
+        "totalLabels",
+        &format!("{spec_path}.totalLabels"),
+    )?;
+
     let category_tick_step = validate_category_tick_step(spec.category_tick_step, spec_path)?;
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
 
@@ -311,6 +330,7 @@ pub(super) fn validate_stacked_timeline_bars(
         value_fmt: prefix.value_fmt,
         y_lim,
         show_totals: spec.show_totals,
+        total_labels,
         segment_labels: spec.segment_labels,
         category_tick_step,
         legend_loc: spec.legend_loc,
@@ -325,12 +345,17 @@ pub(super) fn validate_grouped_bars(
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<ValidatedGroupedBars, F10Error> {
+    let value_label_mode =
+        lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
     let prefix = validate_grouped_bar_prefix(
-        "groupedBars",
-        &spec.categories,
-        &spec.series,
-        spec.axis_label.as_deref(),
-        spec.value_fmt.as_deref(),
+        GroupedBarPrefixInput {
+            preset_name: "groupedBars",
+            categories: &spec.categories,
+            series: &spec.series,
+            axis_label: spec.axis_label.as_deref(),
+            value_fmt: spec.value_fmt.as_deref(),
+            allow_series_value_labels: value_label_mode.is_enabled(),
+        },
         spec_path,
         active_theme,
     )?;
@@ -361,11 +386,7 @@ pub(super) fn validate_grouped_bars(
         },
     )?;
     let mark_values = collect_validated_mark_values(&marks);
-    let headroom = if spec.show_values {
-        ValueLabelHeadroom::Enabled
-    } else {
-        ValueLabelHeadroom::Disabled
-    };
+    let headroom = value_label_mode.headroom();
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
         "yLim",
@@ -389,7 +410,7 @@ pub(super) fn validate_grouped_bars(
         axis_label: prefix.axis_label,
         value_fmt: prefix.value_fmt,
         y_lim,
-        show_values: spec.show_values,
+        value_label_mode,
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
@@ -595,7 +616,7 @@ pub(super) fn validate_stacked_area(
     }
 
     let series_path = format!("{spec_path}.series");
-    let validated_series = validate_bar_series_list(
+    let validated_series = validate_area_series_list(
         &spec.series,
         spec.categories.len(),
         "stackedArea",
@@ -777,18 +798,40 @@ pub(super) fn validate_variance_bridge(
         });
     }
 
+    let value_label_mode =
+        lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
+
     let mut validated_steps = Vec::with_capacity(spec.steps.len());
     for (idx, step) in spec.steps.iter().enumerate() {
         let step_path = format!("{steps_path}[{idx}]");
-        validate_non_blank_text(&step.label, "step label", &format!("{step_path}.label"))?;
+        validate_multiline_non_blank_text(
+            &step.label,
+            "step label",
+            &format!("{step_path}.label"),
+        )?;
         let value = validate_finite_f64(step.value, &format!("{step_path}.value"))?;
         let color =
             validate_optional_color_spec(step.color.as_deref(), active_theme, &step_path, "color")?;
+        let value_label = match step.value_label.as_deref() {
+            Some(raw_label) => {
+                let vl_path = format!("{step_path}.valueLabel");
+                if !value_label_mode.is_enabled() {
+                    return Err(F10Error::InvalidChart {
+                        ast_path: vl_path,
+                        reason: "`valueLabel` cannot be set when `showValues` is false".to_owned(),
+                    });
+                }
+                validate_multiline_non_blank_text(raw_label, "step valueLabel", &vl_path)?;
+                Some(raw_label.to_owned())
+            }
+            None => None,
+        };
         validated_steps.push(ValidatedVarianceBridgeStep {
             label: step.label.clone(),
             kind: step.kind,
             value,
             color,
+            value_label,
         });
     }
 
@@ -883,11 +926,7 @@ pub(super) fn validate_variance_bridge(
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
-    let headroom = if spec.show_values {
-        ValueLabelHeadroom::Enabled
-    } else {
-        ValueLabelHeadroom::Disabled
-    };
+    let headroom = value_label_mode.headroom();
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
         "yLim",
@@ -917,7 +956,7 @@ pub(super) fn validate_variance_bridge(
         axis_label,
         value_fmt,
         y_lim,
-        show_values: spec.show_values,
+        value_label_mode,
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,

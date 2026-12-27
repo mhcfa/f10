@@ -576,7 +576,10 @@ fn grouped_bars_pass2_hydrates_scoped_theme_colors_and_marks() {
     let ChartRenderSpec::GroupedBars(ref l_gb) = light_chart.spec else {
         panic!("expected GroupedBars");
     };
-    assert!(l_gb.show_values);
+    assert_eq!(
+        l_gb.value_label_mode,
+        crate::charts::ValueLabelMode::Outside
+    );
     assert_eq!(l_gb.series[0].color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
     assert_eq!(l_gb.series[1].color, None);
     let ChartMark::ReferenceLine(ref l_rl) = l_gb.marks[0] else {
@@ -594,7 +597,7 @@ fn grouped_bars_pass2_hydrates_scoped_theme_colors_and_marks() {
     let ChartRenderSpec::GroupedBars(ref d_gb) = dark_chart.spec else {
         panic!("expected GroupedBars");
     };
-    assert!(!d_gb.show_values);
+    assert_eq!(d_gb.value_label_mode, crate::charts::ValueLabelMode::None);
     assert_eq!(d_gb.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
     assert_eq!(d_gb.series[1].color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
     assert_eq!(d_gb.series[2].color, Some(rgba(0x10, 0xb9, 0x81, 0xff)));
@@ -739,7 +742,10 @@ fn c02_scenario_8_variance_bridge_lexical_theme_scoping_and_new_theme_slots() {
     let ChartRenderSpec::VarianceBridge(ref l_vb) = light_chart.spec else {
         panic!("expected VarianceBridge");
     };
-    assert!(l_vb.show_values);
+    assert_eq!(
+        l_vb.value_label_mode,
+        crate::charts::ValueLabelMode::Outside
+    );
     assert_eq!(l_vb.total_color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
     assert_eq!(l_vb.positive_color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
     assert_eq!(l_vb.negative_color, None);
@@ -766,7 +772,7 @@ fn c02_scenario_8_variance_bridge_lexical_theme_scoping_and_new_theme_slots() {
     let ChartRenderSpec::VarianceBridge(ref d_vb) = dark_chart.spec else {
         panic!("expected VarianceBridge");
     };
-    assert!(!d_vb.show_values);
+    assert_eq!(d_vb.value_label_mode, crate::charts::ValueLabelMode::None);
     assert_eq!(d_vb.negative_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
     let ChartMark::Callout(ref d_co) = d_vb.marks[0] else {
         panic!("expected Callout");
@@ -906,7 +912,7 @@ fn c03_scenario_8_horizontal_bars_and_grouped_horizontal_bars_lexical_theme_bind
     let ChartRenderSpec::GroupedHorizontalBars(ref ghb) = dark_chart.spec else {
         panic!("expected GroupedHorizontalBars");
     };
-    assert!(!ghb.show_values);
+    assert_eq!(ghb.value_label_mode, crate::charts::ValueLabelMode::None);
     assert_eq!(ghb.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
     assert_eq!(ghb.series[1].color, None);
     assert!(matches!(

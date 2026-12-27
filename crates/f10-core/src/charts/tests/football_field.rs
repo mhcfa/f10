@@ -1826,6 +1826,9 @@ fn c04_scenario_8_xlim_clipping_too_small_missing_glyph_parity_and_errors() {
         value: 1.5,
         text: "OOB".to_owned(),
         color: None,
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     })];
     bad_mark.legend_ncol = NonZeroUsize::new(1);
     assert!(matches!(
@@ -2475,6 +2478,9 @@ fn diverging_scenario_4_5_per_half_label_bounds_relocation_legend_filtering_and_
         value: 50.0,
         text: "Floor".to_owned(),
         color: Some(rgb(0xDC, 0x26, 0x26)),
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     })];
     let out_os = render_football_field(&one_sided_callout, vp, &light, &shaper).unwrap();
     assert!(out_os.diagnostics.is_empty(), "{:?}", out_os.diagnostics);

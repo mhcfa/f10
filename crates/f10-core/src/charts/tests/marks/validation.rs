@@ -106,6 +106,9 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             value: 99.0,
             text: "Note".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ])
     .unwrap();
@@ -308,7 +311,8 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
@@ -330,6 +334,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             kind: BridgeStepKind::Total,
             value: 10.0,
             color: None,
+            value_label: None,
         }],
         total_color: None,
         positive_color: None,
@@ -340,7 +345,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -418,6 +423,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         end_value: 25.0,
         label: "+25".to_owned(),
         color: None,
+        style: crate::spec::GrowthArrowStyle::Pill,
     })];
     let domain_vals = collect_mark_domain_values(&valid_marks).unwrap();
     assert_eq!(domain_vals.len(), 2);
@@ -435,6 +441,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -445,6 +452,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 1,
@@ -455,6 +463,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "0".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -465,6 +474,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -475,6 +485,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: f64::INFINITY,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -485,6 +496,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "   ".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -495,6 +507,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "bad\nlabel".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
     ];
 
@@ -510,7 +523,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
@@ -535,6 +549,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 1.0,
             label: "x".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         })]),
         Err(ChartError::InvalidInput { field: "marks", .. })
     ));
@@ -631,7 +646,8 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
@@ -655,6 +671,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             kind: BridgeStepKind::Total,
             value: 10.0,
             color: None,
+            value_label: None,
         }],
         total_color: None,
         positive_color: None,
@@ -665,7 +682,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,

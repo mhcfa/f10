@@ -24,11 +24,13 @@ use crate::charts::marks::{
     resolve_point_marker_color, resolve_reference_line_color, validate_band_opacity,
     validate_mark_finite_f64, validate_mark_label_and_placement, validate_numeric_band_span,
 };
-use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_chart_text};
+use crate::charts::scales::{LinearScale, normalize_f64_zero, validate_multiline_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, LabeledRect};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::Pt;
-use crate::spec::{MarkLabelPlacement, Rgba, StrokeStyle, XyAxis};
+use crate::spec::{
+    CalloutLeaderStyle, CalloutPointer, CalloutStyle, MarkLabelPlacement, Rgba, StrokeStyle, XyAxis,
+};
 
 /// Bound span covered by a dual-linear XY `band` overlay mark along either `x` or `y`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +79,9 @@ pub struct XyCalloutMark {
     pub y: f64,
     pub text: String,
     pub color: Option<Rgba>,
+    pub style: CalloutStyle,
+    pub leader_style: CalloutLeaderStyle,
+    pub pointer: CalloutPointer,
 }
 
 /// Bound dual-linear XY chart overlay mark union.
@@ -222,7 +227,7 @@ pub(crate) fn validate_xy_marks(marks: &[XyChartMark]) -> Result<(), ChartError>
             XyChartMark::Callout(co) => {
                 validate_mark_finite_f64(idx, "x", co.x)?;
                 validate_mark_finite_f64(idx, "y", co.y)?;
-                validate_chart_text("marks", &format!("marks[{idx}].text"), &co.text)?;
+                validate_multiline_chart_text("marks", &format!("marks[{idx}].text"), &co.text)?;
             }
         }
     }
@@ -473,6 +478,9 @@ fn render_xy_overlay_marks(
             anchor_y_pt,
             text: &co.text,
             accent: resolve_callout_color(co.color, canvas.theme),
+            style: co.style,
+            leader_style: co.leader_style,
+            pointer: co.pointer,
         });
     }
     render_resolved_callouts(

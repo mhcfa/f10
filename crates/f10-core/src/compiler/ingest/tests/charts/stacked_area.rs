@@ -584,7 +584,7 @@ fn scenario_5_and_6_pass1_category_tick_step_validation_across_all_presets() {
 
     let mut ctrl_skipped = stacked_area_doc_base();
     ctrl_skipped["pages"][0]["root"]["spec"]["categoryTickStep"] = json!(3);
-    ctrl_skipped["pages"][0]["root"]["spec"]["categories"][1] = json!("Feb\n25");
+    ctrl_skipped["pages"][0]["root"]["spec"]["categories"][1] = json!("Feb\r25");
     let err = ingest_value(&ctrl_skipped).unwrap_err();
     assert_eq!(err.code(), ErrorCode::ControlCharacter);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));

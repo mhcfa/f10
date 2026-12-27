@@ -27,13 +27,15 @@ use crate::charts::marks::scoring::{
 use crate::charts::marks::{CalloutMark, OverlayMarksOutcome, resolve_callout_color};
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
-    ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline,
-    MAX_MARKER_OPTICAL_SCALE, point_from_f64, pt_non_neg_from_f64, quote_collision_text,
+    ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
+    ChartTextRenderStyle, MAX_MARKER_OPTICAL_SCALE, MeasuredMultilineText, PathCommand,
+    layout_multiline_text, measure_multiline_text, point_from_f64, pt_non_neg_from_f64,
+    quote_collision_text,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{CalloutLeaderStyle, CalloutPointer, CalloutStyle, Rgba, StrokeStyle};
 use crate::text::TextMeasureStyle;
 
 const CALLOUT_TIERS_REGULAR_PT: [f64; 3] = [14.0, 28.0, 44.0];
@@ -51,6 +53,23 @@ const CALLOUT_CARD_PAD_X_REGULAR_PT: f64 = 6.0;
 const CALLOUT_CARD_PAD_X_COMPACT_PT: f64 = 4.5;
 const CALLOUT_CARD_PAD_Y_REGULAR_PT: f64 = 3.5;
 const CALLOUT_CARD_PAD_Y_COMPACT_PT: f64 = 2.5;
+const CALLOUT_PLAIN_LEADER_GAP_REGULAR_PT: f64 = 2.5;
+const CALLOUT_PLAIN_LEADER_GAP_COMPACT_PT: f64 = 2.0;
+const CALLOUT_ANCHOR_POINTER_LEN_REGULAR_PT: f64 = 5.0;
+const CALLOUT_ANCHOR_POINTER_LEN_COMPACT_PT: f64 = 4.0;
+const CALLOUT_ANCHOR_POINTER_HALF_W_REGULAR_PT: f64 = 2.75;
+const CALLOUT_ANCHOR_POINTER_HALF_W_COMPACT_PT: f64 = 2.2;
+const CALLOUT_LABEL_POINTER_H_REGULAR_PT: f64 = 3.5;
+const CALLOUT_LABEL_POINTER_H_COMPACT_PT: f64 = 2.75;
+const CALLOUT_LABEL_POINTER_HALF_W_REGULAR_PT: f64 = 2.5;
+const CALLOUT_LABEL_POINTER_HALF_W_COMPACT_PT: f64 = 2.0;
+const CALLOUT_LABEL_POINTER_GAP_REGULAR_PT: f64 = 2.0;
+const CALLOUT_LABEL_POINTER_GAP_COMPACT_PT: f64 = 1.5;
+const CURVED_LEADER_BOW_RATIO: f64 = 0.22;
+const CURVED_LEADER_ARC_RATIO: f64 = 1.031_388_936_493_221;
+const CURVED_LEADER_T_START_MAX: f64 = 0.45;
+const LEADER_DIST_EPS_PT: f64 = 1e-6;
+const LEADER_T_EPS: f64 = 1e-4;
 const CALLOUT_TEXT_WEIGHT: u16 = 500;
 
 const CLAMP_SHIFT_EPS_PT: f64 = 1e-6;
@@ -82,6 +101,23 @@ pub(crate) const fn callout_dot_outer_radius_pt(is_compact: bool) -> f64 {
         CALLOUT_DOT_RADIUS_REGULAR_PT
     };
     dot_radius + 0.5 * CALLOUT_HALO_STROKE_PT
+}
+
+/// Returns `true` iff `(style, pointer)` draws an anchor-side visual (haloed dot or anchor
+/// pointer triangle), so fixed-obstacle collectors skip anchor-dot reservation only for dotless
+/// plain callouts (`Plain` + `None | Label`).
+pub(crate) const fn callout_has_anchor_visual(
+    style: CalloutStyle,
+    pointer: CalloutPointer,
+) -> bool {
+    match (style, pointer) {
+        (CalloutStyle::Plain, CalloutPointer::None | CalloutPointer::Label) => false,
+        (
+            CalloutStyle::Card,
+            CalloutPointer::None | CalloutPointer::Anchor | CalloutPointer::Label,
+        )
+        | (CalloutStyle::Plain, CalloutPointer::Anchor) => true,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,9 +225,99 @@ enum CardinalClamp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CalloutDotMode {
-    WithDot,
-    Dotless,
+enum CalloutAnchorVisual {
+    Dot,
+    PointerTriangle,
+    None,
+}
+
+const fn stage0_anchor_visual(style: CalloutStyle, pointer: CalloutPointer) -> CalloutAnchorVisual {
+    match (style, pointer) {
+        (CalloutStyle::Card, CalloutPointer::None | CalloutPointer::Label) => {
+            CalloutAnchorVisual::Dot
+        }
+        (CalloutStyle::Card | CalloutStyle::Plain, CalloutPointer::Anchor) => {
+            CalloutAnchorVisual::PointerTriangle
+        }
+        (CalloutStyle::Plain, CalloutPointer::None | CalloutPointer::Label) => {
+            CalloutAnchorVisual::None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CalloutLeaderGeom {
+    chords: [Segment2D; 8],
+    len: usize,
+}
+
+impl CalloutLeaderGeom {
+    const fn straight(seg: Segment2D) -> Self {
+        Self {
+            chords: [seg; 8],
+            len: 1,
+        }
+    }
+
+    const fn curved(chords: [Segment2D; 8]) -> Self {
+        Self { chords, len: 8 }
+    }
+
+    fn segments(&self) -> &[Segment2D] {
+        self.chords.get(..self.len).unwrap_or(&[])
+    }
+
+    fn intersects_aabb(&self, aabb: Aabb) -> bool {
+        self.segments()
+            .iter()
+            .any(|&seg| segment_intersects_aabb(seg, aabb))
+    }
+
+    fn overlaps_rect_interior(&self, rect: Aabb) -> bool {
+        self.segments()
+            .iter()
+            .any(|&seg| segment_interior_overlap_length(seg, rect) > 0.0)
+    }
+
+    fn intersects_segment(&self, other: Segment2D) -> bool {
+        self.segments()
+            .iter()
+            .any(|&seg| segments_intersect(seg, other))
+    }
+
+    fn intersects_leader(&self, other: &Self) -> bool {
+        self.segments()
+            .iter()
+            .any(|&a| other.segments().iter().any(|&b| segments_intersect(a, b)))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum EmittedLeaderStroke {
+    Straight {
+        start: (f64, f64),
+        end: (f64, f64),
+    },
+    Curved {
+        s0: (f64, f64),
+        c1: (f64, f64),
+        c2: (f64, f64),
+        s2: (f64, f64),
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AnchorTriangleGeom {
+    vertices: [(f64, f64); 3],
+    aabb: Aabb,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ComputedLeader {
+    stroke: Option<EmittedLeaderStroke>,
+    hard_geom: Option<CalloutLeaderGeom>,
+    series_geom: Option<CalloutLeaderGeom>,
+    anchor_triangle: Option<AnchorTriangleGeom>,
 }
 
 struct CalloutMetrics {
@@ -200,6 +326,12 @@ struct CalloutMetrics {
     trim_start: f64,
     pad_x: f64,
     pad_y: f64,
+    plain_leader_gap: f64,
+    anchor_ptr_len: f64,
+    anchor_ptr_half_w: f64,
+    label_ptr_h: f64,
+    label_ptr_half_w: f64,
+    label_ptr_gap: f64,
 }
 
 impl CalloutMetrics {
@@ -211,6 +343,12 @@ impl CalloutMetrics {
                 trim_start: CALLOUT_ANCHOR_CLEARANCE_COMPACT_PT,
                 pad_x: CALLOUT_CARD_PAD_X_COMPACT_PT,
                 pad_y: CALLOUT_CARD_PAD_Y_COMPACT_PT,
+                plain_leader_gap: CALLOUT_PLAIN_LEADER_GAP_COMPACT_PT,
+                anchor_ptr_len: CALLOUT_ANCHOR_POINTER_LEN_COMPACT_PT,
+                anchor_ptr_half_w: CALLOUT_ANCHOR_POINTER_HALF_W_COMPACT_PT,
+                label_ptr_h: CALLOUT_LABEL_POINTER_H_COMPACT_PT,
+                label_ptr_half_w: CALLOUT_LABEL_POINTER_HALF_W_COMPACT_PT,
+                label_ptr_gap: CALLOUT_LABEL_POINTER_GAP_COMPACT_PT,
             }
         } else {
             Self {
@@ -219,6 +357,276 @@ impl CalloutMetrics {
                 trim_start: CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT,
                 pad_x: CALLOUT_CARD_PAD_X_REGULAR_PT,
                 pad_y: CALLOUT_CARD_PAD_Y_REGULAR_PT,
+                plain_leader_gap: CALLOUT_PLAIN_LEADER_GAP_REGULAR_PT,
+                anchor_ptr_len: CALLOUT_ANCHOR_POINTER_LEN_REGULAR_PT,
+                anchor_ptr_half_w: CALLOUT_ANCHOR_POINTER_HALF_W_REGULAR_PT,
+                label_ptr_h: CALLOUT_LABEL_POINTER_H_REGULAR_PT,
+                label_ptr_half_w: CALLOUT_LABEL_POINTER_HALF_W_REGULAR_PT,
+                label_ptr_gap: CALLOUT_LABEL_POINTER_GAP_REGULAR_PT,
+            }
+        }
+    }
+}
+
+fn quad_eval(p0: (f64, f64), q: (f64, f64), p2: (f64, f64), t: f64) -> (f64, f64) {
+    let mt = 1.0 - t;
+    (
+        mt * mt * p0.0 + 2.0 * mt * t * q.0 + t * t * p2.0,
+        mt * mt * p0.1 + 2.0 * mt * t * q.1 + t * t * p2.1,
+    )
+}
+
+fn sample_quad_chords(
+    p0: (f64, f64),
+    q: (f64, f64),
+    p2: (f64, f64),
+    t_lo: f64,
+    t_hi: f64,
+) -> [Segment2D; 8] {
+    let mut prev = quad_eval(p0, q, p2, t_lo);
+    let mut chords = [Segment2D {
+        x1: 0.0,
+        y1: 0.0,
+        x2: 0.0,
+        y2: 0.0,
+    }; 8];
+    let dt = (t_hi - t_lo) / 8.0;
+    for (idx, slot) in chords.iter_mut().enumerate() {
+        let t = t_lo + ((idx + 1) as f64) * dt;
+        let cur = quad_eval(p0, q, p2, t);
+        *slot = Segment2D {
+            x1: prev.0,
+            y1: prev.1,
+            x2: cur.0,
+            y2: cur.1,
+        };
+        prev = cur;
+    }
+    chords
+}
+
+fn build_anchor_triangle(
+    tip: (f64, f64),
+    base_center: (f64, f64),
+    half_w: f64,
+) -> Option<AnchorTriangleGeom> {
+    let vx = base_center.0 - tip.0;
+    let vy = base_center.1 - tip.1;
+    let len = vx.hypot(vy);
+    if len <= 1e-9 {
+        return None;
+    }
+    let ux = vx / len;
+    let uy = vy / len;
+    let px = -uy * half_w;
+    let py = ux * half_w;
+    let v1 = (base_center.0 + px, base_center.1 + py);
+    let v2 = (base_center.0 - px, base_center.1 - py);
+    let aabb = Aabb::from_ltrb(
+        tip.0.min(v1.0).min(v2.0),
+        tip.1.min(v1.1).min(v2.1),
+        tip.0.max(v1.0).max(v2.0),
+        tip.1.max(v1.1).max(v2.1),
+    );
+    Some(AnchorTriangleGeom {
+        vertices: [tip, v1, v2],
+        aabb,
+    })
+}
+
+struct LeaderGeomParams<'a> {
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    style: CalloutStyle,
+    leader_style: CalloutLeaderStyle,
+    anchor_visual: CalloutAnchorVisual,
+    series_trim_start: f64,
+    plot_aabb: Aabb,
+    metrics: &'a CalloutMetrics,
+}
+
+fn compute_leader_geometry(params: LeaderGeomParams<'_>) -> ComputedLeader {
+    let dx = params.bx - params.ax;
+    let dy = params.by - params.ay;
+    let dist = dx.hypot(dy);
+    if dist <= LEADER_DIST_EPS_PT {
+        return ComputedLeader {
+            stroke: None,
+            hard_geom: None,
+            series_geom: None,
+            anchor_triangle: None,
+        };
+    }
+
+    let start_trim = match params.anchor_visual {
+        CalloutAnchorVisual::PointerTriangle => params.metrics.anchor_ptr_len,
+        CalloutAnchorVisual::Dot | CalloutAnchorVisual::None => 0.0,
+    };
+    let end_trim = match params.style {
+        CalloutStyle::Plain => params.metrics.plain_leader_gap,
+        CalloutStyle::Card => 0.0,
+    };
+    let p0 = (params.ax, params.ay);
+    let p2 = (params.bx, params.by);
+
+    match params.leader_style {
+        CalloutLeaderStyle::Straight => {
+            let arc_len = dist;
+            let t_start = (start_trim / arc_len).min(CURVED_LEADER_T_START_MAX);
+            let t_end = 1.0 - end_trim / arc_len;
+            let inv = 1.0 / dist;
+            if t_end <= t_start + LEADER_T_EPS {
+                let anchor_triangle = match params.anchor_visual {
+                    CalloutAnchorVisual::PointerTriangle => {
+                        let tri_len = params.metrics.anchor_ptr_len.min(dist);
+                        let base_center = (p0.0 + dx * inv * tri_len, p0.1 + dy * inv * tri_len);
+                        build_anchor_triangle(p0, base_center, params.metrics.anchor_ptr_half_w)
+                    }
+                    CalloutAnchorVisual::Dot | CalloutAnchorVisual::None => None,
+                };
+                return ComputedLeader {
+                    stroke: None,
+                    hard_geom: None,
+                    series_geom: None,
+                    anchor_triangle,
+                };
+            }
+            let s0 = if t_start > 0.0 {
+                (p0.0 + dx * t_start, p0.1 + dy * t_start)
+            } else {
+                p0
+            };
+            let s2 = if end_trim > 0.0 {
+                (p0.0 + dx * t_end, p0.1 + dy * t_end)
+            } else {
+                p2
+            };
+            let anchor_triangle = match params.anchor_visual {
+                CalloutAnchorVisual::PointerTriangle => {
+                    build_anchor_triangle(p0, s0, params.metrics.anchor_ptr_half_w)
+                }
+                CalloutAnchorVisual::Dot | CalloutAnchorVisual::None => None,
+            };
+            let hard_geom = Some(CalloutLeaderGeom::straight(Segment2D {
+                x1: p0.0,
+                y1: p0.1,
+                x2: s2.0,
+                y2: s2.1,
+            }));
+            let t_series_start = (params.series_trim_start / arc_len).min(1.0);
+            let series_geom = if t_end > t_series_start {
+                let ss = if params.series_trim_start > 0.0 {
+                    (
+                        p0.0 + dx * inv * params.series_trim_start,
+                        p0.1 + dy * inv * params.series_trim_start,
+                    )
+                } else {
+                    p0
+                };
+                Some(CalloutLeaderGeom::straight(Segment2D {
+                    x1: ss.0,
+                    y1: ss.1,
+                    x2: s2.0,
+                    y2: s2.1,
+                }))
+            } else {
+                None
+            };
+            ComputedLeader {
+                stroke: Some(EmittedLeaderStroke::Straight { start: s0, end: s2 }),
+                hard_geom,
+                series_geom,
+                anchor_triangle,
+            }
+        }
+        CalloutLeaderStyle::Curved => {
+            let mid = (0.5 * (p0.0 + p2.0), 0.5 * (p0.1 + p2.1));
+            let normal = if dx.abs() > LEADER_DIST_EPS_PT {
+                let inv = 1.0 / dist;
+                let ux = dx * inv;
+                let uy = dy * inv;
+                if ux > 0.0 { (uy, -ux) } else { (-uy, ux) }
+            } else {
+                let plot_cx = 0.5 * (params.plot_aabb.left + params.plot_aabb.right);
+                if params.ax < plot_cx {
+                    (1.0, 0.0)
+                } else {
+                    (-1.0, 0.0)
+                }
+            };
+            let q = (
+                mid.0 + CURVED_LEADER_BOW_RATIO * dist * normal.0,
+                mid.1 + CURVED_LEADER_BOW_RATIO * dist * normal.1,
+            );
+            let arc_len = dist * CURVED_LEADER_ARC_RATIO;
+            let t_start = (start_trim / arc_len).min(CURVED_LEADER_T_START_MAX);
+            let t_end = 1.0 - end_trim / arc_len;
+            if t_end <= t_start + LEADER_T_EPS {
+                let anchor_triangle = match params.anchor_visual {
+                    CalloutAnchorVisual::PointerTriangle => {
+                        let qx = q.0 - p0.0;
+                        let qy = q.1 - p0.1;
+                        let qlen = qx.hypot(qy);
+                        let (ux, uy) = if qlen > 1e-9 {
+                            (qx / qlen, qy / qlen)
+                        } else {
+                            (dx / dist, dy / dist)
+                        };
+                        let tri_len = params.metrics.anchor_ptr_len.min(dist);
+                        let base_center = (p0.0 + ux * tri_len, p0.1 + uy * tri_len);
+                        build_anchor_triangle(p0, base_center, params.metrics.anchor_ptr_half_w)
+                    }
+                    CalloutAnchorVisual::Dot | CalloutAnchorVisual::None => None,
+                };
+                return ComputedLeader {
+                    stroke: None,
+                    hard_geom: None,
+                    series_geom: None,
+                    anchor_triangle,
+                };
+            }
+            let s0 = quad_eval(p0, q, p2, t_start);
+            let s2 = quad_eval(p0, q, p2, t_end);
+            let q_a = (
+                (1.0 - t_end) * p0.0 + t_end * q.0,
+                (1.0 - t_end) * p0.1 + t_end * q.1,
+            );
+            let q_b = (
+                (1.0 - t_end) * q.0 + t_end * p2.0,
+                (1.0 - t_end) * q.1 + t_end * p2.1,
+            );
+            let sq = (
+                (1.0 - t_start) * q_a.0 + t_start * q_b.0,
+                (1.0 - t_start) * q_a.1 + t_start * q_b.1,
+            );
+            let c1 = (
+                s0.0 + (2.0 / 3.0) * (sq.0 - s0.0),
+                s0.1 + (2.0 / 3.0) * (sq.1 - s0.1),
+            );
+            let c2 = (
+                s2.0 + (2.0 / 3.0) * (sq.0 - s2.0),
+                s2.1 + (2.0 / 3.0) * (sq.1 - s2.1),
+            );
+            let anchor_triangle = match params.anchor_visual {
+                CalloutAnchorVisual::PointerTriangle => {
+                    build_anchor_triangle(p0, s0, params.metrics.anchor_ptr_half_w)
+                }
+                CalloutAnchorVisual::Dot | CalloutAnchorVisual::None => None,
+            };
+            let hard_geom = Some(CalloutLeaderGeom::curved(sample_quad_chords(
+                p0, q, p2, 0.0, t_end,
+            )));
+            let t_series_start = (params.series_trim_start / arc_len).min(1.0);
+            let series_geom = (t_end > t_series_start).then(|| {
+                CalloutLeaderGeom::curved(sample_quad_chords(p0, q, p2, t_series_start, t_end))
+            });
+            ComputedLeader {
+                stroke: Some(EmittedLeaderStroke::Curved { s0, c1, c2, s2 }),
+                hard_geom,
+                series_geom,
+                anchor_triangle,
             }
         }
     }
@@ -282,9 +690,9 @@ struct CalloutPlacement {
     origin_x_pt: Pt,
     origin_y_pt: Pt,
     card_aabb: Aabb,
-    leader_end: (f64, f64),
+    leader: ComputedLeader,
     score: CalloutScore,
-    dot_mode: CalloutDotMode,
+    anchor_visual: CalloutAnchorVisual,
 }
 
 fn is_placement_clean(placement: CalloutPlacement, viewport_aabb: Aabb) -> bool {
@@ -296,66 +704,36 @@ fn is_placement_clean(placement: CalloutPlacement, viewport_aabb: Aabb) -> bool 
         && placement.score.leader_hard_crossings == 0
 }
 
-struct LeaderRayQuery {
-    ax: f64,
-    ay: f64,
-    bx: f64,
-    by: f64,
-    trim_start: f64,
-}
-
 fn count_leader_crossings(
-    query: LeaderRayQuery,
+    hard_geom: Option<&CalloutLeaderGeom>,
+    series_geom: Option<&CalloutLeaderGeom>,
     hard_obstacles: &[Aabb],
     series_obstacles: &SeriesObstacles,
-    placed_leaders: &[Segment2D],
+    placed_leaders: &[CalloutLeaderGeom],
 ) -> LeaderCrossings {
-    // Test `hard_obstacles` against the full untrimmed segment before `trim_start` so short or
-    // near-anchor rays crossing adjacent labels never go undetected.
-    let full_seg = Segment2D {
-        x1: query.ax,
-        y1: query.ay,
-        x2: query.bx,
-        y2: query.by,
+    let hard = match hard_geom {
+        Some(geom) => hard_obstacles
+            .iter()
+            .filter(|&&obs| geom.intersects_aabb(obs))
+            .count(),
+        None => 0,
     };
-    let mut hard = 0_usize;
-    for &obs in hard_obstacles {
-        if segment_intersects_aabb(full_seg, obs) {
-            hard += 1;
-        }
-    }
-
-    let dx = query.bx - query.ax;
-    let dy = query.by - query.ay;
-    let dist = dx.hypot(dy);
-    if dist <= query.trim_start {
+    let Some(seg_geom) = series_geom else {
         return LeaderCrossings { hard, series: 0 };
-    }
-    let seg = if query.trim_start > 0.0 {
-        let inv = 1.0 / dist;
-        Segment2D {
-            x1: query.ax + dx * inv * query.trim_start,
-            y1: query.ay + dy * inv * query.trim_start,
-            x2: query.bx,
-            y2: query.by,
-        }
-    } else {
-        full_seg
     };
-
     let mut series = 0_usize;
     for &rect in &series_obstacles.rects {
-        if segment_interior_overlap_length(seg, rect) > 0.0 {
+        if seg_geom.overlaps_rect_interior(rect) {
             series += 1;
         }
     }
     for &series_seg in &series_obstacles.segments {
-        if segments_intersect(seg, series_seg) {
+        if seg_geom.intersects_segment(series_seg) {
             series += 1;
         }
     }
-    for &prior_leader in placed_leaders {
-        if segments_intersect(seg, prior_leader) {
+    for prior_leader in placed_leaders {
+        if seg_geom.intersects_leader(prior_leader) {
             series += 1;
         }
     }
@@ -363,34 +741,36 @@ fn count_leader_crossings(
 }
 
 struct CandidateScoringEnv<'a> {
-    card_w: f64,
-    card_h: f64,
+    eff_w: f64,
+    eff_h: f64,
+    style: CalloutStyle,
+    leader_style: CalloutLeaderStyle,
     metrics: &'a CalloutMetrics,
     is_compact: bool,
     canvas_env: CanvasMarkEnv<'a>,
     series_obstacles: &'a SeriesObstacles,
-    placed_leaders: &'a [Segment2D],
+    placed_leaders: &'a [CalloutLeaderGeom],
 }
 
 fn score_callout_candidates(
     origin_x_pt: Pt,
     origin_y_pt: Pt,
-    dot_mode: CalloutDotMode,
+    anchor_visual: CalloutAnchorVisual,
+    series_trim_start: f64,
     hard_obstacles: &[Aabb],
     scoring_env: &CandidateScoringEnv<'_>,
 ) -> Option<CalloutPlacement> {
     let ax = f64::from(origin_x_pt.get());
     let ay = f64::from(origin_y_pt.get());
-    let (trim_start, anchor_dot_hard_hits) = match dot_mode {
-        CalloutDotMode::WithDot => {
+    let precomputed_dot_hits = match anchor_visual {
+        CalloutAnchorVisual::Dot => {
             let dot_r = callout_dot_outer_radius_pt(scoring_env.is_compact);
-            let hits = hard_obstacles
+            hard_obstacles
                 .iter()
                 .filter(|&&obs| obs.intersects_circle(ax, ay, dot_r))
-                .count();
-            (scoring_env.metrics.trim_start, hits)
+                .count()
         }
-        CalloutDotMode::Dotless => (0.0, 0),
+        CalloutAnchorVisual::PointerTriangle | CalloutAnchorVisual::None => 0,
     };
 
     let mut best: Option<CalloutPlacement> = None;
@@ -404,14 +784,31 @@ fn score_callout_candidates(
             compute_series_area_overlap(cand, scoring_env.series_obstacles);
 
         let (bx, by) = cand.closest_point(ax, ay);
+        let leader = compute_leader_geometry(LeaderGeomParams {
+            ax,
+            ay,
+            bx,
+            by,
+            style: scoring_env.style,
+            leader_style: scoring_env.leader_style,
+            anchor_visual,
+            series_trim_start,
+            plot_aabb: scoring_env.canvas_env.plot_aabb,
+            metrics: scoring_env.metrics,
+        });
+        let anchor_dot_hard_hits = match anchor_visual {
+            CalloutAnchorVisual::Dot => precomputed_dot_hits,
+            CalloutAnchorVisual::PointerTriangle => leader.anchor_triangle.map_or(0, |tri| {
+                hard_obstacles
+                    .iter()
+                    .filter(|&&obs| tri.aabb.overlaps(obs))
+                    .count()
+            }),
+            CalloutAnchorVisual::None => 0,
+        };
         let leader_crossings = count_leader_crossings(
-            LeaderRayQuery {
-                ax,
-                ay,
-                bx,
-                by,
-                trim_start,
-            },
+            leader.hard_geom.as_ref(),
+            leader.series_geom.as_ref(),
             hard_obstacles,
             scoring_env.series_obstacles,
             scoring_env.placed_leaders,
@@ -439,16 +836,16 @@ fn score_callout_candidates(
                 origin_x_pt,
                 origin_y_pt,
                 card_aabb: cand,
-                leader_end: (bx, by),
+                leader,
                 score,
-                dot_mode,
+                anchor_visual,
             });
         }
     };
 
     for (tier_idx, &tier_dist) in scoring_env.metrics.tiers.iter().enumerate() {
         for (dir_idx, &dir) in CalloutDirection::ALL.iter().enumerate() {
-            let raw_cand = dir.place_box(ax, ay, tier_dist, scoring_env.card_w, scoring_env.card_h);
+            let raw_cand = dir.place_box(ax, ay, tier_dist, scoring_env.eff_w, scoring_env.eff_h);
             consider(raw_cand, tier_idx, dir_idx, CardinalClamp::Unclamped);
             if let Some(plot_clamped) =
                 dir.plot_clamped_box(raw_cand, scoring_env.canvas_env.plot_aabb)
@@ -491,11 +888,17 @@ fn host_matches_anchor(
     obs: Aabb,
     ax: f64,
     ay: f64,
+    anchor_visual: CalloutAnchorVisual,
     resolved_vp: ResolvedChartViewport,
 ) -> bool {
-    let dot_r = callout_dot_outer_radius_pt(resolved_vp.is_compact);
-    if obs.intersects_circle(ax, ay, dot_r) {
-        return true;
+    match anchor_visual {
+        CalloutAnchorVisual::Dot | CalloutAnchorVisual::PointerTriangle => {
+            let dot_r = callout_dot_outer_radius_pt(resolved_vp.is_compact);
+            if obs.intersects_circle(ax, ay, dot_r) {
+                return true;
+            }
+        }
+        CalloutAnchorVisual::None => {}
     }
 
     let max_near = bar_label_gap_pt(resolved_vp) + HOST_NEAR_EXTRA_PT;
@@ -516,6 +919,7 @@ fn host_matches_anchor(
 fn find_matching_hosts(
     ax: f64,
     ay: f64,
+    anchor_visual: CalloutAnchorVisual,
     primary_labels: &PrimaryLabelTable<'_>,
     hard_obstacles: &[Aabb],
     resolved_vp: ResolvedChartViewport,
@@ -531,7 +935,7 @@ fn find_matching_hosts(
         let Some(&obs) = hard_obstacles.get(primary_labels.obs_idx(i)) else {
             continue;
         };
-        if host_matches_anchor(host, obs, ax, ay, resolved_vp) {
+        if host_matches_anchor(host, obs, ax, ay, anchor_visual, resolved_vp) {
             matched.push((i, host));
         }
     }
@@ -624,15 +1028,20 @@ fn apply_crown_relocations(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum PlacedCalloutAnchor {
+    Dot { x: f64, y: f64 },
+    PointerTriangle(Aabb),
+    None,
+}
+
 #[derive(Debug, Clone)]
 struct PlacedCallout {
     text: String,
-    origin_x: f64,
-    origin_y: f64,
-    dot_mode: CalloutDotMode,
+    anchor: PlacedCalloutAnchor,
     card_aabb: Aabb,
     card_hard_obs_idx: usize,
-    leader: Segment2D,
+    leader: Option<CalloutLeaderGeom>,
     card_series_overlap_score: f64,
     viewport_overflow_area: f64,
 }
@@ -640,9 +1049,13 @@ struct PlacedCallout {
 struct EmitCalloutSpec<'a> {
     mark_index: usize,
     placement: CalloutPlacement,
-    text: &'a str,
+    measured: &'a MeasuredMultilineText,
     accent: Rgba,
-    card_w: f64,
+    style: CalloutStyle,
+    pointer: CalloutPointer,
+    content_w: f64,
+    content_h: f64,
+    pad_y: f64,
     asc: f64,
     cap_h: f64,
     metrics: &'a CalloutMetrics,
@@ -652,10 +1065,9 @@ fn emit_callout_placement(
     canvas: &mut PlotCanvas<'_>,
     spec: EmitCalloutSpec<'_>,
     hard_obstacles: &mut Vec<Aabb>,
-    placed_leaders: &mut Vec<Segment2D>,
+    placed_leaders: &mut Vec<CalloutLeaderGeom>,
 ) -> Result<PlacedCallout, ChartError> {
     let placement = spec.placement;
-    let (bx, by) = placement.leader_end;
     let origin = Point {
         x: placement.origin_x_pt,
         y: placement.origin_y_pt,
@@ -663,23 +1075,44 @@ fn emit_callout_placement(
     let target = ChartTarget::Mark {
         mark_index: spec.mark_index,
     };
+    let leader_stroke = ChartStroke {
+        color: spec.accent,
+        width: pt_non_neg_from_f64("callout.leader_width", CALLOUT_LEADER_STROKE_PT)?,
+        style: StrokeStyle::Solid,
+    };
 
-    // Unclipped primitives in `leader -> [dot] -> card -> text` z-order so leaders are
-    // never severed when a card lands outside `plot_box`.
-    canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
-        ChartTag::target(target.clone(), ChartPart::Leader, None),
-        ChartPrimitive::Line {
-            start: origin,
-            end: point_from_f64("callout.leader_end", bx, by)?,
-            stroke: ChartStroke {
-                color: spec.accent,
-                width: pt_non_neg_from_f64("callout.leader_width", CALLOUT_LEADER_STROKE_PT)?,
-                style: StrokeStyle::Solid,
+    // Unclipped primitives in `leader -> [anchor] -> [backdrop] -> [label pointer] -> text`
+    // z-order so leaders are never severed when a card lands outside `plot_box`.
+    if let Some(stroke_geom) = placement.leader.stroke {
+        let leader_prim = match stroke_geom {
+            EmittedLeaderStroke::Straight { start, end } => ChartPrimitive::Line {
+                start: point_from_f64("callout.leader_start", start.0, start.1)?,
+                end: point_from_f64("callout.leader_end", end.0, end.1)?,
+                stroke: leader_stroke,
             },
-        },
-    ));
-    match placement.dot_mode {
-        CalloutDotMode::WithDot => {
+            EmittedLeaderStroke::Curved { s0, c1, c2, s2 } => ChartPrimitive::Path {
+                commands: vec![
+                    PathCommand::MoveTo(point_from_f64("callout.leader_start", s0.0, s0.1)?),
+                    PathCommand::CubicTo {
+                        ctrl1: point_from_f64("callout.leader_ctrl1", c1.0, c1.1)?,
+                        ctrl2: point_from_f64("callout.leader_ctrl2", c2.0, c2.1)?,
+                        to: point_from_f64("callout.leader_end", s2.0, s2.1)?,
+                    },
+                ],
+                fill: None,
+                stroke: Some(leader_stroke),
+            },
+        };
+        canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(target.clone(), ChartPart::Leader, None),
+            leader_prim,
+        ));
+    }
+
+    let origin_x = f64::from(placement.origin_x_pt.get());
+    let origin_y = f64::from(placement.origin_y_pt.get());
+    let placed_anchor = match placement.anchor_visual {
+        CalloutAnchorVisual::Dot => {
             canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
                 ChartTag::target(
                     target.clone(),
@@ -697,64 +1130,133 @@ fn emit_callout_placement(
                     }),
                 },
             ));
+            PlacedCalloutAnchor::Dot {
+                x: origin_x,
+                y: origin_y,
+            }
         }
-        CalloutDotMode::Dotless => {}
+        CalloutAnchorVisual::PointerTriangle => {
+            if let Some(tri) = placement.leader.anchor_triangle {
+                let [v0, v1, v2] = tri.vertices;
+                canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+                    ChartTag::target(
+                        target.clone(),
+                        ChartPart::Marker,
+                        Some(ChartGeometryAnchor::Center(origin)),
+                    ),
+                    ChartPrimitive::Polygon {
+                        points: vec![
+                            point_from_f64("callout.anchor_tip", v0.0, v0.1)?,
+                            point_from_f64("callout.anchor_base_a", v1.0, v1.1)?,
+                            point_from_f64("callout.anchor_base_b", v2.0, v2.1)?,
+                        ],
+                        fill: Some(spec.accent),
+                        stroke: None,
+                    },
+                ));
+                PlacedCalloutAnchor::PointerTriangle(tri.aabb)
+            } else {
+                PlacedCalloutAnchor::None
+            }
+        }
+        CalloutAnchorVisual::None => PlacedCalloutAnchor::None,
+    };
+
+    let eff = placement.card_aabb;
+    let content_box = match spec.pointer {
+        CalloutPointer::Label => {
+            let content_left = 0.5 * (eff.left + eff.right) - 0.5 * spec.content_w;
+            Aabb::from_ltrb(
+                content_left,
+                eff.top,
+                content_left + spec.content_w,
+                eff.top + spec.content_h,
+            )
+        }
+        CalloutPointer::None | CalloutPointer::Anchor => eff,
+    };
+
+    match spec.style {
+        CalloutStyle::Card => {
+            let card_rect = content_box.to_rect("callout.card")?;
+            canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(target.clone(), ChartPart::Backdrop, None),
+                ChartPrimitive::Rect {
+                    rect: card_rect,
+                    radius: pt_non_neg_from_f64("callout.card_radius", CALLOUT_CARD_RADIUS_PT)?,
+                    fill: Some(canvas.theme.callout_fill),
+                    stroke: Some(ChartStroke {
+                        color: spec.accent,
+                        width: pt_non_neg_from_f64("callout.card_stroke", CALLOUT_CARD_STROKE_PT)?,
+                        style: StrokeStyle::Solid,
+                    }),
+                },
+            ));
+        }
+        CalloutStyle::Plain => {}
     }
 
-    let card_rect = placement.card_aabb.to_rect("callout.card")?;
-    canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
-        ChartTag::target(target.clone(), ChartPart::Backdrop, None),
-        ChartPrimitive::Rect {
-            rect: card_rect,
-            radius: pt_non_neg_from_f64("callout.card_radius", CALLOUT_CARD_RADIUS_PT)?,
-            fill: Some(canvas.theme.callout_fill),
-            stroke: Some(ChartStroke {
-                color: spec.accent,
-                width: pt_non_neg_from_f64("callout.card_stroke", CALLOUT_CARD_STROKE_PT)?,
-                style: StrokeStyle::Solid,
-            }),
-        },
-    ));
+    match spec.pointer {
+        CalloutPointer::Label => {
+            let cx = 0.5 * (eff.left + eff.right);
+            let tri_top = content_box.bottom + spec.metrics.label_ptr_gap;
+            let tri_bottom = tri_top + spec.metrics.label_ptr_h;
+            let hw = spec.metrics.label_ptr_half_w;
+            canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+                ChartTag::target(target.clone(), ChartPart::Arrowhead, None),
+                ChartPrimitive::Polygon {
+                    points: vec![
+                        point_from_f64("callout.label_ptr_left", cx - hw, tri_top)?,
+                        point_from_f64("callout.label_ptr_right", cx + hw, tri_top)?,
+                        point_from_f64("callout.label_ptr_tip", cx, tri_bottom)?,
+                    ],
+                    fill: Some(spec.accent),
+                    stroke: None,
+                },
+            ));
+        }
+        CalloutPointer::None | CalloutPointer::Anchor => {}
+    }
 
     let typo = canvas.resolved_viewport.typography;
-    let text_x = placement.card_aabb.left + 0.5 * spec.card_w;
-    let text_y = placement.card_aabb.top + spec.metrics.pad_y + spec.asc - 0.5 * spec.cap_h;
-    canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
-        ChartTag::target(target, ChartPart::Label, None),
-        ChartPrimitive::Text(ChartText {
-            content: spec.text.to_owned(),
-            position: point_from_f64("callout.text", text_x, text_y)?,
-            anchor: ChartTextAnchor::Middle,
-            baseline: ChartTextBaseline::CapCenter,
+    let text_x = content_box.left + 0.5 * spec.content_w;
+    let text_y = if spec.measured.lines.len() <= 1 {
+        content_box.top + spec.pad_y + spec.asc - 0.5 * spec.cap_h
+    } else {
+        content_box.top + spec.pad_y + 0.5 * f64::from(spec.measured.block.height.get())
+    };
+    let (leaves, _) = layout_multiline_text(
+        spec.measured,
+        point_from_f64("callout.text", text_x, text_y)?,
+        ChartTextAnchor::Middle,
+        ChartTextBaseline::CapCenter,
+        ChartTextRenderStyle {
             size: typo.value_size,
             weight: CALLOUT_TEXT_WEIGHT,
             italic: false,
             tnum: false,
             color: canvas.theme.label_color,
-        }),
-    ));
+        },
+    )?;
+    ChartPrimitive::push_tagged(
+        canvas.unclipped_primitives,
+        ChartTag::target(target, ChartPart::Label, None),
+        leaves,
+    );
 
-    // Record placed callout card & emitted leader origin as obstacles for subsequent callouts.
+    // Record placed effective callout box (including `▾`) & leader geometry for subsequent callouts.
     let card_hard_obs_idx = hard_obstacles.len();
-    hard_obstacles.push(placement.card_aabb);
-    let origin_x = f64::from(placement.origin_x_pt.get());
-    let origin_y = f64::from(placement.origin_y_pt.get());
-    let leader = Segment2D {
-        x1: origin_x,
-        y1: origin_y,
-        x2: bx,
-        y2: by,
-    };
-    placed_leaders.push(leader);
+    hard_obstacles.push(eff);
+    if let Some(hard_geom) = placement.leader.hard_geom {
+        placed_leaders.push(hard_geom);
+    }
 
     Ok(PlacedCallout {
-        text: spec.text.to_owned(),
-        origin_x,
-        origin_y,
-        dot_mode: placement.dot_mode,
-        card_aabb: placement.card_aabb,
+        text: spec.measured.text.clone(),
+        anchor: placed_anchor,
+        card_aabb: eff,
         card_hard_obs_idx,
-        leader,
+        leader: placement.leader.hard_geom,
         card_series_overlap_score: placement.score.card_series_overlap_score,
         viewport_overflow_area: placement.score.viewport_overflow_area,
     })
@@ -820,16 +1322,20 @@ fn audit_placed_callouts(
                 .callout_out_of_bounds
                 .record(|| quote_collision_text(&placed.text));
         }
-        let dot_hits_hard = match placed.dot_mode {
-            CalloutDotMode::WithDot => active_hard
+        let anchor_hits_hard = match placed.anchor {
+            PlacedCalloutAnchor::Dot { x, y } => active_hard
                 .iter()
-                .any(|&obs| obs.intersects_circle(placed.origin_x, placed.origin_y, dot_r)),
-            CalloutDotMode::Dotless => false,
+                .any(|&obs| obs.intersects_circle(x, y, dot_r)),
+            PlacedCalloutAnchor::PointerTriangle(tri_aabb) => {
+                active_hard.iter().any(|&obs| tri_aabb.overlaps(obs))
+            }
+            PlacedCalloutAnchor::None => false,
         };
-        let leader_hits_hard = active_hard
-            .iter()
-            .any(|&obs| segment_intersects_aabb(placed.leader, obs));
-        if dot_hits_hard || leader_hits_hard {
+        let leader_hits_hard = placed
+            .leader
+            .as_ref()
+            .is_some_and(|geom| active_hard.iter().any(|&obs| geom.intersects_aabb(obs)));
+        if anchor_hits_hard || leader_hits_hard {
             outcome
                 .callout_leader_or_anchor_overlaps
                 .record(|| quote_collision_text(&placed.text));
@@ -849,6 +1355,9 @@ pub(super) struct ResolvedCallout<'a> {
     pub(super) anchor_y_pt: Pt,
     pub(super) text: &'a str,
     pub(super) accent: Rgba,
+    pub(super) style: CalloutStyle,
+    pub(super) leader_style: CalloutLeaderStyle,
+    pub(super) pointer: CalloutPointer,
 }
 
 fn crown_hits_prior_callout(
@@ -857,13 +1366,16 @@ fn crown_hits_prior_callout(
     dot_r: f64,
 ) -> bool {
     placed_callouts.iter().any(|prev| {
-        let hits_dot = match prev.dot_mode {
-            CalloutDotMode::WithDot => {
-                effective.intersects_circle(prev.origin_x, prev.origin_y, dot_r)
-            }
-            CalloutDotMode::Dotless => false,
+        let hits_anchor = match prev.anchor {
+            PlacedCalloutAnchor::Dot { x, y } => effective.intersects_circle(x, y, dot_r),
+            PlacedCalloutAnchor::PointerTriangle(tri_aabb) => effective.overlaps(tri_aabb),
+            PlacedCalloutAnchor::None => false,
         };
-        hits_dot || segment_intersects_aabb(prev.leader, effective)
+        let hits_leader = prev
+            .leader
+            .as_ref()
+            .is_some_and(|geom| geom.intersects_aabb(effective));
+        hits_anchor || hits_leader
     })
 }
 
@@ -922,8 +1434,15 @@ fn resolve_bar_callout_stage(
 
     let ax = f64::from(anchor.0.get());
     let ay = f64::from(anchor.1.get());
-    let matching_hosts =
-        find_matching_hosts(ax, ay, bl_ctx.primary_labels, hard_obstacles, resolved_vp);
+    let stage0_visual = stage0.anchor_visual;
+    let matching_hosts = find_matching_hosts(
+        ax,
+        ay,
+        stage0_visual,
+        bl_ctx.primary_labels,
+        hard_obstacles,
+        resolved_vp,
+    );
 
     if matching_hosts.is_empty() {
         return Ok(stage0);
@@ -980,7 +1499,8 @@ fn resolve_bar_callout_stage(
         score_callout_candidates(
             anchor.0,
             anchor.1,
-            CalloutDotMode::WithDot,
+            stage0_visual,
+            scoring_env.metrics.trim_start,
             &spec_hard,
             scoring_env,
         )
@@ -1018,7 +1538,8 @@ fn resolve_bar_callout_stage(
             score_callout_candidates(
                 lifted_pt.x,
                 lifted_pt.y,
-                CalloutDotMode::Dotless,
+                CalloutAnchorVisual::None,
+                0.0,
                 hard_obstacles,
                 scoring_env,
             )
@@ -1099,7 +1620,7 @@ fn render_callouts_core(
     let is_compact = resolved_vp.is_compact;
     let metrics = CalloutMetrics::for_viewport(resolved_vp);
     let typo = resolved_vp.typography;
-    let mut placed_leaders: Vec<Segment2D> = Vec::with_capacity(resolved.len());
+    let mut placed_leaders: Vec<CalloutLeaderGeom> = Vec::with_capacity(resolved.len());
     let mut placed_callouts: Vec<PlacedCallout> = Vec::with_capacity(resolved.len());
     let callout_text_style = TextMeasureStyle {
         families: env.family_refs,
@@ -1111,20 +1632,41 @@ fn render_callouts_core(
     };
 
     for co in resolved {
-        let measured = canvas.fonts.measure_text(co.text, &callout_text_style);
-        canvas
-            .missing_glyphs
-            .extend(measured.missing_glyphs.iter().copied());
-        let text_w = f64::from(measured.width.get());
-        let asc = f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
-        let desc = f64::from(measured.descent.get());
-        let cap_h = f64::from(measured.cap_height.get());
-        let card_w = text_w + 2.0 * metrics.pad_x;
-        let card_h = (asc + desc).max(cap_h) + 2.0 * metrics.pad_y;
+        let measured = measure_multiline_text(
+            co.text,
+            &callout_text_style,
+            canvas.fonts,
+            canvas.missing_glyphs,
+        )?;
+        let text_w = f64::from(measured.block.width.get());
+        let asc = f64::from(measured.block.first_ascent.get())
+            .max(f64::from(measured.block.first_cap_height.get()));
+        let desc = f64::from(measured.block.last_descent.get());
+        let cap_h = f64::from(measured.block.first_cap_height.get());
+        let text_h = if measured.lines.len() <= 1 {
+            (asc + desc).max(cap_h)
+        } else {
+            f64::from(measured.block.height.get())
+        };
+        let (pad_x, pad_y) = match co.style {
+            CalloutStyle::Card => (metrics.pad_x, metrics.pad_y),
+            CalloutStyle::Plain => (0.0, 0.0),
+        };
+        let content_w = text_w + 2.0 * pad_x;
+        let content_h = text_h + 2.0 * pad_y;
+        let (eff_w, eff_h) = match co.pointer {
+            CalloutPointer::Label => (
+                content_w.max(2.0 * metrics.label_ptr_half_w),
+                content_h + metrics.label_ptr_gap + metrics.label_ptr_h,
+            ),
+            CalloutPointer::None | CalloutPointer::Anchor => (content_w, content_h),
+        };
 
         let scoring_env = CandidateScoringEnv {
-            card_w,
-            card_h,
+            eff_w,
+            eff_h,
+            style: co.style,
+            leader_style: co.leader_style,
             metrics: &metrics,
             is_compact,
             canvas_env: env,
@@ -1132,11 +1674,13 @@ fn render_callouts_core(
             placed_leaders: &placed_leaders,
         };
 
-        // Stage 0: direct anchor with haloed dot.
+        // Stage 0: direct anchor with style/pointer anchor visual and `series_trim_start`.
+        let stage0_visual = stage0_anchor_visual(co.style, co.pointer);
         let Some(stage0) = score_callout_candidates(
             co.anchor_x_pt,
             co.anchor_y_pt,
-            CalloutDotMode::WithDot,
+            stage0_visual,
+            metrics.trim_start,
             hard_obstacles,
             &scoring_env,
         ) else {
@@ -1161,9 +1705,13 @@ fn render_callouts_core(
             EmitCalloutSpec {
                 mark_index: co.mark_index,
                 placement: chosen_placement,
-                text: co.text,
+                measured: &measured,
                 accent: co.accent,
-                card_w,
+                style: co.style,
+                pointer: co.pointer,
+                content_w,
+                content_h,
+                pad_y,
                 asc,
                 cap_h,
                 metrics: &metrics,
@@ -1228,6 +1776,9 @@ pub(super) fn render_callouts(
             anchor_y_pt,
             text: &co.text,
             accent: resolve_callout_color(co.color, ctx.theme),
+            style: co.style,
+            leader_style: co.leader_style,
+            pointer: co.pointer,
         });
     }
     let bar_label_ctx = cat_ctx
@@ -1252,18 +1803,28 @@ pub(super) fn render_callouts(
 #[cfg(test)]
 mod tests {
     use super::{
-        CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT, CalloutDirection, CalloutDotMode, LeaderCrossings,
-        LeaderRayQuery, PlacedCallout, audit_placed_callouts, callout_dot_outer_radius_pt,
-        count_leader_crossings, crown_hits_prior_callout,
+        CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT, CalloutAnchorVisual, CalloutDirection,
+        CalloutLeaderGeom, CalloutMetrics, LeaderCrossings, LeaderGeomParams, PlacedCallout,
+        PlacedCalloutAnchor, audit_placed_callouts, callout_dot_outer_radius_pt,
+        compute_leader_geometry, count_leader_crossings, crown_hits_prior_callout,
     };
     use crate::charts::marks::OverlayMarksOutcome;
     use crate::charts::marks::common::HardObstacleRanges;
     use crate::charts::marks::geom::{Aabb, Segment2D, SeriesObstacles};
+    use crate::charts::scene::ChartViewport;
+    use crate::charts::tests::{pt, sample_theme};
+    use crate::spec::{CalloutLeaderStyle, CalloutStyle};
 
     #[test]
     fn count_leader_crossings_checks_untrimmed_hard_obstacles_while_trimming_series() {
         let trim = CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT; // 6.3pt
         let dot_r = callout_dot_outer_radius_pt(false); // 2.875pt
+        let theme = sample_theme();
+        let resolved_vp = theme
+            .resolve_viewport(ChartViewport::new(pt(400.0), pt(240.0)).unwrap())
+            .unwrap();
+        let metrics = CalloutMetrics::for_viewport(resolved_vp);
+        let plot_aabb = Aabb::from_ltrb(0.0, 0.0, 300.0, 200.0);
 
         // Obstacle strictly inside `(dot_r, trim]` (`x in [3.2, 5.5]`, `y in [48, 52]`): clear of
         // the anchor dot at `(0, 50)` yet strictly inside `trim_start`.
@@ -1280,18 +1841,25 @@ mod tests {
             segments: vec![near_seg],
             areas: Vec::new(),
         };
-        let placed_near = [near_seg];
+        let placed_near = [CalloutLeaderGeom::straight(near_seg)];
 
         // 1. Short ray (`dist = 6.0 <= trim_start = 6.3`): untrimmed hard check still counts `hard = 1`,
         // while `series` returns `0` under the `dist <= trim_start` guard.
+        let short_geom = compute_leader_geometry(LeaderGeomParams {
+            ax: 0.0,
+            ay: 50.0,
+            bx: 6.0,
+            by: 50.0,
+            style: CalloutStyle::Card,
+            leader_style: CalloutLeaderStyle::Straight,
+            anchor_visual: CalloutAnchorVisual::Dot,
+            series_trim_start: trim,
+            plot_aabb,
+            metrics: &metrics,
+        });
         let short_res = count_leader_crossings(
-            LeaderRayQuery {
-                ax: 0.0,
-                ay: 50.0,
-                bx: 6.0,
-                by: 50.0,
-                trim_start: trim,
-            },
+            short_geom.hard_geom.as_ref(),
+            short_geom.series_geom.as_ref(),
             &[near_box],
             &series_near_only,
             &placed_near,
@@ -1301,30 +1869,44 @@ mod tests {
         // 2. Longer ray (`dist = 20.0 > trim_start = 6.3`) whose intersection with `near_box`
         // finishes before `trim_start`: hard obstacle is still counted (`hard = 1`), whereas
         // series rects/segments and prior leaders strictly before `trim_start` remain ignored (`series = 0`).
+        let long_geom = compute_leader_geometry(LeaderGeomParams {
+            ax: 0.0,
+            ay: 50.0,
+            bx: 20.0,
+            by: 50.0,
+            style: CalloutStyle::Card,
+            leader_style: CalloutLeaderStyle::Straight,
+            anchor_visual: CalloutAnchorVisual::Dot,
+            series_trim_start: trim,
+            plot_aabb,
+            metrics: &metrics,
+        });
         let long_res = count_leader_crossings(
-            LeaderRayQuery {
-                ax: 0.0,
-                ay: 50.0,
-                bx: 20.0,
-                by: 50.0,
-                trim_start: trim,
-            },
+            long_geom.hard_geom.as_ref(),
+            long_geom.series_geom.as_ref(),
             &[near_box],
             &series_near_only,
             &placed_near,
         );
         assert_eq!(long_res, LeaderCrossings { hard: 1, series: 0 });
 
-        // 3. With `trim_start = 0.0` (Stage 2 dotless lifted stem), near-origin series obstacles
-        // and prior leaders are also counted without trimming.
+        // 3. With `series_trim_start = 0.0` (Stage 2 dotless lifted stem), near-origin series
+        // obstacles and prior leaders are also counted without trimming.
+        let dotless_geom = compute_leader_geometry(LeaderGeomParams {
+            ax: 0.0,
+            ay: 50.0,
+            bx: 20.0,
+            by: 50.0,
+            style: CalloutStyle::Card,
+            leader_style: CalloutLeaderStyle::Straight,
+            anchor_visual: CalloutAnchorVisual::None,
+            series_trim_start: 0.0,
+            plot_aabb,
+            metrics: &metrics,
+        });
         let dotless_res = count_leader_crossings(
-            LeaderRayQuery {
-                ax: 0.0,
-                ay: 50.0,
-                bx: 20.0,
-                by: 50.0,
-                trim_start: 0.0,
-            },
+            dotless_geom.hard_geom.as_ref(),
+            dotless_geom.series_geom.as_ref(),
             &[near_box],
             &series_near_only,
             &placed_near,
@@ -1343,13 +1925,8 @@ mod tests {
             areas: Vec::new(),
         };
         let far_res = count_leader_crossings(
-            LeaderRayQuery {
-                ax: 0.0,
-                ay: 50.0,
-                bx: 20.0,
-                by: 50.0,
-                trim_start: trim,
-            },
+            long_geom.hard_geom.as_ref(),
+            long_geom.series_geom.as_ref(),
             &[near_box],
             &far_series,
             &[],
@@ -1404,17 +1981,15 @@ mod tests {
         let dot_r = callout_dot_outer_radius_pt(false); // 2.875pt
         let with_dot = PlacedCallout {
             text: "Peak".to_owned(),
-            origin_x: 100.0,
-            origin_y: 80.0,
-            dot_mode: CalloutDotMode::WithDot,
+            anchor: PlacedCalloutAnchor::Dot { x: 100.0, y: 80.0 },
             card_aabb: Aabb::from_ltrb(120.0, 60.0, 160.0, 76.0),
             card_hard_obs_idx: 1,
-            leader: Segment2D {
+            leader: Some(CalloutLeaderGeom::straight(Segment2D {
                 x1: 100.0,
                 y1: 80.0,
                 x2: 120.0,
                 y2: 76.0,
-            },
+            })),
             card_series_overlap_score: 0.0,
             viewport_overflow_area: 0.0,
         };
@@ -1426,9 +2001,9 @@ mod tests {
             dot_r
         ));
 
-        // Same origin with `Dotless` does not trigger dot hit on `near_dot_only`.
+        // Same origin with `None` does not trigger dot hit on `near_dot_only`.
         let dotless = PlacedCallout {
-            dot_mode: CalloutDotMode::Dotless,
+            anchor: PlacedCalloutAnchor::None,
             ..with_dot.clone()
         };
         assert!(!crown_hits_prior_callout(
@@ -1437,7 +2012,7 @@ mod tests {
             dot_r
         ));
 
-        // Box crossing the leader mid-span triggers for both `WithDot` and `Dotless`.
+        // Box crossing the leader mid-span triggers for both `Dot` and `None`.
         let on_leader = Aabb::from_ltrb(108.0, 74.0, 114.0, 82.0);
         assert!(crown_hits_prior_callout(
             on_leader,
@@ -1468,17 +2043,15 @@ mod tests {
         };
         let placed0 = PlacedCallout {
             text: "Peak".to_owned(),
-            origin_x: 100.0,
-            origin_y: 80.0,
-            dot_mode: CalloutDotMode::WithDot,
+            anchor: PlacedCalloutAnchor::Dot { x: 100.0, y: 80.0 },
             card_aabb: Aabb::from_ltrb(120.0, 40.0, 170.0, 56.0),
             card_hard_obs_idx: 1,
-            leader: Segment2D {
+            leader: Some(CalloutLeaderGeom::straight(Segment2D {
                 x1: 100.0,
                 y1: 80.0,
                 x2: 120.0,
                 y2: 56.0,
-            },
+            })),
             card_series_overlap_score: 0.0,
             viewport_overflow_area: 0.0,
         };
@@ -1516,7 +2089,7 @@ mod tests {
 
         // 3. Post-hoc primary label moved onto dotless leader -> caught!
         let placed_dotless = PlacedCallout {
-            dot_mode: CalloutDotMode::Dotless,
+            anchor: PlacedCalloutAnchor::None,
             ..placed0.clone()
         };
         let mut out_leader = OverlayMarksOutcome::default();
@@ -1547,17 +2120,15 @@ mod tests {
         // counts only the later callout once (no double counting).
         let placed1 = PlacedCallout {
             text: "Secondary".to_owned(),
-            origin_x: 200.0,
-            origin_y: 80.0,
-            dot_mode: CalloutDotMode::WithDot,
+            anchor: PlacedCalloutAnchor::Dot { x: 200.0, y: 80.0 },
             card_aabb: Aabb::from_ltrb(160.0, 44.0, 210.0, 60.0),
             card_hard_obs_idx: 2,
-            leader: Segment2D {
+            leader: Some(CalloutLeaderGeom::straight(Segment2D {
                 x1: 200.0,
                 y1: 80.0,
                 x2: 200.0,
                 y2: 60.0,
-            },
+            })),
             card_series_overlap_score: 0.0,
             viewport_overflow_area: 0.0,
         };
@@ -1611,17 +2182,15 @@ mod tests {
         let oob_card = Aabb::from_ltrb(270.0, 40.0, 320.0, 56.0);
         let placed_oob = PlacedCallout {
             text: "Clipped Note".to_owned(),
-            origin_x: 250.0,
-            origin_y: 80.0,
-            dot_mode: CalloutDotMode::WithDot,
+            anchor: PlacedCalloutAnchor::Dot { x: 250.0, y: 80.0 },
             card_aabb: oob_card,
             card_hard_obs_idx: 0,
-            leader: Segment2D {
+            leader: Some(CalloutLeaderGeom::straight(Segment2D {
                 x1: 250.0,
                 y1: 80.0,
                 x2: 270.0,
                 y2: 56.0,
-            },
+            })),
             card_series_overlap_score: 0.0,
             viewport_overflow_area: 320.0,
         };
@@ -1649,7 +2218,7 @@ mod tests {
         use crate::charts::marks::bar_label::{
             BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan,
         };
-        use crate::charts::scene::TextBoxMetrics;
+        use crate::charts::scene::{TextBlockMetrics, TextBoxMetrics};
         use crate::charts::tests::{pt, rgb};
 
         let bar = Aabb::from_ltrb(100.0, 60.0, 200.0, 80.0);
@@ -1662,17 +2231,259 @@ mod tests {
                 y: pt(70.0),
                 inner_obstacle_x: None,
             },
-            metrics: TextBoxMetrics {
+            metrics: TextBlockMetrics::from_box(TextBoxMetrics {
                 width: pt(20.0),
                 ascent: pt(7.0),
                 descent: pt(2.0),
                 cap_height: pt(6.0),
-            },
+            }),
             color: rgb(15, 23, 42),
         };
         // Endpoint anchor at `bar.right` matches; off-center mid-bar anchor (`bar.right - 3.0`)
         // does NOT match even though `BarHostRect::Occupied` blocks crown relocation.
         assert!(super::host_is_on_endpoint_side(occupied, 200.0, 70.0));
         assert!(!super::host_is_on_endpoint_side(occupied, 197.0, 70.0));
+    }
+
+    #[test]
+    fn curved_leader_bows_upward_on_non_vertical_and_inward_toward_plot_cx_on_vertical() {
+        use super::EmittedLeaderStroke;
+
+        let theme = sample_theme();
+        let resolved_vp = theme
+            .resolve_viewport(ChartViewport::new(pt(400.0), pt(240.0)).unwrap())
+            .unwrap();
+        let metrics = CalloutMetrics::for_viewport(resolved_vp);
+        let plot_aabb = Aabb::from_ltrb(0.0, 0.0, 300.0, 200.0); // plot_cx = 150.0
+
+        // 1. Diagonal/horizontal (`dx.abs() > 1e-6`): bows strictly upward (negative Y).
+        let diag = compute_leader_geometry(LeaderGeomParams {
+            ax: 80.0,
+            ay: 100.0,
+            bx: 160.0,
+            by: 100.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Curved,
+            anchor_visual: CalloutAnchorVisual::None,
+            series_trim_start: 0.0,
+            plot_aabb,
+            metrics: &metrics,
+        });
+        let Some(EmittedLeaderStroke::Curved { s0, c1, c2, s2 }) = diag.stroke else {
+            panic!("expected Curved stroke");
+        };
+        assert!(
+            c1.1 < s0.1 && c2.1 < s2.1,
+            "diagonal/horizontal must bow upward (-y)"
+        );
+
+        // 2. Vertical (`dx == 0`) left of `plot_cx` (`ax = 80 < 150`): bows inward (+x).
+        let vert_left = compute_leader_geometry(LeaderGeomParams {
+            ax: 80.0,
+            ay: 140.0,
+            bx: 80.0,
+            by: 80.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Curved,
+            anchor_visual: CalloutAnchorVisual::None,
+            series_trim_start: 0.0,
+            plot_aabb,
+            metrics: &metrics,
+        });
+        let Some(EmittedLeaderStroke::Curved { c1, c2, .. }) = vert_left.stroke else {
+            panic!("expected Curved stroke");
+        };
+        assert!(c1.0 > 80.0 && c2.0 > 80.0, "left of plot_cx must bow +x");
+
+        // 3. Vertical at `ax == plot_cx` (150.0) and right of `plot_cx` (220.0): bows -x.
+        for ax in [150.0, 220.0] {
+            let vert_r = compute_leader_geometry(LeaderGeomParams {
+                ax,
+                ay: 140.0,
+                bx: ax,
+                by: 80.0,
+                style: CalloutStyle::Plain,
+                leader_style: CalloutLeaderStyle::Curved,
+                anchor_visual: CalloutAnchorVisual::None,
+                series_trim_start: 0.0,
+                plot_aabb,
+                metrics: &metrics,
+            });
+            let Some(EmittedLeaderStroke::Curved { c1, c2, .. }) = vert_r.stroke else {
+                panic!("expected Curved stroke");
+            };
+            assert!(
+                c1.0 < ax && c2.0 < ax,
+                "ax={ax} (>= plot_cx) must bow -x, got c1={c1:?}, c2={c2:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn curved_eight_chord_collision_catches_bow_arc_and_counts_each_obstacle_once() {
+        let theme = sample_theme();
+        let resolved_vp = theme
+            .resolve_viewport(ChartViewport::new(pt(400.0), pt(240.0)).unwrap())
+            .unwrap();
+        let metrics = CalloutMetrics::for_viewport(resolved_vp);
+        let plot_aabb = Aabb::from_ltrb(0.0, 0.0, 300.0, 200.0);
+
+        // Horizontal leader from (60, 100) to (140, 100) (dist=80, bow = 0.22 * 80 = 17.6pt,
+        // quad apex at y = 100 - 0.5 * 17.6 = 91.2pt).
+        let curved = compute_leader_geometry(LeaderGeomParams {
+            ax: 60.0,
+            ay: 100.0,
+            bx: 140.0,
+            by: 100.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Curved,
+            anchor_visual: CalloutAnchorVisual::None,
+            series_trim_start: 0.0,
+            plot_aabb,
+            metrics: &metrics,
+        });
+        let straight = compute_leader_geometry(LeaderGeomParams {
+            ax: 60.0,
+            ay: 100.0,
+            bx: 140.0,
+            by: 100.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Straight,
+            anchor_visual: CalloutAnchorVisual::None,
+            series_trim_start: 0.0,
+            plot_aabb,
+            metrics: &metrics,
+        });
+
+        // Wide obstacle sitting strictly in the bowed arc (`y in [89, 94]`, spanning x=[80, 120]):
+        // crosses MULTIPLE chords of the 8-chord curve yet completely misses the straight chord at y=100!
+        let arc_box = Aabb::from_ltrb(80.0, 89.0, 120.0, 94.0);
+        let prior_curved = curved.hard_geom.expect("expected curved hard_geom");
+
+        let empty_series = SeriesObstacles {
+            rects: Vec::new(),
+            segments: Vec::new(),
+            areas: Vec::new(),
+        };
+        let straight_hits = count_leader_crossings(
+            straight.hard_geom.as_ref(),
+            straight.series_geom.as_ref(),
+            &[arc_box],
+            &empty_series,
+            &[],
+        );
+        assert_eq!(straight_hits, LeaderCrossings { hard: 0, series: 0 });
+
+        let curved_hits = count_leader_crossings(
+            curved.hard_geom.as_ref(),
+            curved.series_geom.as_ref(),
+            &[arc_box],
+            &empty_series,
+            &[prior_curved],
+        );
+        // Counts arc_box at most once (`hard == 1`) and identical prior curved leader at most once (`series == 1`).
+        assert_eq!(curved_hits, LeaderCrossings { hard: 1, series: 1 });
+    }
+
+    #[test]
+    fn degenerate_short_leaders_avoid_reversed_strokes_and_clamp_anchor_triangle() {
+        let theme = sample_theme();
+        let resolved_vp = theme
+            .resolve_viewport(ChartViewport::new(pt(400.0), pt(240.0)).unwrap())
+            .unwrap();
+        let metrics = CalloutMetrics::for_viewport(resolved_vp);
+        let plot_aabb = Aabb::from_ltrb(0.0, 0.0, 300.0, 200.0);
+
+        // 1. Coincident endpoints (`dist == 0 <= 1e-6`): omits stroke, geoms, and anchor triangle.
+        let zero = compute_leader_geometry(LeaderGeomParams {
+            ax: 100.0,
+            ay: 100.0,
+            bx: 100.0,
+            by: 100.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Curved,
+            anchor_visual: CalloutAnchorVisual::PointerTriangle,
+            series_trim_start: metrics.trim_start,
+            plot_aabb,
+            metrics: &metrics,
+        });
+        assert!(zero.stroke.is_none());
+        assert!(zero.hard_geom.is_none());
+        assert!(zero.series_geom.is_none());
+        assert!(zero.anchor_triangle.is_none());
+
+        // 2. Very short distance (`dist = 3.0pt < anchor_ptr_len = 5.0pt`): triangle clamps to
+        //    length 3.0pt (`min(pointer_len, dist)`) while leader stroke is omitted (`t_end <= t_start + 1e-4`).
+        let short = compute_leader_geometry(LeaderGeomParams {
+            ax: 100.0,
+            ay: 100.0,
+            bx: 103.0,
+            by: 100.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Curved,
+            anchor_visual: CalloutAnchorVisual::PointerTriangle,
+            series_trim_start: metrics.trim_start,
+            plot_aabb,
+            metrics: &metrics,
+        });
+        assert!(
+            short.stroke.is_none(),
+            "short span must not emit reversed stroke"
+        );
+        let tri = short
+            .anchor_triangle
+            .expect("clamped triangle still emitted");
+        let tip = tri.vertices[0];
+        let base_mid_x = 0.5 * (tri.vertices[1].0 + tri.vertices[2].0);
+        let base_mid_y = 0.5 * (tri.vertices[1].1 + tri.vertices[2].1);
+        let tri_len = (base_mid_x - tip.0).hypot(base_mid_y - tip.1);
+        assert!(
+            (tri_len - 3.0).abs() < 1e-6,
+            "triangle length clamped to dist=3.0, got {tri_len}"
+        );
+    }
+
+    #[test]
+    fn anchor_pointer_triangle_hits_hard_obstacles_in_crown_and_audit() {
+        let vp = Aabb::from_ltrb(0.0, 0.0, 300.0, 200.0);
+        let tri_aabb = Aabb::from_ltrb(95.0, 77.0, 102.0, 83.0);
+        let placed = PlacedCallout {
+            text: "Tip".to_owned(),
+            anchor: PlacedCalloutAnchor::PointerTriangle(tri_aabb),
+            card_aabb: Aabb::from_ltrb(130.0, 40.0, 170.0, 56.0),
+            card_hard_obs_idx: 1,
+            leader: Some(CalloutLeaderGeom::straight(Segment2D {
+                x1: 102.0,
+                y1: 77.0,
+                x2: 130.0,
+                y2: 56.0,
+            })),
+            card_series_overlap_score: 0.0,
+            viewport_overflow_area: 0.0,
+        };
+        let dot_r = callout_dot_outer_radius_pt(false);
+
+        // Obstacle hitting ONLY the anchor triangle (misses leader and card).
+        let hits_tri = Aabb::from_ltrb(90.0, 78.0, 97.0, 82.0);
+        assert!(crown_hits_prior_callout(
+            hits_tri,
+            std::slice::from_ref(&placed),
+            dot_r
+        ));
+
+        let mut out = OverlayMarksOutcome::default();
+        audit_placed_callouts(
+            &[placed],
+            &[hits_tri, Aabb::from_ltrb(130.0, 40.0, 170.0, 56.0)],
+            HardObstacleRanges {
+                legend_end: 0,
+                axis_end: 0,
+            },
+            vp,
+            false,
+            &mut out,
+        );
+        assert_eq!(out.callout_leader_or_anchor_overlaps.count(), 1);
+        assert_eq!(out.callout_leader_or_anchor_overlaps.suffix(), " [\"Tip\"]");
     }
 }

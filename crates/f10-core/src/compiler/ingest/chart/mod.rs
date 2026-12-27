@@ -27,17 +27,18 @@ use self::vertical::{
 use self::xy::{validate_bubble, validate_scatter, validate_xy_lines};
 use crate::charts::{
     CartesianChrome, ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode,
-    XyChrome,
+    ValueLabelMode, XyChrome,
 };
 use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
-    ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, LineGapMode,
-    MarkLabelPlacement, MarkerPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
-    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
-    StrokeStyle, TreemapLabelMode, TreemapLegendLoc, TreemapSort, XyAxis,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CalloutLeaderStyle, CalloutPointer,
+    CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartMarkerShape, ChartNodeSpec, ChartSpec,
+    ColorSpec, EndLabelMode, FontRoleId, GrowthArrowStyle, LineGapMode, MarkLabelPlacement,
+    MarkerPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
+    SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle,
+    TreemapLabelMode, TreemapLegendLoc, TreemapSort, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -130,6 +131,9 @@ pub(crate) struct ValidatedCalloutMark {
     pub value: f64,
     pub text: String,
     pub color: Option<ColorSpec>,
+    pub style: CalloutStyle,
+    pub leader_style: CalloutLeaderStyle,
+    pub pointer: CalloutPointer,
 }
 
 /// Validated Pass 1 stepped `growthArrow` overlay mark.
@@ -143,6 +147,7 @@ pub(crate) struct ValidatedGrowthArrowMark {
     pub end_value: f64,
     pub label: String,
     pub color: Option<ColorSpec>,
+    pub style: GrowthArrowStyle,
 }
 
 /// Validated Pass 1 axis binding for a `lineOverlay` mark.
@@ -183,14 +188,22 @@ pub(crate) enum ValidatedChartMark {
     LineOverlay(ValidatedLineOverlayMark),
 }
 
-/// Validated Pass 1 dense bar or area series inside `ValidatedStackedTimelineBars`,
-/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, `ValidatedGroupedHorizontalBars`,
-/// and `ValidatedStackedArea`.
+/// Validated Pass 1 dense area series inside `ValidatedStackedArea`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedAreaSeries {
+    pub name: String,
+    pub values: Vec<f64>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`,
+/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, and `ValidatedGroupedHorizontalBars`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedBarSeries {
     pub name: String,
     pub values: Vec<f64>,
     pub color: Option<ColorSpec>,
+    pub value_labels: Option<Vec<Option<String>>>,
 }
 
 /// Validated Pass 1 sparse line series inside `ValidatedMultiScenarioLines`.
@@ -227,7 +240,8 @@ pub(crate) struct ValidatedTimelineBars {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
+    pub value_labels: Option<Vec<Option<String>>>,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -245,6 +259,7 @@ pub(crate) struct ValidatedStackedTimelineBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_totals: bool,
+    pub total_labels: Option<Vec<Option<String>>>,
     pub segment_labels: SegmentLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
@@ -261,7 +276,7 @@ pub(crate) struct ValidatedGroupedBars {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -292,7 +307,7 @@ pub(crate) struct ValidatedMultiScenarioLines {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedStackedArea {
     pub categories: Vec<String>,
-    pub series: Vec<ValidatedBarSeries>,
+    pub series: Vec<ValidatedAreaSeries>,
     pub forecast_start: Option<usize>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
@@ -314,6 +329,7 @@ pub(crate) struct ValidatedVarianceBridgeStep {
     pub kind: BridgeStepKind,
     pub value: f64,
     pub color: Option<ColorSpec>,
+    pub value_label: Option<String>,
 }
 
 /// Validated Pass 1 `varianceBridge` preset specification.
@@ -329,7 +345,7 @@ pub(crate) struct ValidatedVarianceBridge {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -355,7 +371,8 @@ pub(crate) struct ValidatedHorizontalBars {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
+    pub value_labels: Option<Vec<Option<String>>>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub chrome: CartesianChrome,
@@ -370,7 +387,7 @@ pub(crate) struct ValidatedGroupedHorizontalBars {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
     pub chrome: CartesianChrome,
@@ -386,6 +403,7 @@ pub(crate) struct ValidatedStackedHorizontalBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
     pub show_totals: bool,
+    pub total_labels: Option<Vec<Option<String>>>,
     pub segment_labels: SegmentLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
@@ -495,6 +513,9 @@ pub(crate) struct ValidatedXyCalloutMark {
     pub y: f64,
     pub text: String,
     pub color: Option<ColorSpec>,
+    pub style: CalloutStyle,
+    pub leader_style: CalloutLeaderStyle,
+    pub pointer: CalloutPointer,
 }
 
 /// Validated Pass 1 dual-linear XY overlay mark union.

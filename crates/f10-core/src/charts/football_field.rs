@@ -23,7 +23,7 @@ use crate::charts::marks::{
     validate_marks,
 };
 use crate::charts::scales::{
-    normalize_f64_zero, validate_chart_text, validate_optional_chart_text,
+    normalize_f64_zero, validate_multiline_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
@@ -510,7 +510,11 @@ fn prepare_ranges(
             let mut domain_values = Vec::with_capacity(ranges.len().saturating_mul(2));
 
             for (idx, range) in ranges.iter().enumerate() {
-                validate_chart_text("ranges", &format!("ranges[{idx}].label"), &range.label)?;
+                validate_multiline_chart_text(
+                    "ranges",
+                    &format!("ranges[{idx}].label"),
+                    &range.label,
+                )?;
                 if !range.low.is_finite() {
                     return Err(ChartError::InvalidInput {
                         field: "ranges",
@@ -592,7 +596,11 @@ fn prepare_ranges(
             let mut domain_values = Vec::with_capacity(ranges.len().saturating_mul(2));
 
             for (idx, range) in ranges.iter().enumerate() {
-                validate_chart_text("ranges", &format!("ranges[{idx}].label"), &range.label)?;
+                validate_multiline_chart_text(
+                    "ranges",
+                    &format!("ranges[{idx}].label"),
+                    &range.label,
+                )?;
                 if !range.low.is_finite() {
                     return Err(ChartError::InvalidInput {
                         field: "ranges",
@@ -1189,18 +1197,24 @@ fn emit_endpoint_labels(
 
         match slot {
             RowLabelSlot::Range { low_idx, high_idx } => {
-                let (low_text, low_metrics) = resolve_bar_label(
+                let low_measured = resolve_bar_label(
                     premeasured_labels.get(low_idx),
                     || Ok(format_number(range.low, spec.value_fmt.as_ref())?),
                     ctx,
                     &value_label_style,
                 )?;
-                let (high_text, high_metrics) = resolve_bar_label(
+                let high_measured = resolve_bar_label(
                     premeasured_labels.get(high_idx),
                     || Ok(format_number(range.high, spec.value_fmt.as_ref())?),
                     ctx,
                     &value_label_style,
                 )?;
+                let low_text = low_measured.text;
+                let low_block = low_measured.block;
+                let low_metrics = low_block.single_line_box();
+                let high_text = high_measured.text;
+                let high_block = high_measured.block;
+                let high_metrics = high_block.single_line_box();
 
                 let low_out = make_label_candidate(
                     out_left - scoring.label_gap,
@@ -1293,7 +1307,7 @@ fn emit_endpoint_labels(
                                     .then_some((chosen.high.aabb.left, chosen.high.aabb.right))
                             }),
                         },
-                        metrics: low_metrics,
+                        metrics: low_block,
                         color: ctx.theme.label_color,
                     }),
                 };
@@ -1313,7 +1327,7 @@ fn emit_endpoint_labels(
                                     .then_some((chosen.low.aabb.left, chosen.low.aabb.right))
                             }),
                         },
-                        metrics: high_metrics,
+                        metrics: high_block,
                         color: ctx.theme.label_color,
                     }),
                 };
@@ -1337,12 +1351,15 @@ fn emit_endpoint_labels(
                 label_hosts.push(high_host);
             }
             RowLabelSlot::Point { low_idx } => {
-                let (text, metrics) = resolve_bar_label(
+                let measured = resolve_bar_label(
                     premeasured_labels.get(low_idx),
                     || Ok(format_number(range.low, spec.value_fmt.as_ref())?),
                     ctx,
                     &value_label_style,
                 )?;
+                let text = measured.text;
+                let block = measured.block;
+                let metrics = block.single_line_box();
                 let right_cand = make_label_candidate(
                     out_right + scoring.label_gap,
                     geom.bar_cy,
@@ -1376,7 +1393,7 @@ fn emit_endpoint_labels(
                         y: geom.bar_cy,
                         inner_obstacle_x: geom.diamond_vis_x,
                     },
-                    metrics,
+                    metrics: block,
                     color: ctx.theme.label_color,
                 }));
             }

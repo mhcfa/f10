@@ -5,27 +5,27 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::charts::{
-    BandMark, BandSpan, BarHighlightInput, BarSeriesInput, BubbleInput, BubblePointInput,
-    BubbleSeriesInput, CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme,
-    DivergingFootballFieldRangeInput, DonutInput, FootballFieldInput, FootballFieldMode,
-    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GroupedTreemapInput,
-    GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
-    MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark, ReferenceLineMark,
-    SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, ScatterInput,
-    ScatterPointInput, ScatterSeriesInput, StackedAreaInput, StackedHorizontalBarsInput,
-    StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput, TreemapInput, TreemapItemInput,
-    VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark, XyBandSpan, XyCalloutMark,
-    XyChartMark, XyLinePointInput, XyLineSeriesInput, XyLinesInput, XyPointMarkerMark,
-    XyReferenceLineMark,
+    AreaSeriesInput, BandMark, BandSpan, BarHighlightInput, BarSeriesInput, BubbleInput,
+    BubblePointInput, BubbleSeriesInput, CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec,
+    ChartTheme, DivergingFootballFieldRangeInput, DonutInput, FootballFieldInput,
+    FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+    GroupedTreemapInput, GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark,
+    LineSeriesInput, MultiScenarioLinesInput, PieInput, PieSliceInput, PointMarkerMark,
+    ReferenceLineMark, SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput,
+    ScatterInput, ScatterPointInput, ScatterSeriesInput, StackedAreaInput,
+    StackedHorizontalBarsInput, StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput,
+    TreemapInput, TreemapItemInput, VarianceBridgeInput, VarianceBridgeStepInput, XyBandMark,
+    XyBandSpan, XyCalloutMark, XyChartMark, XyLinePointInput, XyLineSeriesInput, XyLinesInput,
+    XyPointMarkerMark, XyReferenceLineMark,
 };
 use crate::compiler::bind::hydrate::{
     FontStackInterner, PathNode, resolve_color, resolve_optional_color,
 };
 use crate::compiler::bind::{BoundChart, BoundTheme, FontStackId};
 use crate::compiler::ingest::chart::{
-    ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark, ValidatedChartSpec,
-    ValidatedChartTheme, ValidatedFootballFieldMode, ValidatedLineOverlayAxis, ValidatedPieSlice,
-    ValidatedTreemapItem, ValidatedXyBandSpan, ValidatedXyChartMark,
+    ValidatedAreaSeries, ValidatedBandSpan, ValidatedBarSeries, ValidatedChart, ValidatedChartMark,
+    ValidatedChartSpec, ValidatedChartTheme, ValidatedFootballFieldMode, ValidatedLineOverlayAxis,
+    ValidatedPieSlice, ValidatedTreemapItem, ValidatedXyBandSpan, ValidatedXyChartMark,
 };
 use crate::error::F10Error;
 use crate::spec::{ColorId, FontRoleId, Rgba, ThemeId};
@@ -226,7 +226,8 @@ pub(super) fn bind_chart(
                 axis_label: tb.axis_label,
                 value_fmt: tb.value_fmt,
                 y_lim: tb.y_lim,
-                show_values: tb.show_values,
+                value_label_mode: tb.value_label_mode,
+                value_labels: tb.value_labels,
                 category_tick_step: tb.category_tick_step,
                 legend_loc: tb.legend_loc,
                 legend_ncol: tb.legend_ncol,
@@ -251,6 +252,7 @@ pub(super) fn bind_chart(
                 value_fmt: stb.value_fmt,
                 y_lim: stb.y_lim,
                 show_totals: stb.show_totals,
+                total_labels: stb.total_labels,
                 segment_labels: stb.segment_labels,
                 category_tick_step: stb.category_tick_step,
                 legend_loc: stb.legend_loc,
@@ -274,7 +276,7 @@ pub(super) fn bind_chart(
                 axis_label: gb.axis_label,
                 value_fmt: gb.value_fmt,
                 y_lim: gb.y_lim,
-                show_values: gb.show_values,
+                value_label_mode: gb.value_label_mode,
                 category_tick_step: gb.category_tick_step,
                 legend_loc: gb.legend_loc,
                 legend_ncol: gb.legend_ncol,
@@ -323,7 +325,7 @@ pub(super) fn bind_chart(
             })
         }
         ValidatedChartSpec::StackedArea(sa) => {
-            let series = bind_bar_series(
+            let series = bind_area_series(
                 sa.series,
                 theme_id,
                 &theme.colors,
@@ -381,6 +383,7 @@ pub(super) fn bind_chart(
                     kind: step.kind,
                     value: step.value,
                     color,
+                    value_label: step.value_label,
                 });
             }
             let marks =
@@ -396,7 +399,7 @@ pub(super) fn bind_chart(
                 axis_label: vb.axis_label,
                 value_fmt: vb.value_fmt,
                 y_lim: vb.y_lim,
-                show_values: vb.show_values,
+                value_label_mode: vb.value_label_mode,
                 category_tick_step: vb.category_tick_step,
                 legend_loc: vb.legend_loc,
                 legend_ncol: vb.legend_ncol,
@@ -447,7 +450,8 @@ pub(super) fn bind_chart(
                 axis_label: hb.axis_label,
                 value_fmt: hb.value_fmt,
                 x_lim: hb.x_lim,
-                show_values: hb.show_values,
+                value_label_mode: hb.value_label_mode,
+                value_labels: hb.value_labels,
                 legend_loc: hb.legend_loc,
                 legend_ncol: hb.legend_ncol,
                 chrome: hb.chrome,
@@ -469,7 +473,7 @@ pub(super) fn bind_chart(
                 axis_label: ghb.axis_label,
                 value_fmt: ghb.value_fmt,
                 x_lim: ghb.x_lim,
-                show_values: ghb.show_values,
+                value_label_mode: ghb.value_label_mode,
                 legend_loc: ghb.legend_loc,
                 legend_ncol: ghb.legend_ncol,
                 chrome: ghb.chrome,
@@ -492,6 +496,7 @@ pub(super) fn bind_chart(
                 value_fmt: shb.value_fmt,
                 x_lim: shb.x_lim,
                 show_totals: shb.show_totals,
+                total_labels: shb.total_labels,
                 segment_labels: shb.segment_labels,
                 legend_loc: shb.legend_loc,
                 legend_ncol: shb.legend_ncol,
@@ -939,6 +944,26 @@ fn bind_pie_slices(
     Ok(out)
 }
 
+fn bind_area_series(
+    series: Vec<ValidatedAreaSeries>,
+    theme_id: &ThemeId,
+    colors: &IndexMap<ColorId, Rgba>,
+    series_path: PathNode<'_>,
+) -> Result<Vec<AreaSeriesInput>, F10Error> {
+    let mut out = Vec::with_capacity(series.len());
+    for (idx, s) in series.into_iter().enumerate() {
+        let s_path = series_path.index(idx);
+        let color =
+            resolve_optional_color(s.color.as_ref(), theme_id, colors, s_path.field("color"))?;
+        out.push(AreaSeriesInput {
+            name: s.name,
+            values: s.values,
+            color,
+        });
+    }
+    Ok(out)
+}
+
 fn bind_bar_series(
     series: Vec<ValidatedBarSeries>,
     theme_id: &ThemeId,
@@ -954,6 +979,7 @@ fn bind_bar_series(
             name: s.name,
             values: s.values,
             color,
+            value_labels: s.value_labels,
         });
     }
     Ok(out)
@@ -1054,6 +1080,9 @@ fn bind_chart_marks(
                     value: co.value,
                     text: co.text,
                     color,
+                    style: co.style,
+                    leader_style: co.leader_style,
+                    pointer: co.pointer,
                 }));
             }
             ValidatedChartMark::GrowthArrow(ga) => {
@@ -1072,6 +1101,7 @@ fn bind_chart_marks(
                     end_value: ga.end_value,
                     label: ga.label,
                     color,
+                    style: ga.style,
                 }));
             }
             ValidatedChartMark::LineOverlay(lo) => {
@@ -1186,6 +1216,9 @@ fn bind_xy_chart_marks(
                     y: co.y,
                     text: co.text,
                     color,
+                    style: co.style,
+                    leader_style: co.leader_style,
+                    pointer: co.pointer,
                 }));
             }
         }

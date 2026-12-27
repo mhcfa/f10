@@ -877,7 +877,8 @@ fn scenario_5_single_item_extreme_f64_scales_high_ratios_and_direct_validation()
     for bad in [
         sample_treemap(vec![]),
         sample_treemap(vec![item("   ", 10.0)]),
-        sample_treemap(vec![item("Bad\nLine", 10.0)]),
+        sample_treemap(vec![item("Bad\rLine", 10.0)]),
+        sample_treemap(vec![item("Bad\n\nLine", 10.0)]),
         sample_treemap(vec![item("Zero", 0.0)]),
         sample_treemap(vec![item("Neg", -5.0)]),
         sample_treemap(vec![item("NaN", f64::NAN)]),

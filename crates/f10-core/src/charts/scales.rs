@@ -373,7 +373,8 @@ impl BandScale {
     }
 }
 
-/// Validates a required chart text field against control characters (checked first) and blank text.
+/// Validates a required single-line chart text field against control characters (checked first)
+/// and blank text.
 pub(crate) fn validate_chart_text(
     field: &'static str,
     subject: &str,
@@ -397,7 +398,33 @@ pub(crate) fn validate_chart_text(
     Ok(())
 }
 
-/// Validates an optional top-level chart text label against control characters (checked first) and blank text.
+/// Validates a required multi-line chart text field allowing `'\n'` line feeds while forbidding
+/// all other control characters (checked first) and any blank or whitespace-only line.
+pub(crate) fn validate_multiline_chart_text(
+    field: &'static str,
+    subject: &str,
+    text: &str,
+) -> Result<(), ChartError> {
+    if let Some(ctrl) = text.chars().find(|&ch| ch.is_control() && ch != '\n') {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!(
+                "{subject} contains forbidden control character U+{:04X}",
+                u32::from(ctrl)
+            ),
+        });
+    }
+    if text.split('\n').any(|line| line.trim().is_empty()) {
+        return Err(ChartError::InvalidInput {
+            field,
+            message: format!("{subject} must not be blank or contain blank lines"),
+        });
+    }
+    Ok(())
+}
+
+/// Validates an optional top-level single-line chart text label against control characters
+/// (checked first) and blank text.
 pub(crate) fn validate_optional_chart_text(
     field: &'static str,
     label: Option<&str>,
@@ -408,6 +435,23 @@ pub(crate) fn validate_optional_chart_text(
     validate_chart_text(field, field, text)
 }
 
+/// Validates an optional multi-line chart text label against forbidden control characters
+/// (other than `'\n'`) and blank/whitespace-only lines.
+pub(crate) fn validate_optional_multiline_chart_text(
+    field: &'static str,
+    label: Option<&str>,
+) -> Result<(), ChartError> {
+    let Some(text) = label else {
+        return Ok(());
+    };
+    validate_multiline_chart_text(field, field, text)
+}
+
+/// Flattens explicit `'\n'` line breaks to ASCII spaces `' '` for single-line legend entries.
+pub(crate) fn flatten_multiline_for_legend(text: &str) -> String {
+    text.replace('\n', " ")
+}
+
 pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartError> {
     if categories.is_empty() {
         return Err(ChartError::InvalidInput {
@@ -416,7 +460,7 @@ pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartErro
         });
     }
     for (idx, cat) in categories.iter().enumerate() {
-        validate_chart_text("categories", &format!("categories[{idx}]"), cat)?;
+        validate_multiline_chart_text("categories", &format!("categories[{idx}]"), cat)?;
     }
     Ok(())
 }
@@ -1076,8 +1120,21 @@ mod tests {
             BandScale::new(&["   ".to_owned()], (pt(0.0), pt(100.0)), 0.2),
             Err(ChartError::InvalidInput { .. })
         ));
+        assert!(BandScale::new(&["A\nB".to_owned()], (pt(0.0), pt(100.0)), 0.2).is_ok());
         assert!(matches!(
-            BandScale::new(&["A\nB".to_owned()], (pt(0.0), pt(100.0)), 0.2),
+            BandScale::new(&["A\rB".to_owned()], (pt(0.0), pt(100.0)), 0.2),
+            Err(ChartError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            BandScale::new(&["A\n".to_owned()], (pt(0.0), pt(100.0)), 0.2),
+            Err(ChartError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            BandScale::new(&["\nA".to_owned()], (pt(0.0), pt(100.0)), 0.2),
+            Err(ChartError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            BandScale::new(&["A\n \nB".to_owned()], (pt(0.0), pt(100.0)), 0.2),
             Err(ChartError::InvalidInput { .. })
         ));
         assert!(matches!(

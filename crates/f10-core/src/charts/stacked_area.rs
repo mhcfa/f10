@@ -5,7 +5,6 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::charts::bars::{BarSeriesInput, PreparedBarSeries, prepare_bar_series};
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
     LegendEntry, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
@@ -26,7 +25,9 @@ use crate::charts::multi_scenario_lines::{
     cap_center_offsets, category_center, emit_right_edge_end_labels, end_label_gap_pt,
     end_label_min_gap_pt,
 };
-use crate::charts::scales::{CompensatedSum, normalize_f64_zero, validate_categories};
+use crate::charts::scales::{
+    CompensatedSum, normalize_f64_zero, validate_categories, validate_series_name,
+};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStackedAreaStats, ChartStroke,
     ChartViewport, TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
@@ -74,11 +75,77 @@ const fn stacked_area_stroke_width_pt(is_compact: bool) -> f64 {
     }
 }
 
+/// Bound, theme-token-free dense area series inside `StackedAreaInput`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AreaSeriesInput {
+    pub name: String,
+    pub values: Vec<f64>,
+    pub color: Option<Rgba>,
+}
+
+struct PreparedAreaSeries {
+    name: String,
+    values: Vec<f64>,
+    color: Rgba,
+}
+
+fn prepare_area_series(
+    series: &[AreaSeriesInput],
+    category_count: usize,
+    theme: &ChartTheme,
+) -> Result<Vec<PreparedAreaSeries>, ChartError> {
+    if series.is_empty() {
+        return Err(ChartError::InvalidInput {
+            field: "series",
+            message: "series must contain at least one series".to_owned(),
+        });
+    }
+    if theme.series.is_empty() {
+        return Err(ChartError::InvalidTheme {
+            message: "series palette must contain at least one color".to_owned(),
+        });
+    }
+    let mut prepared = Vec::with_capacity(series.len());
+    for (s_idx, s) in series.iter().enumerate() {
+        validate_series_name(&s.name, s_idx)?;
+        if s.values.len() != category_count {
+            return Err(ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "series[{s_idx}].values length ({}) must match categories length ({category_count})",
+                    s.values.len(),
+                ),
+            });
+        }
+        let mut normalized = Vec::with_capacity(s.values.len());
+        for (v_idx, &val) in s.values.iter().enumerate() {
+            if !val.is_finite() {
+                return Err(ChartError::InvalidInput {
+                    field: "series",
+                    message: format!("series[{s_idx}].values[{v_idx}] must be finite (got {val})"),
+                });
+            }
+            normalized.push(normalize_f64_zero(val));
+        }
+        let palette_color = theme
+            .series
+            .get(s_idx % theme.series.len())
+            .copied()
+            .unwrap_or(theme.label_color);
+        prepared.push(PreparedAreaSeries {
+            name: s.name.clone(),
+            values: normalized,
+            color: s.color.unwrap_or(palette_color),
+        });
+    }
+    Ok(prepared)
+}
+
 /// Bound, theme-token-free input for the `stackedArea` chart preset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StackedAreaInput {
     pub categories: Vec<String>,
-    pub series: Vec<BarSeriesInput>,
+    pub series: Vec<AreaSeriesInput>,
     pub forecast_start: Option<usize>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
@@ -274,7 +341,7 @@ struct PreparedAreaEndLabels {
 }
 
 fn premeasure_area_end_labels(
-    series: &[PreparedBarSeries],
+    series: &[PreparedAreaSeries],
     layers: &StackedAreaLayers,
     end_labels: EndLabelMode,
     value_fmt: Option<&ValueFormatSpec>,
@@ -418,7 +485,7 @@ pub fn render_stacked_area(
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let is_compact = resolved_vp.is_compact;
-    let prepared_series = prepare_bar_series(&spec.series, spec.categories.len(), theme)?;
+    let prepared_series = prepare_area_series(&spec.series, spec.categories.len(), theme)?;
     let series_slices: Vec<&[f64]> = prepared_series
         .iter()
         .map(|s| s.values.as_slice())

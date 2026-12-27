@@ -26,7 +26,8 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -307,6 +308,9 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
             value: 92.0,
             text: "Note".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         chrome: crate::charts::CartesianChrome::default(),
     };
@@ -369,6 +373,9 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
                 value: 52.0,
                 text: "Pin".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         chrome: crate::charts::CartesianChrome::default(),
@@ -555,6 +562,9 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
                 value: 50.0,
                 text: "Pinned".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         chrome: crate::charts::CartesianChrome::default(),
@@ -771,7 +781,8 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -807,6 +818,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                     16_000.0, 5_000.0, 18_000.0, 5_500.0, 17_000.0, 6_000.0, 19_000.0, 6_400.0,
                 ],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Add-on".to_owned(),
@@ -814,6 +826,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                     12_000.0, 5_094.5, 13_000.0, 5_681.5, 12_500.0, 6_250.5, 13_000.0, 6_940.5,
                 ],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -827,6 +840,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let st_narrow = render_stacked_timeline_bars(&stacked, narrow_v, &theme, &shaper).unwrap();
     let st_diag = st_narrow
@@ -848,11 +862,13 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                 name: "Core".to_owned(),
                 values: vec![40.0, 50.0, 60.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Add-on".to_owned(),
                 values: vec![30.0, 40.0, 50.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -876,6 +892,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
             marker_placement: None,
         })],
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let st_crown_out =
         render_stacked_timeline_bars(&stacked_crown, wide_v, &theme, &shaper).unwrap();
@@ -893,42 +910,49 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                 kind: BridgeStepKind::Total,
                 value: 10_094.5,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S1".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 15_000.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S2".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -14_000.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S3".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 17_000.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S4".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -16_000.0,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S5".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 12_094.5,
                 color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S6".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 29_000.0,
                 color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -940,7 +964,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -983,7 +1007,8 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1010,22 +1035,25 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                 name: "Short".to_owned(),
                 values: vec![12.0, 15.0, 18.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Long".to_owned(),
                 values: vec![100.0, 95.0, 90.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![14.0, 16.0, 20.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
@@ -1205,7 +1233,10 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     let ff_tick_only_out =
         render_football_field(&make_ff_point_rows(false), ff_diamond_vp, &theme, &shaper).unwrap();
     assert!(
-        ff_tick_only_out.diagnostics.is_empty(),
+        !ff_tick_only_out
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("labels overlapping bars")),
         "expected point ticks without midpoint diamonds not to emit bar-overlap collision, got {:?}",
         ff_tick_only_out.diagnostics
     );

@@ -3,8 +3,10 @@
 use std::cmp::Ordering;
 
 use crate::charts::bars::{
-    ClusterSlotLayout, VerticalLabelDemand, VerticalLabelPlacement, bar_label_gap_pt,
-    cluster_slot_center, is_valid_explicit_lim,
+    ClusterSlotLayout, HorizontalLabelPlacement, InsideBarFallbackProbe, InsideBarLabelPlacement,
+    InsideBarProbeEntry, InsideBarProbeSide, ValueLabelMode, VerticalLabelDemand,
+    VerticalLabelPlacement, bar_label_gap_pt, cluster_slot_center, compute_cluster_slot_layout,
+    compute_inside_bar_label, is_valid_explicit_lim,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
@@ -26,13 +28,14 @@ use crate::charts::marks::point_marker::{
 };
 use crate::charts::marks::scoring::{compute_hard_overlap_area, compute_series_overlap_score};
 use crate::charts::marks::{
-    ChartMark, GrowthArrowMark, LineOverlayAxis, OverlayMarksOutcome, resolve_growth_arrow_color,
+    ChartMark, FixedMarkObstacleScales, GrowthArrowMark, LineOverlayAxis, OverlayMarksOutcome,
+    collect_fixed_mark_marker_obstacles_from_scales, resolve_growth_arrow_color,
 };
 use crate::charts::multi_scenario_lines::series::{
     emphasis_marker_radius_pt, emphasis_stroke_width_pt, marker_obstacle_extent,
     should_draw_series_marker, sparse_non_null_bounds,
 };
-use crate::charts::scales::{BandScale, normalize_f64_zero};
+use crate::charts::scales::{BandScale, LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
     ChartTextBaseline, LabeledRect, MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64,
@@ -41,7 +44,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::StrokeStyle;
+use crate::spec::{GrowthArrowStyle, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 const BRACKET_STROKE_REGULAR_PT: f64 = 1.0;
@@ -52,6 +55,8 @@ const PILL_PAD_X_REGULAR_PT: f64 = 5.0;
 const PILL_PAD_X_COMPACT_PT: f64 = 3.75;
 const PILL_PAD_Y_REGULAR_PT: f64 = 2.5;
 const PILL_PAD_Y_COMPACT_PT: f64 = 1.75;
+const PLAIN_STRADDLE_PAD_X_REGULAR_PT: f64 = 3.0;
+const PLAIN_STRADDLE_PAD_X_COMPACT_PT: f64 = 2.25;
 const PILL_TEXT_WEIGHT: u16 = 600;
 
 const TIP_GAP_REGULAR_PT: f64 = 4.5;
@@ -179,14 +184,27 @@ impl GrowthArrowMetrics {
 
 #[derive(Debug, Clone, Copy)]
 struct MeasuredPill {
-    pill_w: f64,
+    outside_w: f64,
+    straddle_w: f64,
     pill_h: f64,
+    pad_y: f64,
+    text_h: f64,
     asc: f64,
     cap_h: f64,
 }
 
+impl MeasuredPill {
+    const fn width_for(self, layout: BridgeLayout) -> f64 {
+        match layout {
+            BridgeLayout::Straddle => self.straddle_w,
+            BridgeLayout::Outside => self.outside_w,
+        }
+    }
+}
+
 fn measure_pill_label(
     label: &str,
+    arrow_style: GrowthArrowStyle,
     family_refs: &[&str],
     resolved_vp: ResolvedChartViewport,
     metrics: GrowthArrowMetrics,
@@ -207,9 +225,24 @@ fn measure_pill_label(
     let asc = f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
     let desc = f64::from(measured.descent.get());
     let cap_h = f64::from(measured.cap_height.get());
+    let text_h = (asc + desc).max(cap_h);
+    let (pad_y, pad_x_outside, pad_x_straddle) = match arrow_style {
+        GrowthArrowStyle::Pill => (metrics.pad_y, metrics.pad_x, metrics.pad_x),
+        GrowthArrowStyle::Plain => {
+            let straddle_pad = if resolved_vp.is_compact {
+                PLAIN_STRADDLE_PAD_X_COMPACT_PT
+            } else {
+                PLAIN_STRADDLE_PAD_X_REGULAR_PT
+            };
+            (0.0, 0.0, straddle_pad)
+        }
+    };
     MeasuredPill {
-        pill_w: text_w + 2.0 * metrics.pad_x,
-        pill_h: (asc + desc).max(cap_h) + 2.0 * metrics.pad_y,
+        outside_w: text_w + 2.0 * pad_x_outside,
+        straddle_w: text_w + 2.0 * pad_x_straddle,
+        pill_h: text_h + 2.0 * pad_y,
+        pad_y,
+        text_h,
         asc,
         cap_h,
     }
@@ -264,7 +297,7 @@ fn packed_lane_for_layout(
         (ChartOrientation::Horizontal, BridgeLayout::Straddle | BridgeLayout::Outside) => {
             PackedLane {
                 inward_ext: 0.0,
-                outward_ext: metrics.pill_gap + pill.pill_w,
+                outward_ext: metrics.pill_gap + pill.outside_w,
             }
         }
     }
@@ -334,23 +367,29 @@ fn add_side_pad(pad: &mut Pt, added: f64, field: &'static str) -> Result<(), Cha
 
 /// Whether preset primary value/end labels consume unreserved in-plot headroom during closed-form
 /// outer frame deficit pad computation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum GrowthArrowPrimaryLabels<'a> {
     Unreserved,
     /// Explicit-`y_lim` vertical bar label demands solved jointly with `growthArrow` pads in one
     /// unpadded plot-box probe, replacing `frame_spec.top_pad` / `frame_spec.bottom_pad`.
     ExplicitVerticalBarDemands(&'a [VerticalLabelDemand]),
+    /// Auto-domain vertical multi-line outside bar/total label demands solved jointly with
+    /// `growthArrow` pads in one unpadded plot-box probe, reserving deficit padding strictly when
+    /// a multi-line label exceeds `12%` auto-domain headroom.
+    AutoMultilineVerticalBarDemands(&'a [VerticalLabelDemand]),
     /// Auto-domain without immediate `bottom_pad` reservation (covering both `lo < 0.0` and
     /// `lo == 0.0` cases such as non-negative `varianceBridge` negative deltas) with visible
     /// bottom tick marks: `Below`-only demands checked so `bottom_pad` stays `0.0` unless a
     /// `Below` label spills past `plot_bottom`.
     AutoBelowTickGuard(&'a [VerticalLabelDemand]),
+    /// Single-probe Pass A + Pass B inside-bar value-label fallback pad reservation (both
+    /// vertical and horizontal, across both auto-domain and explicit limits).
+    InsideBarFallback(InsideBarFallbackProbe<'a>),
     ReservedOrAbsent,
 }
 
-/// Preset options for closed-form `growthArrow` (and optional explicit-`y_lim` vertical bar label)
-/// outer frame padding.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Preset options for closed-form `growthArrow` (and optional bar label) outer frame padding.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct GrowthArrowPadOptions<'a> {
     pub(crate) primary_labels: GrowthArrowPrimaryLabels<'a>,
     pub(crate) clustered_series_count: Option<usize>,
@@ -432,7 +471,24 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             ChartOrientation::Vertical | ChartOrientation::Horizontal,
             GrowthArrowPrimaryLabels::Unreserved
             | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::InsideBarFallback(_)
+            | GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        ) => None,
+    };
+    let raw_auto_multiline = match (frame_spec.orientation, primary_labels) {
+        (
+            ChartOrientation::Vertical,
+            GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(demands),
+        ) if !demands.is_empty() => Some(demands),
+        (
+            ChartOrientation::Vertical | ChartOrientation::Horizontal,
+            GrowthArrowPrimaryLabels::Unreserved
+            | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::InsideBarFallback(_)
             | GrowthArrowPrimaryLabels::ReservedOrAbsent,
         ) => None,
     };
@@ -446,12 +502,30 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             ChartOrientation::Vertical | ChartOrientation::Horizontal,
             GrowthArrowPrimaryLabels::Unreserved
             | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::InsideBarFallback(_)
             | GrowthArrowPrimaryLabels::ReservedOrAbsent,
         ) => None,
     };
+    let raw_inside_probe = match primary_labels {
+        GrowthArrowPrimaryLabels::InsideBarFallback(probe) if !probe.entries.is_empty() => {
+            Some(probe)
+        }
+        GrowthArrowPrimaryLabels::Unreserved
+        | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+        | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
+        | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+        | GrowthArrowPrimaryLabels::InsideBarFallback(_)
+        | GrowthArrowPrimaryLabels::ReservedOrAbsent => None,
+    };
     let has_growth_arrow = marks.iter().any(ChartMark::is_growth_arrow);
-    if !has_growth_arrow && raw_explicit.is_none() && raw_auto_below.is_none() {
+    if !has_growth_arrow
+        && raw_explicit.is_none()
+        && raw_auto_multiline.is_none()
+        && raw_auto_below.is_none()
+        && raw_inside_probe.is_none()
+    {
         return Ok(());
     }
 
@@ -464,7 +538,12 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         }
         None => None,
     };
-    let active_explicit = explicit_domain.and(raw_explicit);
+    let active_vertical_demands = explicit_domain.and(raw_explicit).or_else(|| {
+        explicit_domain
+            .is_none()
+            .then_some(raw_auto_multiline)
+            .flatten()
+    });
 
     let metrics = GrowthArrowMetrics::for_viewport(resolved_vp);
     let mut measured_arrows: Vec<(usize, &GrowthArrowMark, MeasuredPill, BracketSide)> = Vec::new();
@@ -490,29 +569,40 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             }
             let pill = measure_pill_label(
                 &ga.label,
+                ga.style,
                 &family_refs,
                 resolved_vp,
                 metrics,
                 fonts,
                 premeasured_missing_glyphs,
             );
-            max_pill_text_h = max_pill_text_h.max((pill.pill_h - 2.0 * metrics.pad_y).max(0.0));
+            max_pill_text_h = max_pill_text_h.max(pill.text_h);
             measured_arrows.push((idx, ga, pill, BracketSide::preferred(s, e)));
         }
     }
 
-    if active_explicit.is_none() && raw_auto_below.is_none() && measured_arrows.is_empty() {
+    if active_vertical_demands.is_none()
+        && raw_auto_below.is_none()
+        && raw_inside_probe.is_none()
+        && measured_arrows.is_empty()
+    {
         return Ok(());
     }
 
-    let probe = if active_explicit.is_some() {
+    let probe = if active_vertical_demands.is_some() || raw_inside_probe.is_some() {
         let orig_top = frame_spec.top_pad;
         let orig_bottom = frame_spec.bottom_pad;
+        let orig_left = frame_spec.left_pad;
+        let orig_right = frame_spec.right_pad;
         frame_spec.top_pad = Pt::ZERO;
         frame_spec.bottom_pad = Pt::ZERO;
+        frame_spec.left_pad = Pt::ZERO;
+        frame_spec.right_pad = Pt::ZERO;
         let res = solve_plot_box_for_growth_arrows(frame_spec, resolved_vp.viewport, theme, fonts);
         frame_spec.top_pad = orig_top;
         frame_spec.bottom_pad = orig_bottom;
+        frame_spec.left_pad = orig_left;
+        frame_spec.right_pad = orig_right;
         res
     } else {
         solve_plot_box_for_growth_arrows(frame_spec, resolved_vp.viewport, theme, fonts)
@@ -559,9 +649,13 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                         clustered_series_count,
                     )?,
                 ) {
-                    (Some(sc), Some(ec)) => {
-                        classify_bridge_layout(frame_spec.orientation, sc, ec, pill.pill_w, metrics)
-                    }
+                    (Some(sc), Some(ec)) => classify_bridge_layout(
+                        frame_spec.orientation,
+                        sc,
+                        ec,
+                        pill.straddle_w,
+                        metrics,
+                    ),
                     (None, _) | (_, None) => BridgeLayout::Outside,
                 },
                 None => BridgeLayout::Outside,
@@ -586,8 +680,9 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             compute_side_pad(&low_lanes, metrics),
         )
     };
-    if active_explicit.is_none()
+    if active_vertical_demands.is_none()
         && raw_auto_below.is_none()
+        && raw_inside_probe.is_none()
         && high_pad_full == 0.0
         && low_pad_full == 0.0
     {
@@ -791,7 +886,33 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         }
     }
 
-    if let Some(demands) = active_explicit {
+    if let Some(probe_spec) = raw_inside_probe {
+        if solved.too_small || solved.raw_plot_width <= 0.0 || solved.raw_plot_height <= 0.0 {
+            return Ok(());
+        }
+        return solve_inside_bar_fallback_pads(InsideFallbackSolveCtx {
+            frame_spec,
+            probe_spec,
+            marks,
+            solved: &solved,
+            max_cat_above_cap,
+            d_min,
+            d_max,
+            span,
+            f_hi,
+            f_lo,
+            high_pad_full,
+            low_pad_full,
+            high_floor,
+            low_floor,
+            high_demands,
+            low_demands,
+            resolved_vp,
+            theme,
+        });
+    }
+
+    if let Some(demands) = active_vertical_demands {
         for &entry in demands {
             let clamped = normalize_f64_zero(entry.anchor_val).clamp(d_min, d_max);
             match entry.placement {
@@ -877,6 +998,8 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             bar_label_gap_pt(resolved_vp) + max_pill_text_h
         }
         GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+        | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
+        | GrowthArrowPrimaryLabels::InsideBarFallback(_)
         | GrowthArrowPrimaryLabels::ReservedOrAbsent => 0.0,
     };
     let unreserved_high_bar_ext = (bar_label_ext - existing_high_pad).max(0.0);
@@ -963,6 +1086,566 @@ fn max_crossed_below_tick_extent(
         }
     }
     max_shifted
+}
+
+struct InsideFallbackSolveCtx<'a> {
+    frame_spec: &'a mut CartesianFrameSpec,
+    probe_spec: InsideBarFallbackProbe<'a>,
+    marks: &'a [ChartMark],
+    solved: &'a crate::charts::cartesian::SolvedPlotBox,
+    max_cat_above_cap: f64,
+    d_min: f64,
+    d_max: f64,
+    span: f64,
+    f_hi: f64,
+    f_lo: f64,
+    high_pad_full: f64,
+    low_pad_full: f64,
+    high_floor: f64,
+    low_floor: f64,
+    high_demands: Vec<AxisPadDemand>,
+    low_demands: Vec<AxisPadDemand>,
+    resolved_vp: ResolvedChartViewport,
+    theme: &'a ChartTheme,
+}
+
+fn shift_corner_legend_aabb(
+    card: Option<Rect>,
+    legend_loc: ChartLegendLoc,
+    old_plot: Aabb,
+    new_plot: Aabb,
+) -> Option<Aabb> {
+    let rect = card?;
+    let base = Aabb::from_rect(rect);
+    let (dx, dy) = match legend_loc {
+        ChartLegendLoc::UpperLeft => (new_plot.left - old_plot.left, new_plot.top - old_plot.top),
+        ChartLegendLoc::UpperRight => {
+            (new_plot.right - old_plot.right, new_plot.top - old_plot.top)
+        }
+        ChartLegendLoc::LowerLeft => (
+            new_plot.left - old_plot.left,
+            new_plot.bottom - old_plot.bottom,
+        ),
+        ChartLegendLoc::LowerRight => (
+            new_plot.right - old_plot.right,
+            new_plot.bottom - old_plot.bottom,
+        ),
+        ChartLegendLoc::None | ChartLegendLoc::Top | ChartLegendLoc::Bottom => (0.0, 0.0),
+    };
+    Some(Aabb::from_ltrb(
+        base.left + dx,
+        base.top + dy,
+        base.right + dx,
+        base.bottom + dy,
+    ))
+}
+
+fn probe_bar_visible_aabb(
+    entry: InsideBarProbeEntry,
+    orientation: ChartOrientation,
+    plot_aabb: Aabb,
+    band: &BandScale,
+    cluster_layout: Option<ClusterSlotLayout>,
+    primary_scale: &LinearScale,
+) -> Result<Option<Aabb>, ChartError> {
+    let Some((lo, hi)) = entry.span else {
+        return Ok(None);
+    };
+    let (d_min, d_max) = primary_scale.domain();
+    if hi <= lo || hi <= d_min || lo >= d_max {
+        return Ok(None);
+    }
+    let Some(band_start) = band.start(entry.category_index) else {
+        return Ok(None);
+    };
+    let (cross_start, cross_size) = match (entry.series_index, cluster_layout) {
+        (Some(s_idx), Some(layout)) => (
+            layout.bar_start(f64::from(band_start.get()), s_idx, "probe.bar_start")?,
+            layout.bar_size,
+        ),
+        (None, _) => (band_start, band.band_width()),
+        (Some(_), None) => return Ok(None),
+    };
+    if cross_size <= Pt::ZERO {
+        return Ok(None);
+    }
+
+    match orientation {
+        ChartOrientation::Vertical => {
+            let plot_h = (plot_aabb.bottom - plot_aabb.top).max(0.0);
+            if plot_h <= 0.0 {
+                return Ok(None);
+            }
+            let clip_pad = plot_h.min(1.0);
+            let map_y = |v: f64| -> Result<f64, ChartError> {
+                if v > d_max {
+                    Ok(plot_aabb.top - clip_pad)
+                } else if v < d_min {
+                    Ok(plot_aabb.bottom + clip_pad)
+                } else {
+                    Ok(f64::from(primary_scale.map(v)?.get())
+                        .clamp(plot_aabb.top - clip_pad, plot_aabb.bottom + clip_pad))
+                }
+            };
+            let y_lo = map_y(lo)?;
+            let y_hi = map_y(hi)?;
+            let top = y_lo.min(y_hi);
+            let bot = y_lo.max(y_hi);
+            let height = pt_non_neg_from_f64("probe.bar_h", (bot - top).max(0.0))?;
+            let vis_top = top.clamp(plot_aabb.top, plot_aabb.bottom);
+            let vis_bot = bot.clamp(plot_aabb.top, plot_aabb.bottom);
+            if height <= Pt::ZERO || vis_bot <= vis_top {
+                return Ok(None);
+            }
+            let x_f64 = f64::from(cross_start.get());
+            let w_f64 = f64::from(cross_size.get());
+            Ok(Some(Aabb::from_ltrb(
+                x_f64,
+                vis_top,
+                x_f64 + w_f64,
+                vis_bot,
+            )))
+        }
+        ChartOrientation::Horizontal => {
+            let plot_w = (plot_aabb.right - plot_aabb.left).max(0.0);
+            if plot_w <= 0.0 {
+                return Ok(None);
+            }
+            let clip_pad = plot_w.min(1.0);
+            let map_x = |v: f64| -> Result<f64, ChartError> {
+                if v < d_min {
+                    Ok(plot_aabb.left - clip_pad)
+                } else if v > d_max {
+                    Ok(plot_aabb.right + clip_pad)
+                } else {
+                    Ok(f64::from(primary_scale.map(v)?.get())
+                        .clamp(plot_aabb.left - clip_pad, plot_aabb.right + clip_pad))
+                }
+            };
+            let x_lo = map_x(lo)?;
+            let x_hi = map_x(hi)?;
+            let left = x_lo.min(x_hi);
+            let right = x_lo.max(x_hi);
+            let width = pt_non_neg_from_f64("probe.bar_w", (right - left).max(0.0))?;
+            let vis_left = left.clamp(plot_aabb.left, plot_aabb.right);
+            let vis_right = right.clamp(plot_aabb.left, plot_aabb.right);
+            if width <= Pt::ZERO || vis_right <= vis_left {
+                return Ok(None);
+            }
+            let y_f64 = f64::from(cross_start.get());
+            let h_f64 = f64::from(cross_size.get());
+            Ok(Some(Aabb::from_ltrb(
+                vis_left,
+                y_f64,
+                vis_right,
+                y_f64 + h_f64,
+            )))
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ProbeBarEvalEnv<'a> {
+    mode: ValueLabelMode,
+    orientation: ChartOrientation,
+    resolved_vp: ResolvedChartViewport,
+    plot_aabb: Aabb,
+    band: &'a BandScale,
+    cluster_layout: Option<ClusterSlotLayout>,
+    primary_scale: &'a LinearScale,
+    occluders: &'a [Aabb],
+}
+
+fn eval_probe_entry_fits(
+    entry: InsideBarProbeEntry,
+    env: ProbeBarEvalEnv<'_>,
+) -> Result<bool, ChartError> {
+    let Some(bar_aabb) = probe_bar_visible_aabb(
+        entry,
+        env.orientation,
+        env.plot_aabb,
+        env.band,
+        env.cluster_layout,
+        env.primary_scale,
+    )?
+    else {
+        return Ok(false);
+    };
+    let inside_placement = match (env.mode, entry.side) {
+        (ValueLabelMode::InsideCenter, _) => InsideBarLabelPlacement::Center,
+        (ValueLabelMode::InsideEnd, InsideBarProbeSide::Vertical(v)) => {
+            InsideBarLabelPlacement::VerticalEnd(v)
+        }
+        (ValueLabelMode::InsideEnd, InsideBarProbeSide::Horizontal(h)) => {
+            InsideBarLabelPlacement::HorizontalEnd(h)
+        }
+        (ValueLabelMode::None | ValueLabelMode::Outside, _) => return Ok(false),
+    };
+    let Some((_, _, _, rect)) = compute_inside_bar_label(
+        bar_aabb,
+        entry.metrics,
+        inside_placement,
+        env.orientation,
+        env.resolved_vp,
+        None,
+    )?
+    else {
+        return Ok(false);
+    };
+    let cand = Aabb::from_rect(rect);
+    Ok(!env.occluders.iter().any(|&occ| cand.overlaps(occ)))
+}
+
+struct OutsideFallbackPushArgs {
+    d_min: f64,
+    d_max: f64,
+    span: f64,
+    label_gap: f64,
+    bottom_tick_mark_len: f64,
+    high_pad_full: f64,
+    low_pad_full: f64,
+}
+
+fn push_inside_fallback_demand(
+    entry: InsideBarProbeEntry,
+    args: &OutsideFallbackPushArgs,
+    high_demands: &mut Vec<AxisPadDemand>,
+    low_demands: &mut Vec<AxisPadDemand>,
+    vertical_demands: &mut Vec<VerticalLabelDemand>,
+) {
+    let clamped = normalize_f64_zero(entry.anchor_val).clamp(args.d_min, args.d_max);
+    let block = entry.metrics;
+    let total_h = block.total_height_f64();
+    let above_h = block.above_baseline_height_pt();
+    let below_h = block.hanging_below_height_pt();
+    let block_w = f64::from(block.width.get());
+
+    match entry.side {
+        InsideBarProbeSide::Vertical(VerticalLabelPlacement::Above) => {
+            let f = ((clamped - args.d_min) / args.span).clamp(0.0, 1.0);
+            let extent = args.label_gap + above_h;
+            let d = args.high_pad_full + extent;
+            high_demands.push(AxisPadDemand {
+                f,
+                demand: d,
+                cap: d,
+            });
+            vertical_demands.push(VerticalLabelDemand {
+                anchor_val: entry.anchor_val,
+                placement: VerticalLabelPlacement::Above,
+                extent,
+                below_tick_shifted_extent: 0.0,
+            });
+        }
+        InsideBarProbeSide::Vertical(VerticalLabelPlacement::Below) => {
+            let f = ((args.d_max - clamped) / args.span).clamp(0.0, 1.0);
+            let extent = args.label_gap + below_h;
+            let below_tick_shifted_extent = if args.bottom_tick_mark_len > 0.0 {
+                args.bottom_tick_mark_len + args.label_gap + total_h
+            } else {
+                0.0
+            };
+            let d = args.low_pad_full + extent;
+            let cap = args.low_pad_full + extent.max(below_tick_shifted_extent);
+            low_demands.push(AxisPadDemand { f, demand: d, cap });
+            vertical_demands.push(VerticalLabelDemand {
+                anchor_val: entry.anchor_val,
+                placement: VerticalLabelPlacement::Below,
+                extent,
+                below_tick_shifted_extent,
+            });
+        }
+        InsideBarProbeSide::Horizontal(HorizontalLabelPlacement::Right) => {
+            let f = ((clamped - args.d_min) / args.span).clamp(0.0, 1.0);
+            let extent = args.label_gap + block_w;
+            let d = args.high_pad_full + extent;
+            high_demands.push(AxisPadDemand {
+                f,
+                demand: d,
+                cap: d,
+            });
+        }
+        InsideBarProbeSide::Horizontal(HorizontalLabelPlacement::Left) => {
+            let f = ((args.d_max - clamped) / args.span).clamp(0.0, 1.0);
+            let extent = args.label_gap + block_w;
+            let d = args.low_pad_full + extent;
+            low_demands.push(AxisPadDemand {
+                f,
+                demand: d,
+                cap: d,
+            });
+        }
+    }
+}
+
+fn solve_inside_bar_fallback_pads(mut ctx: InsideFallbackSolveCtx<'_>) -> Result<(), ChartError> {
+    let orientation = ctx.frame_spec.orientation;
+    let probe_plot = Aabb::from_rect(ctx.solved.plot_box);
+    let plot_left_pt = ctx.solved.plot_box.x();
+    let plot_top_pt = ctx.solved.plot_box.y();
+    let plot_right_pt = ctx
+        .solved
+        .plot_box
+        .right()
+        .ok_or_else(|| ChartError::InvalidInput {
+            field: "plot_box",
+            message: "plot_box right edge overflowed f32".to_owned(),
+        })?;
+    let plot_bottom_pt = ctx
+        .solved
+        .plot_box
+        .bottom()
+        .ok_or_else(|| ChartError::InvalidInput {
+            field: "plot_box",
+            message: "plot_box bottom edge overflowed f32".to_owned(),
+        })?;
+
+    let band_range = match orientation {
+        ChartOrientation::Vertical => (plot_left_pt, plot_right_pt),
+        ChartOrientation::Horizontal => (plot_top_pt, plot_bottom_pt),
+    };
+    let probe_band = BandScale::new(
+        &ctx.frame_spec.categories,
+        band_range,
+        ctx.frame_spec.band_padding,
+    )?;
+    let cluster_layout = match ctx.probe_spec.clustered_inner_fill_ratio {
+        Some((series_count, fill_ratio)) => Some(compute_cluster_slot_layout(
+            probe_band.band_width(),
+            series_count,
+            fill_ratio,
+            "probe.bar_size",
+        )?),
+        None => None,
+    };
+
+    let build_scales_and_occluders = |plot_aabb: Aabb,
+                                      legend_aabb: Option<Aabb>|
+     -> Result<(LinearScale, Vec<Aabb>), ChartError> {
+        let primary_range = match orientation {
+            ChartOrientation::Vertical => (
+                pt_from_f64("probe.plot_bottom", plot_aabb.bottom)?,
+                pt_from_f64("probe.plot_top", plot_aabb.top)?,
+            ),
+            ChartOrientation::Horizontal => (
+                pt_from_f64("probe.plot_left", plot_aabb.left)?,
+                pt_from_f64("probe.plot_right", plot_aabb.right)?,
+            ),
+        };
+        let primary_scale = LinearScale::new((ctx.d_min, ctx.d_max), primary_range)?;
+        let secondary_scale = match (orientation, ctx.solved.secondary_domain.as_ref()) {
+            (ChartOrientation::Vertical, Some(sec)) => {
+                Some(LinearScale::new((sec.min, sec.max), primary_range)?)
+            }
+            (ChartOrientation::Vertical, None) | (ChartOrientation::Horizontal, _) => None,
+        };
+        let mut occluders = collect_fixed_mark_marker_obstacles_from_scales(
+            FixedMarkObstacleScales {
+                orientation,
+                is_compact: ctx.resolved_vp.is_compact,
+                theme: ctx.theme,
+                plot_aabb,
+                category_scale: &probe_band,
+                primary_scale: &primary_scale,
+                secondary_scale: secondary_scale.as_ref(),
+            },
+            ctx.marks,
+        )?;
+        if let Some(card) = legend_aabb {
+            occluders.push(card);
+        }
+        Ok((primary_scale, occluders))
+    };
+
+    let (probe_primary_scale, probe_occluders) =
+        build_scales_and_occluders(probe_plot, ctx.solved.legend_card_box.map(Aabb::from_rect))?;
+
+    let push_args = OutsideFallbackPushArgs {
+        d_min: ctx.d_min,
+        d_max: ctx.d_max,
+        span: ctx.span,
+        label_gap: bar_label_gap_pt(ctx.resolved_vp),
+        bottom_tick_mark_len: ctx.probe_spec.bottom_tick_mark_len,
+        high_pad_full: ctx.high_pad_full,
+        low_pad_full: ctx.low_pad_full,
+    };
+
+    // Pass A: test inside-bar fit on unpadded probe geometry and collect outside fallback demands.
+    let mut pass_a_fitted = Vec::with_capacity(ctx.probe_spec.entries.len());
+    let mut vertical_demands = Vec::new();
+    let pass_a_env = ProbeBarEvalEnv {
+        mode: ctx.probe_spec.mode,
+        orientation,
+        resolved_vp: ctx.resolved_vp,
+        plot_aabb: probe_plot,
+        band: &probe_band,
+        cluster_layout,
+        primary_scale: &probe_primary_scale,
+        occluders: &probe_occluders,
+    };
+    for &entry in ctx.probe_spec.entries {
+        let fits = eval_probe_entry_fits(entry, pass_a_env)?;
+        pass_a_fitted.push(fits);
+        if !fits {
+            push_inside_fallback_demand(
+                entry,
+                &push_args,
+                &mut ctx.high_demands,
+                &mut ctx.low_demands,
+                &mut vertical_demands,
+            );
+        }
+    }
+
+    if ctx.high_pad_full > 0.0 {
+        ctx.high_demands.push(AxisPadDemand {
+            f: ctx.f_hi,
+            demand: ctx.high_pad_full,
+            cap: ctx.high_pad_full,
+        });
+    }
+    if ctx.low_pad_full > 0.0 {
+        ctx.low_demands.push(AxisPadDemand {
+            f: ctx.f_lo,
+            demand: ctx.low_pad_full,
+            cap: ctx.low_pad_full,
+        });
+    }
+
+    let (raw_span, low_nonzero_jump) = match orientation {
+        ChartOrientation::Vertical => (ctx.solved.raw_plot_height, ctx.max_cat_above_cap),
+        ChartOrientation::Horizontal => (ctx.solved.raw_plot_width, 0.0),
+    };
+
+    let solve_with_below_tick_guard = |high_demands: &[AxisPadDemand],
+                                       low_demands: &[AxisPadDemand],
+                                       v_demands: &[VerticalLabelDemand]|
+     -> (f64, f64) {
+        let (mut high_pad, mut low_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
+            raw_span,
+            high_floor: ctx.high_floor,
+            low_floor: ctx.low_floor,
+            low_nonzero_jump,
+            high_demands,
+            low_demands,
+        });
+        if orientation == ChartOrientation::Vertical && !v_demands.is_empty() {
+            let actual_jump = if low_pad > 0.0 { low_nonzero_jump } else { 0.0 };
+            let h_est = (raw_span - high_pad - low_pad - actual_jump).max(0.0);
+            let crossed =
+                max_crossed_below_tick_extent(v_demands, ctx.d_min, ctx.d_max, ctx.span, h_est);
+            if crossed > 0.0 {
+                let raised_low_floor = ctx.low_floor.max(ctx.low_pad_full + crossed);
+                if raised_low_floor > ctx.low_floor {
+                    (high_pad, low_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
+                        raw_span,
+                        high_floor: ctx.high_floor,
+                        low_floor: raised_low_floor,
+                        low_nonzero_jump,
+                        high_demands,
+                        low_demands,
+                    });
+                }
+            }
+        }
+        (high_pad, low_pad)
+    };
+
+    let (mut high_pad, mut low_pad) =
+        solve_with_below_tick_guard(&ctx.high_demands, &ctx.low_demands, &vertical_demands);
+
+    // Pass B (zero extra `solve_plot_box` probes): re-project bars at the shrunk post-pad value
+    // axis span and add outside demands for any borderline bar pushed below inside-fit dimensions.
+    if (high_pad > 0.0 || low_pad > 0.0) && pass_a_fitted.iter().any(|&fit| fit) {
+        let actual_jump = if low_pad > 0.0 { low_nonzero_jump } else { 0.0 };
+        let post_span = (raw_span - high_pad - low_pad - actual_jump).max(0.0);
+        let mut pass_b_added = false;
+        if post_span <= 0.0 {
+            for (&entry, &was_fit) in ctx.probe_spec.entries.iter().zip(&pass_a_fitted) {
+                if was_fit {
+                    push_inside_fallback_demand(
+                        entry,
+                        &push_args,
+                        &mut ctx.high_demands,
+                        &mut ctx.low_demands,
+                        &mut vertical_demands,
+                    );
+                    pass_b_added = true;
+                }
+            }
+        } else {
+            let post_plot = match orientation {
+                ChartOrientation::Vertical => {
+                    let post_top = probe_plot.top + high_pad;
+                    Aabb::from_ltrb(
+                        probe_plot.left,
+                        post_top,
+                        probe_plot.right,
+                        post_top + post_span,
+                    )
+                }
+                ChartOrientation::Horizontal => {
+                    let post_left = probe_plot.left + low_pad;
+                    Aabb::from_ltrb(
+                        post_left,
+                        probe_plot.top,
+                        post_left + post_span,
+                        probe_plot.bottom,
+                    )
+                }
+            };
+            let shifted_legend = shift_corner_legend_aabb(
+                ctx.solved.legend_card_box,
+                ctx.solved.legend_loc,
+                probe_plot,
+                post_plot,
+            );
+            let (post_primary_scale, post_occluders) =
+                build_scales_and_occluders(post_plot, shifted_legend)?;
+            let pass_b_env = ProbeBarEvalEnv {
+                mode: ctx.probe_spec.mode,
+                orientation,
+                resolved_vp: ctx.resolved_vp,
+                plot_aabb: post_plot,
+                band: &probe_band,
+                cluster_layout,
+                primary_scale: &post_primary_scale,
+                occluders: &post_occluders,
+            };
+            for (&entry, &was_fit) in ctx.probe_spec.entries.iter().zip(&pass_a_fitted) {
+                if !was_fit {
+                    continue;
+                }
+                let still_fits = eval_probe_entry_fits(entry, pass_b_env)?;
+                if !still_fits {
+                    push_inside_fallback_demand(
+                        entry,
+                        &push_args,
+                        &mut ctx.high_demands,
+                        &mut ctx.low_demands,
+                        &mut vertical_demands,
+                    );
+                    pass_b_added = true;
+                }
+            }
+        }
+        if pass_b_added {
+            (high_pad, low_pad) =
+                solve_with_below_tick_guard(&ctx.high_demands, &ctx.low_demands, &vertical_demands);
+        }
+    }
+
+    match orientation {
+        ChartOrientation::Vertical => {
+            ctx.frame_spec.top_pad = pt_non_neg_from_f64("top_pad", high_pad)?;
+            ctx.frame_spec.bottom_pad = pt_non_neg_from_f64("bottom_pad", low_pad)?;
+        }
+        ChartOrientation::Horizontal => {
+            ctx.frame_spec.right_pad = pt_non_neg_from_f64("right_pad", high_pad)?;
+            ctx.frame_spec.left_pad = pt_non_neg_from_f64("left_pad", low_pad)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1072,6 +1755,7 @@ enum CandidateKind {
 
 #[derive(Debug, Clone, Copy)]
 struct EvaluatedCandidate {
+    layout: BridgeLayout,
     start_tip: f64,
     arrow_base: f64,
     bridge: f64,
@@ -1347,7 +2031,7 @@ fn build_bridge_candidates(
             cand_ctx.metrics.pill_gap + arrow.pill.pill_h
         }
         (ChartOrientation::Horizontal, BridgeLayout::Straddle | BridgeLayout::Outside) => {
-            cand_ctx.metrics.pill_gap + arrow.pill.pill_w
+            cand_ctx.metrics.pill_gap + arrow.pill.outside_w
         }
     };
     let band_limit =
@@ -1432,10 +2116,11 @@ fn evaluate_candidate(
             );
             match query.layout {
                 BridgeLayout::Straddle => {
+                    let pill_w = arrow.pill.width_for(query.layout);
                     let pill_aabb = Aabb::from_ltrb(
-                        cross_center - 0.5 * arrow.pill.pill_w,
+                        cross_center - 0.5 * pill_w,
                         bridge - 0.5 * arrow.pill.pill_h,
-                        cross_center + 0.5 * arrow.pill.pill_w,
+                        cross_center + 0.5 * pill_w,
                         bridge + 0.5 * arrow.pill.pill_h,
                     );
                     let (start_pill_x, end_pill_x) = if sc < ec {
@@ -1481,6 +2166,7 @@ fn evaluate_candidate(
                     )
                 }
                 BridgeLayout::Outside => {
+                    let pill_w = arrow.pill.width_for(query.layout);
                     let (pill_top, pill_bottom) = match side_geom.side {
                         BracketSide::High => {
                             let bottom = bridge - m.pill_gap;
@@ -1492,9 +2178,9 @@ fn evaluate_candidate(
                         }
                     };
                     let pill_aabb = Aabb::from_ltrb(
-                        cross_center - 0.5 * arrow.pill.pill_w,
+                        cross_center - 0.5 * pill_w,
                         pill_top,
-                        cross_center + 0.5 * arrow.pill.pill_w,
+                        cross_center + 0.5 * pill_w,
                         pill_bottom,
                     );
                     let segs = BracketSegments::from_three(
@@ -1542,11 +2228,11 @@ fn evaluate_candidate(
             let (pill_left, pill_right) = match side_geom.side {
                 BracketSide::High => {
                     let left = bridge + m.pill_gap;
-                    (left, left + arrow.pill.pill_w)
+                    (left, left + arrow.pill.outside_w)
                 }
                 BracketSide::Low => {
                     let right = bridge - m.pill_gap;
-                    (right - arrow.pill.pill_w, right)
+                    (right - arrow.pill.outside_w, right)
                 }
             };
             let pill_aabb = Aabb::from_ltrb(
@@ -1661,6 +2347,7 @@ fn evaluate_candidate(
     };
 
     EvaluatedCandidate {
+        layout: query.layout,
         start_tip: side_geom.start_tip,
         arrow_base,
         bridge,
@@ -1965,26 +2652,34 @@ fn emit_growth_arrow(
         },
     ));
 
-    // 3. Opaque bordered pill `Rect`.
-    out.push(ChartPrimitive::tagged_one(
-        ChartTag::target(target.clone(), ChartPart::Backdrop, None),
-        ChartPrimitive::Rect {
-            rect: placed.pill_rect,
-            radius: pt_non_neg_from_f64("growth_arrow.pill_radius", PILL_RADIUS_PT)?,
-            fill: Some(style.theme.callout_fill),
-            stroke: Some(ChartStroke {
-                color: accent,
-                width: pt_non_neg_from_f64("growth_arrow.pill_stroke", PILL_STROKE_PT)?,
-                style: StrokeStyle::Solid,
-            }),
-        },
-    ));
+    // 3. Optional opaque bordered pill `Rect` (omitted for `GrowthArrowStyle::Plain`).
+    match arrow.mark.style {
+        GrowthArrowStyle::Pill => {
+            out.push(ChartPrimitive::tagged_one(
+                ChartTag::target(target.clone(), ChartPart::Backdrop, None),
+                ChartPrimitive::Rect {
+                    rect: placed.pill_rect,
+                    radius: pt_non_neg_from_f64("growth_arrow.pill_radius", PILL_RADIUS_PT)?,
+                    fill: Some(style.theme.callout_fill),
+                    stroke: Some(ChartStroke {
+                        color: accent,
+                        width: pt_non_neg_from_f64("growth_arrow.pill_stroke", PILL_STROKE_PT)?,
+                        style: StrokeStyle::Solid,
+                    }),
+                },
+            ));
+        }
+        GrowthArrowStyle::Plain => {}
+    }
 
-    // 4. Contrast-gated tabular pill `Text`.
-    let text_color =
-        resolve_legible_label_color(accent, style.theme.callout_fill, style.theme.label_color);
-    let text_x = chosen.pill_aabb.left + 0.5 * arrow.pill.pill_w;
-    let text_y = chosen.pill_aabb.top + metrics.pad_y + arrow.pill.asc - 0.5 * arrow.pill.cap_h;
+    // 4. Contrast-gated tabular pill/plain `Text`.
+    let text_bg = match arrow.mark.style {
+        GrowthArrowStyle::Pill => style.theme.callout_fill,
+        GrowthArrowStyle::Plain => style.theme.marker_halo_color,
+    };
+    let text_color = resolve_legible_label_color(accent, text_bg, style.theme.label_color);
+    let text_x = chosen.pill_aabb.left + 0.5 * arrow.pill.width_for(chosen.layout);
+    let text_y = chosen.pill_aabb.top + arrow.pill.pad_y + arrow.pill.asc - 0.5 * arrow.pill.cap_h;
     out.push(ChartPrimitive::tagged_one(
         ChartTag::target(target, ChartPart::Label, None),
         ChartPrimitive::Text(ChartText {
@@ -2134,6 +2829,7 @@ pub(super) fn render_growth_arrows<'a>(
         };
         let pill = measure_pill_label(
             &ga.label,
+            ga.style,
             env.family_refs,
             ctx.resolved_viewport,
             metrics,
@@ -2154,8 +2850,13 @@ pub(super) fn render_growth_arrows<'a>(
                 f64::from(ex.get()),
             ),
         };
-        let layout =
-            classify_bridge_layout(ctx.orientation, start_cat, end_cat, pill.pill_w, metrics);
+        let layout = classify_bridge_layout(
+            ctx.orientation,
+            start_cat,
+            end_cat,
+            pill.straddle_w,
+            metrics,
+        );
         let lane = packed_lane_for_layout(ctx.orientation, layout, pill, metrics);
         let preferred_side = BracketSide::preferred(ga.start_value, ga.end_value);
         let orig_idx = resolved.len();
@@ -2202,7 +2903,7 @@ pub(super) fn render_growth_arrows<'a>(
             ctx.orientation,
             arrow.start_cat,
             arrow.end_cat,
-            arrow.pill.pill_w,
+            arrow.pill.straddle_w,
             metrics,
         );
         let shift = match layout {
@@ -2212,7 +2913,7 @@ pub(super) fn render_growth_arrows<'a>(
         let mid_cross = 0.5 * (arrow.start_cat + arrow.end_cat);
         let (pill_cross, vp_cross_min, vp_cross_max) = match ctx.orientation {
             ChartOrientation::Vertical => (
-                arrow.pill.pill_w,
+                arrow.pill.width_for(layout),
                 env.viewport_aabb.left,
                 env.viewport_aabb.right,
             ),

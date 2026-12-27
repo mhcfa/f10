@@ -119,10 +119,17 @@ fn c10_scenario_2_pass1_fail_fast_errors_and_exact_ast_paths() {
         "pages[0].root.spec.slices[1].label",
     );
     let mut ctrl_label = valid_pie_spec();
-    ctrl_label["slices"][0]["label"] = json!("Bad\nLabel");
+    ctrl_label["slices"][0]["label"] = json!("Bad\rLabel");
     assert_ingest_err(
         &polar_doc(ctrl_label),
         ErrorCode::ControlCharacter,
+        "pages[0].root.spec.slices[0].label",
+    );
+    let mut blank_line_label = valid_pie_spec();
+    blank_line_label["slices"][0]["label"] = json!("Bad\n\nLabel");
+    assert_ingest_err(
+        &polar_doc(blank_line_label),
+        ErrorCode::InvalidValue,
         "pages[0].root.spec.slices[0].label",
     );
 
@@ -149,10 +156,17 @@ fn c10_scenario_2_pass1_fail_fast_errors_and_exact_ast_paths() {
         "pages[0].root.spec.centerLabel",
     );
     let mut ctrl_cl = valid_donut_spec();
-    ctrl_cl["centerLabel"] = json!("ARR\nTotal");
+    ctrl_cl["centerLabel"] = json!("ARR\rTotal");
     assert_ingest_err(
         &polar_doc(ctrl_cl),
         ErrorCode::ControlCharacter,
+        "pages[0].root.spec.centerLabel",
+    );
+    let mut blank_line_cl = valid_donut_spec();
+    blank_line_cl["centerLabel"] = json!("ARR\n\nTotal");
+    assert_ingest_err(
+        &polar_doc(blank_line_cl),
+        ErrorCode::InvalidValue,
         "pages[0].root.spec.centerLabel",
     );
 

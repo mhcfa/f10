@@ -10,7 +10,9 @@ use crate::charts::legend::{
     LegendEntry, LegendSwatch, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
 };
 use crate::charts::marks::Aabb;
-use crate::charts::scales::validate_chart_text;
+use crate::charts::scales::{
+    flatten_multiline_for_legend, validate_chart_text, validate_multiline_chart_text,
+};
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
     ChartPrimitive, ChartScene, ChartStroke, ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel,
@@ -239,7 +241,7 @@ pub fn render_treemap(
 
     let mut raw_values = Vec::with_capacity(spec.items.len());
     for (idx, item) in spec.items.iter().enumerate() {
-        validate_chart_text("items", &format!("items[{idx}].label"), &item.label)?;
+        validate_multiline_chart_text("items", &format!("items[{idx}].label"), &item.label)?;
         if !item.value.is_finite() || item.value <= 0.0 {
             return Err(ChartError::InvalidInput {
                 field: "items",
@@ -298,7 +300,7 @@ pub fn render_treemap(
         spec.items
             .iter()
             .zip(&item_colors)
-            .map(|(item, &color)| (item.label.as_str(), color)),
+            .map(|(item, &color)| (flatten_multiline_for_legend(&item.label), color)),
         &legend_style,
         fonts,
         &mut missing_glyphs,
@@ -467,6 +469,7 @@ pub fn render_treemap(
             domains: None,
             category_ticks: None,
             legend: legend_stats,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,
@@ -506,7 +509,7 @@ pub fn render_grouped_treemap(
         }
         let mut item_vals = Vec::with_capacity(group.items.len());
         for (i_idx, item) in group.items.iter().enumerate() {
-            validate_chart_text(
+            validate_multiline_chart_text(
                 "groups",
                 &format!("groups[{g_idx}].items[{i_idx}].label"),
                 &item.label,
@@ -599,7 +602,7 @@ pub fn render_grouped_treemap(
         spec.groups
             .iter()
             .zip(&group_colors)
-            .map(|(group, &color)| (group.label.as_str(), color)),
+            .map(|(group, &color)| (group.label.clone(), color)),
         &legend_style,
         fonts,
         &mut missing_glyphs,
@@ -940,6 +943,7 @@ pub fn render_grouped_treemap(
             domains: None,
             category_ticks: None,
             legend: legend_stats,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,
@@ -1013,9 +1017,9 @@ struct TreemapLegendConfig {
     spacing: FrameSpacing,
 }
 
-fn measure_treemap_legend<'a>(
+fn measure_treemap_legend(
     cfg: TreemapLegendConfig,
-    items: impl IntoIterator<Item = (&'a str, Rgba)>,
+    items: impl IntoIterator<Item = (String, Rgba)>,
     legend_style: &TextMeasureStyle<'_>,
     fonts: &dyn FontMeasurer,
     missing_glyphs: &mut Vec<MissingGlyph>,
@@ -1029,7 +1033,7 @@ fn measure_treemap_legend<'a>(
     let entries: Vec<LegendEntry> = items
         .into_iter()
         .map(|(label, color)| LegendEntry {
-            label: label.to_owned(),
+            label,
             color,
             swatch: LegendSwatch::Box,
         })
@@ -1156,6 +1160,7 @@ fn too_small_output(
             domains: None,
             category_ticks: None,
             legend: None,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,

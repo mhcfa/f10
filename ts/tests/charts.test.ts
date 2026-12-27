@@ -6675,7 +6675,7 @@ describe("Stacked area percent mode, float round-trip precision, and vertical ca
                 { id: "ctrl-skip", fill: "canvas" },
                 chart(
                   timelineBars({
-                    categories: ["Q1", "Feb\n25", "Q3", "Q4"],
+                    categories: ["Q1", "Feb\r25", "Q3", "Q4"],
                     values: [10, 20, 30, 40],
                     categoryTickStep: 3,
                   }),
@@ -7357,5 +7357,251 @@ describe("Editorial Tier 1a (Scenarios 1–9): E2E WASM frame subtraction, top X
     ]) {
       expectF10Error(() => Reflect.apply(compile, undefined, [makeRaw(badSpec)]), "INVALID_JSON");
     }
+  });
+
+  it("compiles Increment 2 (Tier 1b) inside-bar value labels, multi-line text, overrides, borderless curved/pointer callouts, plain growthArrow, deterministic PDF/PPTX/PNG, layout valLabels telemetry, and Pass 1 error contracts via WASM", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const buildEditorial1bDeck = () =>
+      document({
+        metadata: { title: "Editorial Charts Tier 1b WASM E2E" },
+        defaultPageSize: pageSize("16:9"),
+        themes: { light, dark },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "ed1b-bars", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    timelineBars({
+                      categories: ["FY22\nAct", "FY23\nAct", "FY24E\nEst", "FY25E\nEst"],
+                      values: [80, 100, 125, 160],
+                      valueFmt: "${:.0f}M",
+                      valueLabelPlacement: "insideEnd",
+                      valueLabels: ["$80M", "$100M\n(+25%)", "$125M\n(+25%)", "$160M\n(+28%)"],
+                      gridlines: "hidden",
+                      marks: [
+                        callout({
+                          categoryIndex: 2,
+                          value: 125,
+                          text: "Inflection\nPoint",
+                          style: "plain",
+                          leaderStyle: "curved",
+                          pointer: "anchor",
+                        }),
+                        growthArrow({
+                          startIndex: 0,
+                          endIndex: 3,
+                          startValue: 80,
+                          endValue: 160,
+                          label: "+100%",
+                          style: "plain",
+                        }),
+                      ],
+                    }),
+                    { label: "ed1b-vbars" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    horizontalBars({
+                      categories: ["North\nAmerica", "EMEA\nCore", "APAC\nGrowth"],
+                      values: [110, 85, 8],
+                      valueFmt: "${:.0f}M",
+                      valueLabelPlacement: "insideCenter",
+                      valueLabels: ["$110M\n(Lead)", null, "$8M"],
+                      xAxisPosition: "top",
+                      marks: [
+                        callout({
+                          categoryIndex: 0,
+                          value: 110,
+                          text: "Core\nRegion",
+                          style: "plain",
+                          leaderStyle: "curved",
+                          pointer: "label",
+                        }),
+                      ],
+                    }),
+                    { label: "ed1b-hbars" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "ed1b-xy-bridge", theme: "dark", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    varianceBridge({
+                      steps: [
+                        bridgeTotal("FY24\nBase", 100, { valueLabel: "$100M" }),
+                        bridgeDelta("Price\nMix", 35, { valueLabel: "35\n(mix)" }),
+                        bridgeTotal("FY25\nNet", 135),
+                      ],
+                      valueFmt: "${:.0f}M",
+                      valueLabelPlacement: "insideCenter",
+                    }),
+                    { label: "ed1b-bridge" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    scatter({
+                      series: [
+                        scatterSeries("Peers", [
+                          { x: 20, y: 35, label: "Alpha\nCo" },
+                          { x: 75, y: 80, label: "Beta\nCo" },
+                        ]),
+                      ],
+                      xLim: [0, 100],
+                      yLim: [0, 100],
+                      xAxis: "hidden",
+                      yAxis: "hidden",
+                      marks: [
+                        xyCallout({
+                          x: 75,
+                          y: 80,
+                          text: "Top\nQuartile",
+                          style: "plain",
+                          leaderStyle: "curved",
+                          pointer: "label",
+                        }),
+                      ],
+                    }),
+                    { label: "ed1b-xy" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildEditorial1bDeck());
+    using compiledB = compile(buildEditorial1bDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    // Layout markdown reports `| valLabels: Xin/Yout` on inside-placed charts.
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`ed1b-vbars`)");
+    expect(md).toContain("| valLabels: 4in/0out");
+    expect(md).toContain("(`ed1b-hbars`)");
+    expect(md).toContain("| valLabels: 2in/1out");
+    expect(md).toContain("(`ed1b-bridge`)");
+    expect(md).toContain("| valLabels: 3in/0out");
+
+    // Deterministic PDF, PPTX, and PNG across runs.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+    expect(compiledA.emitPptx()).toEqual(compiledB.emitPptx());
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Pass 1 WASM error contracts with exact astPaths.
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec))],
+      });
+
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A"],
+              values: [10],
+              showValues: false,
+              valueLabelPlacement: "outside",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.valueLabelPlacement",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              valueLabels: ["10"],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.valueLabels",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A\n\nB"],
+              values: [10],
+            }),
+          ),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.categories[0]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A"],
+              values: [10],
+              axisLabel: "Rev\n($M)",
+            }),
+          ),
+        ),
+      "CONTROL_CHARACTER",
+      "pages[0].root.spec.axisLabel",
+    );
+
+    // Raw stackedArea with series.valueLabels fails serde deny_unknown_fields.
+    const rawBadArea = {
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          id: "bad-area",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Base", values: [1, 2], valueLabels: ["1", "2"] }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [rawBadArea]), "INVALID_JSON");
   });
 });

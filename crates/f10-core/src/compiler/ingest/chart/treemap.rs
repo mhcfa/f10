@@ -1,8 +1,9 @@
 //! Pass 1 validation for `treemap` and `groupedTreemap` chart presets.
 
 use super::common::{
-    check_formatted_value, validate_finite_f64, validate_legend_ncol, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_value_fmt,
+    check_formatted_value, validate_finite_f64, validate_legend_ncol,
+    validate_multiline_non_blank_text, validate_non_blank_text, validate_optional_color_spec,
+    validate_optional_value_fmt,
 };
 use super::{
     ValidatedGroupedTreemap, ValidatedTreemap, ValidatedTreemapGroup, ValidatedTreemapItem,
@@ -25,7 +26,11 @@ fn validate_treemap_items(
     let mut values = Vec::with_capacity(raw_items.len());
     for (idx, item) in raw_items.iter().enumerate() {
         let item_path = format!("{items_path}[{idx}]");
-        validate_non_blank_text(&item.label, "item label", &format!("{item_path}.label"))?;
+        validate_multiline_non_blank_text(
+            &item.label,
+            "item label",
+            &format!("{item_path}.label"),
+        )?;
         let val_path = format!("{item_path}.value");
         let value = validate_finite_f64(item.value, &val_path)?;
         if value <= 0.0 {

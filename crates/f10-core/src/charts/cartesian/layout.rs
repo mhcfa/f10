@@ -8,7 +8,9 @@ use crate::charts::legend::{
 use crate::charts::scales::{
     format_ticks_with_mode, validate_categories, validate_optional_chart_text,
 };
-use crate::charts::scene::{ChartError, ChartViewport, TextBoxMetrics};
+use crate::charts::scene::{
+    ChartError, ChartViewport, MeasuredMultilineText, TextBoxMetrics, measure_multiline_text,
+};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{GeometryError, GeometryErrorKind, Pt};
 use crate::spec::{ChartVisibility, XAxisPosition};
@@ -29,7 +31,7 @@ pub(super) struct MeasuredFrameMetrics {
     pub(super) top_legend_h: f64,
     pub(super) value_tick_metrics: Vec<TextBoxMetrics>,
     pub(super) secondary_value_tick_metrics: Vec<TextBoxMetrics>,
-    pub(super) category_metrics: Vec<Option<TextBoxMetrics>>,
+    pub(super) category_metrics: Vec<Option<MeasuredMultilineText>>,
     pub(super) axis_label_metric: Option<TextBoxMetrics>,
     pub(super) secondary_axis_label_metric: Option<TextBoxMetrics>,
     pub(super) legend_label_metrics: Vec<TextBoxMetrics>,
@@ -191,16 +193,15 @@ pub(super) fn solve_plot_box_internal(
         } else {
             &category_tick_style
         };
-        let measured = fonts.measure_text(cat, style);
-        category_metrics.push(Some(TextBoxMetrics::from_measured(&measured)));
-        let w = f64::from(measured.width.get());
-        let h = measured_line_height(&measured, typo.tick_size);
-        let above_cap =
-            (f64::from(measured.ascent.get()) - f64::from(measured.cap_height.get())).max(0.0);
+        let measured = measure_multiline_text(cat, style, fonts, &mut missing_glyphs)?;
+        let block = measured.block;
+        let w = f64::from(block.width.get());
+        let h = block.line_height_pt(typo.tick_size);
+        let above_cap = block.first_above_cap_pt();
+        category_metrics.push(Some(measured));
         max_cat_w = max_cat_w.max(w);
         cat_h = cat_h.max(h);
         max_cat_above_cap = max_cat_above_cap.max(above_cap);
-        missing_glyphs.extend(measured.missing_glyphs);
     }
 
     // 3. Measure optional primary and secondary axis labels before `too_small`.
@@ -602,4 +603,124 @@ pub(super) fn measure_legend_grid(
         missing_glyphs,
     );
     (Some(grid), metrics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::solve_plot_box_internal;
+    use crate::charts::cartesian::{CartesianChrome, CartesianFrameSpec, ChartOrientation};
+    use crate::charts::legend::{FrameSpacing, ViewportDensity, measured_line_height};
+    use crate::charts::scene::ChartViewport;
+    use crate::charts::tests::{pt, sample_theme};
+    use crate::geometry::Pt;
+    use crate::spec::ValueDomainMode;
+    use crate::text::{FontMeasurer, MeasuredText, TextMeasureStyle, WrappedText};
+
+    struct FixedMetricsMeasurer {
+        width: Pt,
+        ascent: Pt,
+        descent: Pt,
+        cap_height: Pt,
+    }
+
+    impl FontMeasurer for FixedMetricsMeasurer {
+        fn cap_height_pt(&self, _style: &TextMeasureStyle<'_>) -> Pt {
+            self.cap_height
+        }
+
+        fn measure_text(&self, _text: &str, _style: &TextMeasureStyle<'_>) -> MeasuredText {
+            MeasuredText {
+                width: self.width,
+                ascent: self.ascent,
+                descent: self.descent,
+                cap_height: self.cap_height,
+                missing_glyphs: Vec::new(),
+            }
+        }
+
+        fn wrap_text(
+            &self,
+            _text: &str,
+            _style: &TextMeasureStyle<'_>,
+            _max_width: Pt,
+        ) -> WrappedText {
+            WrappedText {
+                lines: Vec::new(),
+                missing_glyphs: Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn single_line_category_height_matches_measured_line_height_bit_for_bit() {
+        let vp = ChartViewport::new(pt(400.0), pt(220.0)).unwrap();
+        let cases = [
+            // JetBrains Mono 9.5pt: ascent (9.69_f32) + descent (2.85_f32) rounds up by 1 ULP in f32
+            // inside TextBlockMetrics::from_box
+            (9.5_f32, 9.69_f32, 2.85_f32, 6.935_f32),
+            // cap_height > ascent: measured_line_height uses (ascent + descent).max(cap_height),
+            // NOT max(ascent, cap_height) + descent!
+            (7.0_f32, 6.0_f32, 2.0_f32, 7.5_f32),
+        ];
+
+        for (tick_size, ascent, descent, cap_height) in cases {
+            let mut theme = sample_theme();
+            theme.typography.regular.tick_size = pt(tick_size);
+            let resolved_vp = theme.resolve_viewport(vp).unwrap();
+            let spacing = FrameSpacing::for_density(ViewportDensity::from_resolved(resolved_vp));
+            let measurer = FixedMetricsMeasurer {
+                width: pt(24.0),
+                ascent: pt(ascent),
+                descent: pt(descent),
+                cap_height: pt(cap_height),
+            };
+            let spec = CartesianFrameSpec {
+                orientation: ChartOrientation::Vertical,
+                categories: vec!["Q1".to_owned(), "Q2".to_owned()],
+                domain_values: vec![0.0, 100.0],
+                extra_domain_values: Vec::new(),
+                domain_mode: ValueDomainMode::ZeroAnchored,
+                explicit_lim: Some((0.0, 100.0)),
+                band_padding: 0.34,
+                axis_label: None,
+                value_fmt: None,
+                secondary_axis: None,
+                forecast_start: None,
+                forecast_tick_color: None,
+                category_tick_step: None,
+                legend_entries: Vec::new(),
+                legend_loc: None,
+                legend_ncol: None,
+                chrome: CartesianChrome::default(),
+                top_pad: Pt::ZERO,
+                bottom_pad: Pt::ZERO,
+                right_pad: Pt::ZERO,
+                left_pad: Pt::ZERO,
+            };
+
+            let out = solve_plot_box_internal(&spec, vp, &theme, &measurer).unwrap();
+
+            // Exact pre-Increment-2 vertical margin math using `measured_line_height`:
+            let sample_measured = MeasuredText {
+                width: pt(24.0),
+                ascent: pt(ascent),
+                descent: pt(descent),
+                cap_height: pt(cap_height),
+                missing_glyphs: Vec::new(),
+            };
+            let expected_h = measured_line_height(&sample_measured, pt(tick_size));
+            let expected_top = spacing.pad_outer + 0.5 * expected_h;
+            let expected_bottom =
+                (spacing.tick_gap + expected_h).max(0.5 * expected_h) + spacing.pad_outer;
+            let expected_raw_h = f64::from(vp.height().get()) - expected_top - expected_bottom;
+
+            assert_eq!(
+                out.solved.raw_plot_height.to_bits(),
+                expected_raw_h.to_bits(),
+                "raw_plot_height drifted for tick_size={tick_size}, asc={ascent}, desc={descent}, cap={cap_height}: got {}, expected {}",
+                out.solved.raw_plot_height,
+                expected_raw_h
+            );
+        }
+    }
 }

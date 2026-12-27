@@ -425,12 +425,25 @@ export interface PointMarkerMarkSpec {
   readonly color?: string;
 }
 
+export type ValueLabelPlacement = "outside" | "insideCenter" | "insideEnd";
+
+export type CalloutStyle = "card" | "plain";
+
+export type CalloutLeaderStyle = "straight" | "curved";
+
+export type CalloutPointer = "none" | "anchor" | "label";
+
+export type GrowthArrowStyle = "pill" | "plain";
+
 export interface CalloutMarkSpec {
   readonly type: "callout";
   readonly categoryIndex: number;
   readonly value: number;
   readonly text: string;
   readonly color?: string;
+  readonly style?: CalloutStyle;
+  readonly leaderStyle?: CalloutLeaderStyle;
+  readonly pointer?: CalloutPointer;
 }
 
 export interface GrowthArrowMarkSpec {
@@ -443,6 +456,7 @@ export interface GrowthArrowMarkSpec {
   readonly endValue: number;
   readonly label: string;
   readonly color?: string;
+  readonly style?: GrowthArrowStyle;
 }
 
 export interface PrimaryLineOverlayAxisSpec {
@@ -488,15 +502,21 @@ export interface VarianceBridgeStepSpec {
   readonly kind: BridgeStepKind;
   readonly value: number;
   readonly color?: string;
+  readonly valueLabel?: string;
 }
 
 export interface BarSeriesSpec {
   readonly name: string;
   readonly values: readonly number[];
   readonly color?: string;
+  readonly valueLabels?: readonly (string | null)[];
 }
 
-export type AreaSeriesSpec = BarSeriesSpec;
+export interface AreaSeriesSpec {
+  readonly name: string;
+  readonly values: readonly number[];
+  readonly color?: string;
+}
 
 export type StackMode = "absolute" | "percent";
 
@@ -524,6 +544,8 @@ export interface TimelineBarsSpec extends CartesianChromeOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
+  readonly valueLabels?: readonly (string | null)[];
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -539,6 +561,7 @@ export interface StackedTimelineBarsSpec extends CartesianChromeOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showTotals?: boolean;
+  readonly totalLabels?: readonly (string | null)[];
   readonly segmentLabels?: SegmentLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
@@ -554,6 +577,7 @@ export interface GroupedBarsSpec extends CartesianChromeOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -607,6 +631,7 @@ export interface VarianceBridgeSpec extends CartesianChromeOptions {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -631,6 +656,8 @@ export interface HorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
+  readonly valueLabels?: readonly (string | null)[];
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -644,6 +671,7 @@ export interface GroupedHorizontalBarsSpec extends HorizontalCartesianChromeOpti
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
@@ -657,6 +685,7 @@ export interface StackedHorizontalBarsSpec extends HorizontalCartesianChromeOpti
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsSpec;
   readonly showTotals?: boolean;
+  readonly totalLabels?: readonly (string | null)[];
   readonly segmentLabels?: SegmentLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -747,6 +776,9 @@ export interface XyCalloutMarkSpec {
   readonly y: number;
   readonly text: string;
   readonly color?: string;
+  readonly style?: CalloutStyle;
+  readonly leaderStyle?: CalloutLeaderStyle;
+  readonly pointer?: CalloutPointer;
 }
 
 export type XyChartMarkSpec =

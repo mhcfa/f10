@@ -84,6 +84,9 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
             y: 75.0,
             text: "Star".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ];
 
@@ -267,6 +270,9 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
             y: 250.0,
             text: "Gone".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..gap_spec
     };
@@ -311,6 +317,9 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
             y: 1.0,
             text: "Bad".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })])
         .is_err()
     );
@@ -375,6 +384,9 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
             y: 92.0,
             text: "Legend hit".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         chrome: crate::charts::XyChrome::default(),
     };
@@ -431,6 +443,9 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
             y: label_y_val,
             text: "Hits ACME".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..scatter_labeled
     };
@@ -516,6 +531,9 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
             y: 50.0,
             text: "Core asset".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..bubble_base.clone()
     };
@@ -618,6 +636,9 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
             y: 92.0,
             text: "Bubble legend hit".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..bubble_base.clone()
     };
@@ -641,6 +662,9 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
             y: 50.0,
             text: "Far X".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..bubble_base
     };

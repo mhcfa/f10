@@ -21,6 +21,7 @@ fn series(name: &str, values: Vec<f64>, color: Option<Rgba>) -> BarSeriesInput {
         name: name.to_owned(),
         values,
         color,
+        value_labels: None,
     }
 }
 
@@ -55,6 +56,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let wrapped = ChartRenderSpec::StackedHorizontalBars(spec.clone());
     assert_eq!(wrapped.preset_name(), "stackedHorizontalBars");
@@ -217,6 +219,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_shifted = render_stacked_horizontal_bars(&shifted_base, vp, &theme, &shaper).unwrap();
     assert_eq!(out_shifted.scene.clip_state, ChartClipState::Clipped);
@@ -237,6 +240,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_abs = render_stacked_horizontal_bars(&absorbed, vp, &theme, &shaper).unwrap();
     assert_eq!(
@@ -273,6 +277,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         end_value: 20.0,
         label: "+10".to_owned(),
         color: None,
+        style: crate::spec::GrowthArrowStyle::Pill,
     }));
     assert!(matches!(
         render_stacked_horizontal_bars(&bad_ga, vp, &theme, &shaper),
@@ -323,6 +328,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
 
     for show_totals in [false, true] {
@@ -471,6 +477,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_omitted =
         render_stacked_horizontal_bars(&narrow_unmapped, vp, &theme, &shaper).unwrap();
@@ -533,6 +540,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
             }),
         ],
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_coll = render_stacked_horizontal_bars(
         &colliding_marks,
@@ -617,9 +625,11 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
                 end_value: 100.0,
                 label: "+53".to_owned(),
                 color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
         ],
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_ref = render_stacked_horizontal_bars(&ref_spec, vp, &theme, &shaper).unwrap();
     assert!(
@@ -736,6 +746,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     // Probe plot_box to compute the exact data value corresponding to `bar.right - 3.0pt` on Row 2.
     let probe = render_stacked_horizontal_bars(&callout_base, vp, &theme, &shaper).unwrap();
@@ -750,18 +761,27 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
                 value: 90.0,
                 text: "Cap".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 1,
                 value: 60.0,
                 text: "MidSlice".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 2,
                 value: off_center_val,
                 text: "NearEdge".to_owned(),
                 color: Some(callout_accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         ..callout_base
@@ -923,6 +943,7 @@ fn stacked_horizontal_bars_records_segment_label_stats_across_fit_omission_zero_
         legend_ncol: None,
         marks,
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
 
     // 1. SegmentLabelMode::None -> None.
@@ -1124,16 +1145,19 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_horizontal_bar
                 name: "A".to_owned(),
                 values: vec![0.33, 0.33],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![0.56, 0.56],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "C".to_owned(),
                 values: vec![0.11, 0.11],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
@@ -1145,6 +1169,7 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_horizontal_bar
         legend_ncol: None,
         marks: Vec::new(),
         chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
 
     let out_auto = render_stacked_horizontal_bars(&base_spec, vp, &theme, &shaper).unwrap();
@@ -1188,6 +1213,7 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_horizontal_bar
                     name: format!("S{i}"),
                     values: vec![v, v],
                     color: None,
+                    value_labels: None,
                 })
                 .collect(),
             ..base_spec.clone()
@@ -1219,11 +1245,13 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_horizontal_bar
                 name: "A".to_owned(),
                 values: vec![0.50, 0.50],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![0.501, 0.50],
                 color: None,
+                value_labels: None,
             },
         ],
         ..base_spec

@@ -510,6 +510,7 @@ export function evaluateSceneFrameState(
                 if (explicitPart === undefined) {
                   recordChartEntrance(cid, ct, "marker", p > 0 ? 1 : 0);
                   recordChartEntrance(cid, ct, "backdrop", lblFade);
+                  recordChartEntrance(cid, ct, "arrowhead", lblFade);
                   recordChartEntrance(cid, ct, "label", lblFade);
                 }
               } else {

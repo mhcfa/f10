@@ -8,18 +8,19 @@ use crate::charts::cartesian::{
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, SeriesObstacles,
-    XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt, collect_xy_hard_obstacles,
-    collect_xy_mark_domain_values, finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt,
-    resolve_xy_chart_legend, scale_rgba_alpha, validate_xy_marks,
+    XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt, callout_has_anchor_visual,
+    collect_xy_hard_obstacles, collect_xy_mark_domain_values,
+    finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
+    scale_rgba_alpha, validate_xy_marks,
 };
 use crate::charts::scales::{
     compute_explicit_linear_ticks, normalize_f64_zero, validate_optional_chart_text,
     validate_series_name,
 };
 use crate::charts::scene::{
-    ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartViewport, LabeledRect, chart_text_aabb,
-    pt_non_neg_from_f64,
+    ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartTextAnchor,
+    ChartTextBaseline, ChartTextRenderStyle, ChartViewport, LabeledRect, chart_text_block_aabb,
+    layout_multiline_text, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
@@ -532,6 +533,9 @@ pub fn render_bubble(
             for mark in &spec.marks {
                 match mark {
                     XyChartMark::Callout(co) => {
+                        if !callout_has_anchor_visual(co.style, co.pointer) {
+                            continue;
+                        }
                         let x = normalize_f64_zero(co.x);
                         let y = normalize_f64_zero(co.y);
                         if x >= x_min && x <= x_max && y >= y_min && y <= y_max {
@@ -555,14 +559,14 @@ pub fn render_bubble(
                     x: bubble.cx_pt,
                     y: bubble.cy_pt,
                 };
-                let centered_rect = chart_text_aabb(
+                let centered_rect = chart_text_block_aabb(
                     center_pos,
                     ChartTextAnchor::Middle,
                     ChartTextBaseline::CapCenter,
-                    label.metrics,
+                    label.measured.block,
                 )?;
                 let centered_aabb = Aabb::from_rect(centered_rect);
-                let text_w = f64::from(label.metrics.width.get());
+                let text_w = f64::from(label.measured.block.width.get());
                 let text_h = f64::from(centered_rect.height().get());
                 let half_w = 0.5 * text_w + BUBBLE_INSIDE_LABEL_PAD_PT;
                 let half_h = 0.5 * text_h + BUBBLE_INSIDE_LABEL_PAD_PT;
@@ -600,23 +604,27 @@ pub fn render_bubble(
                     );
                     primary_label_boxes.push(LabeledRect {
                         rect: centered_rect,
-                        text: label.text.clone(),
+                        text: label.measured.text.clone(),
                     });
                     hard_obstacles.push(centered_aabb);
-                    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
-                        ChartTag::target(target, ChartPart::Label, None),
-                        ChartPrimitive::Text(ChartText {
-                            content: label.text.clone(),
-                            position: center_pos,
-                            anchor: ChartTextAnchor::Middle,
-                            baseline: ChartTextBaseline::CapCenter,
+                    let (leaves, _) = layout_multiline_text(
+                        &label.measured,
+                        center_pos,
+                        ChartTextAnchor::Middle,
+                        ChartTextBaseline::CapCenter,
+                        ChartTextRenderStyle {
                             size: value_size,
                             weight: POINT_LABEL_WEIGHT,
                             italic: false,
                             tnum: false,
                             color: text_color,
-                        }),
-                    ));
+                        },
+                    )?;
+                    ChartPrimitive::push_tagged(
+                        &mut ctx.unclipped_primitives,
+                        ChartTag::target(target, ChartPart::Label, None),
+                        leaves,
+                    );
                 } else {
                     place_perimeter_point_label(
                         ctx,

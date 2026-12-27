@@ -8,7 +8,7 @@ use crate::charts::marks::{
     scale_rgba_alpha,
 };
 use crate::charts::{
-    BandScale, BarSeriesInput, ChartAxisBounds, ChartCategoryTickStats, ChartClipState,
+    AreaSeriesInput, BandScale, ChartAxisBounds, ChartCategoryTickStats, ChartClipState,
     ChartEndLabelStats, ChartError, ChartLegendLoc, ChartMarkerShape, ChartPrimitive,
     ChartRenderSpec, ChartResolvedDomains, ChartStackedAreaStats, ChartViewport,
     DEFAULT_STACKED_AREA_FILL_OPACITY, EndLabelMode, PathCommand, StackMode, StackedAreaInput,
@@ -88,22 +88,22 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Base".to_owned(),
                 values: vec![20.0, 25.0, 30.0, 35.0],
                 color: Some(c_base),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Late".to_owned(),
                 values: vec![0.0, 0.0, 20.0, 30.0],
                 color: Some(c_late),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Split".to_owned(),
                 values: vec![10.0, 0.0, 0.0, 10.0],
                 color: Some(c_split),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Zero".to_owned(),
                 values: vec![0.0, 0.0, 0.0, 0.0],
                 color: Some(c_zero),
@@ -338,17 +338,17 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "S1".to_owned(),
                 values: vec![10.0, 12.0, 15.0, 18.0, 20.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![20.0, 22.0, 25.0, 28.0, 30.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "S3".to_owned(),
                 values: vec![5.0, 8.0, 10.0, 12.0, 15.0],
                 color: None,
@@ -384,7 +384,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
     // 6. All-zero dataset auto-domains to `[0, 1]` with zero data primitives and zero diagnostics.
     let all_zero_input = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
-        series: vec![BarSeriesInput {
+        series: vec![AreaSeriesInput {
             name: "Flat".to_owned(),
             values: vec![0.0, 0.0, 0.0],
             color: None,
@@ -424,17 +424,17 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
     let normalized_input = StackedAreaInput {
         categories: vec!["FY23".to_owned(), "FY24".to_owned(), "FY25".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![0.40, 0.50, 0.62],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Services".to_owned(),
                 values: vec![0.35, 0.30, 0.25],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Legacy".to_owned(),
                 values: vec![0.25, 0.20, 0.13],
                 color: None,
@@ -470,7 +470,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
     // 8. Programmatic `ChartError::InvalidInput` rejections.
     let mut bad_cats = continuous_input.clone();
     bad_cats.categories = vec!["OnlyOne".to_owned()];
-    bad_cats.series = vec![BarSeriesInput {
+    bad_cats.series = vec![AreaSeriesInput {
         name: "S1".to_owned(),
         values: vec![10.0],
         color: None,
@@ -558,12 +558,12 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
     let reentry_input = StackedAreaInput {
         categories: vec!["T0".to_owned(), "T1".to_owned(), "T2".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Lower".to_owned(),
                 values: vec![10.0, 80.0, 10.0],
                 color: Some(c_low),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Upper".to_owned(),
                 values: vec![20.0, 30.0, 20.0],
                 color: Some(c_high),
@@ -662,12 +662,12 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
     let trunc_input = StackedAreaInput {
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Floor".to_owned(),
                 values: vec![30.0, 5.0, 35.0],
                 color: Some(c_low),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Cap".to_owned(),
                 values: vec![20.0, 10.0, 25.0],
                 color: Some(c_high),
@@ -719,12 +719,12 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Spike".to_owned(),
                 values: vec![30.0, 1e100, 40.0, 20.0],
                 color: Some(c_low),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![20.0, 1e100, 30.0, 1e100],
                 color: Some(c_high),
@@ -770,12 +770,12 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
     let exact_input = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "A".to_owned(),
                 values: vec![40.0, 60.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "B".to_owned(),
                 values: vec![20.0, 40.0],
                 color: None,
@@ -814,17 +814,17 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Base".to_owned(),
                 values: vec![50.0, 70.0, 80.0],
                 color: Some(rgb(37, 99, 235)),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![20.0, 15.0, 0.0],
                 color: Some(rgb(16, 185, 129)),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![15.0, 10.0, 0.0],
                 color: Some(rgb(245, 158, 11)),
@@ -935,17 +935,17 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
     let clamped_tie = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "S0".to_owned(),
                 values: vec![20.0, 60.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "S1".to_owned(),
                 values: vec![10.0, 20.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![10.0, 25.0],
                 color: None,
@@ -1048,7 +1048,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
     // 5. Cramped short viewport with 9 series emits `CHART_LABEL_COLLISION` (`Severity::Error`).
     let mut crowded_series = Vec::new();
     for i in 0..9 {
-        crowded_series.push(BarSeriesInput {
+        crowded_series.push(AreaSeriesInput {
             name: format!("Band {i}"),
             values: vec![10.0, 10.0],
             color: None,
@@ -1084,7 +1084,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
     // 6. `CHART_TOO_SMALL` preserves exact pre-measured `MISSING_GLYPH` parity for CJK end labels & growthArrow.
     let cjk_input = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
-        series: vec![BarSeriesInput {
+        series: vec![AreaSeriesInput {
             name: "核心业务".to_owned(),
             values: vec![40.0, 60.0],
             color: None,
@@ -1108,6 +1108,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
             end_value: 60.0,
             label: "增幅".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         })],
         chrome: crate::charts::CartesianChrome::default(),
     };
@@ -1147,12 +1148,12 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![40.0, 44.0, 48.0, 52.0, 56.0],
                 color: Some(rgb(37, 99, 235)),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![15.0, 22.0, 30.0, 40.0, 52.0],
                 color: Some(rgb(16, 185, 129)),
@@ -1223,12 +1224,16 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
                 end_value: 108.0,
                 label: "+96%".to_owned(),
                 color: Some(rgb(22, 101, 52)),
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 3,
                 value: 92.0,
                 text: "Cloud inflection".to_owned(),
                 color: Some(rgb(15, 23, 42)),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
                 values: vec![Some(52.0), Some(62.0), Some(76.0), Some(90.0), Some(104.0)],
@@ -1317,12 +1322,12 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![40.0, 45.0, 50.0, 55.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![15.0, 25.0, 35.0, 50.0],
                 color: None,
@@ -1383,7 +1388,7 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-        series: vec![BarSeriesInput {
+        series: vec![AreaSeriesInput {
             name: "Total".to_owned(),
             values: vec![60.0; 8],
             color: Some(rgb(37, 99, 235)),
@@ -1404,6 +1409,9 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
                 value: 55.0,
                 text: "Peak margin".to_owned(),
                 color: Some(rgb(15, 23, 42)),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 25.0,
@@ -1501,17 +1509,17 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Americas".to_owned(),
                 values: vec![0.52, 0.50, 0.48, 0.45, 0.43, 0.41],
                 color: Some(rgb(37, 99, 235)),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "EMEA".to_owned(),
                 values: vec![0.30, 0.31, 0.30, 0.31, 0.30, 0.29],
                 color: Some(rgb(16, 185, 129)),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "APAC".to_owned(),
                 values: vec![0.18, 0.19, 0.22, 0.24, 0.27, 0.30],
                 color: Some(rgb(245, 158, 11)),
@@ -1532,6 +1540,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             value: 0.62,
             text: "EMEA steady".to_owned(),
             color: Some(rgb(15, 23, 42)),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         chrome: crate::charts::CartesianChrome::default(),
     };
@@ -1548,7 +1559,7 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             .into_iter()
             .map(str::to_owned)
             .collect(),
-        series: vec![BarSeriesInput {
+        series: vec![AreaSeriesInput {
             name: "All".to_owned(),
             values: vec![100.0; 4],
             color: Some(rgb(37, 99, 235)),
@@ -1568,6 +1579,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             value: 40.0,
             text: "Core steady".to_owned(),
             color: Some(rgb(15, 23, 42)),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         chrome: crate::charts::CartesianChrome::default(),
     };
@@ -1586,12 +1600,12 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Lower".to_owned(),
                 values: vec![15.0, 70.0, 75.0, 25.0, 40.0],
                 color: Some(rgb(37, 99, 235)),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Upper".to_owned(),
                 values: vec![25.0, 50.0, 45.0, 30.0, 35.0],
                 color: Some(rgb(16, 185, 129)),
@@ -1613,6 +1627,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
                 value: 55.0,
                 text: "Re-entry".to_owned(),
                 color: Some(rgb(15, 23, 42)),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
                 values: vec![Some(0.18), Some(0.25), Some(0.32), Some(0.28), Some(0.36)],
@@ -1648,7 +1665,7 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             .map(str::to_owned)
             .collect(),
         series: (0..12)
-            .map(|i| BarSeriesInput {
+            .map(|i| AreaSeriesInput {
                 name: format!("S{i}"),
                 values: vec![10.0; 4],
                 color: None,
@@ -1669,6 +1686,9 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             value: 60.0,
             text: "Crowded callout".to_owned(),
             color: Some(rgb(15, 23, 42)),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         chrome: crate::charts::CartesianChrome::default(),
     };
@@ -1727,12 +1747,12 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "ZeroOpaque".to_owned(),
                 values: vec![0.0; 8],
                 color: Some(rgb(37, 99, 235)),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "HiddenBig".to_owned(),
                 values: vec![60.0; 8],
                 color: Some(transparent),
@@ -1774,12 +1794,12 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "ClearBottom".to_owned(),
                 values: vec![40.0; 8],
                 color: Some(transparent),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "VisibleBand".to_owned(),
                 values: vec![30.0; 8],
                 color: Some(rgb(16, 185, 129)),
@@ -1833,12 +1853,12 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "ClearSlope".to_owned(),
                 values: vec![10.0, 22.0, 34.0, 46.0, 58.0, 70.0],
                 color: Some(transparent),
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "VisibleSlope".to_owned(),
                 values: vec![20.0, 26.0, 32.0, 38.0, 44.0, 50.0],
                 color: Some(rgb(16, 185, 129)),
@@ -1904,22 +1924,22 @@ fn telemetry_stacked_area_end_labels_and_min_band_handles_ramp_in_all_zero_clipp
             .map(str::to_owned)
             .collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![100.0, 120.0, 140.0, 160.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![0.0, 10.0, 20.0, 30.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Add-ons".to_owned(),
                 values: vec![0.0, 0.0, 1.5, 2.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Marketplace".to_owned(),
                 values: vec![0.0, 0.0, 0.5, 1.0],
                 color: None,
@@ -1961,7 +1981,7 @@ fn telemetry_stacked_area_end_labels_and_min_band_handles_ramp_in_all_zero_clipp
 
     // 2. All-zero series and wholly clipped series both omit `stacked_area` (`None`).
     let all_zero = StackedAreaInput {
-        series: vec![BarSeriesInput {
+        series: vec![AreaSeriesInput {
             name: "Zero".to_owned(),
             values: vec![0.0, 0.0, 0.0, 0.0],
             color: None,
@@ -1975,7 +1995,7 @@ fn telemetry_stacked_area_end_labels_and_min_band_handles_ramp_in_all_zero_clipp
     assert_eq!(out_zero.scene.end_labels, None);
 
     let wholly_clipped = StackedAreaInput {
-        series: vec![BarSeriesInput {
+        series: vec![AreaSeriesInput {
             name: "Low".to_owned(),
             values: vec![5.0, 8.0, 9.0, 10.0],
             color: None,
@@ -2037,10 +2057,10 @@ fn scenario_1_float_roundtrip_and_compensated_stacking_preserve_exact_unit_domai
     ];
 
     for (label, shares) in partitions {
-        let series: Vec<BarSeriesInput> = shares
+        let series: Vec<AreaSeriesInput> = shares
             .iter()
             .enumerate()
-            .map(|(idx, &share)| BarSeriesInput {
+            .map(|(idx, &share)| AreaSeriesInput {
                 name: format!("S{idx}"),
                 values: vec![share, share],
                 color: None,
@@ -2116,12 +2136,12 @@ fn scenario_1_float_roundtrip_and_compensated_stacking_preserve_exact_unit_domai
     let overflow_input = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "A".to_owned(),
                 values: vec![0.50, 0.50],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "B".to_owned(),
                 values: vec![0.501, 0.50],
                 color: None,
@@ -2179,10 +2199,10 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
         [5.0, 7.0],
         [2.0, 6.0],
     ];
-    let series: Vec<BarSeriesInput> = raw_cols
+    let series: Vec<AreaSeriesInput> = raw_cols
         .iter()
         .enumerate()
-        .map(|(i, vals)| BarSeriesInput {
+        .map(|(i, vals)| AreaSeriesInput {
             name: format!("S{i}"),
             values: vals.to_vec(),
             color: None,
@@ -2346,12 +2366,12 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
     let huge_spec = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "BigA".to_owned(),
                 values: vec![1e307, 1e307],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "BigB".to_owned(),
                 values: vec![1e307, 3e307],
                 color: None,
@@ -2394,12 +2414,12 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
     let overlay_spec = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![60.0, 50.0, 40.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![40.0, 50.0, 60.0],
                 color: None,
@@ -2450,12 +2470,12 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
     let zero_entry_spec = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![10.0, 20.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "ZeroEnd".to_owned(),
                 values: vec![10.0, 0.0],
                 color: None,
@@ -2499,12 +2519,12 @@ fn scenario_3_stacked_area_percent_mode_rejects_zero_columns_and_share_underflow
     let zero_col = StackedAreaInput {
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "A".to_owned(),
                 values: vec![10.0, 0.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "B".to_owned(),
                 values: vec![20.0, 0.0],
                 color: None,
@@ -2538,12 +2558,12 @@ fn scenario_3_stacked_area_percent_mode_rejects_zero_columns_and_share_underflow
     // 2. Positive share underflow (`1e-200 / 1e200 == 0.0`).
     let underflow = StackedAreaInput {
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Huge".to_owned(),
                 values: vec![10.0, 1e200],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Tiny".to_owned(),
                 values: vec![10.0, 1e-200],
                 color: None,
@@ -2584,17 +2604,17 @@ fn scenario_4_and_5_dense_18_month_stacked_area_tick_collision_and_category_tick
     let base_18m = StackedAreaInput {
         categories: months,
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![45.0; 18],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![35.0; 18],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Services".to_owned(),
                 values: vec![20.0; 18],
                 color: None,

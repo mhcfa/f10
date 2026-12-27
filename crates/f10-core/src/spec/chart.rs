@@ -628,6 +628,93 @@ pub struct PointMarkerMarkSpec {
     pub color: Option<String>,
 }
 
+/// Direct value-label placement for non-stacked bar presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ValueLabelPlacement {
+    #[default]
+    Outside,
+    InsideCenter,
+    InsideEnd,
+}
+
+/// Visual container style for `callout` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutStyle {
+    #[default]
+    Card,
+    Plain,
+}
+
+impl CalloutStyle {
+    /// Returns `true` when this style is the default `Card`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Card => true,
+            Self::Plain => false,
+        }
+    }
+}
+
+/// Leader line geometry style for `callout` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutLeaderStyle {
+    #[default]
+    Straight,
+    Curved,
+}
+
+impl CalloutLeaderStyle {
+    /// Returns `true` when this leader style is the default `Straight`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Straight => true,
+            Self::Curved => false,
+        }
+    }
+}
+
+/// Pointer triangle attachment mode for `callout` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutPointer {
+    #[default]
+    None,
+    Anchor,
+    Label,
+}
+
+impl CalloutPointer {
+    /// Returns `true` when this pointer mode is the default `None`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Anchor | Self::Label => false,
+        }
+    }
+}
+
+/// Visual label container style for `growthArrow` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GrowthArrowStyle {
+    #[default]
+    Pill,
+    Plain,
+}
+
+impl GrowthArrowStyle {
+    /// Returns `true` when this style is the default `Pill`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Pill => true,
+            Self::Plain => false,
+        }
+    }
+}
+
 /// Targeted point callout overlay mark anchored at `(categoryIndex, value)` on vertical charts
 /// and transposed to `(value, categoryIndex)` on horizontal charts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -638,10 +725,16 @@ pub struct CalloutMarkSpec {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "CalloutStyle::is_default")]
+    pub style: CalloutStyle,
+    #[serde(default, skip_serializing_if = "CalloutLeaderStyle::is_default")]
+    pub leader_style: CalloutLeaderStyle,
+    #[serde(default, skip_serializing_if = "CalloutPointer::is_default")]
+    pub pointer: CalloutPointer,
 }
 
 /// Stepped growth/delta bracket overlay mark spanning `(startIndex, startValue)` to
-/// `(endIndex, endValue)` with an arrowhead terminating at the end anchor and a bordered pill label.
+/// `(endIndex, endValue)` with an arrowhead terminating at the end anchor and a pill or plain label.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GrowthArrowMarkSpec {
@@ -656,6 +749,8 @@ pub struct GrowthArrowMarkSpec {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "GrowthArrowStyle::is_default")]
+    pub style: GrowthArrowStyle,
 }
 
 /// Tagged axis binding for a `lineOverlay` mark (`primary` or `secondary` right-hand Y-axis).
@@ -728,11 +823,22 @@ pub struct VarianceBridgeStepSpec {
     pub value: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label: Option<String>,
 }
 
-/// Single named dense bar or area series inside `StackedTimelineBarsSpec`,
-/// `StackedHorizontalBarsSpec`, `GroupedBarsSpec`, `GroupedHorizontalBarsSpec`, and
-/// `StackedAreaSpec`.
+/// Single named dense area series inside `StackedAreaSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AreaSeriesSpec {
+    pub name: String,
+    pub values: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Single named dense bar series inside `StackedTimelineBarsSpec`, `StackedHorizontalBarsSpec`,
+/// `GroupedBarsSpec`, and `GroupedHorizontalBarsSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BarSeriesSpec {
@@ -740,6 +846,8 @@ pub struct BarSeriesSpec {
     pub values: Vec<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_labels: Option<Vec<Option<String>>>,
 }
 
 /// Single named sparse line series inside `MultiScenarioLinesSpec`.
@@ -786,6 +894,10 @@ pub struct TimelineBarsSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_values")]
     pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_labels: Option<Vec<Option<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -839,6 +951,8 @@ pub struct StackedTimelineBarsSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_totals")]
     pub show_totals: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_labels: Option<Vec<Option<String>>>,
     #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
     pub segment_labels: SegmentLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -892,6 +1006,8 @@ pub struct GroupedBarsSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_values")]
     pub show_values: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -991,7 +1107,7 @@ pub struct MultiScenarioLinesSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StackedAreaSpec {
     pub categories: Vec<String>,
-    pub series: Vec<BarSeriesSpec>,
+    pub series: Vec<AreaSeriesSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast_start: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1069,6 +1185,8 @@ pub struct VarianceBridgeSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
@@ -1140,6 +1258,10 @@ pub struct HorizontalBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_labels: Option<Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
@@ -1191,6 +1313,8 @@ pub struct GroupedHorizontalBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
@@ -1241,6 +1365,8 @@ pub struct StackedHorizontalBarsSpec {
     pub x_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_totals")]
     pub show_totals: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_labels: Option<Vec<Option<String>>>,
     #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
     pub segment_labels: SegmentLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1441,6 +1567,12 @@ pub struct XyCalloutMarkSpec {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "CalloutStyle::is_default")]
+    pub style: CalloutStyle,
+    #[serde(default, skip_serializing_if = "CalloutLeaderStyle::is_default")]
+    pub leader_style: CalloutLeaderStyle,
+    #[serde(default, skip_serializing_if = "CalloutPointer::is_default")]
+    pub pointer: CalloutPointer,
 }
 
 /// Tagged dual-linear XY chart overlay mark union.
