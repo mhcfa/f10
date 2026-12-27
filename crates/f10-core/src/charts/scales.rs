@@ -1246,4 +1246,43 @@ mod tests {
         let one_ulp = compute_nice_linear_domain(1.0, 1.0_f64.next_up(), 2).unwrap();
         assert!(one_ulp.min <= 1.0 && one_ulp.max >= 1.0_f64.next_up());
     }
+
+    #[test]
+    fn high_offset_auto_ticks_stay_distinct_and_explicit_half_ticks_round_half_away() {
+        use std::collections::BTreeSet;
+
+        for (lo, hi, max_ticks) in [
+            (1e15, 1e15 + 1.0, 5),
+            (1e16, 1e16 + 10.0, 5),
+            (1.0, 1.0_f64.next_up(), 2),
+        ] {
+            let domain = compute_nice_linear_domain(lo, hi, max_ticks).unwrap();
+            let labels = format_ticks(&domain, None).unwrap();
+            assert_eq!(labels.len(), domain.ticks.len());
+            let unique: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+            assert_eq!(
+                unique.len(),
+                labels.len(),
+                "expected strictly distinct auto tick labels for ({lo}, {hi}), got {labels:?}"
+            );
+            let parsed: Vec<f64> = labels
+                .iter()
+                .map(|label| label.replace(',', "").parse::<f64>().unwrap())
+                .collect();
+            assert_eq!(
+                parsed, domain.ticks,
+                "formatted auto ticks must round-trip exact domain ticks for ({lo}, {hi}): {labels:?}"
+            );
+        }
+
+        // Explicit `{:.0f}` on [0, 10] with max_ticks = 5 (step = 2.5) rounds 2.5 -> "3", 7.5 -> "8".
+        let quarter = compute_explicit_linear_ticks(0.0, 10.0, 5).unwrap();
+        assert_eq!(quarter.step, 2.5);
+        assert_eq!(quarter.ticks, vec![0.0, 2.5, 5.0, 7.5, 10.0]);
+        let int_fmt = ValueFormatSpec::parse("{:.0f}").unwrap();
+        assert_eq!(
+            format_ticks(&quarter, Some(&int_fmt)).unwrap(),
+            vec!["0", "3", "5", "8", "10"]
+        );
+    }
 }

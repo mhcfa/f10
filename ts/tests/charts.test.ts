@@ -6596,3 +6596,125 @@ describe("Stacked area percent mode, float round-trip precision, and vertical ca
     expectF10Error(() => Reflect.apply(compile, undefined, [rawHorizDoc]), "INVALID_JSON");
   });
 });
+
+describe("Excel-parity decimal rounding in compiled charts", () => {
+  it("renders half-away-from-zero labels and axis ticks identically across WASM PPTX emission and rejects overflow", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "Excel Parity Rounding Charts" },
+      defaultPageSize: { width: 480, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "pct-line", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              multiScenarioLines({
+                categories: ["Q1", "Q2"],
+                series: [lineSeries("Share", [0.7, 0.7 + 0.1435])],
+                valueFmt: "{:.1%}",
+                endLabels: "nameAndValue",
+              }),
+            ),
+          ),
+        ),
+        page(
+          { id: "pp-bars", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2"],
+                values: [8.25, 14.35],
+                valueFmt: "{:+.1f} pp",
+                showValues: true,
+              }),
+            ),
+          ),
+        ),
+        page(
+          { id: "half-tick-bars", fill: "canvas" },
+          box(
+            { padding: 12 },
+            // Height 140pt < shortHeight (150pt) -> compact max_ticks = 5 -> step = 2.5 on [0, 10].
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2"],
+                values: [4, 8],
+                yLim: [0, 10],
+                valueFmt: "{:.0f}",
+                showValues: false,
+              }),
+              { width: 420, height: 140 },
+            ),
+          ),
+        ),
+        page(
+          { id: "pp-football", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              footballField({
+                ranges: [footballFieldRange("Spread", 8.25, 14.35)],
+                valueFmt: "{:+.1f} pp",
+                showValues: true,
+              }),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    const zip = parseZip(compiled.emitPptx());
+    const slide1Xml = zip.readText("ppt/slides/slide1.xml");
+    const slide2Xml = zip.readText("ppt/slides/slide2.xml");
+    const slide3Xml = zip.readText("ppt/slides/slide3.xml");
+    const slide4Xml = zip.readText("ppt/slides/slide4.xml");
+
+    expect(slide1Xml).toContain("84.4%");
+    expect(slide1Xml).not.toContain("84.3%");
+
+    expect(slide2Xml).toContain("+14.4 pp");
+    expect(slide2Xml).not.toContain("+14.3 pp");
+
+    expect(slide3Xml).toContain("<a:t>3</a:t>");
+    expect(slide3Xml).toContain("<a:t>8</a:t>");
+    expect(slide3Xml).not.toContain("<a:t>2</a:t>");
+
+    expect(slide4Xml).toContain("+14.4 pp");
+    expect(slide4Xml).not.toContain("+14.3 pp");
+
+    // Overflowing percentage values still fail fast with INVALID_CHART.
+    for (const valueFmt of ["{:.1%}", "{:%}"]) {
+      expectF10Error(
+        () =>
+          compile(
+            document({
+              defaultPageSize: { width: 440, height: 240 },
+              themes: { light },
+              defaultTheme: "light",
+              pages: [
+                page(
+                  { id: "pct-overflow", fill: "canvas" },
+                  chart(
+                    timelineBars({
+                      categories: ["Q1"],
+                      values: [1e308],
+                      valueFmt,
+                    }),
+                  ),
+                ),
+              ],
+            }),
+          ),
+        "INVALID_CHART",
+        "pages[0].root.spec.values[0]",
+      );
+    }
+  });
+});
